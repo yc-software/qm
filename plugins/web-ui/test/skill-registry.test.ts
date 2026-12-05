@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SkillItem } from "../src/composer.ts";
-import { searchSkills, shelfTints, shelveSkills, skillEmptyState, skillVariants } from "../src/skill-registry.ts";
+import { searchSkills, shelveSkills, skillEmptyState, skillVariants } from "../src/skill-registry.ts";
 
 function skill(overrides: Partial<SkillItem> = {}): SkillItem {
   return {
@@ -16,7 +16,7 @@ function skill(overrides: Partial<SkillItem> = {}): SkillItem {
   };
 }
 
-const label = (row: SkillItem): string => (row.scope === "personal" ? "Yours" : (row.scopeId ?? row.scope));
+const label = (row: SkillItem): string => row.scopeId ?? row.scope;
 
 test("shelves skills by where they live, yours first and the organization last", () => {
   const shelves = shelveSkills(
@@ -24,14 +24,17 @@ test("shelves skills by where they live, yours first and the organization last",
       skill({ id: "org-b", name: "wrap" }),
       skill({ id: "org-a", name: "browse" }),
       skill({ id: "group", scope: "group", scopeId: "group:ops" }),
+      skill({ id: "shared", scope: "personal", scopeId: "personal:alex" }),
       skill({ id: "mine", scope: "personal", scopeId: "personal:jordan" }),
     ],
     label,
+    "personal:jordan",
   );
   assert.deepEqual(
     shelves.map((shelf) => [shelf.key, shelf.skills.map((row) => row.id)]),
     [
       ["personal:jordan", ["mine"]],
+      ["personal:alex", ["shared"]],
       ["group:ops", ["group"]],
       ["org:acme", ["org-a", "org-b"]],
     ],
@@ -57,36 +60,23 @@ test("links same-name live skills as variants, leaving archived and case-distinc
   assert.equal(variants.has("upper"), false);
 });
 
-test("search matches every word across name, description, pack and variants", () => {
+test("search matches every word across name, description and pack", () => {
   const skills = [
     skill({ id: "mine", scope: "personal", scopeId: "personal:jordan" }),
     skill({ id: "org" }),
     skill({ id: "packed", name: "browse", pack: { packId: "p", commit: "c", upstreamName: "tools" } }),
   ];
-  const ids = (query: string): Array<string | undefined> =>
-    searchSkills(skills, query, skillVariants(skills)).map((row) => row.id);
+  const ids = (query: string): Array<string | undefined> => searchSkills(skills, query).map((row) => row.id);
   assert.deepEqual(ids("/deploy application"), ["mine", "org"]);
   assert.deepEqual(ids("pack tools"), ["packed"]);
-  assert.deepEqual(ids("variant"), ["mine", "org"]);
   assert.deepEqual(ids("acme"), []);
   assert.equal(ids("  ").length, 3);
 });
 
-test("places get distinct tints, with fixed ones for yours and the organization", () => {
-  const tints = shelfTints([
-    { key: "personal:jordan", kind: "personal" },
-    { key: "group:ops", kind: "group" },
-    { key: "group:desk", kind: "group" },
-    { key: "channel:ic", kind: "channel" },
-    { key: "org:acme", kind: "org" },
-  ]);
-  assert.equal(new Set(tints.values()).size, 5);
-  assert.equal(tints.get("group:ops"), shelfTints([{ key: "group:ops", kind: "group" }]).get("group:ops"));
-});
-
-test("empty-state decisions distinguish loading, a filtered miss, and a truly empty catalog", () => {
-  assert.equal(skillEmptyState(0, 0, true), "loading");
-  assert.equal(skillEmptyState(4, 0, false), "filtered");
-  assert.equal(skillEmptyState(0, 0, false), "empty");
-  assert.equal(skillEmptyState(4, 2, false), "none");
+test("empty-state decisions distinguish loading, a search miss, and nothing to show", () => {
+  assert.equal(skillEmptyState(0, 0, true, false), "loading");
+  assert.equal(skillEmptyState(4, 0, false, true), "filtered");
+  assert.equal(skillEmptyState(4, 0, false, false), "empty");
+  assert.equal(skillEmptyState(0, 0, false, false), "empty");
+  assert.equal(skillEmptyState(4, 2, false, true), "none");
 });

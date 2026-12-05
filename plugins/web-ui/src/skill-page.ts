@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Archive, FileText, MessageSquarePlus, Package, Pencil, RotateCcw, SquareTerminal } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
+import { friendlyPrincipal } from "./app-view";
 import type { SkillItem } from "./composer";
 import { api } from "./core-bridge";
 import { icon } from "./icons";
@@ -15,7 +16,7 @@ import {
   shouldBlockRepeatedPublishClick,
   type SkillDraft,
 } from "./skill-edit-review";
-import { audienceLabel, placeGlyph, placeTint, placeLabel } from "./skill-places";
+import { audienceLabel, placeGlyph, placeLabel, placeOf, placeTint } from "./skill-places";
 import { isArchivedSkill } from "./skill-registry";
 import { SkillsMutationSequence } from "./skills-mutation";
 import { closeFormMenus, menuSelect, relTime } from "./ui";
@@ -35,7 +36,6 @@ export interface SkillPageDeps {
 }
 
 interface SkillDetail extends SkillItem {
-  createdAt?: number;
   updatedAt?: number;
 }
 
@@ -65,8 +65,6 @@ const blankPage = (skill: SkillItem | null, draft: SkillDraft | null, editOnLoad
   editOnLoad,
 });
 
-const scopeKind = (scopeId: string): string => scopeId.split(":")[0] ?? "";
-
 function focusField(selector: string): void {
   queueMicrotask(() => document.querySelector<HTMLElement>(`.skill-doc ${selector}`)?.focus({ preventScroll: true }));
 }
@@ -91,10 +89,10 @@ export function showSkillPage(skill: SkillItem, deps: SkillPageDeps, opts: { edi
   void load(page, deps);
 }
 
-export function showNewSkillPage(scopeId: string, seed: Partial<SkillDraft> = {}): void {
+export function showNewSkillPage(scopeId: string): void {
   loadSeq += 1;
   mutations.invalidate();
-  page = blankPage(null, { name: "", description: "", body: "", scopeId, ...seed });
+  page = blankPage(null, { name: "", description: "", body: "", scopeId });
   focusField(".skill-name-input");
 }
 
@@ -136,7 +134,7 @@ function beginEdit(p: OpenPage): void {
 
 function settled(p: OpenPage): SkillDraft {
   const d = p.draft!;
-  if (p.skill) return d;
+  if (p.skill) return { ...d };
   return { name: d.name.trim(), description: d.description.trim(), body: d.body.trim(), scopeId: d.scopeId };
 }
 
@@ -166,7 +164,7 @@ function cancel(p: OpenPage, deps: SkillPageDeps): void {
 }
 
 async function save(p: OpenPage, deps: SkillPageDeps): Promise<void> {
-  if (!p.draft || p.saving) return;
+  if (!p.draft || p.saving || (p.skill && !isDirty(p))) return;
   const draft = settled(p);
   p.saveError = p.skill ? "" : missing(draft);
   if (p.saveError) return deps.redraw();
@@ -186,15 +184,16 @@ async function save(p: OpenPage, deps: SkillPageDeps): Promise<void> {
         : { method: "POST", body: JSON.stringify(draft) },
     );
     if (!mutations.isCurrent(operation) || page !== p) return void deps.reload();
-    if (id && p.detail) {
-      p.detail = { ...p.detail, ...r.skill, updatedAt: Date.now() };
+    if (id) {
+      await Promise.all([load(p, deps), deps.reload()]);
+      if (!mutations.isCurrent(operation) || page !== p) return;
       p.draft = null;
       p.review = null;
       p.saving = false;
-      deps.redraw();
+      return deps.redraw();
     }
     await deps.reload();
-    if (id || !mutations.isCurrent(operation) || page !== p) return;
+    if (!mutations.isCurrent(operation) || page !== p) return;
     const created = deps.find(r.skill.id);
     if (created) deps.open(created);
     else deps.back();
@@ -209,7 +208,7 @@ async function save(p: OpenPage, deps: SkillPageDeps): Promise<void> {
 function shownSkill(p: OpenPage): SkillItem {
   if (p.skill) return p.detail ?? p.skill;
   const d = p.draft!;
-  return { name: d.name, description: d.description, scope: scopeKind(d.scopeId), scopeId: d.scopeId };
+  return { name: d.name, description: d.description, ...placeOf(d.scopeId) };
 }
 
 function nextField(event: KeyboardEvent, selector: string): void {
@@ -232,12 +231,11 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
           placeholder="skill-name"
           autocomplete="off"
           spellcheck="false"
-          maxlength="128"
           ?disabled=${p.saving}
           .value=${live(d!.name)}
           @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-lede-input")}
           @input=${(event: Event) => {
-            d!.name = (event.target as HTMLInputElement).value.replaceAll(" ", "-");
+            d!.name = (event.target as HTMLInputElement).value;
             deps.redraw();
           }}
         />`;
@@ -251,13 +249,13 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
         .value=${live(d.description)}
         @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-sheet-input")}
         @input=${(event: Event) => {
-          d.description = (event.target as HTMLTextAreaElement).value.replaceAll("\n", " ");
+          d.description = (event.target as HTMLTextAreaElement).value;
           deps.redraw();
         }}
       ></textarea>`
     : html`<p class="skill-doc-lede" dir="auto">${shown.description}</p>`;
   return html`<header class="skill-doc-head">
-    <h1 class="skill-doc-title">${name}</h1>
+    ${p.skill ? html`<h1 class="skill-doc-title">${name}</h1>` : html`<div class="skill-doc-title">${name}</div>`}
     ${lede}
   </header>`;
 }
@@ -349,7 +347,7 @@ function homeTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
     options: deps.homes().map((home) => ({
       value: home.scopeId,
       label: home.name,
-      glyph: placeGlyph({ scope: scopeKind(home.scopeId), scopeId: home.scopeId }),
+      glyph: placeGlyph(placeOf(home.scopeId)),
     })),
     onSelect: (value) => {
       d.scopeId = value ?? d.scopeId;
@@ -357,7 +355,7 @@ function homeTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
       deps.redraw();
     },
   })}
-  ${isSharedSkillScope(d.scopeId) ? html`<p class="hint">Everyone there can use and edit it.</p>` : nothing}`;
+  ${isSharedSkillScope(d.scopeId) ? html`<span class="skill-fact-sub">Everyone there can use and edit it.</span>` : nothing}`;
 }
 
 function filesTpl(p: OpenPage, shown: SkillItem): TemplateResult | typeof nothing {
@@ -379,7 +377,7 @@ function filesTpl(p: OpenPage, shown: SkillItem): TemplateResult | typeof nothin
 function factsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateResult {
   if (!p.skill) return factTpl("Available to", homeTpl(p, shown, deps));
   const updated = p.detail?.updatedAt ? ` · edited ${relTime(p.detail.updatedAt)}` : "";
-  const author = shown.createdBy?.includes("@") ? shown.createdBy.split("@")[0] : "";
+  const author = shown.createdBy && !shown.createdBy.includes(":") ? friendlyPrincipal(shown.createdBy) : "";
   const variants = deps.variants(shown);
   const canArchive = skillActions(shown).delete && !isArchivedSkill(shown) && !p.draft;
   return html`${factTpl("Available to", homeTpl(p, shown, deps))}
@@ -408,7 +406,7 @@ function factsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateR
   }
   ${filesTpl(p, shown)}
   ${
-    variants.length
+    variants.length && !p.draft
       ? factTpl(
           "Also in",
           html`${variants.map(
@@ -445,16 +443,15 @@ function saveBarTpl(p: OpenPage, deps: SkillPageDeps): TemplateResult {
   const reviewed = reviewMatches(p.review, draft);
   const ready = p.skill ? isDirty(p) : !missing(draft);
   let label = p.skill ? "Save" : "Create skill";
-  if (reviewed) label = `Publish to ${placeLabel({ scope: scopeKind(draft.scopeId), scopeId: draft.scopeId })}`;
+  if (reviewed) label = `Publish to ${placeLabel(placeOf(draft.scopeId))}`;
   if (p.saving) label = "Saving…";
   let status = p.skill && !ready ? "No changes yet" : "";
   if (p.skill && ready) status = "Unsaved changes";
-  if (reviewed)
-    status = `${audienceLabel({ scope: scopeKind(draft.scopeId), scopeId: draft.scopeId })} gets this version.`;
+  if (reviewed) status = `${audienceLabel(placeOf(draft.scopeId))} gets this version.`;
   if (p.saveError) status = p.saveError;
   return html`<div
     class="skill-savebar ${p.saveError ? "failed" : ""} ${ready && !p.saveError ? "ready" : ""}"
-    role=${reviewed || p.saveError ? "alert" : "status"}
+    role="status"
   >
     ${status ? html`<span class="skill-savebar-text">${status}</span>` : nothing}
     ${
@@ -495,18 +492,6 @@ function onDocKey(event: KeyboardEvent, p: OpenPage, deps: SkillPageDeps): void 
     event.preventDefault();
     event.stopPropagation();
     cancel(p, deps);
-  }
-}
-
-export function skillPageShortcut(event: KeyboardEvent, deps: SkillPageDeps): void {
-  const p = page;
-  if (!p || p.draft) return;
-  if (event.key === "Escape") deps.back();
-  else if (event.key === "e" && p.detail) {
-    beginEdit(p);
-    if (!p.draft) return;
-    event.preventDefault();
-    deps.redraw();
   }
 }
 

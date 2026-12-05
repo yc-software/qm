@@ -4,7 +4,7 @@ import { cronNextFire, formatCronDateTime } from "./cron-format";
 import type { CronView } from "./crons";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
-import { relTime, sheenLabel, workingWave } from "./ui";
+import { hashOf, relTime, sheenLabel, workingWave } from "./ui";
 
 export type BotCron = Pick<
   CronView,
@@ -140,12 +140,6 @@ export function botStatusTpl(text: BotStatusText, state: BotState, open: (() => 
     : html`<span class="bot-status" data-state=${state}>${body}</span>`;
 }
 
-function hashOf(key: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-  return hash >>> 0;
-}
-
 const FALLBACK_HUES = [8, 28, 46, 96, 150, 174, 198, 220, 248, 272, 306, 338];
 const emojiTints = new Map<string, { hue: number; sat: number } | null>();
 
@@ -214,12 +208,16 @@ export const BOT_BG_COLORS: readonly BotBgColor[] = [
 
 const BOT_BG_BY_KEY = new Map(BOT_BG_COLORS.map((c) => [c.key, c]));
 
-export function botTintStyle(bot: { id: string; icon?: ProjectIcon | null }): string {
+export function botTint(bot: { id: string; icon?: ProjectIcon | null }): { hue: number; sat: number } {
   const hash = hashOf(bot.id);
   const fallback = { hue: FALLBACK_HUES[hash % FALLBACK_HUES.length]!, sat: bot.icon ? 0.55 : 1 };
   const explicit = bot.icon?.bg ? BOT_BG_BY_KEY.get(bot.icon.bg) : undefined;
   const emoji = bot.icon?.kind === "emoji" ? emojiTint(bot.icon.value) : null;
-  const tint = explicit ?? emoji ?? fallback;
+  return explicit ?? emoji ?? fallback;
+}
+
+export function botTintStyle(bot: { id: string; icon?: ProjectIcon | null }): string {
+  const tint = botTint(bot);
   return `--bot-hue:${tint.hue};--bot-sat:${tint.sat}`;
 }
 

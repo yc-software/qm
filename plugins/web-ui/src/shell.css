@@ -4920,6 +4920,10 @@ summary.stopped-head:focus-visible {
 .btn:hover {
   background: var(--secondary);
 }
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .btn.copied > * {
   display: none;
 }

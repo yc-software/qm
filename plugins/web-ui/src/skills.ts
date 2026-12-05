@@ -3,16 +3,16 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { Archive, MessageSquarePlus, Package, Pencil, RotateCcw, type IconNode } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import type { SkillItem } from "./composer";
+import { openPersonaChat } from "./bot-chat";
 import { contextsState, ensureContexts } from "./contexts";
 import { api } from "./core-bridge";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
-import { newChatDraftKey, saveDraft } from "./drafts";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
 import { scopedSession, scopedViewTopbar } from "./session-scope";
-import { startNewChat } from "./sessions";
-import { appState, switchView } from "./shell";
+import { startChatWithDraft } from "./sessions";
+import { appState } from "./shell";
 import { skillActions } from "./skill-actions";
 import {
   closeSkillPage,
@@ -20,17 +20,15 @@ import {
   showSkillPage,
   skillPageId,
   skillPageOpen,
-  skillPageShortcut,
   skillPageTpl,
   syncSkillPage,
   type SkillPageDeps,
 } from "./skill-page";
-import { audienceLabel, placeLabel, placeTint, setPlaceTints } from "./skill-places";
+import { audienceLabel, isOwnPlace, placeLabel, placeOf, placeTint, scopeRef } from "./skill-places";
 import {
   isArchivedSkill,
   queryWords,
   searchSkills,
-  shelfTints,
   shelfKey,
   shelveSkills,
   skillEmptyState,
@@ -38,6 +36,7 @@ import {
   type SkillShelf,
 } from "./skill-registry";
 import { SkillsRefreshSequence } from "./skills-refresh";
+import { markTerms } from "./text-search";
 import { tip } from "./tooltip";
 
 let skillRows: SkillItem[] = [];
@@ -53,15 +52,13 @@ let archiveFocusTarget: HTMLElement | null = null;
 let pendingSkillId: string | null = null;
 let host: HTMLElement | null = null;
 let indexScroll = 0;
-let keysBound = false;
-let ruler: CanvasRenderingContext2D | null = null;
 const refreshes = new SkillsRefreshSequence();
 
 const pageDeps: SkillPageDeps = {
   redraw: () => draw(),
   back: () => showIndex(),
   open: (skill) => openSkill(skill, { push: true }),
-  use: (skill) => startChat(`/${skill.name} `),
+  use: (skill) => useSkill(skill),
   reload: () => reload(),
   find: (skillId) => skillRows.find((skill) => skill.id === skillId),
   archive: (skill, trigger) => confirmArchive(skill, trigger),
@@ -70,11 +67,6 @@ const pageDeps: SkillPageDeps = {
   homes: () => homes,
   busy: (skill) => busyId === skill.id,
 };
-
-const placeOf = (scopeId: string): Pick<SkillItem, "scope" | "scopeId"> => ({
-  scope: scopeId.split(":")[0] ?? "",
-  scopeId,
-});
 
 export function resetActiveSkill(): void {
   closeSkillPage();
@@ -149,13 +141,20 @@ function showIndex(): void {
   );
 }
 
-function startChat(draft: string): void {
-  const scopeId = scopedSession.active?.scopeId ?? null;
-  const context = contextsState.list.find((candidate) => candidate.scopeId === scopeId);
-  saveDraft(newChatDraftKey(appState.me?.user), draft);
-  switchView("chats");
-  if (context && context.kind !== "personal") startNewChat(context.scopeId, context.name);
-  else startNewChat();
+function startChat(draft: string, scopeId?: string): void {
+  const shared = (id: string | undefined) =>
+    contextsState.list.find((candidate) => candidate.scopeId === id && candidate.kind !== "personal");
+  const context = shared(scopeId) ?? shared(scopedSession.active?.scopeId);
+  startChatWithDraft(draft, context?.scopeId, context?.name);
+}
+
+function useSkill(skill: SkillItem): void {
+  const draft = `/${skill.name} `;
+  if (skill.scope !== "persona") return startChat(draft, skill.scopeId);
+  openPersonaChat(scopeRef(skill), draft).catch((e: unknown) => {
+    notice = errMessage(e, `Couldn't start a chat with ${placeLabel(skill)}.`);
+    draw();
+  });
 }
 
 function teachSkill(about = ""): void {
@@ -218,28 +217,13 @@ function rowActions(skill: SkillItem): TemplateResult | typeof nothing {
   }`;
 }
 
-function marked(text: string): TemplateResult | string {
-  const words = queryWords(query);
-  if (!words.length) return text;
-  const lower = text.toLowerCase();
-  const parts: Array<TemplateResult | string> = [];
-  let from = 0;
-  while (from < text.length) {
-    const hits = words.map((word) => ({ at: lower.indexOf(word, from), word })).filter((hit) => hit.at >= 0);
-    if (!hits.length) break;
-    const hit = hits.reduce((first, next) => (next.at < first.at ? next : first));
-    parts.push(text.slice(from, hit.at), html`<mark>${text.slice(hit.at, hit.at + hit.word.length)}</mark>`);
-    from = hit.at + hit.word.length;
-  }
-  parts.push(text.slice(from));
-  return html`${parts}`;
-}
+const marked = (text: string): TemplateResult => markTerms(text, queryWords(query));
 
 function rowTpl(skill: SkillItem): TemplateResult {
   const others = scopedSession.active ? [] : (variants.get(skill.id ?? "") ?? []);
   const archived = isArchivedSkill(skill);
   return html`<div
-    class="skill-row ${archived ? "archived" : ""}"
+    class="list-row skill-row ${archived ? "archived" : ""}"
     style=${archived ? "--skill-sat:0" : placeTint(skill)}
   >
     <a
@@ -253,7 +237,7 @@ function rowTpl(skill: SkillItem): TemplateResult {
         openSkill(skill, { push: true });
       }}
     >
-      <span class="skill-name" dir="auto"
+      <span class="list-row-title skill-name" dir="auto"
         ><span class="skill-name-text"
           ><span class="skill-slash" aria-hidden="true">/</span>${marked(skill.name)}</span
         ></span
@@ -330,16 +314,6 @@ function emptyTpl(state: "loading" | "filtered" | "empty", scoped: boolean): Tem
   </div>`;
 }
 
-function nameColumn(skills: readonly SkillItem[]): number {
-  ruler ??= document.createElement("canvas").getContext("2d");
-  if (!ruler || !host) return 232;
-  const style = getComputedStyle(host);
-  const size = parseFloat(style.getPropertyValue("--font-13-5")) || 13.5;
-  ruler.font = `550 ${size}px ${style.fontFamily}`;
-  const widest = Math.max(0, ...skills.map((skill) => ruler!.measureText(`/${skill.name}`).width));
-  return Math.ceil(widest + size * 0.4);
-}
-
 function shelfHeading(group: SkillShelf): TemplateResult {
   const first = group.skills[0]!;
   return html`<span class="skill-shelf-head" style=${placeTint(first)}>
@@ -353,13 +327,13 @@ function indexTpl(loading: boolean): TemplateResult {
   const visible = scoped ? skillRows.filter((skill) => skill.scopeId === scoped) : skillRows;
   const active = visible.filter((skill) => !isArchivedSkill(skill));
   const archived = visible.filter(isArchivedSkill);
-  const shelves = shelveSkills(active, placeLabel);
+  const ownKey = appState.me?.personalScope;
+  const shelves = shelveSkills(active, placeLabel, ownKey);
   if (shelf && !shelves.some((candidate) => candidate.key === shelf)) shelf = null;
-  const matched = searchSkills(active, query, scoped ? undefined : variants);
+  const matched = searchSkills(active, query);
   const inShelf = (skill: SkillItem): boolean => !shelf || shelfKey(skill) === shelf;
-  const found = shelveSkills(matched.filter(inShelf), placeLabel);
-  const foundArchived = showArchived ? searchSkills(archived, query) : [];
-  const nameWidth = nameColumn(active.filter(inShelf));
+  const found = shelveSkills(matched.filter(inShelf), placeLabel, ownKey);
+  const foundArchived = showArchived ? searchSkills(archived.filter(inShelf), query) : [];
   const flat = shelf !== null || shelves.length < 2;
   const groups: Array<{ label: string; heading?: TemplateResult; rows: TemplateResult[] }> = flat
     ? []
@@ -379,10 +353,9 @@ function indexTpl(loading: boolean): TemplateResult {
       rows: foundArchived.map(rowTpl),
     });
   const shown = found.reduce((count, group) => count + group.skills.length, 0) + foundArchived.length;
-  let state = skillEmptyState(visible.length, shown, loading);
-  if (state === "filtered" && !query.trim()) state = "empty";
+  const state = skillEmptyState(visible.length, shown, loading, queryWords(query).length > 0);
   return html`${scopedViewTopbar("skills", () => draw())}
-    <div class="skills-index" style=${`--skill-name-col:${nameWidth}px`} @keydown=${onIndexKey}>
+    <div class="skills-index">
       ${listPageTpl({
         title: "Skills",
         action: { label: "New skill", onClick: () => teachSkill() },
@@ -430,44 +403,8 @@ function indexTpl(loading: boolean): TemplateResult {
     ${archiveConfirmation ? archiveDialog(archiveConfirmation) : nothing}`;
 }
 
-function onIndexKey(event: KeyboardEvent): void {
-  const rows = [...(host?.querySelectorAll<HTMLElement>(".skill-row-main") ?? [])];
-  const search = host?.querySelector<HTMLInputElement>(".list-search input") ?? null;
-  if (event.target === search) {
-    if (event.key === "ArrowDown" && rows.length) {
-      event.preventDefault();
-      rows[0]!.focus();
-    } else if (event.key === "Escape" && query) {
-      event.preventDefault();
-      query = "";
-      draw();
-    }
-    return;
-  }
-  const at = rows.indexOf(event.target as HTMLElement);
-  if (at < 0 || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-  event.preventDefault();
-  const next = at + (event.key === "ArrowDown" ? 1 : -1);
-  (next < 0 ? search : rows[next])?.focus();
-}
-
-function onPageKey(event: KeyboardEvent): void {
-  if (appState.currentView !== "skills" || !host?.isConnected || archiveConfirmation) return;
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest("input, textarea, select, [contenteditable], [role='dialog'], .menu-control.open")) return;
-  if (skillPageOpen()) return skillPageShortcut(event, pageDeps);
-  if (event.key !== "/") return;
-  event.preventDefault();
-  host.querySelector<HTMLInputElement>(".list-search input")?.focus();
-}
-
 function draw(loading = false): void {
   if (appState.currentView !== "skills" || !appState.mainEl) return;
-  if (!keysBound) {
-    document.addEventListener("keydown", onPageKey);
-    keysBound = true;
-  }
   if (!host || host.parentElement !== appState.mainEl) {
     host = document.createElement("div");
     host.className = "pane skills-page";
@@ -520,7 +457,7 @@ function archiveDialog(skill: SkillItem): TemplateResult {
         </div>
       </div>
       <p id="skill-archive-impact">
-        ${audience === "Only you" ? "You" : audience} will stop getting this version. If a broader
+        ${isOwnPlace(skill) ? "You" : audience} will stop getting this version. If a broader
         <bdi>/${skill.name}</bdi> exists, QM uses that one instead. Its history and files are kept, and you can restore
         it later.
       </p>
@@ -582,15 +519,14 @@ async function load(): Promise<boolean> {
   try {
     const [r, contexts] = await Promise.all([
       api<{ skills: SkillItem[] }>("/api/skills?includeShadowed=1"),
-      ensureContexts().catch(() => []),
+      ensureContexts(),
     ]);
     if (!current()) return false;
     skillRows = (r.skills ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
     variants = skillVariants(skillRows);
-    setPlaceTints(shelfTints(shelveSkills(skillRows, placeLabel)));
     const personal = appState.me?.personalScope ?? "";
     homes = [
-      { scopeId: personal, name: "Only you" },
+      { scopeId: personal, name: audienceLabel(placeOf(personal)) },
       ...contexts
         .filter(
           (context) =>
@@ -620,7 +556,7 @@ export async function renderSkills(): Promise<void> {
   pendingSkillId = null;
   notice = "";
   closeSkillPage();
-  if (!wanted) draw(true);
+  draw(true);
   syncSkillUrl(wanted);
   if (!(await load())) return;
   const skill = wanted ? skillRows.find((candidate) => candidate.id === wanted) : undefined;

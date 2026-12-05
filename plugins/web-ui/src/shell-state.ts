@@ -64,6 +64,10 @@ export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
 
+export function orgName(fallback = "your organization"): string {
+  return appState.me?.companyName?.trim() || fallback;
+}
+
 export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
 }

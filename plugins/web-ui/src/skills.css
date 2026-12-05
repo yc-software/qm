@@ -78,17 +78,13 @@
 .skills-index .list-group:first-child {
   margin-top: 14px;
 }
-.skill-row {
+.list-row.skill-row {
   position: relative;
-  display: flex;
-  align-items: center;
+  gap: 0;
   min-height: 40px;
   padding: 6px 12px;
-  box-sizing: border-box;
-  border-radius: var(--radius-sm);
-  transition: background 0.12s ease;
 }
-.skill-row:is(:hover, :has(:focus-visible)) {
+.list-row.skill-row:is(:hover, :has(:focus-visible)) {
   background: var(--skill-wash);
 }
 .skill-row:has(.skill-row-main:focus-visible) {
@@ -99,12 +95,12 @@
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: min(232px, var(--skill-name-col, 232px)) minmax(0, 1fr);
+  grid-template-columns: 232px minmax(0, 1fr);
   align-items: baseline;
   column-gap: 20px;
   color: inherit;
   text-decoration: none;
-  outline: none;
+  outline: 2px solid transparent;
 }
 .skill-row-main::after {
   position: absolute;
@@ -112,13 +108,12 @@
   content: "";
   cursor: pointer;
 }
-.skill-name,
 .skill-row-description {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.skill-name {
+.list-row-title.skill-name {
   font-size: var(--font-13-5);
   font-weight: 550;
 }
@@ -276,9 +271,8 @@
   display: flex;
   flex-direction: column;
 }
-.skills-page .btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+.skills-page:has(> .skill-doc) > .status {
+  width: min(960px, 100%);
 }
 .skill-doc {
   flex: 1 0 auto;
@@ -437,9 +431,6 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.skill-fact .hint {
-  margin: 8px 0 0;
-}
 .skill-fact-sub {
   display: block;
   margin-top: 3px;
@@ -519,7 +510,7 @@
 .skill-sheet-input {
   color: var(--foreground);
   font: inherit;
-  outline: none;
+  outline: 2px solid transparent;
 }
 .skill-lede-input,
 .skill-doc-title:has(.skill-name-input) {
