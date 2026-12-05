@@ -227,16 +227,24 @@ async function listCrons(ctx: ApiCtx): Promise<void> {
   const viewer = url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
   const { owned, visible } = await app.listCronsForViewer(viewer);
-  const admits = await app.cronAdministration(tenantOf(ctx), { actorId: viewer }, [...owned, ...visible]);
+  const all = [...owned, ...visible];
+  const admits = await app.cronAdministration(tenantOf(ctx), { actorId: viewer }, all);
+  const recent = await app.recentCronFires(
+    all.filter((_, i) => admits[i]).map((cron) => cron.id),
+    LISTED_RECENT_RUNS,
+  );
   const decorate = (cron: Cron, i: number) => ({
     ...cron,
     permission: admits[i] ? "manage" : "read",
+    ...(admits[i] ? { recentRuns: recent.get(cron.id) ?? [] } : {}),
   });
   return sendJson(res, 200, {
     crons: owned.map((cron, i) => decorate(cron, i)),
     visible: visible.map((cron, i) => decorate(cron, owned.length + i)),
   });
 }
+
+const LISTED_RECENT_RUNS = 8;
 
 function toggleCron(enabled: boolean): (ctx: ApiCtx) => Promise<void> {
   return async (ctx) => {

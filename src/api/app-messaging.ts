@@ -83,6 +83,7 @@ export function createMessagingMethods(
   | "setCronFireNote"
   | "listCronFires"
   | "cronFiresByThreadRefs"
+  | "recentCronFires"
   | "latestCronFireForThread"
   | "setCronDestination"
   | "createWebhook"
@@ -221,6 +222,9 @@ export function createMessagingMethods(
     },
     cronFiresByThreadRefs(threadRefs) {
       return deps.crons.firesByThreadRefs(threadRefs);
+    },
+    recentCronFires(ids, perCron) {
+      return deps.crons.recentFires(ids, perCron);
     },
     latestCronFireForThread(id, threadRef) {
       return deps.crons.latestFireForThread(id, threadRef);

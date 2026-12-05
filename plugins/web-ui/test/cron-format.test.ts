@@ -4,12 +4,11 @@ import {
   cronNextFire,
   cronRunSummary,
   cronScheduleDetail,
-  cronScheduleSummary,
   describeSchedule,
   formatCronDateTime,
-  presetCron,
-  presetNextRuns,
-  schedulePreset,
+  scheduleFires,
+  scheduleRhythm,
+  scheduleWords,
 } from "../src/cron-format.ts";
 
 const baseCron = {
@@ -22,7 +21,7 @@ test("recurring schedule detail shows first run before the first fire", () => {
     ...baseCron,
     schedule: { everyMs: 86_400_000, firstFireAt: Date.UTC(2026, 0, 2, 9) },
   });
-  assert.match(detail, /^Every 1d - first run /);
+  assert.match(detail, /^Every day, first run /);
 });
 
 test("recurring schedule detail stops showing stale first run after firing", () => {
@@ -32,7 +31,7 @@ test("recurring schedule detail stops showing stale first run after firing", () 
       schedule: { everyMs: 86_400_000, firstFireAt: Date.UTC(2026, 0, 2, 9) },
       lastFiredAt: Date.UTC(2026, 0, 3, 9),
     }),
-    "Every 1d",
+    "Every day",
   );
 });
 
@@ -43,16 +42,15 @@ test("one-shot schedule detail keeps the configured run time", () => {
     schedule: { firstFireAt: Date.UTC(2026, 0, 2, 9) },
     lastFiredAt: Date.UTC(2026, 0, 2, 9),
   });
-  assert.match(detail, /^One-time - run /);
+  assert.match(detail, /^Once, /);
 });
 
-test("calendar schedule summary and detail show the canonical expression and timezone", () => {
+test("calendar schedule detail reads in words and keeps the canonical expression and timezone", () => {
   const cron = {
     ...baseCron,
     schedule: { cron: "0 9 * * 1-5", timezone: "America/Los_Angeles" },
   };
-  assert.equal(cronScheduleSummary(cron), "cron 0 9 * * 1-5");
-  assert.equal(cronScheduleDetail(cron), "Cron 0 9 * * 1-5 (America/Los_Angeles)");
+  assert.equal(cronScheduleDetail(cron), "Weekdays at 9:00 AM · 0 9 * * 1-5 (America/Los_Angeles)");
 });
 
 test("calendar schedule without a core-provided next fire degrades to last/never, not a bogus time", () => {
@@ -242,26 +240,46 @@ test("formatCronDateTime matches the legacy hand-rolled formatter across timezon
   }
 });
 
-test("calendar presets round-trip and read as plain words; anything else stays custom", () => {
-  for (const [cron, words] of [
-    ["15 * * * *", "Every hour at :15"],
-    ["0 9 * * *", "Every day at 9:00 AM"],
-    ["30 7 * * 1-5", "Weekdays at 7:30 AM"],
-    ["0 17 * * 5", "Every Friday at 5:00 PM"],
+test("cron expressions read as plain words, fall back to the expression, and sort into rhythms", () => {
+  for (const [cron, words, rhythm] of [
+    ["15 * * * *", "Every hour at :15", "constant"],
+    ["7 */3 * * *", "Every 3 hours at :07", "constant"],
+    ["*/15 9-17 * * 1-5", "Every 15 minutes from 9:00 AM to 6:00 PM on weekdays", "constant"],
+    ["0 9 * * *", "Every day at 9:00 AM", "daily"],
+    ["30 7 * * MON-FRI", "Weekdays at 7:30 AM", "daily"],
+    ["0 9,13,17 * * 1-5", "Weekdays at 9:00 AM, 1:00 PM and 5:00 PM", "daily"],
+    ["0 17 * * 5", "Every Friday at 5:00 PM", "weekly"],
+    ["0 8 * * 1,3,5", "Mon, Wed and Fri at 8:00 AM", "weekly"],
+    ["30 3 1 * *", "Monthly on the 1st at 3:30 AM", "rare"],
+    ["15 14 5 12 *", "Every December 5 at 2:15 PM", "rare"],
+    ["0 0 L * *", "Custom: 0 0 L * *", "rare"],
+    ["0 9 1 * 1", "Custom: 0 9 1 * 1", "rare"],
   ] as const) {
-    assert.equal(presetCron(schedulePreset(cron)!), cron);
     assert.equal(describeSchedule({ cron }), words);
+    assert.equal(scheduleRhythm({ cron }), rhythm);
   }
-  assert.equal(schedulePreset("0 9 1 * *"), null);
-  assert.equal(describeSchedule({ cron: "0 9 1 * *" }), "Custom: 0 9 1 * *");
   assert.equal(describeSchedule({ everyMs: 900_000 }), "Every 15 minutes");
+  assert.deepEqual(
+    [scheduleRhythm({ everyMs: 900_000 }), scheduleRhythm({ everyMs: 86_400_000 }), scheduleRhythm({ firstFireAt: 1 })],
+    ["constant", "daily", "once"],
+  );
+  assert.deepEqual(scheduleWords({ cron: "0 9,13,17 * * 1-5" }), {
+    sentence: "Weekdays at 9:00 AM, 1:00 PM and 5:00 PM",
+    lead: "9:00 AM",
+    sub: "Weekdays · +2 more",
+  });
 });
 
-test("weekday preset previews skip the weekend and keep wall-clock time across DST", () => {
+test("upcoming fires skip the weekend, keep wall-clock time across DST, and step intervals from their anchor", () => {
   const friday = Date.UTC(2026, 9, 30, 20);
-  const runs = presetNextRuns({ kind: "weekdays", hour: 9, minute: 0 }, "America/Los_Angeles", 3, friday);
+  const runs = scheduleFires({ cron: "0 9 * * 1-5", timezone: "America/Los_Angeles" }, friday, { count: 3 });
   assert.deepEqual(
     runs.map((ms) => new Date(ms).toISOString()),
     ["2026-11-02T17:00:00.000Z", "2026-11-03T17:00:00.000Z", "2026-11-04T17:00:00.000Z"],
   );
+  assert.deepEqual(
+    scheduleFires({ everyMs: 900_000 }, 10_000_000, { until: 12_000_000, anchor: 9_500_000 }),
+    [10_400_000, 11_300_000],
+  );
+  assert.deepEqual(scheduleFires({ firstFireAt: 5_000 }, 10_000, { count: 3 }), []);
 });

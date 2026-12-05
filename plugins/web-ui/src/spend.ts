@@ -5,8 +5,8 @@ import { card, pageHeader, table } from "./admin/shared";
 import { spendAsOf, spendCustomRange, spendWindow, spendWindowTabs } from "./admin/spend";
 import { spendChart } from "./admin/spend-chart";
 import { api } from "./core-bridge";
-import { cronScheduleSummary } from "./cron-format";
-import type { CronView } from "./crons";
+import { describeSchedule } from "./cron-format";
+import type { CronView } from "./cron-model";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { friendlyPrincipal } from "./app-view";
 import { appState } from "./shell-state";
@@ -115,7 +115,7 @@ function body(r: SpendReport) {
       "Each cron's runs and the subagents they start, in the space each one runs in.",
       table(
         ["Cron", "Space", "Schedule", "Total"],
-        mine.map((c) => [cronLink(c), space(c), cronScheduleSummary(c.info), num(usd(c.costUsd))]),
+        mine.map((c) => [cronLink(c), space(c), describeSchedule(c.info.schedule), num(usd(c.costUsd))]),
         "None of your crons ran in this window.",
       ),
     )}${card(
@@ -127,7 +127,7 @@ function body(r: SpendReport) {
           cronLink(c),
           friendlyPrincipal(c.info.owner),
           space(c),
-          cronScheduleSummary(c.info),
+          describeSchedule(c.info.schedule),
           num(usd(c.costUsd)),
         ]),
         "No crons from others ran in this window.",

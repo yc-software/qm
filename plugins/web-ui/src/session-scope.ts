@@ -180,7 +180,7 @@ export function sessionTopbarTpl(o: SessionTopbarOpts): TemplateResult {
           : html`<div class="session-heading">${heading}</div>`
       }
       <div class="topbar-actions session-tools">
-        ${tool("crons", Clock3, "Crons")} ${tool("apps", Rocket, "Apps")} ${tool("files", Files, "Files")}
+        ${tool("crons", Clock3, "Scheduled")} ${tool("apps", Rocket, "Apps")} ${tool("files", Files, "Files")}
         ${tool("skills", Box, "Skills")} ${tool("memory", Brain, "Memory")}
         ${tool("keychain", KeyRound, "Your keychain")}
       </div>
@@ -197,7 +197,7 @@ export function sessionTopbarTpl(o: SessionTopbarOpts): TemplateResult {
         </button>
         <div class="menu-popover" role="menu" hidden>
           <div class="menu-title">This conversation's workspace</div>
-          ${sheetTool("crons", Clock3, "Crons")} ${sheetTool("apps", Rocket, "Apps")}
+          ${sheetTool("crons", Clock3, "Scheduled")} ${sheetTool("apps", Rocket, "Apps")}
           ${sheetTool("files", Files, "Files")} ${sheetTool("skills", Box, "Skills")}
           ${sheetTool("memory", Brain, "Memory")} ${sheetTool("keychain", KeyRound, "Your keychain")}
         </div>

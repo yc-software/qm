@@ -45,7 +45,7 @@ export function destinations(): Destination[] {
   const list: Destination[] = [
     to("contexts", Folder, "Projects", "Group chats, files, and automations"),
     to("files", Files, "Files", "Everything you and QM have shared"),
-    to("crons", Clock, "Crons", "Work that runs on a schedule"),
+    to("crons", Clock, "Scheduled tasks", "What runs on the clock"),
     to("webhooks", Webhook, "Webhooks", "Inbound events that wake QM"),
     to("keychain", KeyRound, "Keychain", "Connected accounts and credentials"),
     to("apps", Rocket, "Apps", "What QM has shipped for you"),

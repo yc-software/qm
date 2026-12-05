@@ -35,9 +35,9 @@ import { appState, renderSidebarTop, replacePanePreservingFocus, switchView, syn
 import { startNewChat } from "./sessions";
 import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, renderList, sessionsState } from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
-import type { WebhookView } from "./webhooks";
-import type { CronView } from "./crons";
-import { cronRunSummary, cronRunSummaryTitle, cronScheduleSummary } from "./cron-format";
+import type { WebhookView } from "./webhook-views";
+import type { CronView } from "./cron-model";
+import { cronRunSummary, cronRunSummaryTitle, describeSchedule } from "./cron-format";
 import { restoreDialogFocus } from "./dialog-focus";
 import { ambientPolicySection, loadAmbientPolicy, resetAmbientPolicy } from "./ambient-policy";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
@@ -852,7 +852,7 @@ function resourceSections(scopeId: string): TemplateResult | typeof nothing {
     ${
       r.crons.length
         ? resourceGroup(
-            "Crons",
+            "Scheduled tasks",
             r.crons.map((c) => cronRow(c, manage)),
           )
         : nothing
@@ -966,7 +966,7 @@ function cronRow(c: CronView, manage = false): TemplateResult {
     <div class="context-session-row context-resource-row">
       <span class="context-session-title" dir="auto">${c.title ?? actionSnippet(c.message ?? c.action ?? "")}</span>
       <span class="context-session-meta">
-        <span class="badge">${cronScheduleSummary(c)}</span>
+        <span class="badge">${describeSchedule(c.schedule)}</span>
         <span class="badge">${status}</span>
         <span ${tip(cronRunSummaryTitle(c))}>${cronRunSummary(c)}</span>
         ${

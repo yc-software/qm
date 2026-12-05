@@ -14,7 +14,7 @@ import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
-import { cronScheduleSummary } from "./cron-format";
+import { describeSchedule } from "./cron-format";
 import { appState, can } from "./shell-state";
 import {
   canEditPersona,
@@ -201,7 +201,7 @@ function cronsSection(persona: PersonaDetail): TemplateResult {
             html`<button class="persona-skill" type="button" @click=${() => md().openCron(cron.id)}>
               <span class="persona-skill-name" dir="auto">${cronTitle(cron)}</span>
               <span class="persona-skill-description hint"
-                >${cronScheduleSummary(cron)}${cron.enabled ? "" : " · paused"}</span
+                >${describeSchedule(cron.schedule)}${cron.enabled ? "" : " · paused"}</span
               >
             </button>`,
         )}

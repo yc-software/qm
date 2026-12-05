@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { Plus } from "lucide";
-import type { CronView } from "./crons";
+import type { CronView } from "./cron-model";
 import { friendlyPrincipal } from "./app-view";
 import { avatarTpl } from "./ui";
 import { icon } from "./icons";
@@ -25,12 +25,13 @@ function destinationLabel(c: CronView, mine: boolean): TemplateResult | string {
 }
 
 function deliveryRow(
+  person: string | null,
   who: TemplateResult | string,
   where: TemplateResult | string,
   status?: { label: string; tone: string },
 ): TemplateResult {
   return html`<div class="cron-delivery-row">
-    ${typeof who === "string" ? avatarTpl({ key: who, name: who }) : nothing}
+    ${person ? avatarTpl({ key: person, name: friendlyPrincipal(person) }) : nothing}
     <span class="cron-delivery-who">${who}</span>
     <span class="cron-delivery-where">${where}</span>
     ${status ? html`<span class="cron-pill ${status.tone}">${status.label}</span>` : nothing}
@@ -63,12 +64,29 @@ export function cronDeliveryList(
   let ownStatus = { label: "Paused", tone: "" };
   if (c.archived) ownStatus = { label: "Archived", tone: "" };
   else if (c.enabled) ownStatus = { label: "On", tone: "on" };
-  return html`<div class="cron-card cron-delivery-list">
-    ${deliveryRow(mine ? "You" : friendlyPrincipal(c.owner), destinationLabel(c, mine), ownStatus)}
-    ${(c.copies ?? []).map((copy) =>
-      deliveryRow(friendlyPrincipal(copy.owner), copyDestinationLabel(copy.deliversTo), COPY_STATUS[copy.status]),
+  const copies = c.copies ?? [];
+  return html`<div class="trigger-card cron-delivery-list">
+    ${deliveryRow(
+      c.owner,
+      mine ? "You" : friendlyPrincipal(c.owner),
+      destinationLabel(c, mine),
+      copies.length ? ownStatus : undefined,
     )}
-    ${shares.map((g) => deliveryRow(granteeName(g.scope), g.permission === "write" ? "Can view and edit" : "Can view"))}
+    ${copies.map((copy) =>
+      deliveryRow(
+        copy.owner,
+        friendlyPrincipal(copy.owner),
+        copyDestinationLabel(copy.deliversTo),
+        COPY_STATUS[copy.status],
+      ),
+    )}
+    ${shares.map((g) =>
+      deliveryRow(
+        g.scope.startsWith("personal:") ? scopePerson(g.scope) : null,
+        granteeName(g.scope),
+        g.permission === "write" ? "Can view and edit" : "Can view",
+      ),
+    )}
     ${
       mine
         ? html`<button class="cron-delivery-add" type="button" @click=${onAdd}>

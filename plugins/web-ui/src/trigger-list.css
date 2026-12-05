@@ -1,0 +1,710 @@
+.day-ribbon {
+  margin: 0 0 22px;
+  padding: 14px 18px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--secondary) 38%, var(--background));
+}
+.day-ribbon-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--font-13);
+  color: var(--muted-foreground);
+}
+.day-ribbon-date strong {
+  margin-inline-end: 8px;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.day-ribbon-summary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.day-ribbon-summary a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--foreground);
+  font-weight: 600;
+  text-decoration: none;
+}
+.day-ribbon-summary a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.day-pulse {
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 2px;
+  border-radius: 50%;
+  background: var(--trigger-busy);
+  animation: trigger-pulse 1.6s ease-in-out infinite;
+}
+.day-ribbon-track {
+  position: relative;
+  height: 56px;
+  margin-top: 26px;
+  border-bottom: 1px solid var(--border);
+}
+.day-ribbon-elapsed {
+  position: absolute;
+  inset: -8px auto 0 0;
+  width: var(--now);
+  border-radius: 8px 0 0 0;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--foreground) 2%, transparent),
+    color-mix(in srgb, var(--foreground) 6%, transparent)
+  );
+}
+.day-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 5px;
+  background: var(--border);
+}
+.day-column {
+  position: absolute;
+  bottom: 4px;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 3px;
+  transform: translateX(-50%);
+}
+.day-mark {
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, var(--foreground) 60%, transparent);
+  border-radius: 50%;
+  transition:
+    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 0.14s ease;
+}
+.day-mark[data-tone="ok"] {
+  border-color: var(--trigger-ink);
+  background: var(--trigger-ink);
+}
+.day-mark[data-tone="past"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+.day-mark[data-tone="bad"] {
+  border-color: var(--destructive);
+  background: var(--destructive);
+}
+.day-mark[data-tone="wait"] {
+  border-color: var(--warning);
+  background: var(--warning);
+}
+.day-mark[data-tone="busy"] {
+  border-color: var(--trigger-busy);
+  background: var(--trigger-busy);
+  animation: trigger-pulse 1.6s ease-in-out infinite;
+}
+.day-mark:hover,
+.day-mark:focus-visible,
+.day-mark[data-lit] {
+  transform: scale(1.55);
+}
+.cron-index[data-lit] .day-mark:not([data-lit]),
+.cron-index[data-lit] .day-lane:not([data-lit]) {
+  opacity: 0.22;
+}
+.day-more {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.day-ribbon-now {
+  position: absolute;
+  top: -8px;
+  bottom: -1px;
+  left: var(--now);
+  border-inline-start: 2px solid var(--cta);
+}
+.day-ribbon-now::after {
+  content: "";
+  position: absolute;
+  bottom: -3px;
+  left: -5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cta);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--cta) 45%, transparent);
+  animation: day-now 2.4s ease-out infinite;
+}
+.day-ribbon-now span {
+  position: absolute;
+  top: -15px;
+  left: -1px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--cta);
+  color: var(--cta-foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.day-lanes {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+}
+.day-lane {
+  position: relative;
+  display: block;
+  height: 4px;
+  transition: opacity 0.14s ease;
+}
+.day-lane::before {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+.day-lane i {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 4px;
+  margin-inline-start: -1px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--foreground) 34%, transparent);
+}
+.day-lane.solid {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+.day-lane:hover i,
+.day-lane[data-lit] i {
+  background: var(--trigger-ink);
+}
+.day-lane.solid:hover,
+.day-lane.solid[data-lit] {
+  background: color-mix(in srgb, var(--foreground) 40%, transparent);
+}
+.day-lanes-more {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+.day-ribbon-axis {
+  position: relative;
+  height: 20px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.day-ribbon-axis span {
+  position: absolute;
+  top: 5px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.day-ribbon-axis span:first-child {
+  transform: none;
+}
+@keyframes day-now {
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+.cron-group {
+  margin-top: 26px;
+}
+.cron-group-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 0 12px 6px;
+  color: color-mix(in srgb, var(--foreground) 72%, var(--background));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+.cron-group-label span {
+  font-weight: 400;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+.cron-archive-toggle {
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.cron-archive-toggle:hover {
+  color: var(--foreground);
+}
+.cron-archive-toggle svg {
+  transition: transform 0.14s ease;
+}
+.cron-archive-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.cron-rows {
+  display: flex;
+  flex-direction: column;
+}
+.cron-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-end: 6px;
+  border-radius: var(--radius-md);
+  transition: background 0.12s ease;
+}
+.cron-row + .cron-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto;
+  height: 1px;
+  background: var(--trigger-hair);
+}
+.cron-row:hover,
+.cron-row:focus-within,
+.cron-row[data-lit] {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.cron-row:hover::before,
+.cron-row:hover + .cron-row::before,
+.cron-row[data-lit]::before,
+.cron-row[data-lit] + .cron-row::before {
+  opacity: 0;
+}
+.cron-row-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) auto 112px;
+  align-items: start;
+  gap: 16px;
+  padding: 11px 6px 11px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+.cron-row-when {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.cron-row-lead {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-15);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.cron-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.cron-row-what {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cron-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--font-14);
+  font-weight: 500;
+}
+.cron-row-title > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cron-flag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: color-mix(in srgb, var(--destructive) 82%, var(--foreground));
+  font-size: 11px;
+  font-weight: 600;
+}
+.cron-row-snippet {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--font-12-5);
+  color: var(--muted-foreground);
+}
+.cron-row-snippet:empty {
+  display: none;
+}
+.cron-row-snippet > span[dir] {
+  max-width: 58ch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cron-row-snippet .scope-chip {
+  flex: none;
+  max-width: 150px;
+  padding-block: 1px;
+  font-size: 11px;
+}
+.cron-row-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.cron-row-owner .inbox-avatar {
+  width: 16px;
+  height: 16px;
+  font-size: 7.5px;
+}
+.cron-pulse,
+.cron-row-next {
+  align-self: center;
+}
+.cron-pulse {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 38px;
+  height: 14px;
+}
+.cron-pulse i {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--foreground) 32%, transparent);
+}
+.cron-pulse i[data-tone="none"] {
+  height: 3px;
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+.cron-pulse i[data-tone="bad"] {
+  background: var(--destructive);
+}
+.cron-pulse i[data-tone="busy"] {
+  background: var(--trigger-busy);
+  animation: trigger-pulse 1.6s ease-in-out infinite;
+}
+.cron-pulse i[data-tone="wait"] {
+  background: var(--warning);
+}
+.cron-row-next {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  font-size: var(--font-12-5);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.cron-row-tail {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 106px;
+}
+.webhook-row .cron-row-tail {
+  width: 46px;
+}
+.cron-row-readonly {
+  padding-inline-end: 8px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.cron-row-actions {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.cron-row:hover .cron-row-actions,
+.cron-row:focus-within .cron-row-actions {
+  opacity: 1;
+}
+.cron-row[data-state="on"] .trigger-switch {
+  opacity: 0.55;
+  transition: opacity 0.12s ease;
+}
+.cron-row[data-state="on"]:hover .trigger-switch,
+.cron-row[data-state="on"] .trigger-switch:focus-visible {
+  opacity: 1;
+}
+.cron-row[data-state="paused"] .cron-row-main,
+.cron-row[data-state="archived"] .cron-row-main {
+  color: var(--muted-foreground);
+}
+.cron-row[data-state="paused"] .cron-row-lead,
+.cron-row[data-state="archived"] .cron-row-lead {
+  font-weight: 500;
+}
+.cron-skeleton .cron-row {
+  gap: 16px;
+  height: 58px;
+  padding-inline: 12px;
+}
+.cron-skeleton .cron-row span {
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  animation: trigger-pulse 1.4s ease-in-out infinite;
+}
+.cron-skeleton .cron-row span:nth-child(1) {
+  width: 70px;
+}
+.cron-skeleton .cron-row span:nth-child(2) {
+  flex: 1;
+  max-width: 340px;
+}
+.cron-skeleton .cron-row span:nth-child(3) {
+  width: 60px;
+  margin-inline-start: auto;
+}
+
+.cron-invite {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--cta) 28%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cta) 5%, var(--background));
+  font-size: var(--font-13);
+}
+.cron-invite-text {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cron-invite-text a {
+  color: inherit;
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+.cron-invite-sub {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.cron-composer {
+  margin-bottom: 18px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 22%, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--card, var(--background));
+  box-shadow: var(--chat-surface-shadow);
+  animation: cron-composer-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.cron-composer-field {
+  display: flex;
+  gap: 10px;
+  padding: 14px 16px 6px;
+  color: var(--muted-foreground);
+}
+.cron-composer-field svg {
+  flex: none;
+  margin-top: 2px;
+}
+.cron-composer-field textarea {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-15);
+  line-height: 1.5;
+  field-sizing: content;
+  min-height: 3em;
+}
+.cron-composer-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 12px 16px;
+}
+.cron-ideas {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.cron-idea {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    border-color 0.12s ease;
+}
+.cron-idea:hover {
+  border-color: color-mix(in srgb, var(--foreground) 35%, var(--border));
+  color: var(--foreground);
+}
+
+.cron-blank {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 44px 0 20px;
+  text-align: center;
+}
+.cron-blank h2 {
+  margin: 10px 0 0;
+  font-size: var(--font-18);
+  font-weight: 600;
+}
+.cron-blank p {
+  max-width: 420px;
+  margin: 0 0 18px;
+  color: var(--muted-foreground);
+}
+.cron-blank .cron-composer {
+  width: min(640px, 100%);
+  text-align: start;
+}
+.cron-clock {
+  width: 68px;
+  height: 68px;
+  fill: none;
+  stroke: var(--foreground);
+  stroke-linecap: round;
+}
+.cron-clock circle {
+  stroke: var(--border);
+  stroke-width: 1.5;
+  fill: color-mix(in srgb, var(--secondary) 50%, var(--background));
+}
+.cron-clock .tick {
+  stroke: var(--muted-foreground);
+  stroke-width: 1;
+  opacity: 0.7;
+}
+.cron-clock .hand {
+  stroke-width: 2.2;
+}
+.cron-clock .hand.minute {
+  stroke-width: 1.6;
+}
+.cron-clock .pin {
+  stroke: none;
+  fill: var(--foreground);
+}
+.webhook-blank-mark {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--secondary) 50%, var(--background));
+  color: var(--muted-foreground);
+}
+@media (max-width: 700px) {
+  .cron-row-main,
+  .webhook-row .cron-row-main {
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 2px 12px;
+  }
+  .cron-row-lead {
+    font-size: var(--font-14);
+  }
+  .cron-row-next {
+    grid-column: 2;
+    text-align: start;
+  }
+  .cron-pulse,
+  .cron-row-actions,
+  .webhook-row-sender .cron-row-sub {
+    display: none;
+  }
+  .cron-row-tail {
+    width: auto;
+    min-width: 46px;
+  }
+  .cron-row-title {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .cron-row-title > span:first-child {
+    display: -webkit-box;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .cron-row-snippet:has(.scope-chip, .cron-row-owner) > span[dir] {
+    display: none;
+  }
+  .trigger-switch {
+    padding: 12px 6px;
+  }
+  .day-ribbon {
+    padding-inline: 12px;
+  }
+  .day-ribbon-head {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .day-ribbon-axis span:nth-child(even) {
+    display: none;
+  }
+  .cron-row[data-state="on"] .trigger-switch {
+    opacity: 1;
+  }
+  .day-mark {
+    width: 7px;
+    height: 7px;
+  }
+  .cron-composer-foot {
+    flex-wrap: wrap;
+  }
+  .cron-ideas {
+    flex-basis: 100%;
+  }
+  .cron-invite {
+    flex-wrap: wrap;
+  }
+  .cron-invite-text {
+    flex-basis: calc(100% - 44px);
+  }
+}

@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { formatBytes, relTime } from "../ui.ts";
-import { cronScheduleDetail, cronScheduleSummary } from "../cron-format.ts";
+import { cronScheduleDetail, describeSchedule } from "../cron-format.ts";
 import { bareCard, card, denseList as dense, empty, pageHeader, type Header } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { load, orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
@@ -188,7 +188,7 @@ function crons(page: AdminPage, data: Row, header: Header) {
       cronStatus(r) !== "enabled" && cronStatus(r),
       (r.title ? r.action || r.message : r.message && r.action)?.split("\n")[0].slice(0, 200),
     ),
-    time: cronScheduleSummary(r as never) + " · " + (r.lastFiredAt ? relTime(r.lastFiredAt) : "never fired"),
+    time: describeSchedule(r.schedule as never) + " · " + (r.lastFiredAt ? relTime(r.lastFiredAt) : "never fired"),
     cls: cronStatus(r) === "enabled" ? "" : "dim",
     href: page.href("crons", { scope: page.scope, cron: r.id }),
   });

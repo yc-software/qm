@@ -691,6 +691,7 @@ test("the fire table is the journal of record — a write failure surfaces inste
         throw new Error("table down");
       },
       listRunning: async () => [],
+      recentByCrons: async () => new Map(),
       pruneEnded: async () => {
         throw new Error("table down");
       },

@@ -18,7 +18,7 @@ export interface ResourceSearchResponse {
 }
 const labels: Record<string, string> = {
   skills: "Skills",
-  crons: "Crons",
+  crons: "Scheduled tasks",
   apps: "Apps",
   webhooks: "Webhooks",
   contexts: "Projects",

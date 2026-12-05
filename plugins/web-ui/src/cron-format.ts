@@ -1,9 +1,25 @@
-import { addDays, isSameDay } from "date-fns";
+import { addDays, differenceInCalendarDays, isSameDay } from "date-fns";
 import { TZDate } from "@date-fns/tz";
 import { relTime } from "./ui.ts";
+import {
+  cronFires,
+  cronRhythm,
+  cronWords,
+  intervalRhythm,
+  parseCron,
+  type Rhythm,
+  type ScheduleWords,
+} from "./cron-expression.ts";
+
+export interface CronSchedule {
+  everyMs?: number;
+  firstFireAt?: number;
+  cron?: string;
+  timezone?: string;
+}
 
 export interface CronTimingView {
-  schedule: { everyMs?: number; firstFireAt?: number; cron?: string; timezone?: string };
+  schedule: CronSchedule;
   enabled: boolean;
   archived?: boolean;
   createdAt: number;
@@ -11,36 +27,94 @@ export interface CronTimingView {
   nextFireAt?: number;
 }
 
-function humanizeCronInterval(ms: number): string {
-  const units: Array<[number, string]> = [
-    [604_800_000, "w"],
-    [86_400_000, "d"],
-    [3_600_000, "h"],
-    [60_000, "m"],
-  ];
-  for (const [size, label] of units) {
-    if (ms >= size && ms % size === 0) return `${ms / size}${label}`;
+const INTERVAL_UNITS: Array<[size: number, unit: string, short: string]> = [
+  [604_800_000, "week", "week"],
+  [86_400_000, "day", "day"],
+  [3_600_000, "hour", "hour"],
+  [60_000, "minute", "min"],
+];
+
+function intervalWords(ms: number): ScheduleWords {
+  for (const [size, unit, short] of INTERVAL_UNITS) {
+    if (ms < size || ms % size !== 0) continue;
+    const n = ms / size;
+    const plural = n === 1 || short === "min" ? short : `${short}s`;
+    const lead = n === 1 ? `Every ${short}` : `Every ${n} ${plural}`;
+    return { sentence: n === 1 ? `Every ${unit}` : `Every ${n} ${unit}s`, lead, sub: "" };
   }
-  if (ms >= 60_000) return `${(ms / 60_000).toFixed(1).replace(/\.0$/, "")}m`;
-  return `${Math.round(ms / 1000)}s`;
+  const minutes = (ms / 60_000).toFixed(1);
+  const amount =
+    ms >= 60_000 ? `${minutes.endsWith(".0") ? minutes.slice(0, -2) : minutes} min` : `${Math.round(ms / 1000)} sec`;
+  return { sentence: `Every ${amount}`, lead: `Every ${amount}`, sub: "" };
 }
 
-export function cronScheduleSummary(c: Pick<CronTimingView, "schedule">): string {
-  if (c.schedule.cron) return `cron ${c.schedule.cron.trim().replace(/\s+/g, " ")}`;
-  return c.schedule.everyMs != null ? `every ${humanizeCronInterval(c.schedule.everyMs)}` : "one-time";
+function expressionOf(schedule: CronSchedule): string {
+  return (schedule.cron ?? "").split(" ").filter(Boolean).join(" ");
+}
+
+export function scheduleWords(schedule: CronSchedule, now = Date.now()): ScheduleWords {
+  if (schedule.cron) {
+    const fields = parseCron(schedule.cron);
+    const words = fields && cronWords(fields);
+    if (words) return words;
+    const expression = expressionOf(schedule);
+    return { sentence: `Custom: ${expression}`, lead: expression, sub: "Custom" };
+  }
+  if (schedule.everyMs != null) return intervalWords(schedule.everyMs);
+  if (schedule.firstFireAt == null) return { sentence: "Once", lead: "Once", sub: "" };
+  const at = formatCronDateTime(schedule.firstFireAt, now, schedule.timezone);
+  return { sentence: `Once, ${at}`, lead: at, sub: "Once" };
+}
+
+export function describeSchedule(schedule: CronSchedule): string {
+  return scheduleWords(schedule).sentence;
+}
+
+export function scheduleRhythm(schedule: CronSchedule): Rhythm {
+  if (schedule.cron) {
+    const fields = parseCron(schedule.cron);
+    return fields ? cronRhythm(fields) : "rare";
+  }
+  return schedule.everyMs != null ? intervalRhythm(schedule.everyMs) : "once";
+}
+
+export function scheduleFires(
+  schedule: CronSchedule,
+  from: number,
+  opts: { until?: number; count?: number; anchor?: number },
+): number[] {
+  if (schedule.cron) {
+    const fields = parseCron(schedule.cron);
+    const timeZone = calendarTimezone(schedule);
+    return fields && timeZone && isTimezone(timeZone) ? cronFires(fields, timeZone, from, opts) : [];
+  }
+  const until = opts.until ?? Number.POSITIVE_INFINITY;
+  const first = opts.anchor ?? schedule.firstFireAt ?? from + (schedule.everyMs ?? 0);
+  if (schedule.everyMs == null) return first >= from && first < until ? [first] : [];
+  const fires: number[] = [];
+  const skipped = Math.max(0, Math.ceil((from - first) / schedule.everyMs));
+  const count = opts.count ?? Number.POSITIVE_INFINITY;
+  for (let at = first + skipped * schedule.everyMs; at < until && fires.length < count; at += schedule.everyMs)
+    fires.push(at);
+  return fires;
 }
 
 export function cronScheduleDetail(c: CronTimingView): string {
-  const summary = cronScheduleSummary(c);
-  const label = summary.charAt(0).toUpperCase() + summary.slice(1);
+  const words = describeSchedule(c.schedule);
   if (c.schedule.cron) {
     const tz = c.schedule.timezone?.trim();
-    return `${label}${tz ? ` (${tz})` : " (default timezone)"}`;
+    return `${words} · ${expressionOf(c.schedule)} (${tz || "default timezone"})`;
   }
-  if (c.schedule.firstFireAt == null) return label;
-  if (c.schedule.everyMs != null && c.lastFiredAt != null) return label;
-  const runLabel = c.schedule.everyMs != null ? "first run" : "run";
-  return `${label} - ${runLabel} ${formatCronDateTime(c.schedule.firstFireAt, Date.now(), c.schedule.timezone)}`;
+  if (c.schedule.everyMs == null || c.schedule.firstFireAt == null || c.lastFiredAt != null) return words;
+  return `${words}, first run ${formatCronDateTime(c.schedule.firstFireAt, Date.now(), c.schedule.timezone)}`;
+}
+
+export function countdown(at: number, now = Date.now()): string {
+  const minutes = Math.round((at - now) / 60_000);
+  if (minutes <= 0) return "due now";
+  if (minutes < 60) return `in ${minutes} min`;
+  if (minutes < 1440) return minutes % 60 ? `in ${Math.floor(minutes / 60)}h ${minutes % 60}m` : `in ${minutes / 60}h`;
+  return "";
 }
 
 export function cronNextFire(c: CronTimingView): number | null {
@@ -109,7 +183,7 @@ function calendarTimezone(schedule: { timezone?: string }): string | undefined {
 
 const TIMEZONE_VALIDITY = new Map<string, boolean>();
 
-function isIntlTimezone(timeZone: string): boolean {
+export function isTimezone(timeZone: string): boolean {
   let valid = TIMEZONE_VALIDITY.get(timeZone);
   if (valid === undefined) {
     try {
@@ -124,7 +198,7 @@ function isIntlTimezone(timeZone: string): boolean {
 }
 
 function zoned(ms: number, timeZone: string): TZDate | null {
-  if (!isIntlTimezone(timeZone)) return null;
+  if (!isTimezone(timeZone)) return null;
   try {
     const date = new TZDate(ms, timeZone);
     return Number.isNaN(date.getFullYear()) ? null : date;
@@ -157,81 +231,9 @@ function formatTitleDateTime(ms: number, timeZone?: string): string {
   }
 }
 
-export type SchedulePreset =
-  | { kind: "hourly"; minute: number }
-  | { kind: "daily"; hour: number; minute: number }
-  | { kind: "weekdays"; hour: number; minute: number }
-  | { kind: "weekly"; day: number; hour: number; minute: number };
-
-export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-function cronNumber(field: string, max: number): number | null {
-  return /^\d{1,2}$/.test(field) && Number(field) <= max ? Number(field) : null;
-}
-
-export function schedulePreset(expression: string): SchedulePreset | null {
-  const fields = expression.trim().split(/\s+/);
-  if (fields.length !== 5) return null;
-  const [minuteField, hourField, dayOfMonth, month, dayOfWeek] = fields as [string, string, string, string, string];
-  const minute = cronNumber(minuteField, 59);
-  if (minute === null || dayOfMonth !== "*" || month !== "*") return null;
-  if (hourField === "*" && dayOfWeek === "*") return { kind: "hourly", minute };
-  const hour = cronNumber(hourField, 23);
-  if (hour === null) return null;
-  if (dayOfWeek === "*") return { kind: "daily", hour, minute };
-  if (dayOfWeek === "1-5" || dayOfWeek.toUpperCase() === "MON-FRI") return { kind: "weekdays", hour, minute };
-  const day = cronNumber(dayOfWeek, 7);
-  return day === null ? null : { kind: "weekly", day: day % 7, hour, minute };
-}
-
-export function presetCron(preset: SchedulePreset): string {
-  if (preset.kind === "hourly") return `${preset.minute} * * * *`;
-  let dayOfWeek = "*";
-  if (preset.kind === "weekdays") dayOfWeek = "1-5";
-  if (preset.kind === "weekly") dayOfWeek = String(preset.day);
-  return `${preset.minute} ${preset.hour} * * ${dayOfWeek}`;
-}
-
-function clockTime(hour: number, minute: number): string {
-  return new Date(Date.UTC(2000, 0, 1, hour, minute)).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "UTC",
-  });
-}
-
-function everyPhrase(ms: number): string {
-  const units: Array<[number, string]> = [
-    [604_800_000, "week"],
-    [86_400_000, "day"],
-    [3_600_000, "hour"],
-    [60_000, "minute"],
-  ];
-  for (const [size, unit] of units) {
-    if (ms >= size && ms % size === 0) return ms === size ? `Every ${unit}` : `Every ${ms / size} ${unit}s`;
-  }
-  return `Every ${humanizeCronInterval(ms)}`;
-}
-
-export function describeSchedule(schedule: CronTimingView["schedule"]): string {
-  if (schedule.cron) {
-    const preset = schedulePreset(schedule.cron);
-    if (!preset) return `Custom: ${schedule.cron.trim().replace(/\s+/g, " ")}`;
-    if (preset.kind === "hourly") return `Every hour at :${String(preset.minute).padStart(2, "0")}`;
-    const time = clockTime(preset.hour, preset.minute);
-    if (preset.kind === "daily") return `Every day at ${time}`;
-    if (preset.kind === "weekdays") return `Weekdays at ${time}`;
-    return `Every ${WEEKDAYS[preset.day]} at ${time}`;
-  }
-  if (schedule.everyMs != null) return everyPhrase(schedule.everyMs);
-  return schedule.firstFireAt != null
-    ? `Once, ${formatCronDateTime(schedule.firstFireAt, Date.now(), schedule.timezone)}`
-    : "Once";
-}
-
 export function timezoneLabel(timeZone: string | undefined): string {
   const zone = timeZone?.trim() || calendarTimezone({});
-  if (!zone || !isIntlTimezone(zone)) return zone ?? "";
+  if (!zone || !isTimezone(zone)) return zone ?? "";
   const part = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longGeneric" })
     .formatToParts(Date.now())
     .find((p) => p.type === "timeZoneName")?.value;
@@ -242,38 +244,36 @@ export function browserTimezone(): string | undefined {
   return calendarTimezone({});
 }
 
-export function presetNextRuns(preset: SchedulePreset, timeZone: string, count = 3, now = Date.now()): number[] {
-  if (!isIntlTimezone(timeZone)) return [];
-  const runs: number[] = [];
-  const today = new TZDate(now, timeZone);
-  if (preset.kind === "hourly") {
-    let at = new TZDate(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate(),
-      today.getHours(),
-      preset.minute,
-      timeZone,
-    );
-    while (runs.length < count) {
-      if (at.getTime() > now) runs.push(at.getTime());
-      at = new TZDate(at.getTime() + 3_600_000, timeZone);
-    }
-    return runs;
-  }
-  for (let offset = 0; runs.length < count && offset < 21; offset++) {
-    const at = new TZDate(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate() + offset,
-      preset.hour,
-      preset.minute,
-      timeZone,
-    );
-    const day = at.getDay();
-    if (preset.kind === "weekdays" && (day === 0 || day === 6)) continue;
-    if (preset.kind === "weekly" && day !== preset.day) continue;
-    if (at.getTime() > now) runs.push(at.getTime());
-  }
-  return runs;
+export function scheduleZone(schedule: CronSchedule): string | undefined {
+  const zone = schedule.cron ? calendarTimezone(schedule) : undefined;
+  return zone && isTimezone(zone) ? zone : undefined;
+}
+
+export function foreignZoneLabel(schedule: CronSchedule): string {
+  const zone = scheduleZone(schedule);
+  if (!zone || zone === calendarTimezone({})) return "";
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" }).formatToParts(Date.now());
+  return parts.find((part) => part.type === "timeZoneName")?.value ?? zone;
+}
+
+export function dayLabel(at: number, now = Date.now(), timeZone?: string): string {
+  const day = (timeZone && zoned(at, timeZone)) || new Date(at);
+  const today = (timeZone && zoned(now, timeZone)) || new Date(now);
+  const offset = differenceInCalendarDays(day, today);
+  if (offset === 0) return "Today";
+  if (offset === 1) return "Tomorrow";
+  if (offset === -1) return "Yesterday";
+  const zone = timeZone ? { timeZone } : {};
+  if (offset > 1 && offset < 7) return new Date(at).toLocaleDateString([], { weekday: "long", ...zone });
+  const year = day.getFullYear() === today.getFullYear() ? {} : { year: "numeric" as const };
+  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric", ...year, ...zone });
+}
+
+export function clockLabel(at: number, timeZone?: string): string {
+  return formatTime(at, timeZone);
+}
+
+export function startOfLocalDay(now: number): number {
+  const day = new Date(now);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
 }

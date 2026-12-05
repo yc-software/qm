@@ -1,0 +1,246 @@
+.webhook-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+.webhook-mark[data-sender="github"] {
+  color: var(--foreground);
+}
+.webhook-row .cron-row-main {
+  grid-template-columns: 172px minmax(0, 1fr) 104px;
+  align-items: center;
+}
+.webhook-row[data-state="paused"] .webhook-mark {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+.event-strip .run-bar {
+  max-width: none;
+}
+.webhook-row-sender {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.webhook-sender {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--trigger-hair);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.webhook-sender > span:last-child {
+  display: grid;
+  gap: 2px;
+}
+.webhook-sender strong {
+  color: var(--foreground);
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+.webhook-detail .cron-when > .trigger-copy {
+  margin: 0 16px 14px;
+}
+.webhook-filters {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.webhook-filters li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+}
+.webhook-filters code {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 11.5px;
+}
+.webhook-error {
+  color: var(--destructive);
+}
+.webhook-connect {
+  margin-bottom: 22px;
+  padding: 18px 20px;
+  border: 1px solid color-mix(in srgb, var(--cta) 30%, var(--border));
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--cta) 5%, var(--background));
+  animation: cron-composer-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.webhook-connect h3 {
+  margin: 0 0 12px;
+  font-size: var(--font-15);
+  font-weight: 600;
+}
+.webhook-connect ol {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.webhook-connect li {
+  display: grid;
+  gap: 5px;
+  padding-inline-start: 30px;
+  position: relative;
+  font-size: var(--font-13);
+  font-weight: 500;
+  counter-increment: step;
+}
+.webhook-connect li::before {
+  content: counter(step);
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--cta);
+  color: var(--cta-foreground);
+  font-size: 11px;
+  font-weight: 600;
+}
+.webhook-connect em {
+  margin-inline-start: 6px;
+  color: var(--warning);
+  font-style: normal;
+  font-weight: 500;
+}
+.webhook-connect p {
+  margin: 12px 0 14px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.webhook-connect .trigger-copy {
+  background: var(--background);
+}
+.webhook-form {
+  display: grid;
+  gap: 20px;
+}
+.webhook-form > * {
+  max-width: 640px;
+}
+.webhook-form .link-button {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--foreground) 35%, transparent);
+  text-underline-offset: 3px;
+}
+.webhook-form > .context-back {
+  justify-self: start;
+  margin-bottom: 0;
+}
+.webhook-step {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.webhook-step legend,
+.webhook-step-label {
+  padding: 0;
+  font-size: var(--font-13);
+  font-weight: 600;
+}
+.webhook-step legend {
+  margin-bottom: 8px;
+}
+.webhook-step .hint,
+.webhook-form .hint {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.webhook-step input,
+.webhook-step textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-14);
+  resize: vertical;
+}
+.webhook-step input:focus-visible,
+.webhook-step textarea:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 35%, var(--border));
+  outline: 0;
+}
+.webhook-senders {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 8px;
+}
+.webhook-sender-tile {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 14px 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: none;
+  color: var(--trigger-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    background 0.12s ease,
+    transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.webhook-sender-tile:hover {
+  border-color: color-mix(in srgb, var(--foreground) 30%, var(--border));
+  color: var(--foreground);
+}
+.webhook-sender-tile:active {
+  transform: scale(0.97);
+}
+.webhook-sender-tile[aria-checked="true"] {
+  border-color: var(--cta);
+  background: color-mix(in srgb, var(--cta) 6%, var(--background));
+  color: var(--foreground);
+}
+.webhook-more {
+  justify-self: start;
+}
+.webhook-form .form-error {
+  color: var(--destructive);
+  font-size: var(--font-13);
+}
+.webhook-form .form-error:empty {
+  display: none;
+}
+.webhook-form .trigger-card-actions {
+  justify-content: flex-start;
+}
+@media (max-width: 700px) {
+  .webhook-row .cron-row-main {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+}

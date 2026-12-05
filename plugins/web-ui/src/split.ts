@@ -910,7 +910,7 @@ function paneCrumb(panel: IDockviewPanel): string | null {
 }
 
 const PANE_TOOLS: { tool: SessionTool; glyph: IconNode; label: string }[] = [
-  { tool: "crons", glyph: Clock3, label: "Crons" },
+  { tool: "crons", glyph: Clock3, label: "Scheduled" },
   { tool: "apps", glyph: Rocket, label: "Apps" },
   { tool: "files", glyph: Files, label: "Files" },
   { tool: "skills", glyph: Box, label: "Skills" },

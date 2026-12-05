@@ -157,6 +157,14 @@ test("retained cron runs are private to people who can manage the cron", async (
   const huge = await fetch(`${coreBase}/api/crons/${cron.id}/runs?limit=99999999999999999999`, asUser("run-owner"));
   assert.equal(huge.status, 400);
   assert.equal((await fetch(`${coreBase}/api/crons/${cron.id}/runs`, asUser("other-user"))).status, 404);
+  const listed = (await (await fetch(`${coreBase}/api/crons`, asUser("run-owner"))).json()) as {
+    crons: Array<{ id: string; recentRuns?: unknown[] }>;
+  };
+  assert.deepEqual(listed.crons.find((c) => c.id === cron.id)?.recentRuns?.slice(-2), [
+    { firedAt: firedAt + 19, status: "ok" },
+    { firedAt: firedAt + 20, status: "ok" },
+  ]);
+  assert.equal(listed.crons.find((c) => c.id === cron.id)?.recentRuns?.length, 8);
 
   await built.app.deleteCron(cron.id, { actorId: cron.owner });
 });

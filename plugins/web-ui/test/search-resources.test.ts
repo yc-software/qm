@@ -26,6 +26,6 @@ test("compact server results link to each resource without downloading lists", (
       "/chat/webhooks/hook1",
     ],
   );
-  assert.deepEqual(result.failed, ["Crons"]);
+  assert.deepEqual(result.failed, ["Scheduled tasks"]);
   assert.equal(matchResources(result.hits, "review skills").length, 1);
 });

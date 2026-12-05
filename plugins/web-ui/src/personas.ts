@@ -19,7 +19,8 @@ import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
-import { cronTitle, openCronById } from "./crons";
+import { openCronById } from "./crons";
+import { cronTitle } from "./cron-model";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,

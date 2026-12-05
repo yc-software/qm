@@ -1,7 +1,7 @@
 import { html, nothing, svg, type TemplateResult } from "lit";
 import type { CoreSession, ProjectIcon } from "./core-bridge";
 import { cronNextFire, formatCronDateTime } from "./cron-format";
-import type { CronView } from "./crons";
+import type { CronView } from "./cron-model";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
 import { relTime, sheenLabel, workingWave } from "./ui";

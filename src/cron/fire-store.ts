@@ -7,6 +7,8 @@ export interface CronFireRecord extends CronFireLogEntry {
   cronId: string;
 }
 
+export type RecentCronFire = Pick<CronFireLogEntry, "firedAt" | "endedAt" | "status">;
+
 export type BeginFireResult = { begun: true } | { begun: false; running?: CronFireLogEntry };
 
 export interface CronFireStore {
@@ -20,6 +22,7 @@ export interface CronFireStore {
   pruneEnded(opts: { endedBefore: number; keepPerCron: number }): Promise<number>;
   listByCron(cronId: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   listByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
+  recentByCrons(cronIds: readonly string[], perCron: number): Promise<Map<string, RecentCronFire[]>>;
   latestForThread(cronId: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
 }
 
@@ -140,6 +143,32 @@ export function createPostgresCronFireStore(connectionString: string): CronFireS
         [[...threadRefs]],
       );
       return rows.map(rowToRecord);
+    },
+    async recentByCrons(cronIds, perCron) {
+      const recent = new Map<string, RecentCronFire[]>();
+      if (!cronIds.length) return recent;
+      const rows = await q(
+        `SELECT listed.cron_id, fire.fired_at, fire.ended_at, fire.status
+           FROM unnest($1::text[]) AS listed(cron_id)
+          CROSS JOIN LATERAL (
+            SELECT fire_key, fired_at, ended_at, status FROM cron_fires
+             WHERE cron_id = listed.cron_id
+             ORDER BY fired_at DESC, fire_key DESC
+             LIMIT $2
+          ) fire
+          ORDER BY fire.fired_at, fire.fire_key`,
+        [[...cronIds], perCron],
+      );
+      for (const r of rows) {
+        const fires = recent.get(String(r.cron_id)) ?? [];
+        fires.push({
+          firedAt: Number(r.fired_at),
+          ...(r.ended_at != null ? { endedAt: Number(r.ended_at) } : {}),
+          ...(r.status != null ? { status: r.status as CronFireLogEntry["status"] } : {}),
+        });
+        recent.set(String(r.cron_id), fires);
+      }
+      return recent;
     },
     async latestForThread(cronId, threadRef) {
       const rows = await q(

@@ -78,6 +78,20 @@ test("pg cron_fires: without a limit listByCron returns the runs retention alway
   );
 });
 
+test("pg cron_fires: recentByCrons returns each listed cron's latest fires, oldest first", { skip }, async () => {
+  const fires = createPostgresCronFireStore(URL!);
+  for (const at of [1_000, 2_000, 3_000])
+    await fires.record("c-recent", { fireKey: `k${at}`, threadRef: "t", firedAt: at, endedAt: at + 5, status: "ok" });
+  await fires.record("c-recent-b", { fireKey: "k1", threadRef: "t", firedAt: 9_000, status: "running", reply: "x" });
+  const recent = await fires.recentByCrons(["c-recent", "c-recent-b", "c-recent-none"], 2);
+  assert.deepEqual(recent.get("c-recent"), [
+    { firedAt: 2_000, endedAt: 2_005, status: "ok" },
+    { firedAt: 3_000, endedAt: 3_005, status: "ok" },
+  ]);
+  assert.deepEqual(recent.get("c-recent-b"), [{ firedAt: 9_000, status: "running" }]);
+  assert.equal(recent.has("c-recent-none"), false);
+});
+
 test("pg cron_fires: thread-ref lookups hit the indexed columns across crons", { skip }, async () => {
   const fires = createPostgresCronFireStore(URL!);
   await fires.record("c-a", {

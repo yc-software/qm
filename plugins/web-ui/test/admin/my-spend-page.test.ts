@@ -69,8 +69,8 @@ test("my spend: asks for the window, charts it, and splits spaces, crons and mod
     ["#general", "Live $3.00", "$3.00"],
     ["Group DM", "Live $0.00", "$0.00"],
   ]);
-  assert.deepEqual(rows(doc, "Your crons"), [["Morning digest", "Personal", "cron 0 9 * * *", "$0.50"]]);
-  assert.deepEqual(rows(doc, "Crons others made"), [["Standup notes", "Bob Smith", "#general", "every 1d", "$1.00"]]);
+  assert.deepEqual(rows(doc, "Your crons"), [["Morning digest", "Personal", "Every day at 9:00 AM", "$0.50"]]);
+  assert.deepEqual(rows(doc, "Crons others made"), [["Standup notes", "Bob Smith", "#general", "Every day", "$1.00"]]);
   assert.deepEqual(rows(doc, "Deleted or private crons"), [["Cron gone1234", "Personal", "$0.25"]]);
   assert.deepEqual(rows(doc, "By model"), [["model-a", "2", "1,500", "50.0%", "$5.75"]]);
   const hrefs = [...doc.querySelectorAll("a")].map((a) => a.getAttribute("href"));
