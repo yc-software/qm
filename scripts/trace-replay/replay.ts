@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ThinkingLevel, UserMessage } from "@earendil-works/pi-ai";
@@ -23,8 +24,8 @@ Options:
   --system <file>         replace the whole system prompt with this file's text
   --world <file>          notes for the simulator about the fake world, e.g. "the user's inbox has 3 unread emails"
   --thinking <level>      minimal | low | medium | high (default: off)
-  --max-steps <n>         stop a run after this many model calls (default 40)
-  --out <dir>             where results go (default replay-out)
+  --max-steps <n>         stop a run after this many model calls (default: no limit, like a live turn)
+  --out <dir>             where results go (default: replay-out in the system temp directory)
 
 Writes <out>/original.md, <out>/<model>.md, <out>/<model>.json and <out>/summary.md.`;
 
@@ -38,8 +39,8 @@ const { values } = parseArgs({
     system: { type: "string" },
     world: { type: "string" },
     thinking: { type: "string" },
-    "max-steps": { type: "string", default: "40" },
-    out: { type: "string", default: "replay-out" },
+    "max-steps": { type: "string" },
+    out: { type: "string", default: join(tmpdir(), "replay-out") },
     help: { type: "boolean" },
   },
 });
@@ -87,7 +88,7 @@ async function replayWith(id: string): Promise<RunResult> {
     tools: trace.tools,
     startMessages,
     world,
-    maxSteps: Number(values["max-steps"]),
+    ...(values["max-steps"] ? { maxSteps: Number(values["max-steps"]) } : {}),
     ...(values.thinking ? { thinking: values.thinking as ThinkingLevel } : {}),
     onStep: (step, index) => console.log(`=== ${id} ===\n${renderStep(step, index)}\n`),
   });

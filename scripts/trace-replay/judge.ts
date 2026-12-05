@@ -1,5 +1,5 @@
 import { completeSimple } from "@earendil-works/pi-ai/compat";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { contentText, type Api, type Model } from "@earendil-works/pi-ai";
 
 export const JUDGE_PROMPT = `You compare two runs of an AI agent on the same request. The ORIGINAL run is a real past run. The REPLAY run is a different model or setup, where every tool result came from a simulator: "recorded" results are real past outputs, "simulated" results were invented with the right shape. Do not count invented data as a mistake by itself.
 
@@ -26,5 +26,5 @@ export async function judgeRun(
     { apiKey },
   );
   if (reply.stopReason === "error") return `Judge failed: ${reply.errorMessage}`;
-  return reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
+  return contentText(reply.content, "");
 }

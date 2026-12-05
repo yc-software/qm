@@ -1,5 +1,6 @@
 import { completeSimple } from "@earendil-works/pi-ai/compat";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { contentText, type Api, type Model } from "@earendil-works/pi-ai";
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import type { RecordedCall, TraceTool } from "./trace.ts";
 
 export type AnswerSource = "recorded" | "simulated" | "unknown-tool";
@@ -20,9 +21,6 @@ export interface WorldOptions {
   notes?: string;
 }
 
-const EXAMPLES_PER_CALL = 8;
-const EXAMPLE_OUTPUT_CHARS = 4_000;
-
 export const SIMULATOR_PROMPT = `You play the outside world for an AI agent that is being tested. The agent called one tool. Reply with exactly what that tool would return.
 
 Rules:
@@ -35,17 +33,8 @@ Nothing you write reaches a real system.
 
 Use the agent's own instructions below to keep your world consistent with what the agent was told: dates, people, files, schedules, accounts and identifiers.`;
 
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (!value || typeof value !== "object") return JSON.stringify(value);
-  const entries = Object.keys(value)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`);
-  return `{${entries.join(",")}}`;
-}
-
 function callKey(tool: string, args: unknown): string {
-  return `${tool} ${stableJson(args)}`;
+  return `${tool} ${canonicalJson(args)}`;
 }
 
 function isWordChar(ch: string): boolean {
@@ -65,21 +54,17 @@ function words(text: string): Set<string> {
   return out;
 }
 
-function closest(calls: readonly RecordedCall[], args: unknown): RecordedCall[] {
-  const wanted = words(stableJson(args));
-  const score = (call: RecordedCall) => [...words(stableJson(call.args))].filter((w) => wanted.has(w)).length;
-  return [...calls].sort((a, b) => score(b) - score(a)).slice(0, EXAMPLES_PER_CALL);
-}
-
-function clip(text: string): string {
-  return text.length > EXAMPLE_OUTPUT_CHARS ? `${text.slice(0, EXAMPLE_OUTPUT_CHARS)}\n[... output cut ...]` : text;
+function mostSimilarFirst(calls: readonly RecordedCall[], args: unknown): RecordedCall[] {
+  const wanted = words(canonicalJson(args));
+  const score = (call: RecordedCall) => [...words(canonicalJson(call.args))].filter((w) => wanted.has(w)).length;
+  return [...calls].sort((a, b) => score(b) - score(a));
 }
 
 function renderExample(call: RecordedCall, index: number): string {
   return [
     `RECORDED call ${index + 1}: ${call.tool} ${JSON.stringify(call.args)}`,
     `RECORDED output ${index + 1}${call.isError ? " (an error)" : ""}:`,
-    clip(call.output),
+    call.output,
   ].join("\n");
 }
 
@@ -101,7 +86,7 @@ export function createWorld(opts: WorldOptions) {
       `TOOL INPUT SCHEMA: ${JSON.stringify(tool.input_schema)}`,
       opts.notes ? `NOTES ABOUT THIS TEST WORLD:\n${opts.notes}` : "",
       sameTool.length
-        ? closest(sameTool, args).map(renderExample).join("\n\n")
+        ? mostSimilarFirst(sameTool, args).map(renderExample).join("\n\n")
         : "There are no recorded calls of this tool. Invent realistic output.",
       `THE AGENT'S CALL NOW: ${tool.name} ${JSON.stringify(args)}`,
       "Reply with the tool's output:",
@@ -119,7 +104,7 @@ export function createWorld(opts: WorldOptions) {
       { apiKey: opts.apiKey },
     );
     if (reply.stopReason === "error") throw new Error(`simulator model failed: ${reply.errorMessage}`);
-    const text = reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
+    const text = contentText(reply.content, "");
     const isError = text.startsWith("ERROR: ");
     return { output: isError ? text.slice("ERROR: ".length) : text, isError, source: "simulated" };
   }

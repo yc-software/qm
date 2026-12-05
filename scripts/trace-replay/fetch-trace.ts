@@ -1,4 +1,6 @@
 import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Item } from "../../src/sessions/items.ts";
 import type { Trace, TraceTool } from "./trace.ts";
@@ -93,7 +95,7 @@ const trace: Trace = {
   tools: tools(first.promptEnvelope),
   items,
 };
-const out = values.out ?? `trace-${values.session.slice(0, 8)}-turn${turnSeq}.json`;
+const out = values.out ?? join(tmpdir(), `trace-${values.session.slice(0, 8)}-turn${turnSeq}.json`);
 writeFileSync(out, JSON.stringify(trace, null, 2));
 console.log(
   `Saved ${out}: turn ${turnSeq}, model ${trace.model}, ${trace.tools.length} tools, ${items.length} conversation items.`,

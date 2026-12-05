@@ -36,7 +36,7 @@ export function gatewayModel(id: string, gateway: Gateway): Model<Api> {
     input: ["text"],
     cost: known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: known?.contextWindow ?? 200_000,
-    maxTokens: Math.min(known?.maxTokens ?? 16_000, 32_000),
+    maxTokens: known?.maxTokens ?? 16_000,
     compat: OPENAI_COMPATIBLE,
   } as Model<Api>;
 }

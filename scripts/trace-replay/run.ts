@@ -1,5 +1,13 @@
 import { completeSimple } from "@earendil-works/pi-ai/compat";
-import type { Api, AssistantMessage, Context, Message, Model, ThinkingLevel, Tool } from "@earendil-works/pi-ai";
+import {
+  contentText,
+  type Api,
+  type Context,
+  type Message,
+  type Model,
+  type ThinkingLevel,
+  type Tool,
+} from "@earendil-works/pi-ai";
 import type { TraceTool } from "./trace.ts";
 import type { AnswerSource, World } from "./world.ts";
 
@@ -31,13 +39,9 @@ export interface RunOptions {
   tools: readonly TraceTool[];
   startMessages: readonly Message[];
   world: World;
-  maxSteps: number;
+  maxSteps?: number;
   thinking?: ThinkingLevel;
   onStep?(step: Step, index: number): void;
-}
-
-function assistantText(message: AssistantMessage): string {
-  return message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
 }
 
 function asPiTool(tool: TraceTool): Tool {
@@ -61,7 +65,7 @@ export async function replayTurn(opts: RunOptions): Promise<RunResult> {
     stoppedBecause,
     ...(error ? { error } : {}),
   });
-  for (let index = 0; index < opts.maxSteps; index++) {
+  for (let index = 0; index < (opts.maxSteps ?? Infinity); index++) {
     const message = await completeSimple(opts.model, context, {
       apiKey: opts.apiKey,
       ...(opts.thinking ? { reasoning: opts.thinking } : {}),
@@ -69,7 +73,7 @@ export async function replayTurn(opts: RunOptions): Promise<RunResult> {
     if (message.stopReason === "error" || message.stopReason === "aborted")
       return result("model-error", message.errorMessage ?? message.stopReason);
     context.messages.push(message);
-    const step: Step = { text: assistantText(message), calls: [] };
+    const step: Step = { text: contentText(message.content, ""), calls: [] };
     for (const block of message.content) {
       if (block.type !== "toolCall") continue;
       const answer = await opts.world.answer(block.name, block.arguments);
