@@ -100,7 +100,8 @@ import {
 } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
+import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";

@@ -1142,6 +1142,7 @@ a.chat-row-open {
   padding: 0;
 }
 .session-rename-input {
+  anchor-name: --qm-rename-input;
   width: 100%;
   box-sizing: border-box;
   padding: 7px 11px;
@@ -1151,6 +1152,18 @@ a.chat-row-open {
   color: var(--foreground);
   font: inherit;
   font-size: var(--session-title-size);
+}
+.session-rename-input + .emoji-completion {
+  position: fixed;
+  position-anchor: --qm-rename-input;
+  inset: anchor(bottom) auto auto anchor(left);
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
+  max-height: min(320px, calc((100% - anchor-size(height)) / 2 - 8px));
+  margin: 4px 0;
+  font-weight: 400;
 }
 .session-rename-input:focus,
 .queued-edit-input:focus {
