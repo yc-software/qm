@@ -61,6 +61,7 @@ async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
 export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], redraw: () => void): void {
   onPeek = redraw;
   peekFiles = new Map(files.map((file) => [file.id, file]));
+  for (const id of seenVideos) if (!peekFiles.has(id)) seenVideos.delete(id);
   if (typeof IntersectionObserver === "undefined") return;
   if (peekRoot !== root) {
     peekWatch?.disconnect();

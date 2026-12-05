@@ -34,10 +34,11 @@ export function videoThumb(
   badge = "file-video-play",
   onError?: (event: Event) => void,
   onMetadata?: (event: Event) => void,
+  preload: "metadata" | "none" = "metadata",
 ): TemplateResult {
   return html`<video
       src=${frameSrc(src)}
-      preload="metadata"
+      preload=${preload}
       muted
       playsinline
       tabindex="-1"
@@ -645,7 +646,7 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
                     >
                       ${
                         entry.kind === "video"
-                          ? videoThumb(entry.src, "mv-thumb-play")
+                          ? videoThumb(entry.src, "mv-thumb-play", undefined, undefined, "none")
                           : html`<img src=${entry.src} alt="" loading="lazy" />`
                       }
                     </button>`,
