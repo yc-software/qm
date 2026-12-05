@@ -207,7 +207,7 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     "dm",
   );
   lacks(t1.out, "COUT_NOTE COUT_MSG CUNK_NOTE CUNK_MSG PROJ_DEAD_NOTE CPERS_PERSONA_NOTE DM_OTHER_MSG", "dm");
-  assert.ok((await dm.searchMemory("yard"))!.some((h) => h.includes("CPUB_NOTE") || h.includes("CPUB_MSG")));
+  assert.ok((await dm.searchMemory("yard"))!.hits.some((h) => h.includes("CPUB_NOTE") || h.includes("CPUB_MSG")));
   assert.ok(((await dm.readMemory("channel:CPUB")) ?? "").includes("CPUB_NOTE"));
   assert.equal(await dm.readMemory("channel:COUT"), null);
   await assert.rejects(() => dm.memory.edit!("channel:CPUB", [{ id: "1", text: "nope" }]));
@@ -285,7 +285,7 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     true,
   );
   assert.equal(await t4.ctx.readMemory("channel:CPRIV"), null);
-  assert.ok(!(await t4.ctx.searchMemory("CPRIV_NOTE"))!.some((h) => h.includes("CPRIV_NOTE")));
+  assert.ok(!(await t4.ctx.searchMemory("CPRIV_NOTE"))!.hits.some((h) => h.includes("CPRIV_NOTE")));
   const t5 = await f.runTurn(routed, "yard", {}, { at: AT + 600, history: h1 });
   lacks(t5.out, "CPRIV_NOTE CPRIV_MSG DERIVED_PRIV_NOTE", "removed");
   assert.ok(t5.delta.text.includes("no longer included"));

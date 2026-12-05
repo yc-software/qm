@@ -28,6 +28,8 @@ export {
   isMpim,
   groupDmDisplayName,
   isExternallyShared,
+  isSameWorkspaceChannel,
+  isSameWorkspacePublicChannel,
   computeChannelAudience,
   computePublishMembers,
   allInternalChannelMembers,

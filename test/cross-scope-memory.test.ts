@@ -291,5 +291,5 @@ test("roomRows pack after base recall unclipped and searchNotebooks reports sele
   });
   const hits: Array<[string, readonly string[]]> = [];
   const res = await searchNotebooks(routed, [a, "channel:b"], "h", 2, undefined, {}, (s, x) => void hits.push([s, x]));
-  assert.deepEqual([res?.length, hits], [2, [[a, [a, "channel:x"]]]]);
+  assert.deepEqual([res?.hits.length, hits], [2, [[a, [a, "channel:x"]]]]);
 });

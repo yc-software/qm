@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 import { testAdvisoryLock, testMap, testDatabaseUrl } from "./support/test-database.ts";
@@ -21,8 +21,10 @@ test("session search reuses indexed search with participant intersection and bou
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "session-search-tool-")), publicWebUrl: "https://qm.example" }),
   );
   const scope = scopeId("group", "room");
+  await app.upsertDirectory([{ principalId: alice.id, displayName: "Alice", type: "internal" }]);
+  await app.upsertGroups([{ groupId: "room", principalId: alice.id }], Date.now(), ["room"], ["room"]);
   const current = await sessions.getOrCreateByThread("web:room", "group", scope);
-  const source = await sessions.getOrCreateByThread("web:source", "group", scopeId("group", "source"));
+  const source = await sessions.getOrCreateByThread("slack:room:source", "group", scope, undefined, "slack");
   await sessions.addParticipant(source.id, alice.id);
   const writer = { sessionId: source.id };
   await sessions.append(writer, {
@@ -48,6 +50,10 @@ test("session search reuses indexed search with participant intersection and bou
     prepareRequest: async (request) => ({
       ...request,
       conversation: { ...request.conversation, publishMembers: members },
+    }),
+    roomAudience: async (cap) => ({
+      internalRoom: cap.internalAudience === true && !members?.some((p) => p.type !== "internal"),
+      members: members ?? cap.members ?? [alice],
     }),
     conversations: {
       list: async () => [],

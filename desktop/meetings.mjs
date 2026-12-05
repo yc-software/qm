@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
 import { callApps, callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
+import { hideMeetingTray, showMeetingTray, trayRecording } from "./meeting-tray.mjs";
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
 import { registerRecorder, startCapture } from "./recorder.mjs";
 import { downloadModel } from "./transcription.mjs";
@@ -124,6 +125,7 @@ function render() {
       });
   }
   publish?.(meetingState());
+  trayRecording(recording && { startedAt: recording.startedAt, stopping: Boolean(recording.stopping) });
   if (recording)
     showPill({
       startedAt: recording.startedAt,
@@ -623,6 +625,12 @@ export async function refreshMeetings() {
   if (enabled) {
     ({ automatic, local } = await readSettings());
     if (local) void prepareModel();
+    showMeetingTray({
+      request,
+      open: (pathname) => (pathname ? openNotes(pathname) : app.emit("activate")),
+      start: () => void startRecording(),
+      stop: () => void stopRecording(),
+    });
     calendarPoll = setInterval(() => void checkCalendar(), calendarEvery);
     void checkCalendar();
     stopWatching = watchMicrophone(microphoneChanged, (problem) => {
@@ -632,6 +640,7 @@ export async function refreshMeetings() {
     });
   } else {
     stopWatching?.();
+    hideMeetingTray();
     clearInterval(calendarPoll);
     clearTimeout(promptPending);
     dismissPrompt();

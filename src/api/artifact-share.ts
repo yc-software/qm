@@ -113,6 +113,7 @@ export interface ArtifactHome {
   ownerScopeId: ScopeId;
   createdBy: string;
   grantRef: string;
+  name?: string;
 }
 
 export interface ShareArtifactRequest {

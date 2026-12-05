@@ -27,7 +27,7 @@ function succeededWithStdout(item: Item, stdout: string): boolean {
   const structured = "code" in body || "timedOut" in body || "action" in body;
   return (
     item.isError === false &&
-    item.text === `${stdout}\n[exit 0]` &&
+    `${item.text ?? ""}\n`.startsWith(`${stdout}\n[exit 0]\n`) &&
     (!structured || (body.code === 0 && body.timedOut === false))
   );
 }

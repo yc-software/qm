@@ -5,7 +5,7 @@ import "./shell.css";
 import { bootSafely, closeUserMenu } from "./shell";
 import { registerChatSearchHotkey } from "./search";
 import { closeFormMenus } from "./ui";
-import { allConversations } from "./conversations";
+import { allConversations, approveFromPage } from "./conversations";
 import {
   clearSessionSelection,
   closeOpenSessionMenu,
@@ -38,6 +38,8 @@ document.addEventListener("click", (e) => {
   if (!target?.closest(".multi-select-color")) closeSessionSelectionColor();
   if (!target?.closest(".user-menu")) closeUserMenu();
 });
+
+document.addEventListener("keydown", approveFromPage);
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;

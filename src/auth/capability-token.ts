@@ -3,7 +3,7 @@ import { deflateRaw, inflateRaw } from "node:zlib";
 import { orgId as configOrgId } from "../config.ts";
 import { boundTenant, isTenantId } from "../tenants/context.ts";
 import type { CandidateDestination, Destination, EgressPolicy, Principal, ScopeId } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import { isSystemActor, parseScopeId } from "../types.ts";
 import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
@@ -68,7 +68,15 @@ export type ActingClaims = Pick<CapabilityClaims, "actorId" | "botActor" | "pers
 
 export type ScopeAuthorizationClaims = Pick<
   CapabilityClaims,
-  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members"
+  | "actorId"
+  | "scopeId"
+  | "scopeVersion"
+  | "botActor"
+  | "internalAudience"
+  | "personAuthority"
+  | "members"
+  | "keychainMembers"
+  | "runId"
 >;
 
 export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuthorizationClaims {
@@ -79,8 +87,32 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
     ...(c.botActor ? { botActor: true } : {}),
     ...(c.internalAudience ? { internalAudience: true } : {}),
     ...(c.personAuthority ? { personAuthority: true } : {}),
-    ...(c.members ? { members: c.members } : {}),
+    ...(c.members !== undefined ? { members: c.members } : {}),
+    ...(c.keychainMembers !== undefined ? { keychainMembers: c.keychainMembers } : {}),
+    ...(c.runId ? { runId: c.runId } : {}),
   };
+}
+
+export async function hydrateCapabilityMembers<
+  T extends Pick<CapabilityClaims, "scopeId" | "internalAudience" | "members" | "keychainMembers" | "runId">,
+>(
+  claims: T,
+  runs?: {
+    get(runId: string): Promise<{ request?: { conversation?: { publishMembers?: Principal[] } } } | null>;
+  },
+): Promise<T> {
+  const { kind } = parseScopeId(claims.scopeId);
+  if (
+    (kind !== "channel" && kind !== "group") ||
+    claims.internalAudience !== true ||
+    claims.members !== undefined ||
+    claims.keychainMembers !== undefined ||
+    !claims.runId ||
+    !runs
+  )
+    return claims;
+  const conv = (await runs.get(claims.runId))?.request?.conversation;
+  return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
@@ -95,6 +127,7 @@ export interface CapabilityClaims {
   aud?: string;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
+  sourceChannelId?: string;
   scopeVersion?: string;
   timezone?: string;
   destination?: Destination;
@@ -203,6 +236,8 @@ export async function verifyCapabilityToken(
   if (claims.timezone !== undefined && !isValidCapabilityTimezone(claims.timezone)) return null;
   if (claims.scopeVersion !== undefined && typeof claims.scopeVersion !== "string") return null;
   if (claims.audienceScopeId !== undefined && typeof claims.audienceScopeId !== "string") return null;
+  if (claims.sourceChannelId !== undefined && (typeof claims.sourceChannelId !== "string" || !claims.sourceChannelId))
+    return null;
   if (claims.destinations !== undefined && !Array.isArray(claims.destinations)) return null;
   if (claims.ownerConnections !== undefined && typeof claims.ownerConnections !== "boolean") return null;
   if (claims.credentials !== undefined && !Array.isArray(claims.credentials)) return null;

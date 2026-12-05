@@ -1,4 +1,5 @@
 import { deepLinkPath } from "./deep-link.ts";
+import { matchesTerms, searchTerms } from "./text-search.ts";
 
 export interface ResourceHit {
   title: string;
@@ -46,10 +47,7 @@ export function resourceResults(
 }
 
 export function matchResources(hits: ResourceHit[], query: string): ResourceHit[] {
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const terms = searchTerms(query);
   if (!terms.length) return [];
-  return hits.filter((h) => {
-    const text = `${h.title} ${h.description} ${h.group}`.toLocaleLowerCase();
-    return terms.every((term) => text.includes(term));
-  });
+  return hits.filter((h) => matchesTerms(`${h.title} ${h.description} ${h.group}`, terms));
 }

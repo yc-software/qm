@@ -9,7 +9,7 @@ import { getRuntimeConfig, type RuntimeConfig } from "./runtime-config-cache.ts"
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { createFileDragState } from "./file-drag";
 import type { Attachment } from "@earendil-works/pi-web-ui";
-import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems, type DropEntryLike } from "./folder-drop";
+import { carriesFiles, dropContents, folderDropMessage, folderToZipFile, type DropEntryLike } from "./folder-drop";
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -2099,31 +2099,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerState.attachments = [...composerState.attachments, ...loaded];
       if (plan.note) composerState.error = plan.note;
     } catch (err) {
-      let message: string;
-      if (err instanceof FolderDropError) message = err.message;
-      else if (isFolderReadError(err))
-        message = "That drop included a folder this browser can't read. Zip it and drop the archive instead.";
-      else message = errMessage(err, "Could not attach that file.");
-      composerState.error = combineNote(plan.note ?? "", message);
+      composerState.error = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
     } finally {
       composerState.processingFiles = false;
       ctx.chat.drawActiveChat(agent);
     }
   }
 
-  function dragHasFiles(e: DragEvent): boolean {
-    const types = e.dataTransfer?.types;
-    return types ? Array.from(types).includes("Files") : false;
-  }
-
   function onDragEnter(e: DragEvent): void {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     fileDrag.enter(e);
   }
 
   function onDragOver(e: DragEvent): void {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
   }
@@ -2133,11 +2123,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function onDrop(e: DragEvent, agent: Agent): Promise<void> {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     fileDrag.reset();
-    const { files, folders } = splitDropItems(Array.from(e.dataTransfer?.items ?? []));
-    if (!files.length && !folders.length) files.push(...Array.from(e.dataTransfer?.files ?? []));
+    const { files, folders } = dropContents(e.dataTransfer);
     ctx.chat.drawActiveChat(agent);
     await addFiles(files, agent, folders);
   }
@@ -2314,8 +2303,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     autosizedTa = null;
   }
 
+  function keyboardApproval(): (() => void) | null {
+    const docked = dockedApprovals();
+    if (
+      !ctx.visible() ||
+      !docked.length ||
+      composerState.draft.trim() ||
+      composerState.attachments.length ||
+      !readyToSend()
+    )
+      return null;
+    return () => approveDocked(docked);
+  }
+
   return {
     state: composerState,
+    keyboardApproval,
     submit: async (instruction = "") => {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;

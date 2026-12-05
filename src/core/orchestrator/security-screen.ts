@@ -603,6 +603,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     result,
     unscreenable,
     provenance,
+    turnLocal,
     sourceScopeId,
     source,
   }: ToolResultScreenInput): Promise<ToolResultScreen> => {
@@ -611,7 +612,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     const sourceLabel = source ? `:${source.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
     const screenChunk = classifyAs(
       { sessionId: session.id, hook: "tool_response", request: input.text, surface: toolLabel },
-      recordScreenRequest,
+      turnLocal ? (rec) => recordScreenRequest({ ...rec, promptEnvelope: undefined }) : recordScreenRequest,
     );
     if (!enforceScreen) {
       if (!unscreenable)
@@ -656,6 +657,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
         }),
       });
       if (
+        !turnLocal &&
         input.botActor !== true &&
         !quarantineReleaseApprovals.some(
           (qa) =>

@@ -262,6 +262,13 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
   }
 
   async function spawnAmbientWorker(batch: AmbientBatch, decision: AmbientDecision): Promise<string | undefined> {
+    if (
+      batch.kind === "group" &&
+      (await deps.directory
+        .rosterCoversAudience?.(batch.container, "group")
+        .catch(reportFailureAs("ambient: group roster check", false))) === false
+    )
+      return undefined;
     let solicited = await solicitedAsker(batch, decision);
     let audience: ActorAssertion[] = [];
     if (solicited) {

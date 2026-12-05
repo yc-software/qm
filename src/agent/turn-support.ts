@@ -1,6 +1,6 @@
 import { steerWithheldItem } from "../core/turn-error.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
-import type { ReplayImageRef } from "./replay.ts";
+import { toolReplayText, type ReplayImageRef } from "./replay.ts";
 import type { ToolContextRef } from "./agent-tools.ts";
 import type { AgentTurnInput, ApprovedToolCall } from "./agent.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -192,10 +192,11 @@ async function runToolCallOnce(
         console.error(`[agent] approved call: ${call.tool} call ${call.callId} was already recorded; not run again`);
         return { items, text: ALREADY_RAN, content: [{ type: "text", text: ALREADY_RAN }], isError: true };
       }
-      content = (await route.tool.execute(call.callId, route.args)).content ?? [];
+      const returned = await route.tool.execute(call.callId, route.args);
+      content = returned.content ?? [];
       text = content.flatMap((block) => (typeof block.text === "string" ? [block.text] : [])).join("\n");
       isError = false;
-      if (!result) await recordResult(isError, text);
+      if (!result) await recordResult(isError, toolReplayText(returned) ?? text);
     }
   } catch (error) {
     isError = result ? result.isError === true : true;

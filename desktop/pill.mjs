@@ -39,7 +39,7 @@ export function showPill(state) {
     width,
     height,
     x: Math.round(workArea.x + (workArea.width - width) / 2),
-    y: workArea.y + workArea.height - height - 8,
+    y: workArea.y + 8,
     type: "panel",
     frame: false,
     transparent: true,

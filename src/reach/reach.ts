@@ -5,6 +5,9 @@ import type { Tenant } from "../tenants/context.ts";
 import type { ChannelResolution, GroupResolution, RecipientResolution } from "../directory/directory-store.ts";
 import { isVisible } from "../directory/visibility.ts";
 import { swallow } from "../util/errors.ts";
+import type { SurfaceSearchRoom } from "./room-audience.ts";
+
+export type { SurfaceSearchRoom };
 
 export interface SurfaceContextQuery {
   rateLimitRecipient?: { target: string; user: string };
@@ -18,6 +21,8 @@ export interface SurfaceContextQuery {
   live?: boolean;
   searchAll?: string;
   viewerToken?: string;
+  viewerSlackId?: string;
+  searchRoom?: SurfaceSearchRoom;
   file?: { ts: string; threadTs?: string; name?: string };
   fileIds?: string[];
   openGroup?: { participants: string[] };

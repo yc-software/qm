@@ -7,7 +7,6 @@ import { createSessionMailbox, type SessionMessage } from "../src/sessions/sessi
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  createSessionSyscalls,
   requiresDelegation,
   sessionTreeRuns,
   delegatedAuthorization,
@@ -24,7 +23,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import { actor, scope, conversation, rig, freshSession } from "./support/session-syscalls.ts";
+import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -106,7 +105,7 @@ test("mailbox survives recreation and rejects acknowledgements for another recip
 test("wait is cancelled and disabled actors cannot open or send", async () => {
   const r = await rig();
   let enabled = true;
-  const factory = createSessionSyscalls({ ...r, maxAttempts: 3, enabled: async () => enabled });
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3, enabled: async () => enabled });
   const abort = new AbortController();
   const api = factory.forTurn({
     session: r.room,
@@ -124,7 +123,7 @@ test("wait is cancelled and disabled actors cannot open or send", async () => {
 test("an empty mailbox check skips sender validation and a delivered message still validates", async () => {
   const r = await rig();
   let checks = 0;
-  const factory = createSessionSyscalls({
+  const factory = testSessionSyscalls({
     ...r,
     maxAttempts: 3,
     enabled: async () => {
@@ -153,7 +152,7 @@ test("an empty mailbox check skips sender validation and a delivered message sti
 
 test("coordinators and their children can delegate", async () => {
   const r = await rig();
-  const factory = createSessionSyscalls({ ...r, maxAttempts: 3, enabled: async () => true });
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3, enabled: async () => true });
   const api = factory.forTurn({
     session: r.room,
     scopeId: scope,
@@ -186,7 +185,7 @@ test("completion wakes preserve a spine trigger's delivery destination", async (
       text: "inspect logs",
     },
   });
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -240,7 +239,7 @@ async function webChildRig() {
   const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience: [actor] };
   const room = await r.sessions.getOrCreateByThread(webConversation.threadRef, "dm", scope, undefined, "web");
   await r.sessions.addParticipant(room.id, actor.id);
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: room,
     scopeId: scope,
     request: { surface: "web", conversation: webConversation, actor },
@@ -312,7 +311,7 @@ async function delegatedHumanRig(context: Partial<OrchestratorInput> = {}) {
       ...context,
     },
   });
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -381,7 +380,7 @@ test("a follow-up carries its own sender's authority, not an earlier delegation'
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", origin: { kind: "automation" }, text: "scheduled work" },
   });
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -446,7 +445,7 @@ test("a later participant cannot change a completion's actor or destination", as
       text: "inspect",
     },
   });
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: room,
     scopeId: sharedScope,
     request: { ...parent.run.request, runId: parent.run.id },
@@ -497,7 +496,7 @@ for (const surface of ["slack", "web"] as const) {
     assert.equal(wake.request.origin.kind, "human");
     assert.equal(wake.request.addressed, true);
     assert.equal((await delegatedAuthorization(wake.request, r))?.origin.kind, "human");
-    const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
       session: r.room,
       scopeId: scope,
       request: { ...wake.request, runId: wake.id },
@@ -699,7 +698,7 @@ test("nested delegated work retains the reminder destination without exposing su
   assert.ok(first.ok);
   const child = await freshSession(r.sessions, first.sessionId);
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
-  const factory = createSessionSyscalls({ ...r, maxAttempts: 3 });
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
   const second = await factory
     .forTurn({ session: child, scopeId: scope, request: { ...run.request, runId: run.id } })
     .open({ task: "schedule the result" });
@@ -780,7 +779,7 @@ test("stopping an idle coordinator cancels running and queued descendants and bl
   const child = await freshSession(r.sessions, out.sessionId);
   const run = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const factory = createSessionSyscalls({ ...r, maxAttempts: 3 });
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
   const childApi = factory.forTurn({ session: child, scopeId: scope, request: { ...run.request, runId: run.id } });
   const grandchild = await childApi.open({ task: "more work" });
   assert.ok(grandchild.ok);
@@ -832,7 +831,7 @@ for (const surface of ["slack", "web"] as const) {
         origin: { kind: "direct" },
         text: "research this",
       };
-      const factory = createSessionSyscalls({ ...r, maxAttempts: 3 });
+      const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
       const open = async (parent: Session) => {
         const parentRequest = (await r.runs.inFlightForThread(parent.threadRef))[0]?.request ?? request;
         const out = await factory
@@ -900,7 +899,7 @@ test("children of a Slack group turn keep its source so external-workspace polic
     externalSlackRequestAllowed({ ...request, surface: request.surface ?? "" }, policies);
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const factory = createSessionSyscalls({
+  const factory = testSessionSyscalls({
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     sessions,
     runs,
@@ -955,9 +954,11 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
   const archived = await sessions.getOrCreateByThread("web:U1:old", "dm", scope, undefined, "web");
   const elsewhere = await sessions.getOrCreateByThread("web:U1:other", "channel", scopeId("channel", "C9"));
   for (const s of [room, peer, archived, elsewhere]) await sessions.addParticipant(s.id, actor.id);
+  const colleague: Principal = { id: "U2", type: "internal", displayName: "Colleague" };
   const guest: Principal = { id: "G1", type: "guest", displayName: "Guest" };
+  await sessions.addParticipant(room.id, colleague.id);
   await sessions.addParticipant(room.id, guest.id);
-  const factory = createSessionSyscalls({
+  const factory = testSessionSyscalls({
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     sessions,
     runs,
@@ -1007,12 +1008,15 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
     ["peer", false],
     ["room", true],
   ]);
-  const shared = await forTurn({ audience: [actor, guest] }).list!();
+  const shared = await forTurn({ audience: [actor, colleague] }).list!();
   assert.ok(shared.ok);
   assert.deepEqual(
     shared.sessions.map((s) => s.title),
     ["room"],
   );
+  const withGuest = await forTurn({ audience: [actor, guest] }).list!();
+  assert.ok(withGuest.ok);
+  assert.deepEqual(withGuest.sessions, []);
   assert.deepEqual(await web.start!({ fork: false }), {
     ok: false,
     message: "new requires `text`: the new session's first message.",
@@ -1035,6 +1039,8 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
       ok: false,
       message: '"worker" is a subagent, not a session — use the subagents tool for it.',
     });
+  const foreign = await sessions.getOrCreateByThread("agent:main:subagent:f", "dm", personalScope("U-else"));
+  assert.match(JSON.stringify(await web.read({ peer: true, target: foreign.id })), /"message":"no session matches/);
   const fromChild = factory.forTurn({
     session: child,
     scopeId: scope,
@@ -1109,7 +1115,7 @@ for (const origin of [
 ] as const) {
   test(`nested tasks and followups inherit ${origin.kind} origin`, async () => {
     const r = await delegatedHumanRig({ origin });
-    const childApi = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
       session: r.child,
       scopeId: scope,
       request: { ...r.run.request, runId: r.run.id },
@@ -1132,7 +1138,7 @@ for (const origin of [
 
 test("detaching an ancestor revokes a descendant's delegated live authority", async () => {
   const r = await delegatedHumanRig();
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.child,
     scopeId: scope,
     request: { ...r.run.request, runId: r.run.id },

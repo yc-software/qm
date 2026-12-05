@@ -268,7 +268,7 @@
     font-size: var(--font-13);
     font-weight: 500;
   }
-  .full-bleed .pinned-app-identity > :not(:first-child) {
+  .full-bleed .pinned-app-identity > :nth-child(2) {
     max-width: min(28ch, 40vw);
   }
   .full-bleed .pane-head-actions {

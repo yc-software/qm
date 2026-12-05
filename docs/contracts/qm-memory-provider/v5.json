@@ -1,6 +1,6 @@
 {
   "contract": "gbrain.qm-memory-provider",
-  "version": 3,
+  "version": 5,
   "transport": {
     "protocol": "mcp",
     "session": "stateless",
@@ -62,6 +62,82 @@
     "audit": "the audit trail and stored writes record the canonical external id as sent, with its linked member"
   },
   "tools": [
+    {
+      "name": "memory_propose",
+      "description": "Propose one timeline entry or link on a shared page for the person this call serves; the brain owner approves it before it is written. Needs an attested person. Poll get_write_request with the request_id; the same idempotency_key replays.",
+      "scope": "write",
+      "mutating": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "timeline (date, summary) or link (to).",
+            "enum": [
+              "timeline",
+              "link"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "description": "Slug the write lands on (a link's from page)."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "1-128 visible ASCII characters; the same key replays this proposal."
+          },
+          "expected_revision": {
+            "type": "string",
+            "description": "The revision shown to the person; refused when the page moved."
+          },
+          "date": {
+            "type": "string",
+            "description": "timeline: YYYY-MM-DD."
+          },
+          "summary": {
+            "type": "string",
+            "description": "timeline: one line."
+          },
+          "detail": {
+            "type": "string",
+            "description": "timeline: details."
+          },
+          "source": {
+            "type": "string",
+            "description": "timeline: where it came from."
+          },
+          "to": {
+            "type": "string",
+            "description": "link: the page it points to."
+          },
+          "link_type": {
+            "type": "string",
+            "description": "link: a type the schema pack declares."
+          },
+          "context": {
+            "type": "string",
+            "description": "link: context."
+          },
+          "valid_from": {
+            "type": "string",
+            "description": "link: YYYY-MM-DD."
+          },
+          "valid_until": {
+            "type": "string",
+            "description": "link: YYYY-MM-DD."
+          },
+          "acting_user": {
+            "type": "string",
+            "description": "Set by the trusted system: equal to the x-qm-actor header, or omit."
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "idempotency_key"
+        ]
+      }
+    },
     {
       "name": "memory_recall",
       "description": "Facts for the person this call serves, one per line: their own recent facts first, then facts matching query. Never page bodies. For QM; agents use recall.",
@@ -173,10 +249,18 @@
     }
   ],
   "personal_tools": {
-    "read_as": "the attested person (x-qm-actor): what that person may read, their own restricted pages included, so use these tools only in the person's own conversations; no tool here is marked as a shared-scope read yet",
+    "read_as": "the attested person (x-qm-actor): what that person may read, their own restricted pages included, so use these tools only in the person's own conversations; a tool marked scope_read: true reads as the scope instead when the call names sources (scope_read below)",
     "opt_in": "only get_write_request is in default_attest_ops: the brain operator lists each other tool in the client's --attest-ops (gbrain auth rescope --client <id> --attest-actor qm --attest-ops <list>), or it is refused with actor_not_attested reason op_not_attested",
     "structured_content": "an attested success carries the result in structuredContent and keeps it as JSON in content (notice blocks follow it); a list arrives as structuredContent.results; context_pack's text alone fills content, as memory_recall's does; an unattested call to the same tool gets no structuredContent",
     "result_rule": "each result lists the fields every success carries; other fields may appear and must be ignored",
+    "scope_read": {
+      "marked": "scope_read: true: a call that names sources (source_id, source_ids or all_sources, where the tool's input_schema declares them) reads those sources as their audience, never as the person, as memory_recall's scope_read does: no member-page fact, no page restricted to named readers, and privacy is never relaxed",
+      "every_source": "under a scope read, source_id '__all__', '__all__' in source_ids and all_sources: true are refused with invalid_params; nothing is read",
+      "unmarked": "scope_read: false: the tool reads as the person whatever the call names",
+      "context_pack": "a context_pack scope read names one source in source_id and reads only it: entities, cards, core memory, the counterparty brief and hot facts; entity_refs also name sources, and each must carry that same source_id; a call with entity_refs and no source_id (source_ids alone names none), an entity_refs entry in another source, or session_id is refused with invalid_params, and nothing is read; with --attest-read person the pack reads as the person, narrowed to source_id the same way",
+      "as_person": "a credential the brain operator binds with --attest-read person reads named sources as the person instead, narrowed to those sources",
+      "without_sources": "the person read (read_as above)"
+    },
     "tools": [
       {
         "name": "context_pack",
@@ -263,6 +347,7 @@
           "required": []
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "content": "the rendered pack text alone, as memory_recall's; it is not repeated in structuredContent",
           "structured_content": {
@@ -325,6 +410,7 @@
           "required": []
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "protocol_version": "number",
@@ -377,6 +463,7 @@
           "required": []
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "results": [
@@ -417,6 +504,7 @@
           ]
         },
         "personal_only": true,
+        "scope_read": false,
         "result": {
           "structured_content": {
             "id": "number",
@@ -490,6 +578,7 @@
           ]
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "results": [
@@ -676,6 +765,7 @@
           ]
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "slug": "string",
@@ -755,6 +845,7 @@
           ]
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "results": [
@@ -792,6 +883,7 @@
           ]
         },
         "personal_only": true,
+        "scope_read": false,
         "result": {
           "structured_content": {
             "request_id": "string",
@@ -827,7 +919,8 @@
             "unknown": "a state not listed here means unknown, not published: never report the write as saved; poll again or report it as unknown",
             "poll": "until a terminal state, after retry_after_ms when it is set"
           }
-        }
+        },
+        "proposal_receipt": "the fields and states in result are a write's receipt; a request_id from memory_propose that no write holds yet answers memory_propose.receipt instead, with its own fields and states (awaiting_owner, denied, expired, cancelled, failed, conflict)"
       },
       {
         "name": "query",
@@ -1014,6 +1107,7 @@
           "required": []
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "results": [
@@ -1096,6 +1190,7 @@
           "required": []
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "pages": [
@@ -1142,6 +1237,7 @@
           ]
         },
         "personal_only": true,
+        "scope_read": true,
         "result": {
           "structured_content": {
             "query": "string",
@@ -1201,14 +1297,16 @@
           "text": "string",
           "date": "YYYY-MM-DD",
           "kind": "string",
-          "arm": "\"own\" | \"ranked\""
+          "arm": "\"own\" | \"ranked\"",
+          "own_page": "boolean"
         }
       ],
       "truncated": "boolean",
       "query_truncated": "boolean, only when the call sent query_keep",
       "code": "actor_unlinked (only on unlinked_recall)"
     },
-    "arm": "own: the person's own fact from the last 24 hours; ranked: matched by query (a fact found both ways is own); a call that names sources answers ranked rows only",
+    "arm": "own: the person's own fact from the last 24 hours; ranked: matched by query (a fact found both ways is own); a call that names sources answers ranked rows only, unless the credential reads named sources as the person (--attest-read person)",
+    "own_page": "true: the fact sits on the person's own member page in the connection's source, the same test forget_fact applies, so forget_fact accepts it on ownership; false: forget_fact for this person answers fact_not_found. Independent of arm (an own-page fact older than 24 hours is ranked); false on every row of a scope read (a call that names sources, unless the credential reads them as the person)",
     "scope_read": {
       "arguments": [
         "source_id",
@@ -1306,6 +1404,131 @@
       "withdrawal": "forget and forget_fact reach only the person's own member page, so a scope fact is not_found remotely"
     }
   },
+  "memory_propose": {
+    "opt_in": "not a default attested operation: the brain operator grants it with cancel_write_request beside it (gbrain auth rescope --client <id> --attest-actor qm --attest-ops cancel_write_request,get_write_request,memory_propose,memory_recall,memory_write); the client's bound_slug_prefixes must cover the pages it proposes to, and its allowed_operations must not list add_timeline_entry, add_link, put_page or edit_page",
+    "needs": "an attested person (x-qm-actor; with none, actor_not_attested reason actor_required) who may read the target and a link's to page (else page_not_found)",
+    "kinds": {
+      "timeline": {
+        "required": [
+          "date",
+          "summary"
+        ],
+        "optional": [
+          "detail",
+          "source"
+        ],
+        "date": "YYYY-MM-DD",
+        "summary": "one line",
+        "source": "one line"
+      },
+      "link": {
+        "required": [
+          "to"
+        ],
+        "optional": [
+          "link_type",
+          "context",
+          "valid_from",
+          "valid_until"
+        ],
+        "link_type": "a type the schema pack declares",
+        "context": "one line",
+        "valid_from": "YYYY-MM-DD",
+        "valid_until": "YYYY-MM-DD"
+      },
+      "other_kind_fields": "refused: invalid_params reason proposal_kind_field"
+    },
+    "expected_revision": "optional: the revision shown to the person (get_page revision); a page that moved since is refused with invalid_params reason proposal_revision_changed",
+    "limits": {
+      "payload_chars": {
+        "max": 1000,
+        "config": "proposals.max_payload_chars",
+        "counts": "summary, detail and source together, or a link's context",
+        "refusal": "invalid_params reason proposal_too_large"
+      },
+      "pending_per_actor": {
+        "default": 10,
+        "config": "proposals.max_pending_per_actor",
+        "refusal": "proposals_pending_limit reason actor"
+      },
+      "pending_per_credential": {
+        "default": 50,
+        "config": "proposals.max_pending_per_credential",
+        "refusal": "proposals_pending_limit reason credential"
+      },
+      "ttl_hours": {
+        "default": 168,
+        "config": "proposals.ttl_hours",
+        "min": 1,
+        "max": 720
+      },
+      "idempotency_key": {
+        "pattern": "^[\\x21-\\x7e]{1,128}$"
+      }
+    },
+    "held": "nothing is written until the brain owner approves; while it waits the proposed text is never in search, recall, git or an export, and no receipt carries it",
+    "request_id": "derived from the credential, the person and idempotency_key: one request id from proposal to publication",
+    "replay": "the same idempotency_key with the same fields, from the same person and credential, returns that proposal's current state in status; with other fields it is idempotency_conflict; from another person or credential it is a separate proposal",
+    "retention": "a closed proposal (denied, expired, cancelled, failed, conflict or approved) is deleted proposals.retention_days days after it closed (default 30); after that its request_id answers not_found while no write holds it, an approved write's receipt no longer carries proposal, and the same idempotency_key starts a new proposal under the same request_id, so never resend an old key to learn how a proposal ended",
+    "awaiting": {
+      "content": "the result as JSON",
+      "structuredContent": {
+        "status": "awaiting_owner",
+        "request_id": "uuid",
+        "kind": "\"timeline\" | \"link\"",
+        "target": "string",
+        "expires_at": "string (ISO 8601)",
+        "text": "string"
+      }
+    },
+    "receipt": {
+      "read": "get_write_request {request_id}",
+      "structured_content": {
+        "request_id": "string",
+        "state": "\"awaiting_owner\" | \"denied\" | \"expired\" | \"cancelled\" | \"failed\" | \"conflict\"",
+        "retry_after_ms": "number | null",
+        "operation": "\"add_timeline_entry\" | \"add_link\"",
+        "source_id": "string",
+        "slug": "string",
+        "created_at": "string",
+        "updated_at": "string",
+        "proposal": {
+          "kind": "\"timeline\" | \"link\"",
+          "target": "string",
+          "expires_at": "string"
+        }
+      },
+      "optional": {
+        "proposal.to": "string: a link's to page",
+        "decision": "object {reason, decided_at} once the proposal is closed: denied carries the owner's reason",
+        "write_error": "string: why approval closed it (failed: actor_unlinked, actor_not_attested, permission_denied, page_not_found or source_changed; conflict: revision_changed or link_target_changed)"
+      },
+      "states": {
+        "known": [
+          "awaiting_owner",
+          "approved",
+          "denied",
+          "expired",
+          "cancelled",
+          "failed",
+          "conflict"
+        ],
+        "held": "awaiting_owner",
+        "closed": [
+          "denied",
+          "expired",
+          "cancelled",
+          "failed",
+          "conflict"
+        ],
+        "approved": "get_write_request answers the write's own receipt (personal_tools get_write_request, published when committed) plus proposal {kind, target, to?, decided_at} until the proposal row is deleted (retention)",
+        "unknown": "a state not listed here means unknown, not published: never report the proposal as written; poll again or report it as unknown",
+        "poll": "while awaiting_owner, after retry_after_ms (300000, or the time to expiry when sooner)"
+      },
+      "visibility": "only the person it was made for, through the same credential; anyone else gets not_found. The proposer still reads and cancels held proposals after memory_propose is revoked; the owner's upkeep then closes them failed actor_not_attested"
+    },
+    "cancel": "cancel_write_request {request_id}: the proposer's cancel. An awaiting_owner proposal becomes cancelled; a closed one is answered unchanged. The answer is the proposal receipt as JSON in content, with no structuredContent"
+  },
   "errors": {
     "shape": {
       "isError": true,
@@ -1320,7 +1543,7 @@
         }
       }
     },
-    "applies_to": "every refusal of memory_recall and memory_write, and of a personal tool called with x-qm-actor, including the transport's scope and unknown-tool refusals",
+    "applies_to": "every refusal of memory_recall, memory_write and memory_propose, and of a personal tool called with x-qm-actor, including the transport's scope and unknown-tool refusals",
     "codes": [
       {
         "code": "actor_not_attested",
@@ -1357,7 +1580,7 @@
           {
             "reason": "actor_required",
             "fixed_by": "calling_harness",
-            "fix": "memory_write saves only as an attested person: send x-qm-actor from a credential holding the attest right."
+            "fix": "memory_write and memory_propose save only as an attested person: send x-qm-actor from a credential holding the attest right."
           },
           {
             "reason": "audience_not_supported",
@@ -1388,7 +1611,7 @@
         "class": "caller",
         "summary": "A parameter is missing, has the wrong type, or has an invalid value.",
         "docs": "docs/guides/error-codes.md#invalid_params",
-        "note": "Bad arguments, refused before anything is saved. A reused idempotency_key with different facts carries write_error idempotency_conflict; a claim the person forgot carries the fact_withdrawn message. A memory_write whose source_id is the credential's own source carries reason source_is_member_source (omit source_id instead). recall refuses a question over 2000 UTF-16 code units with reason question_too_long and detail max_chars=2000 received_chars=<n>; nothing is read and the question is never cut, so shorten it and retry."
+        "note": "Bad arguments, refused before anything is saved. A reused idempotency_key with different facts carries write_error idempotency_conflict; a claim the person forgot carries the fact_withdrawn message. A memory_write whose source_id is the credential's own source carries reason source_is_member_source (omit source_id instead). recall refuses a question over 2000 UTF-16 code units with reason question_too_long and detail max_chars=2000 received_chars=<n>; nothing is read and the question is never cut, so shorten it and retry. memory_propose refuses a field of the other kind (reason proposal_kind_field), proposed text over proposals.max_payload_chars (reason proposal_too_large) and an expected_revision the page has moved past (reason proposal_revision_changed: show the person the page again and propose against its current revision); nothing is saved."
       },
       {
         "code": "scope_denied",
@@ -1416,7 +1639,7 @@
         "class": "caller",
         "summary": "The requested resource does not exist or is not visible to this caller.",
         "docs": "docs/guides/error-codes.md#not_found",
-        "note": "get_write_request for a receipt that is not this person's, or forget for a fact that is not on this person's own member page."
+        "note": "get_write_request or cancel_write_request for a request id (a write or a proposal) that is not this person's, or forget for a fact that is not on this person's own member page."
       },
       {
         "code": "fact_not_found",
@@ -1437,14 +1660,14 @@
         "class": "host_only",
         "summary": "This caller is not authorized for the operation.",
         "docs": "docs/guides/error-codes.md#permission_denied",
-        "note": "memory_recall named a source (source_id or source_ids) outside the credential's read grant; nothing was read. memory_write named a source_id that is not one of the credential's scope sources (reason source_not_attested, also at publication after the operator drops it), or the scope page names readers (reason scope_page_not_shared); nothing was saved."
+        "note": "memory_recall named a source (source_id or source_ids) outside the credential's read grant; nothing was read. memory_write named a source_id that is not one of the credential's scope sources (reason source_not_attested, also at publication after the operator drops it), or the scope page names readers (reason scope_page_not_shared); nothing was saved. memory_propose to a page outside the credential's bound_slug_prefixes or write visibility; nothing was saved."
       },
       {
         "code": "page_not_found",
         "class": "caller",
         "summary": "No page with that slug exists in the selected source.",
         "docs": "docs/guides/error-codes.md#page_not_found",
-        "note": "get_page for a page that does not exist or that the person may not read; one answer for both."
+        "note": "get_page for a page that does not exist or that the person may not read; one answer for both. memory_propose for a target or link to page that does not exist or that the person may not read; nothing was saved."
       },
       {
         "code": "result_too_large",
@@ -1453,6 +1676,28 @@
         "suggestion": "Ask for less in one call: a window (get_page body: 'window'), a page of rows (limit / from_index), or metadata only (get_versions include_body: false).",
         "docs": "docs/guides/windowed-reads.md#result_too_large",
         "note": "A personal read whose answer, with structuredContent, is over the connection's result cap; nothing was returned. Ask for less: get_page body: \"outline\" or \"window\", or a smaller limit."
+      },
+      {
+        "code": "idempotency_conflict",
+        "class": "caller",
+        "summary": "The request_id already belongs to a different accepted operation.",
+        "docs": "docs/guides/error-codes.md#idempotency_conflict",
+        "note": "memory_propose with an idempotency_key this person already used for a different proposal; nothing was saved and the earlier proposal keeps its receipt. Send the new proposal with a new key."
+      },
+      {
+        "code": "proposals_pending_limit",
+        "class": "retryable",
+        "summary": "Too many memory proposals already await the owner for this person (proposals.max_pending_per_actor) or this credential (proposals.max_pending_per_credential), so this one was not saved.",
+        "suggestion": "Wait for the owner to decide or for a proposal to expire, or cancel one with cancel_write_request; the operator sets the caps.",
+        "docs": "docs/guides/qm.md#proposed-writes",
+        "note": "memory_propose when this person (reason actor, proposals.max_pending_per_actor, default 10) or this credential (reason credential, proposals.max_pending_per_credential, default 50) already has that many proposals awaiting the owner; nothing was saved. Wait for the owner, or cancel one with cancel_write_request."
+      },
+      {
+        "code": "source_changed",
+        "class": "caller",
+        "summary": "The source changed during the operation; nothing was committed.",
+        "docs": "docs/guides/error-codes.md#source_changed",
+        "note": "memory_propose when the connection's write source is archived or not registered; nothing was saved."
       }
     ]
   },
