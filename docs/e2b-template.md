@@ -57,14 +57,27 @@ limits cap them, and the running shape is reported back through `Sandbox.getInfo
 the profile advertises whatever the sandbox actually received rather than a guessed
 value. Leaving them unset uses E2B's default of 2 vCPU and 512 MiB.
 
-A computer created with `memory_gib` or `cpus` runs on a sized copy of its template:
-core builds `<template>-<cpus>cpu-<memory>mb` from it with E2B's Template SDK
-(`fromTemplate` with `cpuCount` and `memoryMB`; about ten seconds when cached), so
-nothing has to be built ahead of time. A dimension left out keeps the template's own
-shape, read from E2B's template list (E2B's 2 vCPU / 512 MiB default for a template
-outside the team). E2B fixes the shape when the sandbox is created, so a
-computer cannot be resized on restart, and the team's plan caps the shape: E2B refuses
-a build above the cap (8 vCPU and 8 GiB for the team this was tested on) and the agent sees that refusal.
+`E2B_TEMPLATE_MAX_CPUS` and `E2B_TEMPLATE_MAX_MEMORY_MB` make the template resizable
+(E2B's `maxCpuCount` and `maxMemoryMB`; the memory ceiling must sit a multiple of 128 MiB
+above `E2B_TEMPLATE_MEMORY_MB`). E2B enables resizable templates per team; a team without
+them refuses the build with `Resizable templates are not enabled for your team`.
+
+Core reads the configured template's default build once (`Template.getInfo`) and sizes
+computers in one of two ways:
+
+- **Resizable template** (it has a `maxCpuCount` or `maxMemoryMB`): a computer created
+  with `cpus` or `memory_gib` starts at that size on the one template, through
+  `cpuCount` and `memoryMB` on create, including a computer restored from its recovery
+  snapshot. A restart that names a size pauses the sandbox with its memory and resumes
+  it at the new size through `Sandbox.connect`, so the disk and running processes
+  survive. Memory only grows; vCPUs may also shrink.
+- **Fixed-size template**: a sized computer runs on a sized copy of the template that
+  core builds as `<template>-<cpus>cpu-<memory>mb` with `fromTemplate` (about ten
+  seconds when cached). Its size is fixed when it is created, and the sandbox tool says
+  so.
+
+E2B refuses a size above the template's maxima or the team's plan limit, and the agent
+sees that refusal.
 
 ## Layer tools baked into a child template
 

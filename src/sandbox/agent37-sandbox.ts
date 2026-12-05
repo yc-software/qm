@@ -56,6 +56,12 @@ const DEFAULT_TEMPLATE = "agent37-codex";
 const DEFAULT_CPUS = 2;
 const DEFAULT_MEMORY_GB = 4;
 const DEFAULT_DISK_GB = 8;
+const SHAPES = [
+  { cpu: 2, memory: 4 },
+  { cpu: 4, memory: 8 },
+  { cpu: 4, memory: 16 },
+  { cpu: 4, memory: 32 },
+];
 const STARTABLE_STATES = new Set(["stopped", "sleeping"]);
 const GONE_STATES = new Set(["deleting", "deleted"]);
 const DEAD_STATES = new Set(["failed", ...GONE_STATES]);
@@ -97,7 +103,17 @@ interface InstanceInfo {
   id: string;
   name?: string | null;
   status: string;
+  resources?: { cpu: number; memory: number };
 }
+
+const shapeOf = (size: ComputerSize): { cpu: number; memory: number } => {
+  const fit = SHAPES.find((s) => s.cpu >= (size.cpus ?? 0) && s.memory >= (size.memoryGb ?? 0));
+  if (!fit)
+    throw new Error(
+      `agent37 has no shape with ${size.cpus ?? "any"} vCPU and ${size.memoryGb ?? "any"} GiB; its shapes are ${SHAPES.map((s) => `${s.cpu} vCPU/${s.memory} GiB`).join(", ")}`,
+    );
+  return fit;
+};
 
 interface InstanceExecResponse {
   exit_code: number;
@@ -206,7 +222,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
   }
 
   async function createInstance(name: string, size?: ComputerSize, chosen?: string): Promise<InstanceInfo> {
-    const sized = size?.memoryGb ? { ...resources, memory: size.memoryGb } : resources;
+    const sized = size?.cpus || size?.memoryGb ? { ...resources, ...shapeOf(size) } : resources;
     const res = await fetchWithRetry(
       (signal) =>
         send(
@@ -457,7 +473,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "agent37",
-    sizing: {},
+    sizing: { cpus: true, restartKeeps: "disk" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: "none",
@@ -578,6 +594,19 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     },
 
     exportFiles: execBackup.exportFiles,
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = sandboxScopeName(prefix, scopeId);
+      const shape = shapeOf(size);
+      await provisionQueue(scopeId, async () => {
+        const found = await findInstance(name);
+        if (!found) return;
+        if (found.resources?.cpu === shape.cpu && found.resources.memory === shape.memory) return;
+        await ensureRunning(found.id);
+        await apiJson("POST", `/v1/instances/${encodeURIComponent(found.id)}/resize`, shape, CREATE_TIMEOUT_MS);
+        await ensureRunning(found.id);
+      });
+    },
 
     async destroyScope(scopeId: string): Promise<void> {
       return provisionQueue(scopeId, async () => {

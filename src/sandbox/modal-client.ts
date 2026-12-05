@@ -78,6 +78,7 @@ const MAX_LIFETIME_MS = 24 * 3600_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 12 * 3600_000;
 const DEFAULT_MAX_COMMAND_MS = 3600_000;
 const DEFAULT_CPUS = 1;
+const VCPUS_PER_CORE = 2;
 export const DEFAULT_MEMORY_MB = 2048;
 export const MODAL_EXEC_GRACE_MS = 30_000;
 export const MODAL_MAX_EXEC_ARG_BYTES = 64 * 1024;
@@ -249,9 +250,8 @@ export function createSdkModalClient(opts: SdkModalClientOptions): ModalClient {
           ...(createOpts.tags ? { tags: createOpts.tags } : {}),
           timeoutMs: sandboxTimeoutMs,
           idleTimeoutMs,
-          cpu: createOpts.size?.cpus ?? opts.cpus ?? DEFAULT_CPUS,
+          cpu: createOpts.size?.cpus ? createOpts.size.cpus / VCPUS_PER_CORE : (opts.cpus ?? DEFAULT_CPUS),
           memoryMiB: createOpts.size?.memoryGb ? createOpts.size.memoryGb * 1024 : DEFAULT_MEMORY_MB,
-          ...(createOpts.size?.memoryGb ? { memoryLimitMiB: createOpts.size.memoryGb * 1024 } : {}),
           ...(opts.regions?.length ? { regions: opts.regions } : {}),
           ...network,
         });

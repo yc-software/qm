@@ -154,7 +154,7 @@ export function installFakeAgent37(): FakeAgent37 {
       const body = JSON.parse(toBuf(init?.body).toString() || "{}");
       return Response.json(info(create(body)), { status: 201 });
     }
-    const sub = /^\/v1\/instances\/([^/]+)(?:\/(exec|start|stop))?$/.exec(url.pathname);
+    const sub = /^\/v1\/instances\/([^/]+)(?:\/(exec|start|stop|resize))?$/.exec(url.pathname);
     if (sub) {
       const m = instances.get(decodeURIComponent(sub[1]!));
       if (!m || m.status === "deleted") return error(404, "not_found", "Instance not found.");
@@ -189,6 +189,10 @@ export function installFakeAgent37(): FakeAgent37 {
         }
         m.status = m.status === "sleeping" ? "waking" : "starting";
         return Response.json({ id: m.id, status: m.status });
+      }
+      if (sub[2] === "resize") {
+        m.resources = { ...m.resources, ...JSON.parse(toBuf(init?.body).toString()) };
+        return Response.json(info(m));
       }
       if (sub[2] === "stop") {
         m.status = "stopping";

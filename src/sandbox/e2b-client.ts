@@ -73,16 +73,28 @@ interface E2bCreateOpts {
   autoResume?: boolean;
   fromSnapshot?: string;
   template?: string;
-  size?: { cpus?: number; memoryMb?: number };
+  size?: E2bSize;
 }
+
+export interface E2bSize {
+  cpus?: number;
+  memoryMb?: number;
+}
+
+const sdkSize = (size: E2bSize | undefined): { cpuCount?: number; memoryMB?: number } => ({
+  ...(size?.cpus ? { cpuCount: size.cpus } : {}),
+  ...(size?.memoryMb ? { memoryMB: size.memoryMb } : {}),
+});
 
 export interface E2bClient {
   readonly nativePause?: boolean;
+  readonly resizesLive?: boolean;
+  learnSizing?(): Promise<void>;
   info?(sandboxId: string): Promise<E2bSandboxInfo>;
 
   create(opts: E2bCreateOpts): Promise<E2bSession>;
 
-  connect(sandboxId: string): Promise<E2bSession>;
+  connect(sandboxId: string, resumeSize?: E2bSize): Promise<E2bSession>;
 
   list(metadata: Record<string, string>): Promise<E2bSandboxSummary[]>;
 
@@ -169,9 +181,6 @@ function commandResultFrom(value: unknown): E2bCommandResult | null {
 
 type E2bSdk = typeof import("e2b");
 
-const E2B_DEFAULT_CPUS = 2;
-const E2B_DEFAULT_MEMORY_MB = 512;
-
 const SANDBOX_TIMEOUT_MESSAGE = /sandbox timeout|end of life|not running anymore/i;
 
 function isSandboxGone(sdk: E2bSdk, err: unknown): boolean {
@@ -202,48 +211,38 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
 
   type SdkSandbox = Awaited<ReturnType<E2bSdk["Sandbox"]["create"]>>;
 
-  const baseShapes = new Map<string, Promise<{ cpus: number; memoryMb: number }>>();
-  const baseShape = (lib: E2bSdk, base: string): Promise<{ cpus: number; memoryMb: number }> => {
-    const known = baseShapes.get(base);
+  let defaultResizable: boolean | undefined;
+  const resizable = new Map<string, Promise<boolean>>();
+  const templateResizable = (lib: E2bSdk, template: string): Promise<boolean> => {
+    const known = resizable.get(template);
     if (known) return known;
-    const reading = readBaseShape(lib, base);
-    baseShapes.set(base, reading);
-    void reading.catch(() => baseShapes.delete(base));
+    const reading = lib.Template.getInfo(template.split(":")[0]!, common)
+      .then(
+        (info) => !!(info.defaultBuild?.maxCpuCount || info.defaultBuild?.maxMemoryMB),
+        (e: unknown) => {
+          if (e instanceof lib.TemplateNotFoundError) return false;
+          resizable.delete(template);
+          throw e;
+        },
+      )
+      .then((live) => {
+        if (template === templateId) defaultResizable = live;
+        return live;
+      });
+    resizable.set(template, reading);
     return reading;
-  };
-  const readBaseShape = async (lib: E2bSdk, base: string): Promise<{ cpus: number; memoryMb: number }> => {
-    const { data, error } = await new lib.ApiClient(new lib.ConnectionConfig(common)).api.GET("/templates");
-    if (error) throw new Error(`e2b could not read the shape of ${base}: ${errText(error)}`);
-    const template = data?.find((t) => t.templateID === base || t.aliases?.includes(base));
-    return template
-      ? { cpus: template.cpuCount, memoryMb: template.memoryMB }
-      : { cpus: E2B_DEFAULT_CPUS, memoryMb: E2B_DEFAULT_MEMORY_MB };
   };
 
   const sizedBuilds = new Map<string, Promise<string>>();
-  const sizedTemplate = async (
-    lib: E2bSdk,
-    base: string,
-    size: { cpus?: number; memoryMb?: number },
-  ): Promise<string> => {
-    const shape =
-      size.cpus && size.memoryMb ? { cpus: size.cpus, memoryMb: size.memoryMb } : await baseShape(lib, base);
-    const cpus = size.cpus ?? shape.cpus;
-    const memoryMb = size.memoryMb ?? shape.memoryMb;
-    const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${cpus}cpu-${memoryMb}mb`;
+  const sizedTemplate = (lib: E2bSdk, base: string, size: E2bSize): Promise<string> => {
+    const name = `${base.replaceAll("/", "-").replaceAll(":", "-")}-${size.cpus ?? "base"}cpu-${size.memoryMb ?? "base"}mb`;
     const built = sizedBuilds.get(name);
     if (built) return built;
-    const building = lib.Template.build(lib.Template().fromTemplate(base), name, {
-      ...common,
-      cpuCount: cpus,
-      memoryMB: memoryMb,
-    }).then(
+    const building = lib.Template.build(lib.Template().fromTemplate(base), name, { ...common, ...sdkSize(size) }).then(
       () => name,
       (e: unknown) => {
         sizedBuilds.delete(name);
-        throw new Error(`e2b could not size ${base} to ${cpus} vCPU and ${memoryMb} MiB: ${errText(e)}`, {
-          cause: e,
-        });
+        throw new Error(`e2b could not build ${base} at ${JSON.stringify(size)}: ${errText(e)}`, { cause: e });
       },
     );
     sizedBuilds.set(name, building);
@@ -349,6 +348,12 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
 
   return {
     nativePause: true,
+    get resizesLive() {
+      return defaultResizable;
+    },
+    async learnSizing(): Promise<void> {
+      await templateResizable(await loadSdk(), templateId);
+    },
     async info(sandboxId) {
       const lib = await loadSdk();
       try {
@@ -369,11 +374,14 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
       const lib = await loadSdk();
       const timeoutMs = Math.min(maxLifetimeMs, createOpts.timeoutMs ?? sandboxTtlMs);
       const base = createOpts.template ?? templateId;
+      const sizedLive = !!createOpts.size && (await templateResizable(lib, createOpts.fromSnapshot ?? base));
       const template =
-        createOpts.fromSnapshot ?? (createOpts.size ? await sizedTemplate(lib, base, createOpts.size) : base);
+        createOpts.fromSnapshot ??
+        (createOpts.size && !sizedLive ? await sizedTemplate(lib, base, createOpts.size) : base);
       const sbx = await lib.Sandbox.create(template, {
         ...common,
         timeoutMs,
+        ...(sizedLive ? sdkSize(createOpts.size) : {}),
         metadata: createOpts.metadata,
         lifecycle: {
           onTimeout: createOpts.autoPause ? "pause" : "kill",
@@ -383,10 +391,15 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
       });
       return wrap(lib, sbx, timeoutMs);
     },
-    async connect(sandboxId): Promise<E2bSession> {
+    async connect(sandboxId, resumeSize): Promise<E2bSession> {
       const lib = await loadSdk();
       try {
-        const sbx = await lib.Sandbox.connect(sandboxId, { ...common, timeoutMs: sandboxTtlMs });
+        if (resumeSize) await lib.Sandbox.pause(sandboxId, { ...common, keepMemory: true });
+        const sbx = await lib.Sandbox.connect(sandboxId, {
+          ...common,
+          timeoutMs: sandboxTtlMs,
+          ...(resumeSize ? { onResume: sdkSize(resumeSize) } : {}),
+        });
         if (network) await sbx.updateNetwork(network);
         return wrap(lib, sbx, sandboxTtlMs);
       } catch (err) {

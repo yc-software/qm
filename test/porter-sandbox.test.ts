@@ -170,16 +170,16 @@ test("restartComputer replaces the body but keeps the home volume", async () => 
   assert.deepEqual(await sandbox.computerStatus!(scope), { machine: "running", guestResponsive: true });
 });
 
-const liveMemory = () => fake.bodies().find((b) => b.phase === "running" && b.tags["qm-scope"] === slug)?.memory;
+const liveSize = () => fake.bodies().find((b) => b.phase === "running" && b.tags["qm-scope"] === slug)?.resources;
 
-test("bodies are created at the computer's memory size, else the cluster default", async () => {
+test("bodies are created at the computer's size, else the cluster default", async () => {
   await sandbox.provision(scope);
-  assert.equal(liveMemory(), undefined);
-  await sandbox.restartComputer!(scope, { memoryGb: 6 });
-  assert.equal(liveMemory(), "6Gi");
+  assert.equal(liveSize(), undefined);
+  await sandbox.restartComputer!(scope, { memoryGb: 6, cpus: 2 });
+  assert.deepEqual(liveSize(), { cpu: "2", memory: "6Gi" });
   fake.terminateAll();
   await sandbox.provision(scope, { size: { memoryGb: 12 } });
-  assert.equal(liveMemory(), "12Gi");
+  assert.deepEqual(liveSize(), { memory: "12Gi" });
 });
 
 test("porter API errors surface the response body detail, not just the status", async () => {

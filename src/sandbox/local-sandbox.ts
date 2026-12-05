@@ -99,6 +99,11 @@ function localSlug(id: string): string {
   return `${cleaned.slice(0, 40).replace(/-+$/, "") || "scope"}-${shortHash(id)}`;
 }
 
+const dockerSize = ({ cpus, memoryGb }: ComputerSize): string[] => [
+  ...(cpus ? ["--cpus", String(cpus)] : []),
+  ...(memoryGb ? ["--memory", `${memoryGb}g`, "--memory-swap", `${memoryGb * 2}g`] : []),
+];
+
 export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
   const image = opts.image ?? DEFAULT_LOCAL_SANDBOX_IMAGE;
   const dexec = opts.dockerExec ?? spawnDockerExec(opts.dockerBin ?? "docker");
@@ -314,8 +319,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       ...(withVolume && scope ? ["-v", `${localVolumeName(scope)}:${homeDir}`] : []),
       ...(opts.coreContainer ? [] : ["-p", `127.0.0.1:0:${AGENT_PORT}`]),
       "--add-host=host.docker.internal:host-gateway",
-      ...(opts.cpus ? ["--cpus", String(opts.cpus)] : []),
-      ...(size?.memoryGb ? ["--memory", `${size.memoryGb}g`] : []),
+      ...dockerSize({ cpus: opts.cpus, ...size }),
       chosen ?? image,
     ];
     const r = await dexec(args, 120_000);
@@ -377,7 +381,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "local-docker",
-    sizing: {},
+    sizing: { cpus: true, restartKeeps: "running" },
     writablePersistence: "resident_disk",
     processSessions: true,
     parksOnTeardown: true,
@@ -502,6 +506,15 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     },
 
     exportFiles: execExport.exportFiles,
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = localContainerName(scopeId);
+      return provisionQueue(name, async () => {
+        if (!(await containerState(name))) return;
+        const r = await dexec(["update", ...dockerSize(size), name]);
+        if (r.code !== 0) throw new Error(`docker update ${name} failed: ${r.stderr.trim()}`);
+      });
+    },
 
     async destroyScope(scopeId: string): Promise<void> {
       const name = localContainerName(scopeId);

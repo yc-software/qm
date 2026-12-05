@@ -65,7 +65,6 @@ interface MachineInfo {
 }
 
 const RESIZE_REFUSALS: Record<number, string> = {
-  400: "memory only grows on smolmachines; for less memory create a new computer",
   409: "smolmachines resizes only a started, stopped or paused machine whose node has room; retry once it settles, or create a new computer at this size",
   422: "that size is over the smolmachines plan's per-machine limit",
 };

@@ -1513,9 +1513,10 @@ export function buildApp(
     overrides.agent ??
     createAgent({
       ...agentConfigOptions(config),
-      sizedBackends: Object.entries(sandboxBackends).flatMap(([name, backend]) =>
-        backend?.profile.sizing ? [{ name, ...backend.profile.sizing }] : [],
-      ),
+      sizedBackends: () =>
+        Object.entries(sandboxBackends).flatMap(([name, backend]) =>
+          backend?.profile.sizing ? [{ name, ...backend.profile.sizing }] : [],
+        ),
       sandboxImages: [...new Set(sandboxResources.profiles().flatMap((profile) => profile.images ?? []))],
       routes: modelRoutes,
       signals: runSignals,

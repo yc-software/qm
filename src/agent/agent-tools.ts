@@ -132,6 +132,7 @@ export type CoreToolOptions = Omit<
   | "surfacePrompt"
   | "delegateWork"
   | "clientTools"
+  | "sizedBackends"
 >;
 
 export function coreToolOptions(config: Config): CoreToolOptions {

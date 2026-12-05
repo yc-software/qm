@@ -29,6 +29,7 @@ import {
   type E2bClient,
   type E2bSandboxInfo,
   type E2bSession,
+  type E2bSize,
   runE2bScript,
 } from "./e2b-client.ts";
 import {
@@ -112,14 +113,12 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const provisionQueue = <T>(scope: string, action: () => Promise<T>): Promise<T> =>
     localQueue(scope, () => advisoryLock.withLock(`e2b-provision:${scope}`, action));
 
+  void client.learnSizing?.().catch(swallowAs("e2b-sandbox: template sizing", undefined));
   const sessionByName = new Map<string, E2bSession>();
   const pauseFailed = new Set<string>();
   const scopeByName = new Map<string, string>();
-  const shapeFor = (scope: string): { cpus?: number; memoryMb?: number } | undefined => {
-    const size = sizeByScope.get(scope);
-    if (!size) return undefined;
-    return { ...(size.cpus ? { cpus: size.cpus } : {}), ...(size.memoryGb ? { memoryMb: size.memoryGb * 1024 } : {}) };
-  };
+  const e2bSize = (size: ComputerSize | undefined): E2bSize | undefined =>
+    size && { ...(size.cpus ? { cpus: size.cpus } : {}), ...(size.memoryGb ? { memoryMb: size.memoryGb * 1024 } : {}) };
   const scratchKeyByName = new Map<string, string>();
   const activeScratch = new Map<string, number>();
 
@@ -194,6 +193,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         }
       }
 
+      const size = e2bSize(sizeByScope.get(scope));
       if (stored?.nativePause) {
         if (!stored.recoverySnapshotId)
           throw new Error("e2b sandbox is gone; explicitly import a recovery snapshot before replacing its home");
@@ -204,6 +204,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
             metadata: { name },
             autoPause: true,
             fromSnapshot: stored.recoverySnapshotId,
+            ...(size ? { size } : {}),
           });
         } catch (e) {
           await store.merge(scope, { recoveryError: errMessage(e) });
@@ -216,7 +217,6 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       }
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
-      const size = shapeFor(scope);
       const session = await client.create({
         metadata: { name },
         autoPause: true,
@@ -294,7 +294,9 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "e2b",
-    sizing: { cpus: true },
+    get sizing() {
+      return client.resizesLive ? { cpus: true as const, restartKeeps: "running" as const } : { cpus: true as const };
+    },
     writablePersistence: client.nativePause ? "provider_managed" : "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
@@ -492,6 +494,33 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
           },
         }
       : {}),
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = sandboxScopeName(prefix, scopeId);
+      const wanted = e2bSize(size)!;
+      await provisionQueue(scopeId, async () => {
+        const stored = await store.get(scopeId);
+        if (!stored) return;
+        sessionByName.delete(name);
+        let session: E2bSession;
+        try {
+          session = await client.connect(stored.sandboxId, wanted);
+        } catch (err) {
+          if (err instanceof E2bSandboxGoneError) return;
+          throw err;
+        }
+        sessionByName.set(name, session);
+        await store.merge(scopeId, { preservationState: "running", preservationError: undefined });
+        const info = await client.info?.(stored.sandboxId);
+        if (
+          info &&
+          ((wanted.cpus && info.cpuCount !== wanted.cpus) || (wanted.memoryMb && info.memoryMb !== wanted.memoryMb))
+        )
+          throw new Error(
+            `e2b resize ${stored.sandboxId}: asked for ${JSON.stringify(wanted)} but it runs with ${info.cpuCount} vCPU and ${info.memoryMb} MiB`,
+          );
+      });
+    },
 
     async computerStatus(scopeId: string): Promise<ComputerStatus> {
       const name = sandboxScopeName(prefix, scopeId);

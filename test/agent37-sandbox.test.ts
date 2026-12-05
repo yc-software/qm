@@ -244,11 +244,16 @@ test("create requests the template, the default shape and auto sleep", async () 
   assert.deepEqual(created?.resources, { cpu: 2, memory: 4, disk: 8 });
 });
 
-test("configured resources and the computer's memory size are requested at create", async () => {
+test("a computer's size snaps to an agent37 shape at create and on resize, keeping the disk", async () => {
   const s = make({ template: "my-computer", cpus: 4, diskGb: 20 });
-  const h = await s.provision(scope, { size: { memoryGb: 8 } });
+  const h = await s.provision(scope, { size: { memoryGb: 5 } });
   assert.equal(fake.instance(h.id)?.template, "my-computer");
   assert.deepEqual(fake.instance(h.id)?.resources, { cpu: 4, memory: 8, disk: 20 });
+  await s.writeFile(h, "keep.txt", "kept");
+  await s.resizeComputer!(scope, { cpus: 4, memoryGb: 20 });
+  assert.deepEqual(fake.instance(h.id)?.resources, { cpu: 4, memory: 32, disk: 20 });
+  assert.equal(await s.readFile(h, "keep.txt"), "kept");
+  await assert.rejects(s.resizeComputer!(scope, { cpus: 8 }), /no shape with 8 vCPU/);
   assert.equal(s.profile.spec?.cpus, 4);
   assert.equal(s.profile.spec?.memoryMb, 4096);
   assert.equal(s.profile.spec?.diskGb, 20);

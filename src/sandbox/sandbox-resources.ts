@@ -435,7 +435,7 @@ export function createSandboxResources(opts: {
       await use(
         id,
         async () => {
-          if (resizeLive) await resizeLive(record.backingScopeId, size);
+          if (resizeLive && resized) await resizeLive(record.backingScopeId, resized);
           else await backend.restartComputer!(record.backingScopeId, resized);
           if (size) await opts.records.update(id, (current) => ({ ...current, ...size }));
         },
