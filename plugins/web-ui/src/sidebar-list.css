@@ -264,6 +264,9 @@ a.chat-row-open {
 .session-row.menu-open :is(.session-share-btn, .session-archive-btn) {
   display: none;
 }
+.session-row:is(:hover, .menu-open, :has(:focus-visible)) .session:has(.tl:dir(rtl)) {
+  padding-right: 101px;
+}
 .session-row.colored .session-menu-btn {
   color: var(--session-action-foreground);
 }
@@ -355,6 +358,9 @@ a.chat-row-open {
 .recent-project-head:hover .recent-project-tail,
 .recent-project-head:has(:focus-visible) .recent-project-tail {
   opacity: 0;
+}
+.recent-project-head:is(:hover, :has(:focus-visible)) .recent-project-toggle:has(.recent-project-name:dir(rtl)) {
+  padding-right: 75px;
 }
 .recent-project-head > .session-menu {
   right: 27px;
@@ -588,6 +594,29 @@ a.chat-row-open {
   .chat-row-actions {
     opacity: 1;
   }
+  .sidebar .session-menu {
+    padding-left: 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .sidebar .recent-project-new-chat {
+    background: none;
+    opacity: 1;
+  }
+  .sidebar .recent-project-head .recent-project-tail {
+    opacity: 1;
+  }
+  .sidebar .session-share-btn,
+  .sidebar .session-archive-btn {
+    display: none;
+  }
+  .sidebar .session {
+    padding-right: 30px;
+  }
+  .sidebar .recent-project-toggle {
+    padding-right: 54px;
+  }
 }
 @media (max-width: 700px) {
   .chat-filters {
@@ -622,14 +651,7 @@ a.chat-row-open {
   }
 }
 @media (max-width: 860px) and (hover: none) {
-  .sidebar .session-menu {
-    padding-left: 0;
-    background: none;
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .sidebar .recent-project-new-chat {
-    background: none;
-    opacity: 1;
+  :where(html:not(.desktop-embed)) .sidebar .recent-project-toggle {
+    padding-right: 91px;
   }
 }

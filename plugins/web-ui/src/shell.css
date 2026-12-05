@@ -5220,12 +5220,6 @@ a.connector-widget:focus-visible {
   }
 }
 
-@media (max-width: 860px) and (hover: none) {
-  .sidebar .session-menu-btn {
-    opacity: 1;
-  }
-}
-
 @media (max-width: 560px) {
   .pane {
     padding-bottom: calc(32px + env(safe-area-inset-bottom));
