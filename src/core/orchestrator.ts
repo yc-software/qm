@@ -1156,7 +1156,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.featureFlags?.enabled("auto_pilot", personalScope(actor.id)) ?? false,
+        deps.autoPilot && deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+          ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
+          : false,
       ]);
       const {
         aclGrantedServiceCredSlugs,
@@ -1905,7 +1907,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          reviewGate,
+          ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
