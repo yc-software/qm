@@ -189,9 +189,7 @@ function localChats(q: string): ChatEntry[] {
     if (!match) return [];
     return [{ entry: { ...entry, ranges: "ranges" in match ? match.ranges : [] }, score: match.score }];
   });
-  return scored
-    .sort((a, b) => Number(a.entry.archived) - Number(b.entry.archived) || b.score - a.score || b.entry.at - a.entry.at)
-    .map(({ entry }) => entry);
+  return scored.sort((a, b) => b.score - a.score || b.entry.at - a.entry.at).map(({ entry }) => entry);
 }
 
 function chatEntries(): ChatEntry[] {
@@ -221,7 +219,7 @@ function chatEntries(): ChatEntry[] {
     }
     if (hit.entryType !== "title") chat.hits.push(hit);
   }
-  return chats;
+  return chats.sort((a, b) => Number(a.archived) - Number(b.archived));
 }
 
 function buildRows(): Row[] {
@@ -300,7 +298,7 @@ async function runChatSearch(path: string, ctl: AbortController, seq: number, co
   try {
     const r = await api<{ hits: ChatSearchHit[] }>(path, { signal: ctl.signal });
     if (seq !== fetchSeq || !searchState.open || (!complete && !searchState.loading)) return;
-    searchState.hits = liveFirst(r.hits ?? []);
+    searchState.hits = r.hits ?? [];
     searchState.failed = false;
   } catch (e) {
     if (seq !== fetchSeq || ctl.signal.aborted) return;
@@ -329,10 +327,6 @@ async function runResourceSearch(q: string, ctl: AbortController, seq: number): 
   }
   searchState.resourcesLoading = false;
   draw();
-}
-
-function liveFirst(hits: ChatSearchHit[]): ChatSearchHit[] {
-  return [...hits.filter((hit) => !hit.archived), ...hits.filter((hit) => hit.archived)];
 }
 
 function onPaletteKeydown(e: KeyboardEvent): void {
