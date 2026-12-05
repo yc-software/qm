@@ -2921,6 +2921,7 @@ export function buildApp(
                 resources: sandboxResources,
                 sandbox,
                 processes: processes!,
+                monitors,
                 finish: finishCredentials,
                 onError: (error, scopeId) =>
                   recordAmbientError(
