@@ -20,7 +20,7 @@ import {
   Webhook,
   type IconNode,
 } from "lucide";
-import { standingOrders } from "./ambient-policy";
+import { editStandingOrders, standingOrders } from "./ambient-policy";
 import { api, type CoreContext, type CoreSession } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { openAppById } from "./apps-page";
@@ -286,15 +286,15 @@ function heroLive(sessions: CoreSession[]): TemplateResult | typeof nothing {
 
 function heroCharter(scopeId: string): TemplateResult | typeof nothing {
   const orders = standingOrders(scopeId);
-  if (!orders) return nothing;
+  if (orders === null) return nothing;
   return html`<button
-    class="bot-note project-charter"
+    class="bot-note project-charter ${orders ? "" : "empty"}"
     type="button"
-    aria-label="Edit standing orders"
-    ${tip("Standing orders. Click to edit")}
-    @click=${() => document.querySelector<HTMLTextAreaElement>("#ambient-orders")?.focus()}
+    aria-label=${orders ? "Edit standing orders" : "Add standing orders"}
+    ${tip(orders ? "Standing orders. Click to edit" : "Tell the agent what to watch for and do on its own here")}
+    @click=${editStandingOrders}
   >
-    ${icon(ScrollText, 13)}<span class="bot-note-text" dir="auto">${orders}</span>
+    ${icon(ScrollText, 14)}<span class="bot-note-text" dir="auto">${orders || "Add standing orders"}</span>
   </button>`;
 }
 
@@ -519,14 +519,16 @@ function shelfTpl(c: CoreContext, sessions: CoreSession[]): TemplateResult {
     ${
       empty
         ? html`<div class="project-starters">
-            <h2>A fresh room</h2>
-            <p>Say what you're working on. The chats, files, skills and automations made along the way collect here.</p>
+            <h2>Start something</h2>
+            <p>
+              Say what you're working on, or drop files on the box above. The chats, files, skills and automations made
+              along the way collect in this project.
+            </p>
             <div class="project-starter-list">
               ${STARTERS.map(
                 (starter) =>
                   html`<button class="project-starter" type="button" @click=${() => fillStarter(c, starter.prompt)}>
                     <span class="project-starter-glyph">${icon(starter.glyph, 15)}</span
-                    ><span class="project-starter-go" aria-hidden="true">${icon(ArrowUp, 13)}</span
                     ><span class="project-starter-label">${starter.label}</span
                     ><span class="project-starter-blurb">${starter.blurb}</span>
                   </button>`,
@@ -545,7 +547,7 @@ function shelfTpl(c: CoreContext, sessions: CoreSession[]): TemplateResult {
         : nothing
     }
     ${contextsState.resourcesNotice ? html`<div class="status">${contextsState.resourcesNotice}</div>` : nothing}
-    ${!loaded && contextsState.resourcesLoading ? html`<div class="project-shelf-loading">Looking around the room…</div>` : nothing}
+    ${!loaded && contextsState.resourcesLoading ? html`<div class="project-shelf-loading">Loading this project…</div>` : nothing}
     ${sections.map(shelfSection)}
   `;
 }

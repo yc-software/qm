@@ -25,6 +25,7 @@ const ambientPolicyState = {
   scope: null as string | null,
   loading: false,
   orders: "",
+  savedOrders: null as string | null,
   ambientEnabled: null as boolean | null,
   bots: [] as BotView[],
   baseUpdatedAt: 0,
@@ -38,8 +39,14 @@ const ambientPolicyState = {
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
-export function standingOrders(scopeId: string): string {
-  return ambientPolicyState.scope === scopeId && !ambientPolicyState.loading ? ambientPolicyState.orders.trim() : "";
+export function standingOrders(scopeId: string): string | null {
+  return ambientPolicyState.scope === scopeId ? ambientPolicyState.savedOrders : null;
+}
+
+export function editStandingOrders(): void {
+  const details = document.querySelector<HTMLDetailsElement>(".ambient-advanced");
+  if (details) details.open = true;
+  document.querySelector<HTMLTextAreaElement>("#ambient-orders")?.focus();
 }
 
 export function resetAmbientPolicy(): void {
@@ -47,6 +54,7 @@ export function resetAmbientPolicy(): void {
   ambientPolicyState.scope = null;
   ambientPolicyState.loading = false;
   ambientPolicyState.orders = "";
+  ambientPolicyState.savedOrders = null;
   ambientPolicyState.ambientEnabled = null;
   ambientPolicyState.bots = [];
   ambientPolicyState.baseUpdatedAt = 0;
@@ -82,6 +90,7 @@ export async function loadAmbientPolicy(scopeId: string, onChange: () => void): 
 
 function applyPolicy({ policy }: PolicyWire): void {
   ambientPolicyState.orders = policy.orders;
+  ambientPolicyState.savedOrders = policy.orders.trim();
   ambientPolicyState.ambientEnabled = policy.ambientEnabled ?? null;
   ambientPolicyState.bots = [
     ...Object.entries(policy.bots).map(([id, b]) => ({ id, ...(b.name ? { name: b.name } : {}), on: true })),
@@ -171,12 +180,13 @@ function botRow(b: BotView, i: number): TemplateResult {
 }
 
 function ordersGroup(): TemplateResult {
-  return html`<textarea
+  return html`<div class="ambient-group">
+    <label class="ambient-field-label" for="ambient-orders">Standing orders</label>
+    <textarea
       id="ambient-orders"
       data-focus-key="ambient-orders"
       class="ambient-orders"
       rows="4"
-      aria-labelledby="ambient-policy-title"
       aria-describedby="ambient-orders-hint"
       placeholder="For example: Flag anything that could delay the launch."
       .value=${ambientPolicyState.orders}
@@ -188,7 +198,8 @@ function ordersGroup(): TemplateResult {
     ></textarea>
     <p class="ambient-policy-hint" id="ambient-orders-hint">
       Plain-language guidance for proactive work. Leave empty to respond only when addressed.
-    </p>`;
+    </p>
+  </div>`;
 }
 
 function ambientGroup(): TemplateResult {
@@ -252,20 +263,12 @@ function botsGroup(): TemplateResult {
 }
 
 export function ambientPolicySection(scopeId: string): TemplateResult | typeof nothing {
-  if (!isSharedScopeId(scopeId)) return nothing;
-  if (ambientPolicyState.scope !== scopeId) return nothing;
-  if (ambientPolicyState.loading)
-    return html`<section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
-      <h2 class="context-panel-title" id="ambient-policy-title">Standing orders</h2>
-      <div class="context-panel-loading">Loading…</div>
-    </section>`;
+  if (!isSharedScopeId(scopeId) || ambientPolicyState.scope !== scopeId || ambientPolicyState.loading) return nothing;
   return html`
-    <section class="context-panel ambient-policy" aria-labelledby="ambient-policy-title">
-      <h2 class="context-panel-title" id="ambient-policy-title">Standing orders</h2>
-      ${ordersGroup()}
+    <section class="context-panel ambient-policy" aria-label="Agent behavior">
       <details class="ambient-advanced">
-        <summary>${icon(ChevronRight, 13)}<span>Advanced</span></summary>
-        ${ambientGroup()} ${botsGroup()}
+        <summary class="context-panel-title">${icon(ChevronRight, 13)}<span>Agent behavior</span></summary>
+        ${ordersGroup()} ${ambientGroup()} ${botsGroup()}
       </details>
       <div class="ambient-policy-actions ${ambientPolicyState.dirty || ambientPolicyState.notice ? "active" : ""}">
         <button

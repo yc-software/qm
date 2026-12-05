@@ -126,14 +126,33 @@ button.project-hero-tile {
   max-width: min(520px, 100%);
   margin-top: 10px;
   border: 0;
-  background: color-mix(in srgb, var(--project-tint) 13%, var(--background));
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--project-tint) 26%, var(--border));
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease;
+}
+.project-charter::before {
+  display: none;
+}
+.project-charter:hover {
+  background: var(--background);
+}
+.project-charter.empty {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.project-charter.empty .bot-note-text {
+  color: inherit;
+}
+.project-charter.empty:hover {
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  color: var(--foreground);
 }
 .project-charter svg {
   flex: none;
-  margin-top: 3px;
+  margin-top: 2px;
   color: color-mix(in srgb, var(--project-tint) 55%, var(--foreground));
 }
 .project-charter .bot-note-text {
@@ -260,22 +279,6 @@ button.project-hero-tile {
   border-radius: 8px;
   background: color-mix(in srgb, var(--project-tint) 12%, var(--background));
   color: color-mix(in srgb, var(--project-tint) 62%, var(--foreground));
-}
-.project-starter-go {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  display: inline-flex;
-  color: var(--muted-foreground);
-  opacity: 0.45;
-  transition:
-    opacity 0.12s ease,
-    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.project-starter:hover .project-starter-go {
-  color: var(--foreground);
-  opacity: 1;
-  transform: translateY(-2px);
 }
 .project-starter-label {
   font-size: var(--font-13-5);
@@ -576,6 +579,7 @@ button.project-hero-tile {
   border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));
   outline: 0;
   background: var(--background);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--foreground) 6%, transparent);
 }
 .project-rail .ambient-policy-hint,
 .project-rail .channel-header-hint {
@@ -586,16 +590,19 @@ button.project-hero-tile {
   align-self: stretch;
   min-width: 0;
 }
-.ambient-advanced > summary {
+.project-rail .ambient-advanced > summary {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-left: -3px;
-  color: var(--muted-foreground);
-  font-size: 12px;
+  gap: 5px;
+  margin: -5px -8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  color: color-mix(in srgb, var(--foreground) 80%, var(--background));
+  font-size: var(--font-12-5);
   cursor: pointer;
   list-style: none;
   user-select: none;
+  transition: background 0.12s ease;
 }
 .ambient-advanced > summary::-webkit-details-marker {
   display: none;
@@ -607,10 +614,11 @@ button.project-hero-tile {
   transform: rotate(90deg);
 }
 .ambient-advanced > summary:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
   color: var(--foreground);
 }
-.ambient-advanced[open] > summary {
-  margin-bottom: 12px;
+.project-rail .ambient-advanced[open] > summary {
+  margin-bottom: 9px;
 }
 .ambient-policy-actions:not(.active) {
   display: none;

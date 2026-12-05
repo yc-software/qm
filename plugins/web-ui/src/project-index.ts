@@ -19,6 +19,7 @@ import { icon } from "./icons";
 import { contextTileTpl, contextTintStyle, monogram, tileTintStyle, tileTpl } from "./project-tile";
 import { activityOf, rowIndicators } from "./session-list";
 import { groupDmTitle, startNewChat, workingMark } from "./sessions";
+import { appState } from "./shell";
 import { tip } from "./tooltip";
 import { relTime } from "./ui";
 
@@ -166,7 +167,7 @@ function createRow(): TemplateResult {
         }}
       />
       <div class="project-row-sub ${indexState.createError ? "error" : ""}" aria-live="polite">
-        ${indexState.createError || "Enter to create. Add people and files once you're in."}
+        ${indexState.createError || "Enter to create. Add people once you're in."}
       </div>
     </div>
     <div class="project-create-actions">
@@ -202,6 +203,15 @@ function rowSub(c: CoreContext): string {
   return c.sessionCount ? `${who} · ${chatCount(c)}` : who;
 }
 
+function myself(): NonNullable<CoreContext["groupMembers"]>[number] {
+  const user = appState.me?.user ?? "";
+  for (const context of contextsState.list) {
+    const member = context.project?.members.find((candidate) => candidate.principalId === user);
+    if (member) return member;
+  }
+  return { principalId: user, displayName: appState.me?.displayName?.trim() || user };
+}
+
 function startChat(event: Event, c: CoreContext): void {
   event.stopPropagation();
   startNewChat(c.kind === "personal" ? null : c.scopeId, c.name);
@@ -213,7 +223,6 @@ function roomRow(c: CoreContext): TemplateResult {
   return html`<article
     class="project-row ${indexState.morph === c.scopeId ? "morph" : ""}"
     style=${contextTintStyle(c)}
-    data-scope=${c.scopeId}
   >
     <button
       class="project-row-open"
@@ -227,7 +236,7 @@ function roomRow(c: CoreContext): TemplateResult {
       <div class="project-row-sub">${rowSub(c)}</div>
     </div>
     ${latestTpl(c, sessions[0])}
-    <div class="project-row-people">${groupAvatarStackTpl(c.project?.members ?? [])}</div>
+    <div class="project-row-people">${groupAvatarStackTpl(c.project?.members ?? [myself()])}</div>
     <button class="btn project-row-chat" type="button" @click=${(event: Event) => startChat(event, c)}>
       ${icon(Plus, 14)}<span>New chat</span>
     </button>

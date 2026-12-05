@@ -110,7 +110,7 @@
   line-height: 1.45;
 }
 .project-row-latest.quiet {
-  color: var(--muted-foreground);
+  color: color-mix(in srgb, var(--muted-foreground) 70%, transparent);
 }
 .project-row-latest-title {
   overflow: hidden;
@@ -250,6 +250,7 @@
 .project-create-input:focus {
   border-color: color-mix(in srgb, var(--foreground) 28%, var(--border));
   background: var(--background);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--foreground) 6%, transparent);
 }
 .project-create-row .project-row-sub {
   padding-left: 12px;
@@ -259,8 +260,10 @@
   font-weight: 500;
 }
 .project-create-actions {
+  align-self: start;
   display: flex;
   gap: 8px;
+  margin-top: 1px;
 }
 @keyframes project-row-in {
   from {
