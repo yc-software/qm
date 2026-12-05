@@ -1,17 +1,27 @@
-import type { SessionStore, SessionWriter } from "../sessions/session-store.ts";
+import type { SessionStore, SessionWriter } from "./session-store.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
-import { parseSlackThreadRef, slackThreadRefCandidates } from "./message-gating.ts";
+import { parseSlackThreadRef, slackThreadRefCandidates } from "../slack/message-gating.ts";
 import type { IngestEvent, SurfaceCache } from "../surface-cache/types.ts";
 import { isoFromTs, speakerAttrs, xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { sleep } from "../util/async.ts";
-import { isAgentReply, isHidden, isUserItem, type Item, messageTs } from "../sessions/items.ts";
+import { isAgentReply, isHidden, isUserItem, type Item, messageTs } from "./items.ts";
 
 export interface MessageRevisionPayload {
   action: "edited" | "deleted";
-  ts: string;
+  ts?: string;
+  targetSeq?: number;
+  replaces?: number;
   text?: string;
   name?: string;
   sourceRole?: "agent";
+  sideChatId?: string;
+  speakerId?: string;
+}
+
+export interface MessageVersion {
+  seq: number;
+  text: string;
+  at: number;
 }
 
 interface MessageRevisionSource {
@@ -29,22 +39,83 @@ interface RevisionSession {
   id: string;
 }
 
-export function messageRevision(e: Pick<Item, "kind" | "body">): MessageRevisionPayload | null {
+export function messageRevision(
+  e: Pick<Item, "kind" | "body"> & Partial<Pick<Item, "text" | "targetSeq">>,
+): MessageRevisionPayload | null {
   if (e.kind !== "Retraction") return null;
   const p = e.body;
   if (p.action !== "edited" && p.action !== "deleted") return null;
-  if (typeof p.ts !== "string" || !p.ts) return null;
-  return p as unknown as MessageRevisionPayload;
+  const targetSeq = e.targetSeq ?? null;
+  if (targetSeq === null && (typeof p.ts !== "string" || !p.ts)) return null;
+  return {
+    ...(p as unknown as MessageRevisionPayload),
+    ...(e.text ? { text: e.text } : {}),
+    ...(targetSeq !== null ? { targetSeq } : {}),
+  };
+}
+
+function messageVersions(original: Item, edits: readonly Item[]): MessageVersion[] {
+  const versions = [{ seq: original.seq, text: original.text ?? "", at: original.createdAt }];
+  for (const e of edits) {
+    const revision = messageRevision(e);
+    if (revision?.action === "edited" && revision.targetSeq === original.seq && revision.text)
+      versions.push({ seq: e.seq, text: revision.text, at: e.createdAt });
+  }
+  return versions;
+}
+
+export async function currentVersion(
+  sessions: Pick<SessionStore, "getItems">,
+  original: Item,
+): Promise<MessageVersion> {
+  const edits = await sessions.getItems(original.sessionId, {
+    sinceSeq: original.seq + 1,
+    targetSeqs: [original.seq],
+  });
+  return messageVersions(original, edits).at(-1)!;
+}
+
+export async function appendCopies(
+  sessions: Pick<SessionStore, "appendMany">,
+  writer: SessionWriter,
+  items: readonly Item[],
+): Promise<Item[]> {
+  const copied: Item[] = [];
+  const seqs = new Map<number, number>();
+  let batch: Item[] = [];
+  const flush = async () => {
+    const stored = await sessions.appendMany(
+      writer,
+      batch.map(({ sessionId: _sessionId, seq: _seq, createdAt: _createdAt, ...item }) => ({
+        ...item,
+        targetSeq: item.targetSeq === null ? null : seqs.get(item.targetSeq)!,
+      })),
+    );
+    batch.forEach((item, index) => seqs.set(item.seq, stored[index]!.seq));
+    copied.push(...stored);
+    batch = [];
+  };
+  for (const item of items) {
+    if (item.targetSeq !== null && !seqs.has(item.targetSeq)) {
+      await flush();
+      if (!seqs.has(item.targetSeq)) continue;
+    }
+    batch.push(item);
+  }
+  await flush();
+  return copied;
 }
 
 export function renderMessageRevision(p: MessageRevisionPayload): string {
   const speaker = speakerAttrs(p.name, p.sourceRole);
   const attrs = [
-    `id="${xmlAttrEscape(p.ts)}"`,
+    ...(p.ts ? [`id="${xmlAttrEscape(p.ts)}"`] : []),
+    ...(p.targetSeq !== undefined ? [`seq="${p.targetSeq}"`] : []),
     ...(p.sourceRole ? [`from="${p.sourceRole}"`] : []),
     ...(speaker.author ? [`author="${xmlAttrEscape(speaker.author)}"`] : []),
     ...(speaker.via ? [`via="${xmlAttrEscape(speaker.via)}"`] : []),
     ...(isoFromTs(p.ts) ? [`sent-at="${isoFromTs(p.ts)}"`] : []),
+    ...(p.sideChatId ? [`side-chat="${xmlAttrEscape(p.sideChatId)}"`] : []),
   ].join(" ");
   return p.action === "deleted"
     ? `<message-deleted ${attrs}>the author deleted this message</message-deleted>`
@@ -110,7 +181,8 @@ async function recordRevision(
 ): Promise<boolean> {
   const revision = revisionToRecord(items, source);
   if (!revision) return false;
-  await sessions.append(writer, { kind: "Retraction", body: { ...revision } });
+  const { text, ...body } = revision;
+  await sessions.append(writer, { kind: "Retraction", ...(text ? { text } : {}), body: { ...body } });
   return true;
 }
 

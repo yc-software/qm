@@ -21,6 +21,7 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
+import { appendCopies } from "../sessions/message-revisions.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
@@ -852,7 +853,7 @@ export function createSessionMethods(
     async expandSideChat(principalId, sessionId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session?.sideChat || !(await mayWriteSession(principalId, session))) return null;
-      await deps.sessions.expandSideChat(sessionId);
+      await deps.sessions.updateSideChat(sessionId, { expanded: true });
       const expanded = await sessionForViewer(sessionId, principalId);
       return expanded && withoutStoredFacts(expanded);
     },
@@ -1348,10 +1349,7 @@ export function createSessionMethods(
           source.channelName,
           "web",
         );
-        const copiedItems = await deps.sessions.appendMany(
-          { sessionId: forked.id },
-          copied.map(({ sessionId: _sessionId, seq: _seq, createdAt: _createdAt, ...item }) => item),
-        );
+        const copiedItems = await appendCopies(deps.sessions, { sessionId: forked.id }, copied);
         const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
         if (forkBoundarySeq !== null) {
           await deps.sessions.updateForkProvenance(forked.id, {

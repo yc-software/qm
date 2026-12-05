@@ -5,6 +5,10 @@ import type { Session } from "../types.ts";
 import { visibleTitleEntryText } from "./orchestrator/turn-helpers.ts";
 import { hasAllPeople } from "../directory/person.ts";
 import { promptText } from "../util/text.ts";
+import { anchoredReply } from "./side-chat-edit.ts";
+import { currentVersion } from "../sessions/message-revisions.ts";
+
+const collapsed = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 export const SIDE_CHAT_GUIDANCE = [
   "## Side chat",
@@ -56,12 +60,13 @@ export async function sideChatContext(
     throw new Error("Side-chat context notice exceeds the model context budget");
   for (const session of sessions) {
     if (!hasAllPeople(participantsBySession.get(session.id) ?? [], audience)) continue;
-    const passage = await store.getItems(parent.id, {
-      sinceSeq: session.sideChat!.entrySeq,
-      beforeSeq: session.sideChat!.entrySeq + 1,
-    });
-    if (!passage.length) continue;
-    const discussion: Discussion = { sessionId: session.id, passage: session.sideChat!.quote, messages: [] };
+    const { entrySeq, quote } = session.sideChat!;
+    const entry = await store.getItem(parent.id, entrySeq);
+    if (!entry) continue;
+    const reply = await anchoredReply(store, entry);
+    const current = reply ? (await currentVersion(store, reply)).text : "";
+    const passage = !reply || current === reply.text || collapsed(current).includes(collapsed(quote)) ? quote : current;
+    const discussion: Discussion = { sessionId: session.id, passage, messages: [] };
     let beforeSeq: number | undefined;
     while (true) {
       const page = await store.getItems(session.id, {

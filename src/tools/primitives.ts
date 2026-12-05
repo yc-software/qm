@@ -1,6 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
+import type { SideChatSourceEdit } from "../core/side-chat-edit.ts";
 import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
 import { rankedSkills } from "../skills/materialize.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
@@ -217,6 +218,7 @@ export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) =
 
 export interface ToolContext extends SurfaceToolDeps {
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
+  editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
   selfApi?: SelfApiCall;
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;

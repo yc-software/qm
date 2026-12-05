@@ -66,6 +66,7 @@ export const isWebThread = (threadRef: string): boolean => threadRef.startsWith(
 
 export interface GetItemsOptions {
   seqs?: readonly number[];
+  targetSeqs?: readonly number[];
   messagesOnly?: boolean;
   transcript?: boolean;
   turnId?: string;
@@ -443,7 +444,7 @@ export interface SessionStore {
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
   forkOrigin(tenant: Tenant, sessionId: string): Promise<Session | null>;
-  expandSideChat(sessionId: string): Promise<void>;
+  updateSideChat(sessionId: string, patch: Partial<NonNullable<Session["sideChat"]>>): Promise<void>;
   updateForkProvenance(
     sessionId: string,
     provenance: {
@@ -455,6 +456,7 @@ export interface SessionStore {
 
   append(writer: SessionWriter, item: NewItem): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
+  appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;

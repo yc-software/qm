@@ -193,7 +193,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const { surface } = surfaceTool(kit);
   const { createGoal, getGoal, updateGoal } = goalTools(kit);
   const { clientTools } = pageClientTools(kit);
-  const { attach, finishSilently, context, runtime, withdrawApproval } = turnTools(kit);
+  const { attach, finishSilently, context, runtime, withdrawApproval, editSideChatSource } = turnTools(kit);
 
   const tools = [
     ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
@@ -239,6 +239,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     ...(opts?.surfaceName === "web" ? [cardTool(kit)] : []),
     finishSilently,
     withdrawApproval,
+    ...(ref.current?.editSideChatSource ? [editSideChatSource] : []),
     { ...resourceTool("goal", { create: createGoal, get: getGoal, update: updateGoal }), handlesAbort: true },
     runtime,
     context,

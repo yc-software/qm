@@ -88,6 +88,7 @@ export function createSessionItems(deps: {
   SessionStore,
   | "append"
   | "appendMany"
+  | "appendEdit"
   | "countItemsBefore"
   | "latestToolSteps"
   | "latestItemSeq"
@@ -119,6 +120,11 @@ export function createSessionItems(deps: {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
       sql += ` AND i.seq = ANY($${params.length}::bigint[])`;
+    }
+    if (opts?.targetSeqs) {
+      if (!opts.targetSeqs.length) return [];
+      params.push(opts.targetSeqs);
+      sql += ` AND i.target_seq = ANY($${params.length}::bigint[])`;
     }
     if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
@@ -225,6 +231,18 @@ export function createSessionItems(deps: {
 
     async appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]> {
       return withSessionLock(writer, (client) => insertItems(client, writer.sessionId, items, writer.turnId));
+    },
+
+    async appendEdit(writer, edit, replaces) {
+      return withSessionLock(writer, async (client) => {
+        const { rows } = await client.query(
+          `SELECT COALESCE(MAX(seq), $2) AS latest FROM items
+            WHERE tenant_id = ${TENANT} AND session_id = $1 AND target_seq = $2`,
+          [writer.sessionId, edit.targetSeq],
+        );
+        if (Number(rows[0]!.latest) !== replaces) return null;
+        return (await insertItems(client, writer.sessionId, [edit], writer.turnId))[0]!;
+      });
     },
 
     async countItemsBefore(sessionId, beforeSeq, principalId) {
