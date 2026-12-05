@@ -21,8 +21,7 @@ import {
   Hash,
   Link,
   Lock,
-  Mail,
-  MailOpen,
+  MessageCircleQuestion,
   Palette,
   Pencil,
   Pin,
@@ -73,7 +72,6 @@ import {
   sidebarSessions,
   groupProjectSessions,
   sidebarProjectSeeds,
-  recencyGroup,
   mergeChildren,
   mergeFirstPage,
   rowIndicators,
@@ -100,7 +98,7 @@ import {
 } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
+import { brandName, copyText, menuSelect, relTime, renameField, sheenLabel, workingWave } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
@@ -139,6 +137,10 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { glide, liveTimer, syncLiveTimers } from "./chat-row";
+import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
+import { leavePeek, peekOnHover, type PeekSubject } from "./chat-peek";
+import "./sidebar-list.css";
 
 export const sessionsState = {
   list: [] as CoreSession[],
@@ -382,36 +384,83 @@ export function renderList(): void {
   markOpenSessionsRead();
   syncDocumentTitle();
   if (chatsPageShowing()) drawChatsPage();
-  if (!appState.listEl) return;
+  const listEl = appState.listEl;
+  if (!listEl) return;
   const visible = visibleSessions();
-  const active = visible.filter((s) => !s.archived && !meetingOf(s));
+  const live = liveThreads();
+  const open = visible.filter((s) => !s.archived && !meetingOf(s));
+  const now = liveFirst(open, live);
+  const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
   const archived = visible.filter((s) => s.archived);
-  const { pinned, rest } = splitPinned(active);
   const shownThreads = new Set(visible.map((session) => session.threadRef));
   const activeItems = recentItemsFor(rest);
   const archivedItems: RecentItem[] = archived.map((session) => ({
     kind: "session",
     session,
   }));
-  armMidnightRefresh();
   if (meetingsPageShowing()) drawMeetingsPage();
+  const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
+  const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+  if (order === drawnOrder || !drawnOrder) draw();
+  else glide(listEl, "[data-glide]", draw);
+  drawnOrder = order;
+  syncLiveTimers();
+  const beforePrune = selection.ids.size;
+  selection = pruneSelection(selection, new Set(visibleRowOrder()));
+  if (selection.ids.size !== beforePrune) renderSidebarTop();
+  if (sessionsState.openMenuId) {
+    requestAnimationFrame(() => placeSessionMenu(listEl.querySelector(".session-menu-popover") ?? undefined));
+  }
+  notifyPanesChanged();
+}
+
+let drawnOrder = "";
+
+function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+  const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
+  const working = open.filter((s) => marks.get(s)!.working);
+  const awaiting = open.filter((s) => !marks.get(s)!.working && marks.get(s)!.awaiting);
+  return [...working, ...awaiting];
+}
+
+function listOrder(sections: readonly (readonly CoreSession[])[], items: readonly RecentItem[]): string {
+  const rows = sections.map((rows) => rows.map((s) => s.threadRef).join(","));
+  const stream = items.map((item) => {
+    if (item.kind === "session") return item.session.threadRef;
+    const open = !sessionsState.collapsedProjectScopes.has(item.scopeId);
+    const all = sessionsState.expandedProjectScopes.has(item.scopeId);
+    return `${item.scopeId}:${open ? item.sessions.map((s) => s.threadRef).join(",") : ""}:${all}`;
+  });
+  return [...rows, ...stream].join("|");
+}
+
+function listSection(label: string, rows: readonly CoreSession[]): TemplateResult | typeof nothing {
+  if (!rows.length) return nothing;
+  return html`<div class="list-label" data-glide=${`label:${label}`}>${label}</div>
+    ${repeat(
+      rows,
+      (session) => session.threadRef,
+      (session) => sessionRow(session),
+    )}`;
+}
+
+function drawList(list: {
+  now: readonly CoreSession[];
+  pinned: readonly CoreSession[];
+  activeItems: RecentItem[];
+  archived: readonly CoreSession[];
+  archivedItems: RecentItem[];
+  shownThreads: ReadonlySet<string>;
+  visible: readonly CoreSession[];
+}): void {
+  const { now, pinned, activeItems, archived, archivedItems, shownThreads, visible } = list;
+  if (!appState.listEl) return;
   render(
     html`
-      ${detachDropZone()}
+      ${detachDropZone()} ${listSection("Now", now)} ${listSection("Pinned", pinned)}
       ${
-        pinned.length
-          ? html`
-              <div class="recents-group pinned-head">
-                <span class="pinned-head-glyph">${icon(Pin, 11)}</span><span>Pinned</span>
-              </div>
-              <div class="pinned-children">
-                ${repeat(
-                  pinned,
-                  (session) => session.threadRef,
-                  (session) => sessionRow(session),
-                )}
-              </div>
-            `
+        (now.length || pinned.length) && activeItems[0]?.kind === "session"
+          ? html`<div class="list-label" data-glide="label:Recent">Recent</div>`
           : nothing
       }
       ${groupedRows(activeItems, shownThreads)}
@@ -470,13 +519,6 @@ export function renderList(): void {
     `,
     appState.listEl,
   );
-  const beforePrune = selection.ids.size;
-  selection = pruneSelection(selection, new Set(visibleRowOrder()));
-  if (selection.ids.size !== beforePrune) renderSidebarTop();
-  if (sessionsState.openMenuId) {
-    requestAnimationFrame(() => placeSessionMenu(appState.listEl?.querySelector(".session-menu-popover") ?? undefined));
-  }
-  notifyPanesChanged();
 }
 
 const NEW_CHAT_TOOLTIP = "Start a new chat";
@@ -497,21 +539,18 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   if (item.kind === "session") return sessionRow(item.session);
   const collapsed = sessionsState.collapsedProjectScopes.has(item.scopeId);
   let glyph: IconNode | null = Folder;
-  let glyphSize = 14;
+  const glyphSize = 12;
   if (item.groupKind === "personal") glyph = null;
   else if (item.groupKind === "channel") glyph = Hash;
-  else if (item.groupKind === "group") {
-    glyph = Users;
-    glyphSize = 12;
-  }
+  else if (item.groupKind === "group") glyph = Users;
   const personaId = item.groupKind === "persona" ? item.scopeId.slice("persona:".length) : null;
   if (personaId) glyph = Bot;
   let fallbackName = personaId ? "Bot" : "Project";
   if (item.groupKind === "channel") fallbackName = "Channel";
   else if (item.groupKind === "group") fallbackName = "Group DM";
   const name = item.name ?? fallbackName;
-  let customGlyph = glyph === Folder ? projectIconTpl(projectOf(item.scopeId)?.icon, 14) : null;
-  if (personaId) customGlyph = personaGlyph(personaId, 14);
+  let customGlyph = glyph === Folder ? projectIconTpl(projectOf(item.scopeId)?.icon, 13) : null;
+  if (personaId) customGlyph = personaGlyph(personaId, 13);
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
@@ -530,7 +569,7 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
       ${
         sessionsState.renamingId === menuKey
           ? projectRenameRow(item)
-          : html`<div class="recent-project-head">
+          : html`<div class="recent-project-head" data-glide=${menuKey}>
               <button
                 class="recent-project-toggle"
                 type="button"
@@ -538,15 +577,10 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
                 aria-controls=${childrenId}
                 @click=${() => toggleRecentProject(item.scopeId)}
               >
-                <span class="recent-project-glyph">
-                  ${
-                    glyph && !collapsed
-                      ? html`<span class="glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>`
-                      : nothing
-                  }
-                  <span class="chev">${icon(collapsed ? ChevronRight : ChevronDown, 13)}</span>
-                </span>
+                ${glyph ? html`<span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>` : nothing}
                 <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
+                <span class="recent-project-chev">${icon(collapsed ? ChevronRight : ChevronDown, 12)}</span>
+                ${collapsed && item.sessions.length ? html`<span class="recent-project-count">${item.sessions.length}</span>` : nothing}
               </button>
               <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
                 ${groupAvatars(item)}
@@ -1013,12 +1047,6 @@ function liveThreads(): ReadonlySet<string> {
 export const workingMark = (): TemplateResult =>
   html`<span class="working-mark" ${ref(syncWorkingPulse)}>${workingWave()}</span>`;
 
-function statusMarks(ind: RowIndicators): TemplateResult {
-  return html`${ind.working ? workingMark() : nothing}${
-    ind.awaiting ? html`<span class="awaiting-dot" aria-label="Waiting for your reply"></span>` : nothing
-  }`;
-}
-
 export function backgroundIcons(background: NonNullable<RowIndicators["background"]>): TemplateResult {
   return html`${background.jobs > 0 ? icon(Cog, 11) : nothing}${background.watches > 0 ? icon(Binoculars, 11) : nothing}${
     background.crons > 0 ? icon(Clock3, 11) : nothing
@@ -1071,11 +1099,11 @@ function chatPageRow(s: CoreSession): TemplateResult {
         }}
       >
         <span class="list-row-title"
-          >${statusMarks(ind)}<span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
+          ><span class="row-lead">${rowLead(s, ind)}</span
+          ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${unreadDot(s)} ${scopeChip(s.scopeId, s.channelName ?? null)}
-          ${chatSurfaceMark(s, 13, "surface surface-mark")}
+          ${scopeChip(s.scopeId, s.channelName ?? null)} ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
           <span class="chat-row-arrow" aria-hidden="true">${icon(ChevronRight, 16)}</span>
@@ -1171,63 +1199,53 @@ export function bumpSessionActivity(threadRef: string): void {
 }
 
 function groupedRows(list: RecentItem[], shownThreads: ReadonlySet<string>): TemplateResult {
-  const now = Date.now();
-  const items: { key: string; tpl: TemplateResult }[] = [];
-  let group: string | null = null;
-  for (const item of list) {
-    const key = item.kind === "session" ? item.session.threadRef : projectMenuKey(item.scopeId);
-    if (
-      item.kind === "session"
-        ? !shownThreads.has(item.session.threadRef)
-        : item.sessions.length > 0 &&
-          sessionsState.openMenuId !== key &&
-          sessionsState.renamingId !== key &&
-          !item.sessions.some((session) => shownThreads.has(session.threadRef))
-    )
-      continue;
-    const dateless = item.kind === "project" && item.sessions.length === 0;
-    const g = recencyGroup(recentItemActivity(item), now);
-    if (!dateless && g !== group) {
-      group = g;
-      items.push({ key: `group:${g}`, tpl: html`<div class="recents-group">${g}</div>` });
-    }
-    items.push({ key, tpl: recentItem(item, shownThreads) });
-  }
-  return html`${repeat(
-    items,
-    (it) => it.key,
-    (it) => it.tpl,
-  )}`;
+  const itemKey = (item: RecentItem): string =>
+    item.kind === "session" ? item.session.threadRef : projectMenuKey(item.scopeId);
+  const shown = list.filter((item) => {
+    if (item.kind === "session") return shownThreads.has(item.session.threadRef);
+    const key = itemKey(item);
+    return (
+      item.sessions.length === 0 ||
+      sessionsState.openMenuId === key ||
+      sessionsState.renamingId === key ||
+      item.sessions.some((session) => shownThreads.has(session.threadRef))
+    );
+  });
+  return html`${repeat(shown, itemKey, (item) => recentItem(item, shownThreads))}`;
 }
 
-let midnightTimer: number | undefined;
-function armMidnightRefresh(): void {
-  if (midnightTimer !== undefined) window.clearTimeout(midnightTimer);
-  const d = new Date();
-  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-  midnightTimer = window.setTimeout(
-    () => {
-      midnightTimer = undefined;
-      renderList();
-    },
-    Math.max(1_000, next - Date.now()),
-  );
-}
-
-function surfaceGlyph(s: CoreSession): TemplateResult | typeof nothing {
-  if (surfaceOf(s) === "core") return html`<span class="surface-glyph">${icon(SquareTerminal, 12)}</span>`;
-  return chatSurfaceMark(s, 12, "surface-glyph");
-}
-
-function personaRowGlyph(s: CoreSession): TemplateResult | typeof nothing {
-  if (!sessionsState.groupByActivity || !s.personaId) return nothing;
-  return html`<span class="surface-glyph" ${tip(personaName(s.personaId))}>${personaGlyph(s.personaId, 12)}</span>`;
+export function rowLead(s: CoreSession, ind: RowIndicators): TemplateResult | typeof nothing {
+  if (ind.working) return workingMark();
+  if (ind.awaiting)
+    return html`<span
+      class="awaiting-mark"
+      role="img"
+      aria-label="Waiting for your reply"
+      ${tip("Waiting for your reply")}
+      >${icon(MessageCircleQuestion, 14)}</span
+    >`;
+  if (showsUnread(s)) return html`<span class="unread-dot" role="img" aria-label="Unread"></span>`;
+  if (s.fireAndForget) return fireAndForgetMark();
+  if (sessionsState.groupByActivity && s.personaId)
+    return html`<span class="surface-glyph" ${tip(personaName(s.personaId))}>${personaGlyph(s.personaId, 13)}</span>`;
+  if (surfaceOf(s) === "core") return html`<span class="surface-glyph">${icon(SquareTerminal, 13)}</span>`;
+  return chatSurfaceMark(s, 13, "surface-glyph");
 }
 
 function rowContext(s: CoreSession): string | null {
   let label = projectName(s.scopeId) ?? sharedContextLabel(s.scopeId, s.channelName ?? null);
   if (surfaceOf(s) === "chat") label = s.type === "group" ? groupDmText(s.channelName) : channelLabel(s);
   return label && label !== sessionTitle(s) ? label : null;
+}
+
+export function sessionPeek(s: CoreSession): PeekSubject {
+  return {
+    id: s.id,
+    title: sessionTitle(s),
+    meta: [rowContext(s), chatSurfaceOf(s)?.label ?? null, relTime(activityOf(s))],
+    slack: s.surface === "slack",
+    agent: s.personaId ? personaName(s.personaId) : brandName(),
+  };
 }
 
 function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
@@ -1268,6 +1286,7 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
   return html`
     <div
       data-session-id=${saved ? s.id : nothing}
+      data-glide=${s.threadRef}
       class="session-row ${active ? "active" : ""} ${saved && selection.ids.has(s.id) ? "selected" : ""} ${menuOpen ? "menu-open" : ""} ${readOnly ? "read-only" : ""} ${refreshingTitle ? "title-refreshing" : ""} ${working ? "working" : ""} ${s.awaitingInput ? "awaiting-input" : ""} ${showsUnread(s) ? "unread" : ""} ${projectChild ? "project-child" : ""} ${color ? "colored" : ""}"
       style=${color ? `--session-color:${color}` : nothing}
     >
@@ -1281,6 +1300,9 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         draggable=${saved ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
+        @pointerenter=${(e: PointerEvent) =>
+          peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+        @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
           if (saved && e.shiftKey) e.preventDefault();
         }}
@@ -1324,13 +1346,9 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
           renderList();
         }}
       >
-        <div class="title" aria-live="polite">
-          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}${s.fireAndForget ? fireAndForgetMark() : nothing}<span
-            class="tl"
-            dir="auto"
-            >${titleContent}</span
-          >${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${unreadDot(s)}
-        </div>
+        <span class="row-lead">${rowLead(s, ind)}</span>
+        <span class="tl" dir="auto" aria-live="polite">${titleContent}</span>
+        ${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${liveTimer(ind.working, s.workingSince ?? activityOf(s))}
       </a>
       ${
         saved
@@ -1465,41 +1483,29 @@ const placeSessionMenu = (el?: Element): void => {
 };
 
 function sessionMenuPopover(s: CoreSession): TemplateResult {
-  const archived = Boolean(s.archived);
-  const pinned = Boolean(s.pinned);
-  const refreshingTitle = refreshingTitleIds.has(s.id);
-  return html`
-    <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => void copySessionLink(s)}>
-        ${icon(Link, 15)}<span>Copy link</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => setUnread(s, !s.unread)}>
-        ${s.unread ? icon(MailOpen, 15) : icon(Mail, 15)}<span>${s.unread ? "Mark as read" : "Mark as unread"}</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => setPinned(s, !pinned)}>
-        ${pinned ? icon(PinOff, 15) : icon(Pin, 15)}<span>${pinned ? "Unpin" : "Pin"}</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => startRename(s)}>
-        ${icon(Pencil, 15)}<span>Rename</span>
-      </button>
-      <button
-        class="session-menu-option"
-        type="button"
-        role="menuitem"
-        ?disabled=${refreshingTitle}
-        @click=${() => void refreshSessionTitle(s)}
-      >
-        ${icon(RefreshCw, 15)}<span>${refreshingTitle ? "Refreshing title" : "Refresh title"}</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => setArchived(s, !archived)}>
-        ${archived ? icon(ArchiveRestore, 15) : icon(Archive, 15)}<span>${archived ? "Unarchive" : "Archive"}</span>
-      </button>
-      ${sessionColorRow(s)}
-    </div>
-  `;
+  return sessionMenuTpl({
+    pinned: Boolean(s.pinned),
+    unread: Boolean(s.unread),
+    archived: Boolean(s.archived),
+    refreshingTitle: refreshingTitleIds.has(s.id),
+    color: displaySessionColor(s.color),
+    place: placeSessionMenu,
+    pin: () => setPinned(s, !s.pinned),
+    markUnread: () => setUnread(s, !s.unread),
+    share: () => {
+      sessionsState.openMenuId = null;
+      renderList();
+      void openSessionShare(s.id);
+    },
+    archive: () => setArchived(s, !s.archived),
+    copyLink: () => void copySessionLink(s),
+    rename: () => startRename(s),
+    refreshTitle: () => void refreshSessionTitle(s),
+    previewColor: (color) => previewColor(s, color),
+    setColor: (color) => setColor(s, color),
+  });
 }
 
-const SESSION_COLORS = ["#f43f5e", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899"] as const;
 const LEGACY_SESSION_COLORS = new Map([
   ["#ef4444", SESSION_COLORS[0]],
   ["#f59e0b", SESSION_COLORS[1]],
@@ -1513,50 +1519,6 @@ function displaySessionColor(color: string | null | undefined): string | null {
   if (!color) return null;
   const normalized = color.toLowerCase();
   return LEGACY_SESSION_COLORS.get(normalized) ?? normalized;
-}
-
-function sessionColorRow(s: CoreSession): TemplateResult {
-  const current = displaySessionColor(s.color);
-  const isPreset = SESSION_COLORS.includes(current as (typeof SESSION_COLORS)[number]);
-  return html`
-    <div class="session-menu-colors" role="group" aria-label="Row color">
-      ${SESSION_COLORS.map(
-        (c) => html`
-          <button
-            class="color-swatch ${current === c ? "selected" : ""}"
-            type="button"
-            style=${`--swatch:${c}`}
-            aria-label=${`Color row ${c}`}
-            aria-pressed=${current === c ? "true" : "false"}
-            @click=${() => setColor(s, current === c ? null : c)}
-          ></button>
-        `,
-      )}
-      <label class="color-swatch custom ${current && !isPreset ? "selected" : ""}" ${tip("Custom color (RGB picker)")}>
-        <input
-          type="color"
-          aria-label="Custom row color"
-          value=${current ?? SESSION_COLORS[3]}
-          @click=${(e: Event) => e.stopPropagation()}
-          @input=${(e: InputEvent) => previewColor(s, (e.currentTarget as HTMLInputElement).value)}
-          @change=${(e: Event) => setColor(s, (e.currentTarget as HTMLInputElement).value)}
-        />
-      </label>
-      ${
-        current
-          ? html`<button
-              class="color-swatch clear"
-              type="button"
-              ${tip("Clear color")}
-              aria-label="Clear row color"
-              @click=${() => setColor(s, null)}
-            >
-              ${icon(X, 12)}
-            </button>`
-          : nothing
-      }
-    </div>
-  `;
 }
 
 function renameRow(s: CoreSession): TemplateResult {
@@ -1851,10 +1813,6 @@ function setUnread(s: CoreSession, unread: boolean): void {
 
 function showsUnread(s: CoreSession): boolean {
   return Boolean(s.id && s.unread && (keptUnreadId === s.id || !openConversationIds().includes(s.id)));
-}
-
-function unreadDot(s: CoreSession): TemplateResult | typeof nothing {
-  return showsUnread(s) ? html`<span class="unread-dot" role="img" aria-label="Unread"></span>` : nothing;
 }
 
 function markOpenSessionsRead(): void {
