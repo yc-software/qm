@@ -164,14 +164,12 @@ export function createProjectStore(
     now?: () => number;
     id?: () => string;
     isActiveMember?: (principalId: string) => boolean;
-    liveChannelMembers?: (channelIds: readonly string[]) => Promise<Map<string, string[]>>;
     advisoryLock: AdvisoryLock;
   },
 ): ProjectStore {
   const now = opts.now ?? Date.now;
   const nextId = opts.id ?? randomUUID;
   const isActiveMember = opts.isActiveMember ?? (() => true);
-  const liveChannelMembers = opts.liveChannelMembers;
   const advisoryLock = opts.advisoryLock;
   const queue = createKeyedQueue<string>();
   const withLock = <T>(id: string, fn: () => Promise<T>): Promise<T> =>
@@ -182,17 +180,6 @@ export function createProjectStore(
     if (!id) return undefined;
     const project = await backing.get(id);
     return project?.orgId === configOrgId() ? project : undefined;
-  }
-
-  async function withLiveChannels(projects: Project[]): Promise<Project[]> {
-    if (!liveChannelMembers) return projects;
-    const channelIds = [...new Set(projects.flatMap((p) => (p.slackChannel ? [p.slackChannel.channelId] : [])))];
-    if (!channelIds.length) return projects;
-    const live = await liveChannelMembers(channelIds);
-    return projects.map((p) => {
-      const members = p.slackChannel ? live.get(p.slackChannel.channelId) : undefined;
-      return members === undefined ? p : { ...p, channelMemberIds: members };
-    });
   }
 
   async function mutate(
@@ -345,13 +332,17 @@ export function createProjectStore(
             if (!current) return project;
             changed = true;
             const { slackChannel: _dropped, channelMemberIds: _members, ...rest } = project;
-            return rest;
+            const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
+            return removedDerived ? { ...rest, updatedAt: now() } : rest;
           }
           if (current && current.channelId === link.channelId && current.channelName === link.channelName)
             return project;
           changed = true;
+          const { channelMemberIds: _members, ...rest } = project;
+          const removedDerived = (_members ?? []).some((m) => !project.memberIds.includes(m));
           return {
-            ...project,
+            ...rest,
+            ...(removedDerived ? { updatedAt: now() } : {}),
             slackChannel: {
               channelId: link.channelId,
               channelName: link.channelName,
@@ -410,31 +401,28 @@ export function createProjectStore(
     },
     recognizes: isProjectGroupRef,
     async membership(groupRef, principalId) {
-      const raw = await projectForGroup(groupRef);
-      if (!raw) return undefined;
-      const [project] = await withLiveChannels([raw]);
-      return (
-        isActiveMember(project!.ownerId) &&
-        isActiveMember(principalId) &&
-        effectiveMemberIds(project!).includes(principalId)
-      );
+      const project = await projectForGroup(groupRef);
+      return project
+        ? isActiveMember(project.ownerId) &&
+            isActiveMember(principalId) &&
+            effectiveMemberIds(project).includes(principalId)
+        : undefined;
     },
     async membersMany(groupRefs) {
       const ids = groupRefs.flatMap((ref) => projectIdFromGroupRef(ref) ?? []);
       if (!ids.length) return new Map();
       const wanted = new Set(ids);
-      const projects = await withLiveChannels(
-        (await backing.select({ where: { field: "id", anyOfFold: ids } })).filter(
-          (p) => wanted.has(p.id) && p.orgId === configOrgId(),
-        ),
+      const projects = await backing.select({ where: { field: "id", anyOfFold: ids } });
+      return new Map(
+        projects
+          .filter((p) => wanted.has(p.id) && p.orgId === configOrgId())
+          .map((p) => [projectGroupRef(p.id), activeMemberIds(p, isActiveMember)]),
       );
-      return new Map(projects.map((p) => [projectGroupRef(p.id), activeMemberIds(p, isActiveMember)]));
     },
     async members(groupRef) {
-      const raw = await projectForGroup(groupRef);
-      if (!raw) return undefined;
-      const [project] = await withLiveChannels([raw]);
-      return activeMemberIds(project!, isActiveMember);
+      const project = await projectForGroup(groupRef);
+      if (!project) return undefined;
+      return activeMemberIds(project, isActiveMember);
     },
     async version(groupRef) {
       const project = await projectForGroup(groupRef);

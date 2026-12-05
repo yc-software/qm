@@ -35,7 +35,7 @@ test("room-binding claims round-trip and malformed combinations fail closed", as
     attestedRoomActor: true as const,
   };
   const check = (tok: Promise<string>) => tok.then((t) => verifyDeployGitAccess(secret, t, 5_000));
-  assert.deepEqual(await check(mintDeployGitAccess(secret, { ...base, ...room })), { ...base, ...room, version: 2 });
+  assert.deepEqual(await check(mintDeployGitAccess(secret, { ...base, ...room })), { ...base, ...room, version: 1 });
   const bad: Array<Record<string, unknown>> = [
     { principalId: "" },
     { scopeId: "channel:C1" },
@@ -49,9 +49,5 @@ test("room-binding claims round-trip and malformed combinations fail closed", as
     { principalId: "U1", exp: Number.NaN },
   ];
   for (const extra of bad)
-    assert.equal(await check(mintSignedPayload({ ...base, ...extra, version: 2 }, secret)), null);
-  assert.equal(await check(mintSignedPayload({ ...base, principalId: "U1", version: 1 }, secret)), null);
-  const renderV1 = { ...base, principalId: "render-deploy:r1", version: 1 as const };
-  assert.deepEqual(await check(mintSignedPayload(renderV1, secret)), renderV1);
-  assert.equal(await check(mintSignedPayload({ ...renderV1, permission: "write" }, secret)), null);
+    assert.equal(await check(mintSignedPayload({ ...base, ...extra, version: 1 }, secret)), null);
 });

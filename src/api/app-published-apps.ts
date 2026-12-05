@@ -102,7 +102,7 @@ export function createAppMethods(
     caller: AppGitCaller,
   ): Promise<{ ok: true; binding: AppGitTokenBinding } | { ok: false }> {
     const botActor: Pick<AppGitTokenBinding, "botActor"> = caller.botActor ? { botActor: true } : {};
-    await deps.identity.refreshPrincipal?.(caller.actorId);
+    await deps.identity.refresh?.(true);
     if (!("scopeId" in caller)) {
       if (!deps.identity.isInternal(deps.identity.classify(caller.actorId))) return { ok: false };
       return { ok: true, binding: botActor };
@@ -113,7 +113,7 @@ export function createAppMethods(
         ? { ok: true, binding: botActor }
         : { ok: false };
     }
-    if (!internalRoom || !roomScope) return { ok: false };
+    if (!internalRoom || !roomScope || caller.scopeId !== roomScope) return { ok: false };
     if (!(await authorizesInternalRoom(scopeAuthorizationClaims(caller)))) return { ok: false };
     return {
       ok: true,
@@ -349,7 +349,7 @@ export function createAppMethods(
       if (principalId.startsWith(RENDER_DEPLOY_PRINCIPAL_PREFIX)) {
         return !scope?.scopeId && (await deps.appGitPrincipals?.authorizes(d, principalId, permission)) === true;
       }
-      await deps.identity.refreshPrincipal?.(principalId);
+      await deps.identity.refresh?.(true);
       if (!scope?.scopeId) {
         if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;
       } else {

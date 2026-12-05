@@ -70,7 +70,6 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const projects = createProjectStore(testMap<Project>(), {
     advisoryLock: single.advisoryLock,
     isActiveMember: (id) => identity.isInternal(identity.classify(id)),
-    liveChannelMembers: (ids) => directory.channelMemberIdsMany?.(ids) ?? Promise.resolve(new Map()),
     now: () => ++tick,
   });
   const sessions = createPostgresSessionStore(backings.databaseUrl);
@@ -541,10 +540,23 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
     await seed(["U1", "U2", "G1"]);
     assert.equal(await refsStatus(u2ProjUrl), 403);
     await seed(["U1", "U2"]);
-    assert.deepEqual(
-      [await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl), await refsStatus(u3GrantUrl)],
-      [200, 403, 403],
-    );
+    assert.deepEqual([await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl)], [200, 403]);
+    await f.app.upsertChannels([], []);
+    assert.equal(await refsStatus(u3GrantUrl), 403);
+    await seed(["U1", "U2", "U3"]);
+    await f.projects.syncChannelMembers(project.id, ["U1", "U2", "U3"]);
+    const v3 = (await f.projects.version(projRef))!;
+    const u1PreUnlink = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U1", projScope, { scopeVersion: v3 }))
+    ).body.url;
+    assert.equal(await refsStatus(u1PreUnlink), 200);
+    await f.projects.setSlackChannel(project.id, "U1", null);
+    assert.equal(await refsStatus(u1PreUnlink), 403);
+    const v4 = (await f.projects.version(projRef))!;
+    const u2PostUnlink = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", projScope, { scopeVersion: v4 }))
+    ).body.url;
+    assert.equal(await refsStatus(u2PostUnlink), 200);
     assert.equal(
       await f.app.runAppGitPush(d1.id, "U1", async () => ({ result: "ok", ok: true }), {
         scopeId: projScope,
@@ -555,7 +567,7 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
     const pUrl = (await get<{ url: string }>(`/v1/apps/${personaApp.id}/git-url`, await capFor("U1"))).body.url;
     assert.equal(await refsStatus(pUrl), 200);
     await f.peerIdentity.deactivate("U1");
-    assert.deepEqual([await refsStatus(u2ProjUrl), await refsStatus(pUrl)], [403, 403]);
+    assert.deepEqual([await refsStatus(u2PostUnlink), await refsStatus(pUrl)], [403, 403]);
     const renderTok = await mintDeployGitAccess(SECRET, {
       deploymentId: orgApp.id,
       permission: "read",

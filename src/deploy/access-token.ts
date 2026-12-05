@@ -16,12 +16,12 @@ export interface DeployGitAccess {
   scopeVersion?: string;
   botActor?: true;
   attestedRoomActor?: true;
-  version: 1 | 2;
+  version: 1;
   exp: number;
 }
 
 export function mintDeployGitAccess(secret: string, access: Omit<DeployGitAccess, "version">): Promise<string> {
-  return mintSignedPayload({ ...access, version: 2 }, secret);
+  return mintSignedPayload({ ...access, version: 1 }, secret);
 }
 
 export async function verifyDeployGitAccess(
@@ -32,22 +32,12 @@ export async function verifyDeployGitAccess(
   const access = (await verifySignedPayload(token, secret)) as DeployGitAccess | null;
   if (
     !access ||
-    (access.version !== 1 && access.version !== 2) ||
+    access.version !== 1 ||
     typeof access.deploymentId !== "string" ||
     (access.permission !== "read" && access.permission !== "write")
   )
     return null;
   if (access.principalId !== undefined && (typeof access.principalId !== "string" || !access.principalId)) return null;
-  if (
-    access.version === 1 &&
-    (access.permission !== "read" ||
-      !access.principalId?.startsWith(RENDER_DEPLOY_PRINCIPAL_PREFIX) ||
-      access.scopeId !== undefined ||
-      access.scopeVersion !== undefined ||
-      access.botActor !== undefined ||
-      access.attestedRoomActor !== undefined)
-  )
-    return null;
   if (access.scopeId !== undefined) {
     if (typeof access.scopeId !== "string" || !access.principalId) return null;
     const { kind, ref } = parseScopeId(access.scopeId);
