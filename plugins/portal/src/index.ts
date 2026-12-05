@@ -616,7 +616,7 @@ async function handleConfirm(
   const sealed = { "cross-origin-opener-policy": "same-origin", "cache-control": "no-store" };
   try {
     const body = isPost ? JSON.stringify({ form: await readBody(req, CONFIRM_FORM_BYTES) }) : "";
-    const path = withSourceAuthNonce(`/v1/bot-confirmations/${o.id}`, CORE_SIGNING_SECRET);
+    const path = withSourceAuthNonce(`/v1/bot-confirmations/${encodeURIComponent(o.id)}`, CORE_SIGNING_SECRET);
     const r = await fetch(`${CORE}${path}`, {
       method: o.method,
       redirect: "manual",
@@ -1076,12 +1076,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return handleSelfConnect(res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
   }
 
-  const confirm = /^\/confirm\/(b[cx]_[0-9a-f-]+)$/.exec(pathname);
-  if (confirm && (method === "GET" || method === "POST")) {
+  const confirmId = pathname.startsWith("/confirm/") ? pathname.slice("/confirm/".length) : "";
+  const confirmable = (confirmId.startsWith("bc_") || confirmId.startsWith("bx_")) && !confirmId.includes("/");
+  if (confirmable && (method === "GET" || method === "POST")) {
     if (!navigatedHere(req) || (method === "POST" && !sameOriginRequest(req)))
       return sendHtml(res, 403, connectPage({ title: "Open this page directly", body: "Follow the link itself." }));
     if (!session) return consentBounce();
-    return handleConfirm(req, res, { method, id: confirm[1]!, session });
+    return handleConfirm(req, res, { method, id: confirmId, session });
   }
 
   const dropForm = /^\/drop\/([^/]+)\/form$/.exec(pathname);

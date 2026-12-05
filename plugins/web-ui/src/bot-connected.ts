@@ -15,6 +15,7 @@ interface Exchange {
   asker: string;
   state: ExchangeState;
   reply?: string;
+  unannounced?: true;
   createdAt: number;
   review: string | null;
   mine: boolean;
@@ -28,7 +29,7 @@ interface Connection {
   owner: string | null;
   state: ConnectionState;
   direct: boolean;
-  earlier: number | null;
+  earlier: string | null;
   replyRule?: "ask" | "auto" | "direct";
   pins?: Array<{ path: string; seq: number }>;
   stalePins?: string[];
@@ -40,7 +41,7 @@ interface Connection {
 
 export interface ConnectedBots {
   owner: boolean;
-  askable: Array<{ roomId: string; bot: string }>;
+  askable: Array<{ roomId: string; bot: string; team: string | null }>;
   connections: Connection[];
 }
 
@@ -89,7 +90,7 @@ function connectionLabel(connection: Connection): string {
   if (connection.direct) return "Same people on both sides, so it answers without asking you";
   if (connection.stalePins?.length) return `File updated: ${connection.stalePins.join(", ")} needs re-approval`;
   return connection.replyRule === "auto"
-    ? `Auto-reply from chosen files only · ${connection.pins?.length ?? 0} pinned`
+    ? `Auto-reply from chosen files only · ${connection.pins?.length === 1 ? "1 chosen file" : `${connection.pins?.length ?? 0} chosen files`}`
     : "Ask me before replying";
 }
 
@@ -98,7 +99,7 @@ function exchangeLabel(exchange: Exchange, connection: Connection): string {
     proposed: "Not sent yet",
     waiting: connection.state === "active" ? "Waiting for reply" : connectionLabel(connection),
     held: connection.direction === "answers" ? "Draft waiting for the owner" : "Waiting for reply",
-    released: "Answered",
+    released: exchange.unannounced ? "Answered here only: the chat could not be told" : "Answered",
     declined: `${connection.direction === "asks" ? connection.bot : "This Bot"} did not answer`,
     cancelled: "Closed without an answer: the connection ended or the question was withdrawn",
   };
@@ -277,7 +278,10 @@ export function openAskDialog(
                   }}
                 >
                   ${askable.map(
-                    (bot) => html`<option value=${bot.roomId} ?selected=${bot.roomId === roomId}>${bot.bot}</option>`,
+                    (bot) =>
+                      html`<option value=${bot.roomId} ?selected=${bot.roomId === roomId}>
+                        ${bot.bot} · ${bot.team ?? "Just me"}
+                      </option>`,
                   )}
                   <option value="" ?selected=${!roomId}>Another team's Bot (connect code)</option>
                 </select></label

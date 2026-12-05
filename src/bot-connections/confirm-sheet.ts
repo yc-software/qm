@@ -76,12 +76,15 @@ function connectSheet(sheet: Extract<Sheet, { action: "connect" }>): string {
     proposed: "",
     ended: "",
   };
+  const keeps = sheet.state === "active";
+  const auto = keeps && sheet.replyRule === "auto";
   const files = sheet.files
     .map((file) => {
       const shared = { current: " · shared now", changed: " · changed since you shared it", none: "" }[
         file.shared ?? "none"
       ];
-      return `<label class="pick"><input type="checkbox" name="pin" value="${file.seq}:${escapeHtml(file.path)}"><span>${escapeHtml(file.path)}<small>Version ${file.seq} · ${sizeOf.format(file.size)}${shared}</small></span></label>`;
+      const ticked = keeps && file.shared === "current" ? " checked" : "";
+      return `<label class="pick"><input type="checkbox" name="pin" value="${file.seq}:${escapeHtml(file.path)}"${ticked}><span>${escapeHtml(file.path)}<small>Version ${file.seq} · ${sizeOf.format(file.size)}${shared}</small></span></label>`;
     })
     .join("\n");
   return `<h1 id="title">${headings[sheet.state]}</h1>
@@ -91,8 +94,8 @@ ${sheet.state === "paused" ? `<p class="warn">Who can read ${source}'s chat, or 
 ${form(
   sheet,
   `<fieldset><legend>How should ${target} reply?</legend>
-<label class="pick"><input type="radio" name="rule" value="ask" checked><span>Ask me before replying<small>${target} drafts each answer and you approve the exact text.</small></span></label>
-<label class="pick"><input type="radio" name="rule" value="auto"${files ? "" : " disabled"}><span>Auto-reply from chosen files only<small>Answers come only from the files you tick below, at the version shown. Anything else waits for you.</small></span></label>
+<label class="pick"><input type="radio" name="rule" value="ask"${auto ? "" : " checked"}><span>Ask me before replying<small>${target} drafts each answer and you approve the exact text.</small></span></label>
+<label class="pick"><input type="radio" name="rule" value="auto"${files ? "" : " disabled"}${auto ? " checked" : ""}><span>Auto-reply from chosen files only<small>Answers come only from the files you tick below, at the version shown. Anything else waits for you.</small></span></label>
 </fieldset>
 <fieldset><legend>Files safe to share with ${team(sheet)}</legend>
 <p class="warn">Text from every file you tick WILL be shared with ${team(sheet)} without asking you again. They cannot open the files themselves. If a file changes later, auto-reply stops using it until you approve the new version.</p>

@@ -15,6 +15,7 @@ import {
   answersDirectly,
   audienceCleared,
   createExchangeRunner,
+  exchangeLockKey,
   type RoomWake,
 } from "../bot-connections/exchange-runner.ts";
 import type { ComposeModel } from "../bot-connections/reply-composer.ts";
@@ -44,6 +45,7 @@ interface BotExchangeView {
   state: ExchangeState;
   holdReason?: HoldReason;
   reply?: string;
+  unannounced?: true;
   createdAt: number;
   review: string | null;
   mine: boolean;
@@ -57,7 +59,7 @@ export interface BotConnectionView {
   owner: string | null;
   state: ConnectionState;
   direct: boolean;
-  earlier: number | null;
+  earlier: string | null;
   replyRule?: ReplyRule;
   pins?: DrivePin[];
   stalePins?: string[];
@@ -151,12 +153,14 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       void app.advanceBotExchange(tenant, id).catch(reportFailureAs("bot connection: advance", undefined, id));
   };
 
-  async function sameScopeRooms(tenant: Tenant, principalId: string, source: BotRoom) {
+  async function sameReaderRooms(tenant: Tenant, principalId: string, source: BotRoom): Promise<BotRoom[]> {
     const standing = await deps.sessions.standingBotRoots(tenant, source.root.scopeId);
-    return helpers.botAccess.readable(
+    const readable = await helpers.botAccess.readable(
       [principalId],
       standing.filter((root) => root.id !== source.root.id && root.personaId),
     );
+    const nearby = await roomsOf(readable.map((root) => root.id));
+    return [...nearby.values()].filter((room) => room.audienceHash === source.audienceHash);
   }
 
   async function roomSeenBy(principalId: string, sessionId: string): Promise<BotRoom | null> {
@@ -194,6 +198,7 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       state: exchange.state === "held" && !viewer.answers ? "waiting" : exchange.state,
       ...(exchange.holdReason && viewer.answers ? { holdReason: exchange.holdReason } : {}),
       ...(exchange.reply !== undefined ? { reply: exchange.reply } : {}),
+      ...(exchange.failedReason !== undefined && !viewer.answers ? { unannounced: true as const } : {}),
       createdAt: exchange.createdAt,
       review,
       mine: samePerson(exchange.asker, viewer.principalId),
@@ -225,41 +230,47 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         ...new Set([...exchanges.map((exchange) => exchange.asker), ...[...others.values()].flatMap(ownerOf)]),
       ]);
       const nameIn = (principal: string): string => names.get(principal)?.displayName ?? "Someone";
-      const linked = new Set(found.flatMap((connection) => [connection.sourceRootId, connection.targetRootId]));
-      const [nearby, bots] =
-        owner && !earlier
-          ? await Promise.all([
-              sameScopeRooms(tenant, principalId, room),
-              deps.personas!.summaries(tenant, principalId, room.root.scopeId),
-            ])
-          : [[], []];
-      const botNames = new Map(bots.map((bot) => [bot.id, bot.name]));
+      const linked = new Set(
+        found
+          .filter((connection) => !answers(connection) && !startsConnection(connection.state))
+          .map((connection) => connection.targetRootId),
+      );
+      const nearby = owner && !earlier ? await sameReaderRooms(tenant, principalId, room) : [];
       const views = found.flatMap((connection): BotConnectionView[] => {
         const answering = answers(connection);
         const other = others.get(answering ? connection.sourceRootId : connection.targetRootId);
         if (!other) return [];
-        const direct = answersDirectly(connection);
+        const sameReaders = room.audienceHash === other.audienceHash;
+        const stored = answersDirectly(connection);
+        const direct = sameReaders && (stored || (!answering && startsConnection(connection.state)));
+        const unseen = answering && !owner && (connection.state === "paused" || (stored && !sameReaders));
         const cleared =
           connection.state === "active" &&
-          !direct &&
+          !stored &&
           audienceCleared(connection, answering ? other : room, answering ? room : other);
         const mine = answering && owner;
-        const asked = exchanges.filter((exchange) => exchange.connectionId === connection.id);
+        const asked = exchanges.filter(
+          (exchange) => exchange.connectionId === connection.id && !(unseen && exchange.state === "waiting"),
+        );
+        const last = asked[EXCHANGE_PAGE - 1];
         return [
           {
             id: connection.id,
             direction: answering ? "answers" : "asks",
             bot: other.botName,
-            team: answering && other.teamName ? `${other.teamName} · ${peopleCount(other.readers.length)}` : null,
+            team:
+              (answering || sameReaders) && other.teamName
+                ? `${other.teamName} · ${peopleCount(other.readers.length)}`
+                : null,
             owner: other.ownerId ? nameIn(other.ownerId) : null,
             state: connection.state,
             direct,
-            earlier: asked[EXCHANGE_PAGE - 1]?.createdAt ?? null,
+            earlier: last ? `${last.createdAt}:${last.id}` : null,
             ...(answering
               ? { replyRule: connection.replyRule, pins: connection.pins, stalePins: connection.stalePins }
               : {}),
             review: mine && needsOwner(connection) ? sheetPath(connection.id) : null,
-            manage: mine && connection.state === "active" && !direct ? sheetPath(connection.id) : null,
+            manage: mine && connection.state === "active" && !stored ? sheetPath(connection.id) : null,
             canEnd: owner && !startsConnection(connection.state),
             exchanges: asked
               .filter((exchange) => exchange.state !== "proposed" || samePerson(exchange.asker, principalId))
@@ -278,8 +289,8 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       return {
         owner,
         askable: nearby
-          .filter((root) => !linked.has(root.id))
-          .map((root) => ({ roomId: root.id, bot: botNames.get(root.personaId!) ?? root.title ?? "Bot" })),
+          .filter((near) => !linked.has(near.root.id))
+          .map((near) => ({ roomId: near.root.id, bot: near.botName, team: near.teamName })),
         connections: views,
       };
     },
@@ -301,10 +312,10 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
         );
         target = chosen ? await rooms.of(chosen.targetRootId) : null;
       } else if ("roomId" in to) {
-        const nearby = (await sameScopeRooms(tenant, principalId, source)).some((root) => root.id === to.roomId);
-        target = nearby ? await rooms.of(to.roomId) : null;
+        const nearby = await sameReaderRooms(tenant, principalId, source);
+        target = nearby.find((room) => room.root.id === to.roomId) ?? null;
       } else {
-        const code = await connections.store.redeemCode(tenant, codeHashOf(to.code));
+        const code = await connections.store.codeTarget(tenant, codeHashOf(to.code));
         const offered = code ? await rooms.of(code.targetRootId) : null;
         target = offered && ownsRoom(offered, code!.createdBy) && offered.root.id !== source.root.id ? offered : null;
       }
@@ -312,26 +323,44 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
       const known = mine.find(
         (connection) => connection.sourceRootId === source.root.id && connection.targetRootId === target.root.id,
       );
-      const direct = source.audienceHash === target.audienceHash && (!known || answersDirectly(known));
       const starts = !known || startsConnection(known.state);
-      if (!direct && starts && !ownsRoom(source, principalId)) return ownerOnly();
-      const connection = await connections.store.pair(tenant, {
-        id: `bc_${randomUUID()}`,
-        sourceRootId: source.root.id,
-        targetRootId: target.root.id,
-        state: direct ? "active" : "proposed",
-        replyRule: direct ? "direct" : "ask",
-        audienceHash: source.audienceHash,
-        requestedBy: principalId,
-      });
+      const direct = source.audienceHash === target.audienceHash && (starts || answersDirectly(known));
+      if (starts && !ownsRoom(source, principalId)) return ownerOnly();
+      const connection = await connections.store.pair(
+        tenant,
+        {
+          id: `bc_${randomUUID()}`,
+          sourceRootId: source.root.id,
+          targetRootId: target.root.id,
+          state: direct ? "active" : "proposed",
+          replyRule: direct ? "direct" : "ask",
+          audienceHash: source.audienceHash,
+          requestedBy: principalId,
+        },
+        "code" in to ? codeHashOf(to.code) : undefined,
+      );
+      if (!connection) return UNAVAILABLE;
+      const readers = direct ? await roomsOf([source.root.id, target.root.id]) : new Map<string, BotRoom>();
+      const stillSame =
+        direct && readers.get(source.root.id)?.audienceHash === readers.get(target.root.id)?.audienceHash;
       const exchangeId = `bx_${randomUUID()}`;
-      const sent = await connections.store.locked(tenant, connection.id, async (locked) => {
-        const now = direct && answersDirectly(locked.connection);
-        await locked.open({ id: exchangeId, asker: principalId, question, state: now ? "waiting" : "proposed" });
-        return now;
+      const opened = await connections.store.locked(tenant, connection.id, async (locked) => {
+        if (stillSame && startsConnection(locked.connection.state))
+          await locked.update({
+            state: "active",
+            replyRule: "direct",
+            audienceHash: source.audienceHash,
+            requestedBy: principalId,
+            approvedBy: null,
+            pins: [],
+          });
+        const sent = stillSame && answersDirectly(locked.connection);
+        await locked.open({ id: exchangeId, asker: principalId, question, state: sent ? "waiting" : "proposed" });
+        return { sent };
       });
-      if (sent) advanceLater(tenant, [exchangeId]);
-      return { ok: true, exchangeId, review: sent ? null : sheetPath(exchangeId) };
+      if (!opened) return UNAVAILABLE;
+      if (opened.sent) advanceLater(tenant, [exchangeId]);
+      return { ok: true, exchangeId, review: opened.sent ? null : sheetPath(exchangeId) };
     },
 
     async mintBotConnectCode(tenant, principalId, sessionId) {
@@ -368,12 +397,15 @@ export function createBotConnectionMethods(deps: AppDeps, app: App, helpers: App
     async withdrawBotAsk(tenant, principalId, exchangeId) {
       const exchange = await connections?.store.exchange(tenant, exchangeId);
       if (!connections || !exchange || !samePerson(exchange.asker, principalId)) return false;
-      const withdrawn = await connections.store.locked(
-        tenant,
-        exchange.connectionId,
-        async (locked) =>
-          (await locked.drop(exchangeId)) ||
-          (await locked.settle(exchangeId, ["waiting", "held"], { state: "cancelled", closedAt: Date.now() })) !== null,
+      const withdrawn = await deps.advisoryLock.tryWithLock(exchangeLockKey(exchangeId), () =>
+        connections.store.locked(
+          tenant,
+          exchange.connectionId,
+          async (locked) =>
+            (await locked.drop(exchangeId)) ||
+            (await locked.settle(exchangeId, ["waiting", "held"], { state: "cancelled", closedAt: Date.now() })) !==
+              null,
+        ),
       );
       return withdrawn === true;
     },

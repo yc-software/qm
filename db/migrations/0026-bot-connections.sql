@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS public.bot_exchanges (
     created_at bigint NOT NULL,
     closed_at bigint,
     delivered_at bigint,
+    failed_reason text,
     CONSTRAINT bot_exchanges_pkey PRIMARY KEY (tenant_id, id),
     CONSTRAINT bot_exchanges_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id),
     CONSTRAINT bot_exchanges_connection_id_fkey FOREIGN KEY (tenant_id, connection_id) REFERENCES public.bot_connections(tenant_id, id) ON DELETE CASCADE,
@@ -53,7 +54,7 @@ CREATE TABLE IF NOT EXISTS public.bot_exchanges (
 
 CREATE INDEX IF NOT EXISTS bot_exchanges_by_connection ON public.bot_exchanges USING btree (tenant_id, connection_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS bot_exchanges_open ON public.bot_exchanges USING btree (tenant_id, connection_id) WHERE (state = ANY (ARRAY['proposed'::text, 'waiting'::text, 'held'::text]));
-CREATE INDEX IF NOT EXISTS bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL)));
+CREATE INDEX IF NOT EXISTS bot_exchanges_unsettled ON public.bot_exchanges USING btree (created_at) WHERE ((state = 'waiting'::text) OR ((state = 'released'::text) AND (delivered_at IS NULL) AND (failed_reason IS NULL)));
 
 ALTER TABLE public.bot_exchanges ENABLE ROW LEVEL SECURITY;
 
@@ -71,6 +72,8 @@ CREATE TABLE IF NOT EXISTS public.bot_connect_codes (
     CONSTRAINT bot_connect_codes_target_root_id_fkey FOREIGN KEY (tenant_id, target_root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS bot_connect_codes_by_target ON public.bot_connect_codes USING btree (tenant_id, target_root_id);
+
 ALTER TABLE public.bot_connect_codes ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS tenant_isolation ON public.bot_connect_codes;
@@ -79,4 +82,4 @@ CREATE POLICY tenant_isolation ON public.bot_connect_codes USING ((tenant_id = p
 CREATE OR REPLACE FUNCTION public.claim_bot_exchanges() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT asked.tenant_id, asked.id FROM bot_exchanges asked JOIN bot_connections via ON via.tenant_id = asked.tenant_id AND via.id = asked.connection_id WHERE ((asked.state = 'waiting' AND via.state = 'active') OR (asked.state = 'released' AND asked.delivered_at IS NULL)) AND asked.tenant_id IN (SELECT qm_serving_tenants()) ORDER BY asked.created_at $$;
+    AS $$ SELECT asked.tenant_id, asked.id FROM bot_exchanges asked JOIN bot_connections via ON via.tenant_id = asked.tenant_id AND via.id = asked.connection_id WHERE ((asked.state = 'waiting' AND via.state = 'active') OR (asked.state = 'released' AND asked.delivered_at IS NULL AND asked.failed_reason IS NULL)) AND asked.tenant_id IN (SELECT qm_serving_tenants()) ORDER BY asked.created_at $$;

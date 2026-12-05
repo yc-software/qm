@@ -51,6 +51,12 @@ export interface BotExchange {
   createdAt: number;
   closedAt?: number;
   deliveredAt?: number;
+  failedReason?: string;
+}
+
+export interface ExchangeCursor {
+  at: number;
+  id: string;
 }
 
 type ConnectionPatch = Partial<Pick<BotConnection, "state" | "replyRule" | "pins" | "audienceHash" | "requestedBy">> & {
@@ -58,7 +64,10 @@ type ConnectionPatch = Partial<Pick<BotConnection, "state" | "replyRule" | "pins
 };
 
 export type ExchangePatch = Partial<
-  Pick<BotExchange, "state" | "holdReason" | "draft" | "sources" | "reply" | "releasedBy" | "closedAt" | "deliveredAt">
+  Pick<
+    BotExchange,
+    "state" | "holdReason" | "draft" | "sources" | "reply" | "releasedBy" | "closedAt" | "deliveredAt" | "failedReason"
+  >
 >;
 
 export interface LockedConnection {
@@ -76,7 +85,7 @@ export interface BotConnectionStore {
   connection(tenant: Tenant, id: string): Promise<BotConnection | null>;
   connectionsOf(tenant: Tenant, rootIds: readonly string[]): Promise<BotConnection[]>;
   exchange(tenant: Tenant, id: string): Promise<BotExchange | null>;
-  exchangesOf(tenant: Tenant, connectionIds: readonly string[], before?: number): Promise<BotExchange[]>;
+  exchangesOf(tenant: Tenant, connectionIds: readonly string[], before?: ExchangeCursor): Promise<BotExchange[]>;
   waitingIn(tenant: Tenant, connectionId: string): Promise<string[]>;
   pair(
     tenant: Tenant,
@@ -84,13 +93,14 @@ export interface BotConnectionStore {
       BotConnection,
       "id" | "sourceRootId" | "targetRootId" | "state" | "replyRule" | "audienceHash" | "requestedBy"
     >,
-  ): Promise<BotConnection>;
+    codeHash?: string,
+  ): Promise<BotConnection | null>;
   locked<T>(tenant: Tenant, connectionId: string, work: (held: LockedConnection) => Promise<T>): Promise<T | null>;
   mintCode(
     tenant: Tenant,
     code: { codeHash: string; targetRootId: string; createdBy: string; expiresAt: number },
   ): Promise<void>;
-  redeemCode(tenant: Tenant, codeHash: string): Promise<{ targetRootId: string; createdBy: string } | null>;
+  codeTarget(tenant: Tenant, codeHash: string): Promise<{ targetRootId: string; createdBy: string } | null>;
   claimUnsettled(): Promise<ClaimedRow[]>;
 }
 
@@ -111,7 +121,7 @@ const CONNECTION = `id, source_root_id, target_root_id, state, reply_rule, pins,
            WHERE held.tenant_id = bot_connections.tenant_id AND held.connection_id = bot_connections.id
              AND held.state = 'held') AS has_held`;
 const EXCHANGE =
-  "id, connection_id, asker, question, state, hold_reason, draft, sources, reply, released_by, created_at, closed_at, delivered_at";
+  "id, connection_id, asker, question, state, hold_reason, draft, sources, reply, released_by, created_at, closed_at, delivered_at, failed_reason";
 
 const CONNECTION_COLUMNS: Record<keyof ConnectionPatch, string> = {
   state: "state",
@@ -131,6 +141,7 @@ const EXCHANGE_COLUMNS: Record<keyof ExchangePatch, string> = {
   releasedBy: "released_by",
   closedAt: "closed_at",
   deliveredAt: "delivered_at",
+  failedReason: "failed_reason",
 };
 
 function toConnection(r: Row): BotConnection {
@@ -167,6 +178,7 @@ function toExchange(r: Row): BotExchange {
     createdAt: Number(r.created_at),
     ...(r.closed_at != null ? { closedAt: Number(r.closed_at) } : {}),
     ...(r.delivered_at != null ? { deliveredAt: Number(r.delivered_at) } : {}),
+    ...(r.failed_reason != null ? { failedReason: r.failed_reason as string } : {}),
   };
 }
 
@@ -288,16 +300,17 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
 
     async exchangesOf(tenant, connectionIds, before) {
       if (!connectionIds.length) return [];
-      const of = "FROM bot_exchanges WHERE tenant_id = $1 AND connection_id = wanted.connection_id AND created_at < $3";
+      const of =
+        "FROM bot_exchanges WHERE tenant_id = $1 AND connection_id = wanted.connection_id AND (created_at, id) < ($3::bigint, $4::text)";
       const rows = await pg.forTenant(tenant).q(
         `SELECT listed.* FROM unnest($2::text[]) AS wanted(connection_id)
           CROSS JOIN LATERAL (
-            (SELECT ${EXCHANGE} ${of} ORDER BY created_at DESC LIMIT ${EXCHANGE_PAGE})
+            (SELECT ${EXCHANGE} ${of} ORDER BY created_at DESC, id DESC LIMIT ${EXCHANGE_PAGE})
             UNION
             (SELECT ${EXCHANGE} ${of} AND state = ANY (ARRAY['proposed', 'waiting', 'held']))
           ) listed
-          ORDER BY listed.created_at DESC`,
-        [tenant.id, [...connectionIds], before ?? Number.MAX_SAFE_INTEGER],
+          ORDER BY listed.created_at DESC, listed.id DESC`,
+        [tenant.id, [...connectionIds], before?.at ?? Number.MAX_SAFE_INTEGER, before?.id ?? ""],
       );
       return rows.map(toExchange);
     },
@@ -312,27 +325,39 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
       return rows.map((row) => row.id as string);
     },
 
-    async pair(tenant, seed) {
+    async pair(tenant, seed, codeHash) {
       const now = Date.now();
-      const [row] = await pg.forTenant(tenant).q(
-        `INSERT INTO bot_connections
+      return pg.forTenant(tenant).transaction(async (client) => {
+        const redeemed =
+          codeHash === undefined ||
+          (
+            await client.query(
+              `DELETE FROM bot_connect_codes
+                WHERE tenant_id = $1 AND code_hash = $2 AND target_root_id = $3 AND expires_at >= $4`,
+              [tenant.id, codeHash, seed.targetRootId, now],
+            )
+          ).rowCount === 1;
+        if (!redeemed) return null;
+        const paired = await client.query<Row>(
+          `INSERT INTO bot_connections
            (tenant_id, id, source_root_id, target_root_id, state, reply_rule, audience_hash, requested_by, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $9, $6, $7, $8, $8)
          ON CONFLICT (tenant_id, source_root_id, target_root_id) DO UPDATE SET updated_at = bot_connections.updated_at
          RETURNING ${CONNECTION}`,
-        [
-          tenant.id,
-          seed.id,
-          seed.sourceRootId,
-          seed.targetRootId,
-          seed.state,
-          seed.audienceHash,
-          seed.requestedBy,
-          now,
-          seed.replyRule,
-        ],
-      );
-      return toConnection(row!);
+          [
+            tenant.id,
+            seed.id,
+            seed.sourceRootId,
+            seed.targetRootId,
+            seed.state,
+            seed.audienceHash,
+            seed.requestedBy,
+            now,
+            seed.replyRule,
+          ],
+        );
+        return toConnection(paired.rows[0]!);
+      });
     },
 
     async locked(tenant, connectionId, work) {
@@ -359,10 +384,10 @@ export function createPostgresBotConnectionStore(connectionString: string): BotC
       });
     },
 
-    async redeemCode(tenant, codeHash) {
+    async codeTarget(tenant, codeHash) {
       const [row] = await pg.forTenant(tenant).q(
-        `DELETE FROM bot_connect_codes WHERE tenant_id = $1 AND code_hash = $2 AND expires_at >= $3
-         RETURNING target_root_id, created_by`,
+        `SELECT target_root_id, created_by FROM bot_connect_codes
+          WHERE tenant_id = $1 AND code_hash = $2 AND expires_at >= $3`,
         [tenant.id, codeHash, Date.now()],
       );
       return row ? { targetRootId: row.target_root_id as string, createdBy: row.created_by as string } : null;

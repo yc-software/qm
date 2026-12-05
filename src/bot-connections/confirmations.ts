@@ -348,12 +348,8 @@ export function createConfirmations(deps: ConfirmationDeps) {
       const found = await located(tenant, id);
       if (!found || binding.target !== id || !samePerson(binding.requester, principalId))
         return { outcome: EXPIRED, found: null };
+      const { source, target } = found;
       const outcome = await store.locked(tenant, found.connection.id, async (locked) => {
-        const [source, target] = await Promise.all([
-          rooms.of(locked.connection.sourceRootId),
-          rooms.of(locked.connection.targetRootId),
-        ]);
-        if (!source || !target) return EXPIRED;
         if (binding.version !== locked.connection.version || binding.audienceHash !== source.audienceHash)
           return {
             status: "changed",

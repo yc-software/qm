@@ -51,6 +51,8 @@ export interface ExchangeRunnerDeps {
 
 type Approval = Pick<BotConnection, "state" | "replyRule" | "audienceHash" | "approvedBy">;
 
+export const exchangeLockKey = (exchangeId: string): string => `bot-exchange:${exchangeId}`;
+
 export const answersDirectly = (connection: Pick<BotConnection, "state" | "replyRule">): boolean =>
   connection.state === "active" && connection.replyRule === "direct";
 
@@ -134,23 +136,19 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
 
   async function release(
     tenant: Tenant,
+    asked: Pick<BotConnection, "sourceRootId" | "targetRootId">,
     exchange: BotExchange,
     reply: string,
     sources: ReplySource[],
     autoVersion: number | null,
   ): Promise<void> {
     const direct = autoVersion === null;
-    let target: BotRoom | null = null;
+    const [source, target] = await Promise.all([rooms.of(asked.sourceRootId), rooms.of(asked.targetRootId)]);
+    if (!source || !target) return;
     const settled = await store.locked(tenant, exchange.connectionId, async (locked) => {
       const connection = locked.connection;
       if (connection.state !== "active" || direct !== answersDirectly(connection)) return null;
       if (!direct && connection.version !== autoVersion) return null;
-      const [source, answering] = await Promise.all([
-        rooms.of(connection.sourceRootId),
-        rooms.of(connection.targetRootId),
-      ]);
-      target = answering;
-      if (!source || !target) return null;
       const changed = direct ? [] : await locked.changedPins(connection.pins);
       const paused = await pausedNow(locked, source, target);
       const patch: ExchangePatch =
@@ -161,7 +159,7 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
       return moved ? { connection: locked.connection, exchange: moved } : null;
     });
     if (settled?.exchange.state === "released") return deliver(tenant, settled.connection, settled.exchange);
-    if (settled && target) await deps.onHeld(tenant, settled.connection, settled.exchange, target);
+    if (settled) await deps.onHeld(tenant, settled.connection, settled.exchange, target);
   }
 
   async function answer(tenant: Tenant, connection: BotConnection, exchange: BotExchange): Promise<void> {
@@ -175,6 +173,13 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
     }
     if (answersDirectly(connection)) {
       const asker = await deps.nameOf(exchange.asker);
+      const stillAsked = await store.locked(
+        tenant,
+        connection.id,
+        async (locked) =>
+          answersDirectly(locked.connection) && (await locked.exchange(exchange.id))?.state === "waiting",
+      );
+      if (!stillAsked) return;
       const outcome = await deps.wake({
         room: target,
         actor: exchange.asker,
@@ -193,7 +198,7 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
       });
       if (outcome.inFlight) return;
       const reply = outcome.reply?.trim();
-      if (reply) return release(tenant, exchange, reply, [], null);
+      if (reply) return release(tenant, connection, exchange, reply, [], null);
       reportFailure(
         "bot connection: no answer",
         new Error(outcome.note ?? outcome.errorCode ?? outcome.status ?? "the turn did not run"),
@@ -210,29 +215,38 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
     }
     const compose = deps.compose;
     if (!compose) return hold(tenant, connection.id, exchange.id, { holdReason: "owner_review", draft: "" }, target);
+    const drafted = await draft(tenant, connection, exchange, compose).catch((error: unknown) => {
+      reportFailure("bot connection: draft failed", error, exchange.id);
+      return { holdReason: "owner_review" as const, draft: "" };
+    });
+    if ("release" in drafted)
+      return release(tenant, connection, exchange, drafted.release, drafted.sources, connection.version);
+    await hold(tenant, connection.id, exchange.id, drafted, target);
+  }
+
+  async function draft(
+    tenant: Tenant,
+    connection: BotConnection,
+    exchange: BotExchange,
+    compose: ComposeModel,
+  ): Promise<{ release: string; sources: ReplySource[] } | Pick<ExchangePatch, "holdReason" | "draft" | "sources">> {
     const pinned = await gather(tenant, connection);
     const stale = connection.stalePins.length > 0;
     const auto =
       connection.replyRule === "auto" && !stale && pinned.files.length && !pinned.unread.length
         ? await composeReply(compose, exchange.question, pinned.files)
         : null;
-    if (auto?.covered) return release(tenant, exchange, auto.answer, pinned.files.map(sourceOf), connection.version);
+    if (auto?.covered) return { release: auto.answer, sources: pinned.files.map(sourceOf) };
     const all = await gather(tenant, connection, pinned);
-    let draft = auto?.answer ?? "";
+    let text = auto?.answer ?? "";
     if (all.files.length > pinned.files.length || (!auto && all.files.length))
-      draft = (await composeReply(compose, exchange.question, all.files)).answer;
+      text = (await composeReply(compose, exchange.question, all.files)).answer;
     let holdReason: ExchangePatch["holdReason"] = "owner_review";
     if (connection.replyRule === "auto") {
       const missed = pinned.unread.length ? "file_unread" : "not_covered";
       holdReason = stale ? "file_changed" : missed;
     }
-    await hold(
-      tenant,
-      connection.id,
-      exchange.id,
-      { holdReason, draft, sources: [...all.files.map(sourceOf), ...all.unread] },
-      target,
-    );
+    return { holdReason, draft: text, sources: [...all.files.map(sourceOf), ...all.unread] };
   }
 
   async function deliver(tenant: Tenant, connection: BotConnection, exchange: BotExchange): Promise<void> {
@@ -263,24 +277,24 @@ export function createExchangeRunner(deps: ExchangeRunnerDeps) {
         })
       : null;
     if (outcome?.inFlight) return;
-    if (outcome && (!outcome.ran || outcome.status === "failed" || outcome.status === "refused"))
-      reportFailure(
-        "bot connection: reply not announced in the asking chat",
-        new Error(outcome.note ?? outcome.errorCode ?? outcome.status ?? "the turn did not run"),
-        exchange.id,
-      );
+    let failedReason: string | null = null;
+    if (!outcome) failedReason = "nobody in the asking chat can run its Bot";
+    else if (outcome.authzFailed || outcome.status === "failed" || outcome.status === "refused")
+      failedReason = outcome.note ?? outcome.errorCode ?? outcome.status ?? "the asking Bot could not be woken";
+    if (failedReason !== null)
+      reportFailure("bot connection: reply not announced in the asking chat", new Error(failedReason), exchange.id);
     await store.locked(tenant, connection.id, (locked) =>
-      locked.settle(exchange.id, ["released"], { deliveredAt: Date.now() }),
+      locked.settle(exchange.id, ["released"], failedReason === null ? { deliveredAt: Date.now() } : { failedReason }),
     );
   }
 
   return {
     async advance(tenant: Tenant, exchangeId: string): Promise<void> {
-      await deps.lock.tryWithLock(`bot-exchange:${exchangeId}`, async () => {
+      await deps.lock.tryWithLock(exchangeLockKey(exchangeId), async () => {
         const exchange = await store.exchange(tenant, exchangeId);
         const connection = exchange && (await store.connection(tenant, exchange.connectionId));
         if (!exchange || !connection) return;
-        if (exchange.state === "released" && exchange.deliveredAt === undefined)
+        if (exchange.state === "released" && exchange.deliveredAt === undefined && exchange.failedReason === undefined)
           return deliver(tenant, connection, exchange);
         if (exchange.state === "waiting" && connection.state === "active") return answer(tenant, connection, exchange);
       });

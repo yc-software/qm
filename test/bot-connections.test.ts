@@ -216,6 +216,12 @@ test("auto-reply answers only from the pinned version and holds everything else 
   );
   const pin = `${await t.save(FAQ, "expense review\nSix business days.")}:${FAQ}`;
   await t.confirm(DEVON, connectionId, { decision: "connect", rule: "auto", pin });
+  const manage = confirmSheetHtml({
+    ...(await t.app.botConfirmSheet(t.tenant, DEVON, connectionId))!,
+    seal: "",
+  } as never);
+  assert.match(manage, /value="auto" checked/, "Manage opens on the rule in force");
+  assert.match(manage, /:faq\/expenses\.md" checked/, "and keeps the file that is shared now ticked");
   const switched = await t.ask(MAYA, "expense review", { connectionId });
   await t.confirm(MAYA, switched, { decision: "send" });
   t.during.compose = () => t.confirm(DEVON, connectionId, { decision: "connect", rule: "ask" });
@@ -260,6 +266,34 @@ test("a new person in the asking team pauses the connection before anything more
   const reviewed = await t.confirm(DEVON, racing, { decision: "release", reply: "Two business days." });
   assert.equal(reviewed.outcome.status, "done");
   assert.match(reviewed.outcome.status === "done" ? reviewed.outcome.message : "", /Sales \(3 people\)/);
+});
+
+test("declining a request ends it, only the asker withdraws, and a draft that fails still reaches the owner", async () => {
+  const t = await teams();
+  const unsent = await t.ask(MAYA, "expense review");
+  assert.equal(await t.app.withdrawBotAsk(t.tenant, SAM, unsent), false, "someone else's question");
+  assert.equal(await t.app.withdrawBotAsk(t.tenant, MAYA, unsent), true);
+  assert.equal((await t.app.botConnections(t.tenant, MAYA, t.sales.room.id))!.connections.length, 0);
+  const refused = await t.ask(MAYA, "expense review");
+  await t.confirm(MAYA, refused, { decision: "send" });
+  const { id } = await t.view(DEVON, t.finance.room);
+  assert.equal((await t.confirm(DEVON, id, { decision: "decline" })).outcome.status, "done");
+  const declined = await t.view(MAYA, t.sales.room);
+  assert.deepEqual(
+    [declined.state, declined.exchanges.find((asked) => asked.id === refused)!.state],
+    ["ended", "cancelled"],
+  );
+  const { connectionId, first } = await t.connected("ask");
+  await t.settled(first, "held");
+  assert.equal(await t.app.withdrawBotAsk(t.tenant, MAYA, first), true);
+  assert.equal((await t.view(MAYA, t.sales.room)).exchanges.find((asked) => asked.id === first)!.state, "cancelled");
+  t.during.compose = () => Promise.reject(new Error("the model refused the prompt"));
+  const undrafted = await t.ask(MAYA, "expense review", { connectionId });
+  await t.confirm(MAYA, undrafted, { decision: "send" });
+  await t.settled(undrafted, "held");
+  t.during.compose = undefined;
+  const byHand = await t.app.botConfirmSheet(t.tenant, DEVON, undrafted);
+  assert.ok(byHand?.action === "release" && byHand.draft === "", "the owner can still answer by hand");
 });
 
 test("disconnecting discards an open draft, and asking again waits for the owner", async () => {
@@ -351,7 +385,7 @@ test("Bots with the same people talk without setup until their audiences differ"
   const offered = async (who: string) => (await t.app.botConnections(t.tenant, who, t.sales.room.id))!.askable;
   assert.deepEqual(
     await offered(MAYA),
-    [{ roomId: qaRoom.id, bot: "QA Bot" }],
+    [{ roomId: qaRoom.id, bot: "QA Bot", team: "Sales" }],
     "only Bots of the same team are listed",
   );
   assert.deepEqual(await offered(SAM), [], "and only to the owner");
@@ -365,6 +399,14 @@ test("Bots with the same people talk without setup until their audiences differ"
   assert.equal(direct, true);
   const member = await t.app.askConnectedBot(t.tenant, SAM, t.sales.room.id, { connectionId: id }, "and now?");
   assert.equal(member.ok && member.review, null, "a member asks with no confirmation either");
+  assert.equal(await t.app.endBotConnection(t.tenant, MAYA, id), true);
+  assert.deepEqual(
+    (await offered(MAYA)).map((bot) => bot.roomId),
+    [qaRoom.id],
+    "a disconnected Bot is offered again",
+  );
+  const again = await t.app.askConnectedBot(t.tenant, MAYA, t.sales.room.id, { connectionId: id }, "back?");
+  assert.equal(again.ok && again.review, null, "and reconnects with no approval while the readers are the same");
   await share([]);
   const later = await t.ask(MAYA, "still ready?", { connectionId: id });
   await t.confirm(MAYA, later, { decision: "send" });
@@ -413,13 +455,17 @@ test("only the seal printed on a person's own confirmation page commits it, and 
       await hit(MAYA, first, { decision: "send" }),
       await hit(MAYA, first, { decision: "send", seal: `${seal}x` }),
       await hit(MAYA, first, { decision: "send", seal: await mintSignedPayload(binding.binding, secret) }),
+      await hit(MAYA, first, {
+        decision: "send",
+        seal: await mintSignedPayload({ ...binding.binding, use: "bot-confirmation" }, secret),
+      }),
       await hit(MAYA, other, { decision: "send", seal }),
       await hit(SAM, first, { decision: "send", seal }),
     ];
     assert.deepEqual(
       refused.map((answer) => answer.status),
-      [409, 409, 409, 409, 409],
-      "no seal, a forged seal, a token signed for another purpose, another question and another person",
+      [409, 409, 409, 409, 409, 409],
+      "no seal, a forged seal, a token for another purpose, a seal signed with the secret plugins hold, another question and another person",
     );
     assert.equal((await t.view(MAYA, t.sales.room)).exchanges.find((asked) => asked.id === first)!.state, "proposed");
     assert.equal((await hit(MAYA, first, { decision: "send", seal })).status, 200);

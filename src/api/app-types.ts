@@ -3,6 +3,7 @@ import type { DriveStore } from "../drive/drive-store.ts";
 import type { BotDrive } from "./app-bot-rooms.ts";
 import type { BotAsk, BotAskTarget, BotConnectionDeps, BotConnectionView } from "./app-bot-connections.ts";
 import type { ConfirmBinding, ConfirmOutcome, ConfirmSheet } from "../bot-connections/confirmations.ts";
+import type { ExchangeCursor } from "../bot-connections/connection-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
@@ -489,10 +490,10 @@ export interface App {
     tenant: Tenant,
     principalId: string,
     sessionId: string,
-    earlier?: { connectionId: string; before: number },
+    earlier?: { connectionId: string; before: ExchangeCursor },
   ): Promise<{
     owner: boolean;
-    askable: Array<{ roomId: string; bot: string }>;
+    askable: Array<{ roomId: string; bot: string; team: string | null }>;
     connections: BotConnectionView[];
   } | null>;
   askConnectedBot(

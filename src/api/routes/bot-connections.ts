@@ -31,7 +31,7 @@ function sendSheet(res: ServerResponse, status: number, title: string, content: 
 
 async function confirmSheet(ctx: ApiCtx): Promise<void> {
   const person = ctx.actor?.p;
-  const secret = ctx.deps.signingSecret;
+  const secret = ctx.deps.capabilitySecret ?? ctx.deps.signingSecret;
   const sheet = person && secret ? await ctx.app.botConfirmSheet(tenantOf(ctx), person, ctx.params.id!) : null;
   if (!sheet) return sendSheet(ctx.res, 404, "Nothing to confirm", CONFIRM_UNAVAILABLE_HTML);
   if (sheet.action === "moved") {
@@ -44,7 +44,7 @@ async function confirmSheet(ctx: ApiCtx): Promise<void> {
 
 async function commitConfirmation(ctx: ApiCtx): Promise<void> {
   const person = ctx.actor?.p;
-  const secret = ctx.deps.signingSecret;
+  const secret = ctx.deps.capabilitySecret ?? ctx.deps.signingSecret;
   if (!person || !secret) return sendSheet(ctx.res, 404, "Nothing to confirm", CONFIRM_UNAVAILABLE_HTML);
   const form = new URLSearchParams(isObj(ctx.body) && typeof ctx.body.form === "string" ? ctx.body.form : "");
   const sealed = await verifySignedPayload(form.get("seal") ?? "", secret);
@@ -70,12 +70,13 @@ async function listConnections(ctx: ApiCtx): Promise<void> {
   const principalId = principalOf(ctx, "query");
   if (!principalId) return;
   const connectionId = ctx.url.searchParams.get("connection");
-  const before = Number(ctx.url.searchParams.get("before") ?? Number.NaN);
+  const [at, id] = (ctx.url.searchParams.get("before") ?? "").split(":");
+  const before = { at: Number(at || Number.NaN), id: id ?? "" };
   const view = await ctx.app.botConnections(
     tenantOf(ctx),
     principalId,
     ctx.params.id!,
-    connectionId && Number.isFinite(before) ? { connectionId, before } : undefined,
+    connectionId && Number.isFinite(before.at) ? { connectionId, before } : undefined,
   );
   if (!view) return sendJson(ctx.res, 404, { error: "not_found" });
   sendJson(ctx.res, 200, view);
