@@ -9,7 +9,7 @@ import { createMockAgent } from "./support/mock-agent.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { scopeActor, scopeId, type TurnRequest } from "../src/types.ts";
 import { startSession } from "../src/api/start-session.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -583,12 +583,20 @@ test("native session tools enforce live room audience, person-key matching, meta
   const turn = (
     threadRef: string,
     text: string,
-    extra?: { actor?: string; botActor?: true; channelRef?: string; kind?: "channel" | "group"; surface?: string },
+    extra?: {
+      actor?: string;
+      botActor?: true;
+      channelRef?: string;
+      kind?: "channel" | "group";
+      surface?: string;
+      origin?: { kind: "automation"; fire?: true };
+    },
   ) =>
     built.app.turn({
       surface: extra?.surface ?? "slack",
       actor: { externalId: extra?.actor ?? "U1" },
       ...(extra?.botActor ? { botActor: true } : {}),
+      ...(extra?.origin ? { origin: extra.origin } : {}),
       conversation: {
         kind: extra?.kind ?? "channel",
         channelRef: extra?.channelRef ?? ch,
@@ -639,6 +647,7 @@ test("native session tools enforce live room audience, person-key matching, meta
     assert.equal(JSON.stringify(childPeer).includes("Secret Child Plan"), ok, name);
     const kids = await syscalls.read({});
     assert.ok(kids.ok && kids.mode === "children" && kids.children.length === (ok ? 1 : 0), name);
+    if (ok) assert.match(kids.children[0]?.lastSaid ?? "", /SECRET_CHILD_BODY/, name);
     assert.equal((await syscalls.liveSubagents!()).includes("Secret Child Plan"), ok, name);
     for (const r of [
       await syscalls.read({ target: peerId, peer: true }),
@@ -724,4 +733,39 @@ test("native session tools enforce live room audience, person-key matching, meta
   await built.sessions.addParticipant(botRes.sessionId!, "U1");
   const botList = await turnTools.get("slack:C-LIVE:bot")!.sessionSyscalls!.list!();
   assert.ok(botList.ok && botList.sessions.some((s) => s.sessionId === botRes.sessionId));
+  await syncRoom(["alice@example.com", "U2"]);
+  const opened = await syscalls.open({ task: "read family" });
+  assert.ok(opened.ok);
+  const openedSession = (await built.sessions.get(opened.sessionId))!;
+  await turn(openedSession.threadRef, "check");
+  const kidSyscalls = turnTools.get(openedSession.threadRef)!.sessionSyscalls!;
+  assert.equal(
+    (await kidSyscalls.read({ target: roomId })).ok && (await kidSyscalls.read({ target: child.id })).ok,
+    true,
+  );
+  assert.equal((await kidSyscalls.write({ target: roomId, text: "child-mail", wake: false })).ok, true);
+  await syncRoom(["alice@example.com", "U2", "U3"]);
+  assert.equal(
+    (await kidSyscalls.read({ target: roomId })).ok || (await kidSyscalls.read({ target: child.id })).ok,
+    false,
+  );
+  await syncRoom(["alice@example.com", "U2", "G1"]);
+  assert.deepEqual(await syscalls.receive!(0), []);
+  await syncRoom(["alice@example.com", "U2"]);
+  await turn("cron:C-LIVE:1", "auto", {
+    actor: scopeActor(scopeId("channel", ch)),
+    origin: { kind: "automation", fire: true },
+  });
+  const autoSyscalls = turnTools.get("cron:C-LIVE:1")!.sessionSyscalls!;
+  const autoOpen = await autoSyscalls.open({ task: "auto child" });
+  assert.ok(autoOpen.ok);
+  const autoKids = await autoSyscalls.read({});
+  assert.equal((await autoSyscalls.read({ target: autoOpen.sessionId })).ok, true);
+  assert.ok(
+    autoKids.ok && autoKids.mode === "children" && autoKids.children.some((c) => c.sessionId === autoOpen.sessionId),
+  );
+  await syncRoom(["alice@example.com", "U2", "U3"]);
+  const autoKidsAfter = await autoSyscalls.read({});
+  assert.equal((await autoSyscalls.read({ target: autoOpen.sessionId })).ok, false);
+  assert.ok(autoKidsAfter.ok && autoKidsAfter.mode === "children" && autoKidsAfter.children.length === 0);
 });

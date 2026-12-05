@@ -381,6 +381,7 @@ export interface SessionSyscallDeps {
     | "addParticipant"
     | "updateTitle"
     | "visibleItems"
+    | "visibleItemsMany"
     | "participantsOf"
     | "participantsOfMany"
     | "getForParticipant"
@@ -847,14 +848,33 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return canReadCrossTree(target, audience.members);
       }
 
+      function isUnsolicitedAmbient(): boolean {
+        const ambient = ambientActorId();
+        return (
+          binding.request.actor.id === ambient &&
+          binding.request.surfaceOrigin?.audience !== "external" &&
+          binding.request.conversation.audience.every((person) => person.id === ambient) &&
+          !binding.request.conversation.publishMembers?.length
+        );
+      }
+
       async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
         return (
-          binding.request.actor.id === ambientActorId() &&
-          !binding.request.conversation.audience.length &&
-          !binding.request.conversation.publishMembers?.length &&
+          isUnsolicitedAmbient() &&
           (await sameTree(current, target)) &&
           (!deps.reaches || (await deps.reaches(target, binding.request, binding.session)))
         );
+      }
+
+      async function filterVisibleChildren(current: Session, children: readonly Session[]): Promise<Session[]> {
+        if (!children.length) return [];
+        const audience = await liveAudience();
+        if (audience) return filterByParticipants(children, audience.members);
+        if (!isUnsolicitedAmbient()) return [];
+        const allowed = await Promise.all(
+          children.map(async (child) => ((await unsolicitedAmbientOwnTree(current, child)) ? child : null)),
+        );
+        return allowed.filter((child): child is Session => child !== null);
       }
 
       async function resolveCaller(): Promise<{ request: OrchestratorInput; current: Session }> {
@@ -903,11 +923,12 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
               if (!sender || sender.scopeId !== binding.scopeId) continue;
               if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
-              if (!(await sameTree(current, sender))) {
+              if (!(await unsolicitedAmbientOwnTree(current, sender))) {
+                if (!audience) continue;
                 if (
-                  !audience ||
-                  !hasAllPeople(bySender?.get(sender.id) ?? [], memberIds) ||
-                  (!audience.inOwnPrivate && !(await canReadCrossTree(sender, audience.members)))
+                  !(await sameTree(current, sender)) &&
+                  (!hasAllPeople(bySender?.get(sender.id) ?? [], memberIds) ||
+                    (!audience.inOwnPrivate && !(await canReadCrossTree(sender, audience.members))))
                 )
                   continue;
               }
@@ -1251,25 +1272,24 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const { current } = await resolveCaller();
           if (!input.target?.trim()) {
             const candidates = await visibleChildren(deps, binding, await deps.sessions.childrenOf(binding.session.id));
-            if (!candidates.length) return { ok: true, mode: "children", children: [] };
-            const audience = await liveAudience();
-            if (!audience) return { ok: true, mode: "children", children: [] };
-            const summaries: SessionChildSummary[] = [];
-            for (const { session: child, activity } of await subagentActivity(
-              deps,
-              await filterByParticipants(candidates, audience.members),
-            )) {
-              const said = lastAssistantText(
-                (await deps.sessions.visibleItems(child.id, binding.request.actor.id)).slice(-LAST_SAID_SCAN),
-              );
-              summaries.push({
+            const permitted = await filterVisibleChildren(current, candidates);
+            if (!permitted.length) return { ok: true, mode: "children", children: [] };
+            const activities = await subagentActivity(deps, permitted);
+            const recentByChild = await deps.sessions.visibleItemsMany(
+              activities.map(({ session }) => session.id),
+              binding.request.actor.id,
+              LAST_SAID_SCAN,
+            );
+            const summaries: SessionChildSummary[] = activities.map(({ session: child, activity }) => {
+              const said = lastAssistantText(recentByChild.get(child.id) ?? []);
+              return {
                 sessionId: child.id,
                 title: visibleTitle(child),
                 activity,
                 ...(said ? { lastSaid: snippet(said, 200) } : {}),
                 ...(child.spawnMeta?.isolation ? { isolation: child.spawnMeta.isolation } : {}),
-              });
-            }
+              };
+            });
             return { ok: true, mode: "children", children: summaries };
           }
           if (input.peer) {
@@ -1291,9 +1311,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           }
           const refusal = input.peer ? peerRefusal(target) : null;
           if (refusal) return { ok: false, message: refusal };
-          const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id);
+          const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
           const lines: string[] = [];
-          for (const item of items.slice(-limit)) {
+          for (const item of items) {
             const text = itemText(item);
             if (!text) continue;
             lines.push(`${item.kind}#${item.seq} ${snippet(text, 300)}`);
@@ -1316,12 +1336,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!children.length) return "";
           const caller = await resolveCaller().catch(swallowAs("session-syscalls: liveSubagents caller check", null));
           if (!caller) return "";
-          const audience = await liveAudience();
-          if (!audience) return "";
-          return liveSubagentsNote(
-            await openChildren(deps, binding, await filterByParticipants(children, audience.members)),
-            visibleTitle,
-          );
+          const permitted = await filterVisibleChildren(caller.current, children);
+          if (!permitted.length) return "";
+          return liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle);
         },
         async search(input) {
           const caller = await currentCaller();

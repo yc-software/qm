@@ -370,17 +370,24 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
     const { internalRoom, members } = await roomAudience(viewer);
     if (!internalRoom && !viewer.sessionId) return null;
-    const { kind, ref } = parseScopeId(roomScope);
-    const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
-    const otherSessions: SessionSearchRoom["otherSessions"] = internalRoom ? shared : "none";
     return {
       inOwnPrivate: false,
       roomScope,
       internalRoom,
       ...(internalRoom ? { members } : {}),
       ...(!internalRoom ? { onlySessionId: viewer.sessionId } : {}),
-      room: { scopeId: roomScope, sessionId: viewer.sessionId, otherSessions },
+      room: sessionSearchRoom(roomScope, viewer.sessionId, internalRoom),
     };
+  }
+
+  function sessionSearchRoom(
+    roomScope: ScopeId,
+    sessionId: string | undefined,
+    internalRoom: boolean,
+  ): SessionSearchRoom {
+    const { kind, ref } = parseScopeId(roomScope);
+    const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
+    return { scopeId: roomScope, sessionId, otherSessions: internalRoom ? shared : "none" };
   }
 
   function isPrivateWebRoomSession(
@@ -506,13 +513,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const { kind, ref } = parseScopeId(roomScope);
     if (kind !== "group" || projectIdFromGroupRef(ref) === null) return true;
     const projectMembers = await deps.projects?.members(ref);
-    return (
-      !!projectMembers?.length &&
-      hasAllPeople(
-        projectMembers,
-        members.map((member) => member.id),
-      )
-    );
+    const people = members.filter((member) => !actsAsScope(member.id, roomScope)).map((member) => member.id);
+    return !!projectMembers?.length && people.length > 0 && hasAllPeople(projectMembers, people);
   }
 
   async function canReadRoomSession(
@@ -537,14 +539,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     )
       return false;
     if (!(await allMembersInManagedProject(roomScope, members))) return false;
-    const { kind, ref } = parseScopeId(roomScope);
-    const project = kind === "group" && projectIdFromGroupRef(ref) !== null;
-    const room: SessionSearchRoom = {
-      scopeId: roomScope,
-      sessionId: capability.sessionId,
-      otherSessions: project ? "all" : "surface",
-    };
-    return !isPrivateWebRoomSession(session, { room });
+    return !isPrivateWebRoomSession(session, { room: sessionSearchRoom(roomScope, capability.sessionId, true) });
   }
 
   async function sessionForViewer(sessionId: string, principalId: string): Promise<Session | null> {
