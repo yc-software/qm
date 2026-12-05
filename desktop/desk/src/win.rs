@@ -204,9 +204,23 @@ fn contain() -> Result<HANDLE, String> {
     }
 }
 
+fn forward(from: &mut impl Read, to: &mut impl Write) -> std::io::Result<()> {
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        to.write_all(&chunk[..read])?;
+        to.flush()?;
+    }
+}
+
 fn relay(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static) -> std::thread::JoinHandle<std::io::Result<()>> {
     std::thread::spawn(move || {
-        if let Err(e) = std::io::copy(&mut from, &mut to).and_then(|_| to.flush()) {
+        if let Err(e) = forward(&mut from, &mut to) {
             return match std::io::copy(&mut from, &mut std::io::sink()) {
                 Ok(_) => Err(e),
                 Err(drain) => Err(std::io::Error::other(format!("{e}, then {drain}"))),

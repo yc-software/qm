@@ -518,6 +518,7 @@ pub trait Platform {
                             aim.element = indexed(a).map(|index| self.element(app.pid, index)).transpose()?;
                         }
                     }
+                    self.wait_for_user(&app, false)?;
                     self.validate_window(&app)?;
                     self.dispatch(&app, &w, guard.as_ref(), a, &aim)
                 });
