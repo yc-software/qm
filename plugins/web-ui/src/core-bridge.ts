@@ -1360,7 +1360,7 @@ async function turnRequestBody(
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
-  const desktopName = await desktopTurnName();
+  const desktopName = desktopTurnName();
   return {
     desktopClientId: desktopTurnId(),
     ...(desktopName ? { desktopName } : {}),

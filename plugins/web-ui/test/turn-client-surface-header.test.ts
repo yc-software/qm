@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { queueTurn } from "../src/core-bridge.ts";
+import { primeDesktopName } from "../src/desktop-computer.ts";
 
 const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Model<Api>;
 const agent = { state: { model: MODEL, messages: [], isStreaming: false } } as unknown as Agent;
@@ -45,6 +46,7 @@ test("a Mac's desktop app names the machine alongside its window id on every tur
     qmDesktop: { platform: "darwin", computer },
     dispatchEvent: () => true,
   };
+  await primeDesktopName();
   await queueTurn("web:u:t", "one", agent);
   await queueTurn("web:u:t", "two", agent);
   assert.deepEqual(

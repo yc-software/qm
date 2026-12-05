@@ -45,20 +45,31 @@ export function desktopTurnId(): string | undefined {
   return desktop() ? windowId : undefined;
 }
 
-let machineName: Promise<string | undefined> | undefined;
+let machineName: string | undefined;
+let asking: Promise<void> | undefined;
 
-export function desktopTurnName(desk = desktop()): Promise<string | undefined> {
-  if (!desk?.name) return Promise.resolve(undefined);
-  machineName ??= desk.name().then(
-    (name) => name || undefined,
-    (error: unknown) => {
-      reportHandledError("desktop-computer", error);
-      machineName = undefined;
-      return undefined;
-    },
-  );
+export function primeDesktopName(desk = desktop()): Promise<void> {
+  if (!desk?.name || machineName) return Promise.resolve();
+  asking ??= desk
+    .name()
+    .then(
+      (name) => {
+        machineName = name || undefined;
+      },
+      (error: unknown) => reportHandledError("desktop-computer", error),
+    )
+    .finally(() => {
+      asking = undefined;
+    });
+  return asking;
+}
+
+export function desktopTurnName(desk = desktop()): string | undefined {
+  if (!machineName) void primeDesktopName(desk);
   return machineName;
 }
+
+void primeDesktopName();
 
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
