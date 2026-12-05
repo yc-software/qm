@@ -8,9 +8,11 @@ export interface MentionRow {
   key: string;
   label: string;
   lead: unknown;
+  detail?: string;
+  status?: string;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
-type Row = { lead: unknown; label: string; insert: string };
+type Row = { lead: unknown; label: string; insert: string; detail?: string; status?: string };
 
 function emojiToken(
   value: string,
@@ -102,11 +104,9 @@ class EmojiCompletion extends AsyncDirective {
     this.token = token;
     const rows = await this.mentions!(token.query);
     if (this.token !== token || !this.current()) return;
-    this.matches = rows
-      .slice(0, 8)
-      .map((row) => ({ lead: row.lead, label: `@${row.label}`, insert: `@${row.label} ` }));
+    this.matches = rows.slice(0, 8).map((row) => ({ ...row, insert: `@${row.label} ` }));
     this.active = 0;
-    this.browsed = Boolean(token.query);
+    this.browsed = true;
     if (this.matches.length) this.draw();
   }
 
@@ -162,7 +162,19 @@ class EmojiCompletion extends AsyncDirective {
             @mousedown=${(event: MouseEvent) => event.preventDefault()}
             @click=${() => this.insert(row)}
           >
-            <span class="slash-icon">${row.lead}</span><span>${row.label}</span>
+            <span class="slash-icon">${row.lead}</span>
+            <span class="completion-names"
+              ><span class="completion-label" dir="auto">${row.label}</span>${
+                row.detail ? html`<span class="completion-detail" dir="auto">${row.detail}</span>` : nothing
+              }</span
+            >
+            ${
+              this.token?.mention
+                ? html`<span class="completion-end"
+                    >${index === this.active ? html`<kbd class="chat-search-kbd" aria-hidden="true">Enter</kbd>` : row.status}</span
+                  >`
+                : nothing
+            }
           </button>`,
       )}`,
       this.popup,

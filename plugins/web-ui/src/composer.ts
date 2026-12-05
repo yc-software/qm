@@ -313,10 +313,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   const mentionAdds = createMentionAdds(
     () => ctx.chat.state,
-    () => ctx.chat.drawActiveChat(),
     () => focusComposerEnd(),
   );
-  let shownAdds = "";
 
   function mentionsOn(): boolean {
     return (
@@ -331,10 +329,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function pendingAdds(): ChatMember[] {
     return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
-  }
-
-  function addsKey(people: ChatMember[]): string {
-    return people.map((person) => person.principalId).join(" ");
   }
 
   function persistDraft(): void {
@@ -759,8 +753,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         ? turnRuntime
         : undefined;
     const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
-    const adds = pendingAdds();
-    shownAdds = addsKey(adds);
     return html`
       <form
         class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""}"
@@ -788,7 +780,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
               </div>`
             : nothing
         }
-        ${attachmentStrip(agent)} ${mentionAdds.strip(adds, submitting)}
+        ${attachmentStrip(agent)}
         ${approvalPauses.length ? composerApprovalPanel(approvalPauses, ctx.chat.resolveCommandApproval, docked.length > 0) : nothing}
         ${!approvalPauses.length && receipt ? approvalReceipt(receipt) : nothing}
         ${composerInput({
@@ -1486,7 +1478,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       armed ||
       popoverShown ||
       hadError ||
-      addsKey(pendingAdds()) !== shownAdds ||
       ((Boolean(appState.me?.suggestedActivities?.length) || dockedApprovals(agent).length > 0) &&
         wasEmpty !== !composerState.draft)
     ) {
@@ -1818,7 +1809,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function sendPromptNow(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     if (!composerCanSend()) return;
     const adds = pendingAdds();
-    if (adds.length) return addThenSend(agent, adds, flipSteer, fromKey);
+    const adding = adds.length ? await mentionAdds.confirm(adds) : "skip";
+    if (adding === "cancel") return;
+    if (adding === "add") return addThenSend(agent, adds, flipSteer, fromKey);
     if (composerState.pasteView) closePasteView(agent);
     if (agent.state.isStreaming) return queueDraft(agent, flipSteer);
     const draft = composerState.draft.trim();

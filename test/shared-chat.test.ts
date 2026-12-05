@@ -239,3 +239,32 @@ test("members open files attached in the chat, before and after it was shared", 
   assert.equal(await opens("owner", after), true);
   assert.equal(await opens("outsider", before), false);
 });
+
+test("people suggested for a mention are those the person shares the most chats with, then the rest of the directory", async () => {
+  const { built, say, session } = await chatWith("shared-chat-suggest-");
+  const suggested = async (who: string, limit = 8) =>
+    (await built.app.suggestedPeople(who, limit)).map((person) => person.principalId);
+  await built.app.upsertDirectory([
+    ...["owner", "member", "outsider"].map((principalId) => ({
+      principalId,
+      displayName: principalId,
+      type: "internal" as const,
+    })),
+    { principalId: "helper", displayName: "a helper bot", type: "internal", isBot: true },
+    { principalId: "guest", displayName: "a guest", type: "external" },
+  ]);
+  assert.deepEqual(await suggested("owner"), ["member", "outsider"]);
+
+  const second = { ...solo, threadRef: "web:owner:1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a" };
+  assert.equal((await say("owner", second, "SECOND_TOPIC")).status, "ok");
+  const other = (await built.sessions.getByThread(second.threadRef))!;
+  for (const [chat, people] of [
+    [session.id, ["member", "outsider"]],
+    [other.id, ["outsider"]],
+  ] as const)
+    assert.equal((await built.app.addSessionParticipants(tenant, chat, "owner", people, people)).status, "ok");
+
+  assert.deepEqual(await suggested("owner"), ["outsider", "member"]);
+  assert.deepEqual(await suggested("owner", 1), ["outsider"]);
+  assert.deepEqual(await suggested("member"), ["outsider", "owner"]);
+});

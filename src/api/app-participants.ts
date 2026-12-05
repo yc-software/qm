@@ -1,3 +1,4 @@
+import type { DirectoryMember } from "../directory/directory-store.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { isWebThread } from "../sessions/session-store.ts";
 import { sharedChatState } from "../sessions/shared-chat.ts";
@@ -8,7 +9,13 @@ import type { App, AppDeps, ChatMembers } from "./app-types.ts";
 export function createParticipantMethods(
   deps: AppDeps,
   h: AppHelpers,
-): Pick<App, "sessionParticipants" | "addSessionParticipants" | "removeSessionParticipant" | "entersSharedChat"> {
+): Pick<
+  App,
+  "sessionParticipants" | "suggestedPeople" | "addSessionParticipants" | "removeSessionParticipant" | "entersSharedChat"
+> {
+  const invitable = (member: DirectoryMember | undefined): member is DirectoryMember =>
+    member?.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.principalId));
+
   const shareable = (session: Session, principalId: string): boolean =>
     session.surface === "web" &&
     !session.parentSessionId &&
@@ -60,6 +67,21 @@ export function createParticipantMethods(
       return session && membersOf(session, principalId);
     },
 
+    async suggestedPeople(principalId, limit) {
+      const companions = await deps.sessions.companionsOf(principalId, Date.now());
+      const known = await h.directoryMembersById(companions);
+      const people = new Map<string, DirectoryMember>();
+      const offer = (member: DirectoryMember | undefined): void => {
+        if (invitable(member) && !member.isBot && !samePerson(member.principalId, principalId))
+          people.set(member.principalId, people.get(member.principalId) ?? member);
+      };
+      for (const id of companions) offer(known.get(id));
+      if (people.size < limit)
+        for (const member of (await h.directoryMembers()).sort((a, b) => a.displayName.localeCompare(b.displayName)))
+          offer(member);
+      return [...people.values()].slice(0, limit);
+    },
+
     async addSessionParticipants(tenant, sessionId, principalId, memberIds, audience) {
       const session = await h.sessionForViewer(sessionId, principalId);
       if (!session) return { status: "not_found" };
@@ -69,9 +91,7 @@ export function createParticipantMethods(
       const known = await h.directoryMembersById(ids);
       const invited = ids.flatMap((id) => {
         const member = known.get(id);
-        return member?.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.principalId))
-          ? [member]
-          : [];
+        return invitable(member) ? [member] : [];
       });
       if (!invited.length || invited.length !== ids.length) return { status: "invalid_member" };
       const outcome = await deps.sharedChats.rosterLock(session.threadRef, async () => {

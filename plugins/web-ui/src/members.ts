@@ -112,7 +112,7 @@ export function readsWholeChat(who: string): string {
   return `${who} will be able to read the whole chat, including earlier messages.`;
 }
 
-export function pickedChip(person: ChatMember, busy: boolean, decline: () => void): TemplateResult {
+function pickedChip(person: ChatMember, busy: boolean, decline: () => void): TemplateResult {
   return html`<span class="members-chip">
     ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
     <span dir="auto">${person.displayName}</span>

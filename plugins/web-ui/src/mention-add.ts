@@ -1,12 +1,13 @@
-import { html, nothing, type TemplateResult } from "lit";
-import { UserPlus } from "lucide";
+import { html, render } from "lit";
+import { X } from "lucide";
 import { reportHandledError } from "./browser-errors";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
-import { chatRoom, pickedChip, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
+import { chatRoom, peopleNames, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
 import { mentions } from "./mention-wire";
-import { searchInternalPeople } from "./people-results";
+import { searchInternalPeople, suggestedPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
+import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
 
 interface MentionChat {
@@ -15,21 +16,69 @@ interface MentionChat {
   sessionId: string | null;
 }
 
+type AddAnswer = "add" | "skip" | "cancel";
+
 export interface MentionAdds {
   source: MentionSource;
   pending(draft: string): ChatMember[];
-  strip(people: ChatMember[], busy: boolean): TemplateResult | typeof nothing;
+  confirm(people: ChatMember[]): Promise<AddAnswer>;
   forget(): void;
 }
 
-export function createMentionAdds(chat: () => MentionChat, redraw: () => void, refocus: () => void): MentionAdds {
+function askToAdd(people: ChatMember[], earlier: boolean, backOut: () => void): Promise<AddAnswer> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "project-dialog mention-add-dialog";
+    dialog.setAttribute("aria-labelledby", "mention-add-heading");
+    document.body.append(dialog);
+    const answer = (choice: AddAnswer) => {
+      dialog.close();
+      dialog.remove();
+      if (choice === "cancel") backOut();
+      resolve(choice);
+    };
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      answer("cancel");
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) answer("cancel");
+    });
+    render(
+      html`<div class="project-dialog-head">
+          <div><h2 id="mention-add-heading" dir="auto">Add ${peopleNames(people)} to this chat?</h2></div>
+          <button
+            class="project-icon-button"
+            type="button"
+            aria-label="Cancel"
+            ${tip("Cancel")}
+            @click=${() => answer("cancel")}
+          >
+            ${icon(X, 16)}
+          </button>
+        </div>
+        <p>${earlier ? readsWholeChat("They") : "They will be able to read and reply in this chat."}</p>
+        <div class="project-dialog-actions">
+          <button class="btn" type="button" @click=${() => answer("skip")}>Send without adding</button>
+          <button class="btn primary" type="button" @click=${() => answer("add")}>Add and send</button>
+        </div>`,
+      dialog,
+    );
+    dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>(".btn.primary")!.focus();
+  });
+}
+
+export function createMentionAdds(chat: () => MentionChat, refocus: () => void): MentionAdds {
   const known = new Map<string, ChatMember>();
   const declined = new Set<string>();
   let thread: string | null = null;
+  let likely: Promise<DirectoryMatch[]> | null = null;
 
   const forget = () => {
     known.clear();
     declined.clear();
+    likely = null;
   };
   const room = (): ChatRoom | null => {
     if (chat().threadRef !== thread) {
@@ -54,25 +103,30 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
     const asked = thread;
     const q = query.trim().toLowerCase();
     const me = appState.me?.user;
+    const inChat = new Set(here.members.map((member) => member.principalId));
     const rows = new Map<string, MentionRow>();
     const offer = (person: ChatMember) => {
-      if (person.principalId === me || rows.has(person.displayName)) return;
+      const named = ` ${person.displayName} ${person.principalId}`.toLowerCase();
+      if (person.principalId === me || rows.has(person.displayName) || !named.includes(` ${q}`)) return;
       known.set(person.displayName, person);
       rows.set(person.displayName, {
         key: person.principalId,
         label: person.displayName,
         lead: avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl }),
+        ...(person.principalId.includes("@") ? { detail: person.principalId.split("@")[0] } : {}),
+        ...(inChat.has(person.principalId) ? {} : { status: "Not in chat" }),
       });
     };
-    for (const member of here.members) if (member.displayName.toLowerCase().includes(q)) offer(member);
-    if (q)
-      try {
-        const found = await searchInternalPeople(q);
-        if (asked !== chat().threadRef) return [];
-        for (const person of found) offer(person);
-      } catch (error) {
-        reportHandledError("web:mention_search", error);
-      }
+    for (const member of here.members) offer(member);
+    try {
+      likely ??= suggestedPeople();
+      const [suggested, found] = await Promise.all([likely, q ? searchInternalPeople(q) : []]);
+      if (asked !== chat().threadRef) return [];
+      for (const person of [...suggested, ...found]) offer(person);
+    } catch (error) {
+      likely = null;
+      reportHandledError("web:mention_search", error);
+    }
     return [...rows.values()];
   };
 
@@ -91,19 +145,10 @@ export function createMentionAdds(chat: () => MentionChat, redraw: () => void, r
         return [person];
       });
     },
-    strip(people, busy) {
-      if (!people.length) return nothing;
-      return html`<div class="mention-add" role="status">
-        ${icon(UserPlus, 15)}<span>Sending adds</span>
-        ${people.map((person) =>
-          pickedChip(person, busy, () => {
-            declined.add(person.principalId);
-            redraw();
-            refocus();
-          }),
-        )}
-        <span>to this chat.${chat().sessionId ? ` ${readsWholeChat("They")}` : ""}</span>
-      </div>`;
+    async confirm(people) {
+      const choice = await askToAdd(people, Boolean(chat().sessionId), refocus);
+      if (choice === "skip") for (const person of people) declined.add(person.principalId);
+      return choice;
     },
   };
 }

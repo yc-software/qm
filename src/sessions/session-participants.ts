@@ -21,6 +21,7 @@ import {
 } from "./session-rows.ts";
 
 const samePerson = (column: string, param: string): string => `${column} = ANY(${param}::text[])`;
+const COMPANION_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 const SEES_ITEMS = "COALESCE(s.messages, 0) > 0";
 export const LISTED_SIDE_CHAT = "(s.side_chat IS NULL OR s.side_chat->>'expanded' = 'true')";
 const HAS_CONTENT = `(NULLIF(btrim(COALESCE(p.title, s.title)), '') IS NOT NULL OR ${SEES_ITEMS})`;
@@ -50,6 +51,7 @@ export function createSessionParticipants(
   | "distinctParticipants"
   | "participantsOf"
   | "participantsOfMany"
+  | "companionsOf"
   | "claimReplyNotifications"
 > {
   const participantsOfMany: SessionStore["participantsOfMany"] = async (sessionIds) => {
@@ -228,6 +230,20 @@ export function createSessionParticipants(
     participantsOf: async (sessionId) => (await participantsOfMany([sessionId])).get(sessionId) ?? [],
 
     participantsOfMany,
+
+    async companionsOf(principalId, now): Promise<string[]> {
+      const rows = await q(
+        `SELECT o.principal_id
+           FROM participants p
+           JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}
+           JOIN participants o ON o.session_id = p.session_id AND NOT ${samePerson("o.principal_id", "$1")}
+          WHERE ${samePerson("p.principal_id", "$1")}
+          GROUP BY o.principal_id
+          ORDER BY SUM(power(0.5::float8, ($2::float8 - ${USER_ACTIVITY}) / $3::float8)) DESC, o.principal_id`,
+        [rosterIds(principalId), now, COMPANION_HALF_LIFE_MS],
+      );
+      return rows.map((r) => r.principal_id as string);
+    },
 
     async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {
       const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];

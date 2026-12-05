@@ -1714,18 +1714,19 @@ a.chat-row-open {
   height: 22px;
   font-size: 9px;
 }
-.mention-add {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 9px;
-  color: var(--muted-foreground);
-  font-size: 12px;
+.mention-add-dialog .project-dialog-head h2 {
+  margin: 2px 0 0;
 }
-.mention-add .members-chip {
-  color: var(--foreground);
-  font-size: 12px;
+.mention-add-dialog .project-icon-button {
+  margin: -6px -6px 0 0;
+}
+.mention-add-dialog p {
+  margin: 10px 0 0;
+  font-size: var(--font-14);
+}
+.mention-add-dialog .project-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 22px;
 }
 .session-tool:hover {
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
@@ -4433,8 +4434,7 @@ qm-draft .draft-card-body {
   flex: 0 0 auto;
   color: var(--muted-foreground);
 }
-.emoji-completion,
-.mention-completion {
+.emoji-completion {
   width: min(300px, calc(100vw - 36px));
 }
 :is(.emoji-completion, .mention-completion) .slash-option {
@@ -4449,11 +4449,61 @@ qm-draft .draft-card-body {
   font-size: 18px;
   line-height: 1;
 }
+.mention-completion {
+  box-shadow: var(--chat-surface-shadow);
+}
+.mention-completion .slash-option {
+  min-height: 38px;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: var(--font-14);
+}
+.mention-completion .slash-icon,
 .mention-completion .slash-icon .inbox-avatar {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 10px;
+  width: 26px;
+  height: 26px;
+}
+.mention-completion .slash-icon .inbox-avatar {
+  border-radius: 7px;
+  font-size: 11px;
+}
+.completion-names {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  height: 1.45em;
+  line-height: 1.45;
+  overflow: hidden;
+}
+.completion-label {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-completion .completion-label {
+  font-weight: 700;
+}
+.completion-detail {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.completion-end {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  white-space: nowrap;
+}
+.completion-end .chat-search-kbd {
+  font-family: inherit;
 }
 .slash-name {
   flex: 0 0 auto;

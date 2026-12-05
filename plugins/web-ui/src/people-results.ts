@@ -65,6 +65,10 @@ export async function searchInternalPeople(query: string): Promise<DirectoryMatc
   return (response.matches ?? []).filter((match) => match.type === "internal");
 }
 
+export async function suggestedPeople(): Promise<DirectoryMatch[]> {
+  return (await api<{ matches?: DirectoryMatch[] }>("/api/directory/suggested")).matches ?? [];
+}
+
 export interface PeopleSearch {
   readonly matches: DirectoryMatch[];
   readonly searching: boolean;

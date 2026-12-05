@@ -205,6 +205,17 @@ async function resolveDirectory(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { matches });
 }
 
+const SUGGESTED_PEOPLE = 8;
+
+async function suggestedPeople(ctx: ApiCtx): Promise<void> {
+  const viewer = personalCapability(ctx)?.actorId;
+  if (!viewer) return sendJson(ctx.res, 400, { error: "bad_request", message: "a person is required" });
+  const people = await ctx.app.suggestedPeople(viewer, SUGGESTED_PEOPLE);
+  return sendJson(ctx.res, 200, {
+    matches: people.map((member) => ({ ...member, scopeId: personalScope(member.principalId) })),
+  });
+}
+
 async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer: string) {
   const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
   return (await ctx.app.directoryChannelsFor(viewer)).filter(
@@ -289,6 +300,14 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "either",
     handle: resolveDirectory,
+  },
+  {
+    method: "GET",
+    path: "/v1/directory/suggested",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: suggestedPeople,
   },
   { method: "GET", path: "/v1/scope-labels", browser: true, actor: "person", auth: "either", handle: scopeLabels },
   ...withActor("system", [
