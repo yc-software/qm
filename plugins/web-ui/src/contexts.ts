@@ -1176,6 +1176,7 @@ function projectShare(context: CoreContext): ShareSource {
       .map((member) => ({
         scope: personal(member.principalId),
         permission: "read",
+        ...(isProjectOwner(context) ? {} : { fixed: true }),
         ...(member.viaChannel && project.slackChannel
           ? { badge: `#${project.slackChannel.channelName}`, fixed: true }
           : {}),
@@ -1187,7 +1188,6 @@ function projectShare(context: CoreContext): ShareSource {
       ]),
     ),
   });
-  const members = `/api/projects/${encodeURIComponent(project.id)}/members`;
   return {
     noun: "project",
     title: project.name,
@@ -1196,21 +1196,26 @@ function projectShare(context: CoreContext): ShareSource {
     roles: { view: { label: "Member" }, manage: { label: "Member" } },
     load: async () => ({
       ...view(),
-      offers: { org: false, manage: false, email: false, public: false, places: false },
+      offers: { org: false, manage: false, email: false, public: false, places: false, external: false },
     }),
     send: async ({ scope = "", access, principalId = scope.slice("personal:".length) }) => {
-      const response = await api(
-        access === "none" ? `${members}/${encodeURIComponent(principalId)}` : members,
-        access === "none" ? { method: "DELETE" } : { method: "POST", body: JSON.stringify({ memberId: principalId }) },
-      );
-      const next = projectFromResponse(response);
-      if (!next) throw new Error("Core returned an invalid project");
-      project = next;
-      upsertProject(next);
+      project = await changeProjectMember(project.id, principalId, access === "none");
+      upsertProject(project);
       drawContexts();
       return { ...view(), target: { scope: personal(principalId) } };
     },
   };
+}
+
+async function changeProjectMember(projectId: string, principalId: string, remove: boolean): Promise<CoreProject> {
+  const members = `/api/projects/${encodeURIComponent(projectId)}/members`;
+  const response = await api(
+    remove ? `${members}/${encodeURIComponent(principalId)}` : members,
+    remove ? { method: "DELETE" } : { method: "POST", body: JSON.stringify({ memberId: principalId }) },
+  );
+  const project = projectFromResponse(response);
+  if (!project) throw new Error("Core returned an invalid project");
+  return project;
 }
 
 async function removeProjectMember(context: CoreContext, principalId: string): Promise<void> {
@@ -1222,13 +1227,8 @@ async function removeProjectMember(context: CoreContext, principalId: string): P
   contextsState.memberError = "";
   drawContexts();
   try {
-    const response = await api(
-      `/api/projects/${encodeURIComponent(context.project.id)}/members/${encodeURIComponent(principalId)}`,
-      { method: "DELETE" },
-    );
+    const project = await changeProjectMember(context.project.id, principalId, true);
     if (resetSeq !== contextsResetSeq) return;
-    const project = projectFromResponse(response);
-    if (!project) throw new Error("Core returned an invalid project");
     upsertProject(project);
   } catch (error) {
     if (resetSeq !== contextsResetSeq) return;

@@ -5,12 +5,13 @@ import { browserEnv } from "./browser-env.ts";
 const owner = "personal:tester@acme.com";
 let grantees = [{ scope: "personal:bo@acme.com", permission: "write" }];
 let posts: unknown[] = [];
+let serverOwner = owner;
 const view = () => ({
-  owner,
+  owner: serverOwner,
   offers: { org: true, manage: true, email: true, public: true },
   grantees,
   labels: {},
-  people: { "personal:bo@acme.com": { name: "Bo Person" } },
+  people: { "personal:bo@acme.com": { name: "Bo Person" }, "personal:ann@acme.com": { name: "Ann Owner" } },
   public: false,
   externalSharing: true,
   url: "https://tracker.apps.example",
@@ -71,4 +72,13 @@ test("the share dialog names people from the directory and adds a search result 
     .click();
   await settle();
   assert.deepEqual(posts, [{ public: true }]);
+});
+
+test("the owner row shows the owner the server reports, not the person sharing", async () => {
+  const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
+  serverOwner = "personal:ann@acme.com";
+  grantees = grantees.slice(0, 1);
+  await openShare({ type: "deploy", id: "tracker", title: "Tracker", owner });
+  const dialog = [...document.querySelectorAll("dialog.share-dialog")].at(-1)!;
+  assert.deepEqual(names(dialog), ["Ann Owner", "Bo Person"]);
 });

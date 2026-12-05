@@ -102,6 +102,7 @@ export interface MenuSelectOption {
   glyph?: IconNode;
   description?: string;
   disabledHint?: string;
+  danger?: boolean;
 }
 
 export function menuSelect(props: {
@@ -121,7 +122,7 @@ export function menuSelect(props: {
     const active = (o.value ?? null) === current;
     return html`
       <button
-        class="menu-option ${active ? "active" : ""}"
+        class="menu-option ${active ? "active" : ""} ${o.danger ? "danger" : ""}"
         type="button"
         role="menuitemradio"
         ?disabled=${props.disabled ?? false}

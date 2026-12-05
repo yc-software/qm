@@ -10,7 +10,7 @@ import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { Building2, Check, CornerDownLeft, Globe, Link, Lock, Mail, Search, Share2, X, type IconNode } from "lucide";
-import { api, type CoreContext } from "./core-bridge";
+import { api, isSharedScopeId, type CoreContext } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
@@ -38,6 +38,7 @@ export interface Offers {
   people?: boolean;
   places?: boolean;
   restricted?: boolean;
+  external?: boolean;
 }
 
 interface Known {
@@ -46,6 +47,7 @@ interface Known {
 }
 
 export interface ShareView {
+  owner?: string;
   public?: boolean;
   externalSharing?: boolean;
   grantees: Grant[];
@@ -180,8 +182,7 @@ function botSource({ id, title, owner }: Shareable): ShareSource {
           ? (access.find((entry) => isOrgScope(entry.scopeId))?.scopeId ?? `org:${appState.me?.org ?? "default"}`)
           : scope;
       const prev = access.find((entry) => entry.scopeId === target);
-      const shared = target.startsWith("channel:") || target.startsWith("group:");
-      const role: PersonaAccessEntry["role"] = shared || value !== "manage" ? "read" : "write";
+      const role: PersonaAccessEntry["role"] = isSharedScopeId(target) || value !== "manage" ? "read" : "write";
       const updated: PersonaAccessEntry = {
         scopeId: target,
         role: prev?.role === "owner" && role === "write" ? "owner" : role,
@@ -217,7 +218,7 @@ export async function openShareDialog(
   source: ShareSource,
   hooks: { onChange?: () => void; onClose?: () => void } = {},
 ): Promise<void> {
-  const { owner } = source;
+  let { owner } = source;
   const roles = source.roles ?? ROLES;
   const opener = document.activeElement as HTMLElement | null;
   const dialog = document.createElement("dialog");
@@ -246,6 +247,7 @@ export async function openShareDialog(
   let searchSequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let loading = true;
+  let loaded = false;
   let dropdown = false;
   let saving = 0;
   let work: Promise<void> = Promise.resolve();
@@ -329,6 +331,7 @@ export async function openShareDialog(
   });
 
   const adopt = (view: ShareView): void => {
+    if (view.owner) owner = view.owner;
     publicAccess = view.public === true;
     grantees = view.grantees;
     rememberScopeLabels(view.labels);
@@ -458,6 +461,7 @@ export async function openShareDialog(
       if (sequence !== searchSequence || !dialog.isConnected) return;
       const found: Candidate[] = (response.matches ?? [])
         .filter((match) => places() || match.scopeId.startsWith("personal:"))
+        .filter((match) => offers.external !== false || match.type === "internal")
         .map((match) => ({
           scope: match.scopeId,
           name: match.displayName,
@@ -476,7 +480,7 @@ export async function openShareDialog(
             }))
             .filter((place) => place.name.toLowerCase().includes(needle))
         : [];
-      matches = [...found, ...rooms].filter((candidate) => candidate.scope !== owner).slice(0, 5);
+      matches = [...found, ...rooms].filter((candidate) => candidate.scope !== owner);
     } catch (e) {
       if (sequence !== searchSequence || !dialog.isConnected) return;
       matches = [];
@@ -595,7 +599,7 @@ export async function openShareDialog(
   };
 
   const roleMenu = (value: Role, label: string, update: (value: string) => void, removable = false): TemplateResult =>
-    html`<fieldset class="permission-control ${removable ? "removable" : ""}">
+    html`<fieldset class="permission-control">
       ${menuSelect({
         value,
         ariaLabel: label,
@@ -603,7 +607,7 @@ export async function openShareDialog(
         options: [
           { value: "view", ...roles.view },
           ...(offers.manage ? [{ value: "manage", ...roles.manage }] : []),
-          ...(removable ? [{ value: "none", label: "Remove access" }] : []),
+          ...(removable ? [{ value: "none", label: "Remove access", danger: true }] : []),
         ],
         onSelect: (next) => {
           if (next) update(next);
@@ -680,7 +684,7 @@ export async function openShareDialog(
     </section>`;
   };
   const accessTpl = (): TemplateResult =>
-    html`<div class="share-section-label">Who has access</div>
+    html`<div class="chat-search-group">Who has access</div>
       <div class="project-member-list">
         ${rowTpl(owner, html`<span class="permission-owner">Owner</span>`)}
         ${
@@ -729,7 +733,7 @@ export async function openShareDialog(
         const grouped =
           found.some((other) => other.scope.startsWith("personal:") !== person) &&
           found.findIndex((other) => other.scope.startsWith("personal:") === person) === index;
-        return html`${grouped ? html`<div class="share-group-label" role="presentation">${person ? "People" : "Channels and groups"}</div>` : nothing}<button
+        return html`${grouped ? html`<div class="chat-search-group" role="presentation">${person ? "People" : "Channels and groups"}</div>` : nothing}<button
             class="permission-row share-row share-result ${option.scope === current?.scope ? "active" : ""}"
             type="button"
             role="option"
@@ -755,7 +759,7 @@ export async function openShareDialog(
             )}${
               granted
                 ? html`<span class="permission-owner">${icon(Check, 14)}Has access</span>`
-                : html`<span class="share-enter" aria-hidden="true">${icon(CornerDownLeft, 13)}</span>`
+                : html`<span class="chat-search-kbd share-enter" aria-hidden="true">${icon(CornerDownLeft, 13)}</span>`
             }
           </button>`;
       })}
@@ -779,7 +783,7 @@ export async function openShareDialog(
           <button class="chip-x" type="button" aria-label="Close" @click=${close}>${icon(X, 16)}</button>
         </header>
         ${
-          inviting()
+          inviting() && (loading || loaded)
             ? html`<div class="share-search">
                   ${icon(Search, 16)}<input
                     id="app-people-query"
@@ -836,7 +840,7 @@ export async function openShareDialog(
           <button
             class="btn share-copy ${copied ? "is-copied" : ""}"
             type="button"
-            ?disabled=${loading || copying}
+            ?disabled=${!loaded || copying}
             @click=${() => void copy()}
           >
             ${icon(copied ? Check : Link, 14)}<span>${copied ? "Copied" : "Copy link"}</span>
@@ -854,6 +858,7 @@ export async function openShareDialog(
       ([apply, list]) => {
         apply();
         contexts = list;
+        loaded = true;
       },
       (e: unknown) => {
         error = errMessage(e, "Could not load permissions.");

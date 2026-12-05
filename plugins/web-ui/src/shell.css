@@ -6580,11 +6580,6 @@ a.file-card:hover {
   cursor: default;
   opacity: 0.45;
 }
-.project-member-picker {
-  width: min(440px, 100%);
-  margin-top: 12px;
-}
-.project-member-picker > label,
 .project-name-field > span {
   display: block;
   margin-bottom: 6px;
@@ -8837,7 +8832,8 @@ h3.ambient-field-label {
   text-align: left;
   cursor: pointer;
 }
-.chat-search-row.selected {
+.chat-search-row.selected,
+.share-result.active {
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 .chat-search-who {
@@ -11871,11 +11867,6 @@ body.app-edit-embed .main {
     transform: translateY(-4px);
   }
 }
-.share-section-label {
-  padding: 6px 10px 2px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
 .share-dropdown > [aria-busy="true"] {
   opacity: 0.55;
   transition: opacity 0.15s ease 0.12s;
@@ -12035,18 +12026,10 @@ body.app-edit-embed .main {
   width: 100%;
   cursor: pointer;
 }
-.share-result.active {
-  background: color-mix(in srgb, var(--primary) 10%, transparent);
-}
 .share-result:disabled {
   cursor: default;
 }
 .share-enter {
-  display: inline-flex;
-  padding: 3px 5px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  color: var(--muted-foreground);
   opacity: 0;
 }
 .share-result.active .share-enter {
@@ -12123,11 +12106,6 @@ body.app-edit-embed .main {
 .share-general > .permission-control {
   margin-right: -6px;
 }
-.share-group-label {
-  padding: 8px 10px 2px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
 .share-link {
   padding: 0 var(--share-inset) 4px;
 }
@@ -12177,12 +12155,12 @@ body.app-edit-embed .main {
   background: var(--secondary);
   color: var(--foreground);
 }
-.share-dialog .permission-control.removable .menu-option:last-child {
+.share-dialog .menu-option.danger {
   position: relative;
   margin-top: 9px;
   color: var(--destructive);
 }
-.share-dialog .permission-control.removable .menu-option:last-child::before {
+.share-dialog .menu-option.danger::before {
   content: "";
   position: absolute;
   inset: -5px 0 auto;
