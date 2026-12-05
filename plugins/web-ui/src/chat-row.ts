@@ -57,35 +57,25 @@ export function marked(text: string, ranges: readonly (readonly [number, number]
 
 const reducedMotion = (): boolean => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-export function glide(root: HTMLElement, selector: string, update: () => void): void {
+const GLIDE_REACH_PX = 120;
+
+export function glide(root: HTMLElement, update: () => void): void {
   if (reducedMotion() || !root.isConnected || !("animate" in root)) return update();
-  const before = new Map<string, number>();
-  for (const el of root.querySelectorAll<HTMLElement>(selector)) {
-    const key = el.dataset.glide;
-    if (key) before.set(key, el.getBoundingClientRect().top);
-  }
+  const movers = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>("[data-glide]")];
+  const before = new Map(movers().map((el) => [el.dataset.glide, el.getBoundingClientRect().top]));
   update();
   if (!before.size) return;
   const bounds = root.getBoundingClientRect();
-  for (const el of root.querySelectorAll<HTMLElement>(selector)) {
-    const key = el.dataset.glide;
-    if (!key) continue;
+  const easing = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+  for (const el of movers()) {
     const top = el.getBoundingClientRect().top;
-    if (top > bounds.bottom + 80 || top < bounds.top - 80) continue;
-    const from = before.get(key);
+    if (top > bounds.bottom || top < bounds.top - el.offsetHeight) continue;
+    const from = before.get(el.dataset.glide);
     if (from === undefined) {
-      el.animate(
-        [
-          { opacity: 0, transform: "translateY(-4px)" },
-          { opacity: 1, transform: "none" },
-        ],
-        { duration: 200, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-      );
-    } else if (Math.abs(from - top) > 0.5) {
-      el.animate([{ transform: `translateY(${from - top}px)` }, { transform: "none" }], {
-        duration: 260,
-        easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-      });
+      el.animate([{ opacity: 0, transform: "translateY(-4px)" }, {}], { duration: 200, easing });
+      continue;
     }
+    const shift = Math.max(-GLIDE_REACH_PX, Math.min(GLIDE_REACH_PX, from - top));
+    if (Math.abs(shift) > 0.5) el.animate([{ transform: `translateY(${shift}px)` }, {}], { duration: 260, easing });
   }
 }

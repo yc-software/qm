@@ -403,7 +403,7 @@ export function renderList(): void {
   const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
   const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
   if (order === drawnOrder || !drawnOrder) draw();
-  else glide(listEl, "[data-glide]", draw);
+  else glide(listEl, draw);
   drawnOrder = order;
   syncLiveTimers();
   const beforePrune = selection.ids.size;
