@@ -1,11 +1,14 @@
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
+import { checkChannelsForRoom, resolveRoomAudience, type ChannelForRoomVerdict } from "../../reach/room-audience.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken, scopeAuthorizationClaims } from "../../auth/capability-token.ts";
+import type { DirectoryChannel } from "../../directory/directory-store.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
+
 import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
 
 const SURFACE_CONTEXT_MAX_MESSAGES = 200;
@@ -36,7 +39,7 @@ async function resolveSurfaceTarget(
   b: Record<string, unknown>,
 ): Promise<{
   source: string;
-  target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget">;
+  target: Pick<SurfaceContextQuery, "channelId" | "channelName" | "conversationTarget" | "searchRoom">;
 } | null> {
   const { res, app, capability } = ctx;
   const cap = capability!;
@@ -48,40 +51,70 @@ async function resolveSurfaceTarget(
     return null;
   }
   if (typeof b.channel === "string" && b.channel.trim()) {
-    if (!(await app.roomAudience(cap)).internalRoom)
+    const audience = await resolveRoomAudience(app, cap, "surface-context: room audience directory lookup");
+    if (!audience.internalRoom)
       return rejectExternalAudience(
         res,
         "reading another channel requires an all-internal conversation — omit channel to read this conversation",
       );
+    const searchRoom = audience.searchRoom;
+    const rejectChannel = async (verdict: Exclude<ChannelForRoomVerdict, "ok">, label: string) => {
+      if (verdict === "external") return rejectExternalChannel(res);
+      if (verdict === "room_not_visible") {
+        sendJson(res, 403, {
+          error: "not_visible",
+          message: `I can't read private channel ${label} into this conversation unless everyone here is a member of it.`,
+        });
+        return null;
+      }
+      await notVisible(ctx, cap.actorId, label);
+      return null;
+    };
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
-      const channel = (await app.directoryChannelsFor(cap.actorId)).find((c) => c.channelId === ref);
+      const actorChannels = await app.directoryChannelsFor(cap.actorId);
+      const channel = actorChannels.find((c) => c.channelId === ref);
       if (!channel) {
         await notVisible(ctx, cap.actorId, b.channel);
         return null;
       }
-      if (channel.isExternal) return rejectExternalChannel(res);
-      return { source: "slack", target: { channelId: ref } };
+      const verdict = (
+        await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [channel], actorChannels)
+      )[0]!.verdict;
+      if (verdict !== "ok") return rejectChannel(verdict, b.channel);
+      return { source: "slack", target: { channelId: ref, ...(searchRoom ? { searchRoom } : {}) } };
     }
     const r = await app.resolveChannel(ref);
     if (r.kind === "none") {
       sendJson(res, 404, { error: "channel_not_found", message: `no channel I'm in matches "${b.channel}"` });
       return null;
     }
+    let chosen: DirectoryChannel;
     if (r.kind === "ambiguous") {
-      sendJson(res, 409, {
-        error: "ambiguous_channel",
-        message: `"${b.channel}" matches multiple channels — pass an exact name or id`,
-        candidates: r.candidates.map((c) => ({ channelId: c.channelId, name: c.name })),
-      });
-      return null;
+      const checked = await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, r.candidates);
+      const visible = checked.filter((entry) => entry.verdict === "ok").map((entry) => entry.channel);
+      if (!visible.length) {
+        const firstFailure = checked[0]?.verdict ?? "not_visible";
+        return rejectChannel(firstFailure === "ok" ? "not_visible" : firstFailure, b.channel);
+      }
+      if (visible.length > 1) {
+        sendJson(res, 409, {
+          error: "ambiguous_channel",
+          message: `"${b.channel}" matches multiple channels — pass an exact name or id`,
+          candidates: visible.map((c) => ({ channelId: c.channelId, name: c.name })),
+        });
+        return null;
+      }
+      chosen = visible[0]!;
+    } else {
+      const verdict = (await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [r.channel]))[0]!.verdict;
+      if (verdict !== "ok") return rejectChannel(verdict, `#${r.channel.name}`);
+      chosen = r.channel;
     }
-    if (!(await app.channelVisibleTo(cap.actorId, r.channel.channelId, r.channel.isPrivate === true))) {
-      await notVisible(ctx, cap.actorId, `#${r.channel.name}`);
-      return null;
-    }
-    if (r.channel.isExternal) return rejectExternalChannel(res);
-    return { source: "slack", target: { channelId: r.channel.channelId, channelName: r.channel.name } };
+    return {
+      source: "slack",
+      target: { channelId: chosen.channelId, channelName: chosen.name, ...(searchRoom ? { searchRoom } : {}) },
+    };
   }
   const dest = cap.destination;
   if (!dest?.target || !app.surfaceMirrored(dest.type)) {

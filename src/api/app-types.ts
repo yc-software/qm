@@ -529,7 +529,9 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
-  roomAudience(capability: CapabilityClaims): Promise<{ internalRoom: boolean; members: Principal[] }>;
+  roomAudience(
+    capability: CapabilityClaims,
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
@@ -704,7 +706,11 @@ export interface App {
   directoryChannels(): Promise<DirectoryChannel[]>;
   directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
-  channelVisibleTo(actorId: string, channelId: string, isPrivate?: boolean): Promise<boolean>;
+  channelMemberships(
+    channelIds: readonly string[],
+    principalId: string,
+  ): Promise<Map<string, import("../directory/directory-store.ts").ChannelMembershipFacts>>;
+  channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
   resolveReachTarget(target: ReachTarget, authorityId: string, opts?: ReachOpts): Promise<ReachResolution>;

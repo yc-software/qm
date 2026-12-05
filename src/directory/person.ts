@@ -129,6 +129,13 @@ export interface RosterPerson {
   slackId?: string;
 }
 
+export function directorySlackId(member: RosterPerson | undefined): string | undefined {
+  if (member?.slackId) return member.slackId;
+  if (member?.principalId && !member.principalId.includes("@") && !member.principalId.includes(":"))
+    return member.principalId;
+  return undefined;
+}
+
 export function personKeys(member: RosterPerson | null | undefined, rawId: string): Set<string> {
   const keys = new Set<string>();
   for (const id of [rawId, member?.principalId, member?.slackId]) {

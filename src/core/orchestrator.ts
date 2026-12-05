@@ -1802,6 +1802,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(personAuthorityTurn ? { personAuthority: true } : {}),
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
+        const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
           deps,
@@ -1811,7 +1812,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
-          ...(inInternalRoom ? { inInternalRoom } : {}),
+          ...(roomAudience ? { roomAudience } : {}),
           strictReadOnly,
           defaultDestination,
           blobTransfer,

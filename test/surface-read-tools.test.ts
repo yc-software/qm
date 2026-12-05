@@ -278,12 +278,12 @@ test("search source=slack with no connected login for the asker tells the agent 
   built.runtime.start();
   const root = "C32:3200.1";
   let running = true;
-  let liveSearches = 0;
+  const liveQueries: any[] = [];
   const loop = (async () => {
     while (running) {
       for (const r of await built.app.pendingContextRequests("slack")) {
         const q = (r as any).query ?? {};
-        if (q.searchAll) liveSearches++;
+        if (q.searchAll) liveQueries.push(q);
         const body =
           q.searchAll && !q.viewerToken ? { messages: [], liveSearch: "unconnected" as const } : { messages: [] };
         await built.app.fulfillContextRequest(r.id, { result: body });
@@ -302,7 +302,9 @@ test("search source=slack with no connected login for the asker tells the agent 
     const gm = mention("!search source=slack budget", "C34", "3400.1", [actor, { externalId: "G1", type: "guest" }]);
     await built.app.turn(gm);
     assert.match(await subToolResult(built, "C34:3400.1", "search"), /all-internal conversation/);
-    assert.equal(liveSearches, 1);
+    assert.equal(liveQueries.length, 1);
+    assert.equal(liveQueries[0].searchRoom?.kind, "public");
+    assert.equal(liveQueries[0].viewerSlackId, "U1");
   } finally {
     running = false;
     await loop;

@@ -23,7 +23,6 @@ import {
   withThread,
   type ReachResolution,
 } from "../reach/reach.ts";
-import { isVisible } from "../directory/visibility.ts";
 import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
 import { answerWebContextRequest } from "./web-context.ts";
@@ -123,7 +122,8 @@ export function createMessagingMethods(
   | "setDirectoryWorkspace"
   | "directoryMeta"
   | "channelMember"
-  | "channelVisibleTo"
+  | "channelMemberships"
+  | "channelRosters"
   | "resolveRecipient"
   | "resolveChannel"
   | "directoryMembers"
@@ -521,12 +521,13 @@ export function createMessagingMethods(
     channelMember(channelId, principalId) {
       return deps.directory.channelMember(channelId, principalId);
     },
-    channelVisibleTo(actorId, channelId, isPrivate) {
-      return isVisible(deps.directory, actorId, {
-        kind: "channel",
-        channelId,
-        ...(isPrivate !== undefined ? { isPrivate } : {}),
-      });
+    channelMemberships(channelIds, principalId) {
+      return deps.directory.channelMemberships(channelIds, principalId);
+    },
+    channelRosters(tenant, channelIds) {
+      return deps.directory.channelRosters
+        ? deps.directory.channelRosters(tenant, channelIds)
+        : Promise.resolve(new Map());
     },
     resolveRecipient(query) {
       return deps.directory.resolve(query);

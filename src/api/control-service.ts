@@ -25,6 +25,7 @@ import { personaOwner } from "../personas/persona-owner.ts";
 import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
 import { withSlackUnfurlOption, principalDestination } from "../reach/reach.ts";
+import { resolveRoomAudience, type ResolvedRoomAudience } from "../reach/room-audience.ts";
 import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-notice.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
@@ -148,6 +149,7 @@ export type ControlErr<C extends string> = { ok: false; code: C; message: string
 
 export interface ControlService {
   inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
+  roomAudience(claims: CapabilityClaims): Promise<ResolvedRoomAudience>;
   createCron(req: CronCreateRequest, claims: CapabilityClaims): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
   getCron(
@@ -439,6 +441,17 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
+  const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
+    if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
+      return { internalRoom: false, inOwnPrivate: false, publicRoom: true, members: [] };
+    }
+    const { directoryByPrincipal: _dir, ...resolved } = await resolveRoomAudience(
+      app,
+      capability,
+      "control: room audience directory lookup",
+    );
+    return resolved;
+  };
   async function authorizedCron(
     id: string,
     capability: CapabilityClaims,
@@ -466,6 +479,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   }
   return {
     inInternalRoom,
+    roomAudience,
     async createCron(req, capability): Promise<CronCreateResult> {
       if (!(await inInternalRoom(capability)))
         return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };

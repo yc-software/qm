@@ -1,4 +1,3 @@
-import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { samePerson } from "../directory/person.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -158,12 +157,8 @@ function slackBackend(deps: AppDeps, app: App, helpers: AppHelpers): SearchBacke
   return {
     name: "slack",
     async search(request) {
-      const { inOwnPrivate, roomScope } = selfReadAudience(request.capability, request.capability?.actorId ?? "");
       const publicRoom =
-        request.capability !== undefined &&
-        !inOwnPrivate &&
-        roomScope !== undefined &&
-        !(await helpers.membershipControlsScope(roomScope));
+        request.capability !== undefined && (await helpers.roomAudience(request.capability)).publicRoom;
       const messages = await app.searchSurface(request.query, { limit: Math.min(100, request.limit * 4) });
       const channelsByPrincipal = new Map<string, Promise<Map<string, boolean>>>();
       const hits: BackendSearchHit[] = [];
