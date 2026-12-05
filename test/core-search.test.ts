@@ -392,26 +392,19 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
   built.directory.conversationMembers = async (kind, id) => (rosterReads++, origMembers(kind, id));
   const found = await built.app.search({ query: "lantern", principals, capability: c1Claims, limit: 4 });
   assert.equal(rosterReads, 1);
-  const secret = "search-http-test-secret".repeat(3);
-  const http = createServer(built.app, {
-    ...testCore(built),
-    signingSecret: secret,
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+  const staleSearch = await built.app.search({
+    query: "lantern",
+    principals: [principals[0]!],
+    capability: c1Claims,
+    limit: 4,
   });
-  await new Promise<void>((resolve) => http.listen(0, resolve));
-  try {
-    rosterReads = 0;
-    const tok = await mintCapabilityToken(c1Claims, secret);
-    const res = await fetch(`http://127.0.0.1:${(http.address() as AddressInfo).port}/v1/search`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-agent-capability": tok },
-      body: JSON.stringify({ query: "lantern", limit: 4 }),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(rosterReads, 1);
-  } finally {
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-  }
+  assert.deepEqual(
+    staleSearch.hits
+      .filter((h) => h.backend === "slack")
+      .map((h) => h.id)
+      .sort(),
+    ["C-PUB:200.2", "C1:200.1"],
+  );
   assert.deepEqual(
     found.hits
       .filter((h) => h.backend === "slack")

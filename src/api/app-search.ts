@@ -2,7 +2,7 @@ import { foldPrincipalId, rosterIds } from "../directory/person.ts";
 import { knownUserId } from "../directory/person-refs.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
-import { createCoreSearch, type BackendSearchHit, type SearchBackend } from "../search/core-search.ts";
+import { createCoreSearch, type BackendSearchHit, type CoreSearch, type SearchBackend } from "../search/core-search.ts";
 import { createIntersectionBackend } from "../search/backends.ts";
 import { matchesSearchTerms, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
@@ -217,27 +217,19 @@ export function createSearchMethods(
       console.error("%s", `[search] backend ${backend} failed:`, errMessage(error)),
   };
   const runSearch =
-    (allBackends: boolean): App["search"] =>
+    (allBackends: boolean): CoreSearch["search"] =>
     async (input) => {
-      const preResolved = input.resolvedAudience?.audienceSets
-        ? {
-            ...input.resolvedAudience,
-            publicRoom: input.resolvedAudience.publicRoom ?? true,
-            audienceSets: input.resolvedAudience.audienceSets,
-          }
+      let cachedAudience: Promise<Awaited<ReturnType<AppHelpers["roomAudience"]>>> | undefined;
+      const roomAudience: RoomAudienceResolver | undefined = input.capability
+        ? () => (cachedAudience ??= helpers.roomAudience(input.capability!))
         : undefined;
-      let cachedAudience: Promise<Awaited<ReturnType<AppHelpers["roomAudience"]>>> | undefined = preResolved
-        ? Promise.resolve(preResolved)
-        : undefined;
-      const roomAudience: RoomAudienceResolver | undefined =
-        preResolved || input.capability
-          ? () => (cachedAudience ??= helpers.roomAudience(input.capability!))
-          : undefined;
       const resolved = roomAudience ? await roomAudience() : undefined;
-      const principals =
-        input.principals.length && resolved?.internalRoom
-          ? [...input.principals, ...resolved.members]
-          : input.principals;
+      let principals = input.principals;
+      if (input.principals.length && resolved?.internalRoom) {
+        const seen = new Set(input.principals.map((p) => p.id.trim().toLowerCase()));
+        const extra = resolved.members.filter((m) => !seen.has(m.id.trim().toLowerCase()));
+        if (extra.length) principals = [...input.principals, ...extra];
+      }
       const conversations = conversationBackend(app, helpers, deps.publicWebUrl, roomAudience);
       const backends = allBackends
         ? [

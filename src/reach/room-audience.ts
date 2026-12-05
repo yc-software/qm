@@ -193,8 +193,9 @@ export async function verifySurfaceChannelAccess(
   capability: CapabilityClaims,
   channelId: string,
   logContext: string,
+  preResolvedAudience?: RoomAudienceResult,
 ): Promise<"ok" | "internal_audience_required" | Exclude<ChannelForRoomVerdict, "ok">> {
-  const audience = await resolveRoomAudience(app, capability, logContext);
+  const audience = preResolvedAudience ?? (await resolveRoomAudience(app, capability, logContext));
   if (!audience.internalRoom) return "internal_audience_required";
   const actorChannels = await app.directoryChannelsFor(capability.actorId);
   const channel = actorChannels.find((c) => c.channelId === channelId);

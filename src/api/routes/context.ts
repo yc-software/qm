@@ -11,7 +11,7 @@ import { CAPABILITY_HEADER } from "../contract.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { tenantOf, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
 
 import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
@@ -36,6 +36,26 @@ function rejectExternalAudience(res: ApiCtx["res"], message: string): null {
     error: "internal_audience_required",
     message,
   });
+  return null;
+}
+
+export async function rejectSurfaceChannelVerdict(
+  ctx: Pick<BaseCtx, "res" | "app">,
+  actorId: string,
+  verdict: "internal_audience_required" | Exclude<ChannelForRoomVerdict, "ok">,
+  label: string,
+  internalMessage = "reading another conversation requires an all-internal audience",
+): Promise<null> {
+  if (verdict === "internal_audience_required") return rejectExternalAudience(ctx.res, internalMessage);
+  if (verdict === "external") return rejectExternalChannel(ctx.res);
+  if (verdict === "room_not_visible") {
+    sendJson(ctx.res, 403, {
+      error: "not_visible",
+      message: `I can't read private channel ${label} into this conversation unless everyone here is a member of it.`,
+    });
+    return null;
+  }
+  await notVisible(ctx, actorId, label);
   return null;
 }
 
@@ -64,30 +84,17 @@ async function resolveSurfaceTarget(
         "reading another channel requires an all-internal conversation — omit channel to read this conversation",
       );
     const searchRoom = audience.searchRoom;
-    const rejectChannel = async (verdict: Exclude<ChannelForRoomVerdict, "ok">, label: string) => {
-      if (verdict === "external") return rejectExternalChannel(res);
-      if (verdict === "room_not_visible") {
-        sendJson(res, 403, {
-          error: "not_visible",
-          message: `I can't read private channel ${label} into this conversation unless everyone here is a member of it.`,
-        });
-        return null;
-      }
-      await notVisible(ctx, cap.actorId, label);
-      return null;
-    };
     const ref = b.channel.trim().replace(/^#/, "");
     if (/^[CG][A-Z0-9]{6,}$/.test(ref)) {
-      const actorChannels = await app.directoryChannelsFor(cap.actorId);
-      const channel = actorChannels.find((c) => c.channelId === ref);
-      if (!channel) {
-        await notVisible(ctx, cap.actorId, b.channel);
-        return null;
-      }
-      const verdict = (
-        await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [channel], actorChannels)
-      )[0]!.verdict;
-      if (verdict !== "ok") return rejectChannel(verdict, b.channel);
+      const verdict = await verifySurfaceChannelAccess(
+        app,
+        tenantOf(ctx),
+        cap,
+        ref,
+        "surface-context: room audience directory lookup",
+        audience,
+      );
+      if (verdict !== "ok") return rejectSurfaceChannelVerdict(ctx, cap.actorId, verdict, b.channel);
       return {
         source: "slack",
         target: { channelId: ref, ...(searchRoom ? { searchRoom } : {}) },
@@ -105,7 +112,12 @@ async function resolveSurfaceTarget(
       const visible = checked.filter((entry) => entry.verdict === "ok").map((entry) => entry.channel);
       if (!visible.length) {
         const firstFailure = checked[0]?.verdict ?? "not_visible";
-        return rejectChannel(firstFailure === "ok" ? "not_visible" : firstFailure, b.channel);
+        return rejectSurfaceChannelVerdict(
+          ctx,
+          cap.actorId,
+          firstFailure === "ok" ? "not_visible" : firstFailure,
+          b.channel,
+        );
       }
       if (visible.length > 1) {
         sendJson(res, 409, {
@@ -118,7 +130,7 @@ async function resolveSurfaceTarget(
       chosen = visible[0]!;
     } else {
       const verdict = (await checkChannelsForRoom(app, tenantOf(ctx), cap.actorId, audience, [r.channel]))[0]!.verdict;
-      if (verdict !== "ok") return rejectChannel(verdict, `#${r.channel.name}`);
+      if (verdict !== "ok") return rejectSurfaceChannelVerdict(ctx, cap.actorId, verdict, `#${r.channel.name}`);
       chosen = r.channel;
     }
     return {
@@ -207,7 +219,7 @@ async function createSurfaceFileRequest(ctx: ApiCtx): Promise<void> {
   return awaitFileFulfillment(ctx, request.id, resolved.requiresInternalRoom, query.channelId, query.channelName);
 }
 
-async function notVisible(ctx: ApiCtx, actorId: string, label: string): Promise<void> {
+async function notVisible(ctx: Pick<BaseCtx, "res" | "app">, actorId: string, label: string): Promise<void> {
   const known = await ctx.app.directoryMember(actorId);
   return sendJson(ctx.res, 403, {
     error: known ? "not_visible" : "identity_unverified",
@@ -248,19 +260,7 @@ async function recheckSurfaceAccess(
       "surface-context: room audience directory lookup",
     );
     if (verdict === "ok") return true;
-    const label = channelName ? `#${channelName}` : channelId;
-    if (verdict === "internal_audience_required") {
-      rejectExternalAudience(ctx.res, "reading another conversation requires an all-internal audience");
-    } else if (verdict === "external") {
-      rejectExternalChannel(ctx.res);
-    } else if (verdict === "room_not_visible") {
-      sendJson(ctx.res, 403, {
-        error: "not_visible",
-        message: `I can't read private channel ${label} into this conversation unless everyone here is a member of it.`,
-      });
-    } else {
-      await notVisible(ctx, cap.actorId, label);
-    }
+    await rejectSurfaceChannelVerdict(ctx, cap.actorId, verdict, channelName ? `#${channelName}` : channelId);
     return false;
   }
   if (requiresInternalRoom && !(await ctx.app.roomAudience(cap)).internalRoom) {

@@ -430,17 +430,13 @@ export interface App {
     principalId: string,
     query: string,
   ): Promise<{ hits: ResourceSearchHit[]; failed: string[]; limited: string[] }>;
-  searchConversations: (
-    input: Parameters<CoreSearch["search"]>[0] & { resolvedAudience?: Awaited<ReturnType<App["roomAudience"]>> },
-  ) => ReturnType<CoreSearch["search"]>;
+  searchConversations: CoreSearch["search"];
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
     opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
   ): Promise<SessionSearchHit[]>;
-  search: (
-    input: Parameters<CoreSearch["search"]>[0] & { resolvedAudience?: Awaited<ReturnType<App["roomAudience"]>> },
-  ) => ReturnType<CoreSearch["search"]>;
+  search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
   readSessionBackgroundOutput(
     sessionId: string,
@@ -533,13 +529,9 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
-  roomAudience(capability: CapabilityClaims): Promise<{
-    internalRoom: boolean;
-    members: Principal[];
-    publicRoom?: boolean;
-    linkedChannelId?: string;
-    audienceSets?: () => Promise<Set<string>[]>;
-  }>;
+  roomAudience(
+    capability: CapabilityClaims,
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;

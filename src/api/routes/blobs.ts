@@ -1,6 +1,7 @@
 import { finished, PassThrough } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
 import { verifySurfaceChannelAccess } from "../../reach/room-audience.ts";
+import { rejectSurfaceChannelVerdict } from "./context.ts";
 import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
 import type { ScopeId } from "../../types.ts";
 import {
@@ -58,22 +59,13 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
         );
         if (verdict !== "ok") {
           req.resume();
-          const refusalByVerdict = {
-            internal_audience_required: {
-              error: "internal_audience_required",
-              message: "this download requires an all-internal conversation",
-            },
-            external: { error: "external_channel", message: "that channel is externally shared, so I won't read it" },
-            not_visible: {
-              error: "not_visible",
-              message: "that channel is no longer visible to everyone in this conversation",
-            },
-            room_not_visible: {
-              error: "not_visible",
-              message: "that channel is no longer visible to everyone in this conversation",
-            },
-          } as const;
-          sendJson(res, 403, refusalByVerdict[verdict]);
+          await rejectSurfaceChannelVerdict(
+            ctx,
+            claims.actorId,
+            verdict,
+            claims.sourceChannelId,
+            "this download requires an all-internal conversation",
+          );
           return null;
         }
       } else if (!(await ctx.app.roomAudience(claims)).internalRoom) {
