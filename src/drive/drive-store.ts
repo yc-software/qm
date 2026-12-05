@@ -61,12 +61,12 @@ function toRevision(r: Row): DriveRevision {
 
 const MAX_DRIVE_PATH_CHARS = 512;
 
-function isDrivePath(path: string): boolean {
+export function isDrivePath(path: string): boolean {
   return (
     path.length > 0 &&
     path.length <= MAX_DRIVE_PATH_CHARS &&
     !path.includes("\\") &&
-    ![...path].some((char) => char < " " || char === "\x7f") &&
+    ![...path].some((char) => char < " " || (char >= "\x7f" && char <= "\x9f")) &&
     path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
   );
 }
@@ -86,6 +86,7 @@ export function createPostgresDriveStore(connectionString: string, bytes: Durabl
     },
 
     async history(tenant, rootId, path, { before, limit }) {
+      if (!isDrivePath(path)) return [];
       const rows = await pg
         .forTenant(tenant)
         .q(`${REVISIONS} AND path = $3 AND ($4::bigint IS NULL OR seq < $4) ORDER BY seq DESC LIMIT $5`, [
@@ -99,6 +100,7 @@ export function createPostgresDriveStore(connectionString: string, bytes: Durabl
     },
 
     async open(tenant, rootId, path, seq) {
+      if (!isDrivePath(path)) return null;
       const [row] = await pg
         .forTenant(tenant)
         .q(`${REVISIONS} AND path = $3 AND ($4::bigint IS NULL OR seq = $4) ORDER BY seq DESC LIMIT 1`, [

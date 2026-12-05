@@ -187,6 +187,12 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     !!(await app.getApproval("ask-1")),
   ];
   assert.deepEqual(await besideBob(), [true, 1, true]);
+  const unconfirmed = { ...roomAgent, internalAudience: false, sessionId: root.id };
+  assert.equal(
+    await app.getSessionForViewer(root.id, unconfirmed),
+    null,
+    "a room that cannot be confirmed reads nothing",
+  );
   const all = (value: boolean) => Object.fromEntries(Object.keys(open).map((key) => [key, value]));
   const open = await reads(BOB);
   assert.deepEqual(open, all(true));
@@ -270,22 +276,29 @@ test("an agent's token cannot use the Drive routes, and loses pins when its pers
   }
 });
 
-test("a canvas in a Bot's chat closes when its person loses the Bot", async () => {
+test("a canvas closes when its person loses the Bot, and Drive reads refuse an impossible path", async () => {
   const { built, share, standing } = await room();
   const own = scopeId("personal", BOB);
   await built.featureFlags.setEnabled("ui_canvas", own, true, "admin");
   const chat = (await standing(BOB, own))!;
   const server = createInsecureTestServer(built.app, { ...testCore(built), uiState: built.uiState });
   await new Promise<void>((resolve) => server.listen(0, resolve));
+  const base = () => `http://localhost:${(server.address() as AddressInfo).port}`;
   const dismiss = async () =>
     (
-      await fetch(`http://localhost:${(server.address() as AddressInfo).port}/v1/ui/canvases/${chat.id}`, {
+      await fetch(`${base()}/v1/ui/canvases/${chat.id}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ principalId: BOB, dismiss: true }),
       })
     ).status;
+  const driveRead = async (route: string, path: string) =>
+    (await fetch(`${base()}/v1/sessions/${chat.id}/drive/${route}?principalId=${BOB}&path=${path}`)).status;
   try {
+    assert.deepEqual(
+      [await driveRead("history", "a%00b"), await driveRead("content", "a%C2%85b"), await driveRead("history", "a.md")],
+      [400, 400, 200],
+    );
     assert.equal(await dismiss(), 200);
     await share([]);
     assert.equal(await dismiss(), 404);

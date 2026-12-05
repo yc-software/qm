@@ -525,11 +525,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     rows: readonly S[],
   ): Promise<S[]> {
     if (typeof viewer === "string") return botAccess.readable([viewer], rows);
-    const room =
-      "scopeId" in viewer && rows.some((row) => row.botRootId)
-        ? (await roomAudience(viewer)).members.map((member) => member.id)
-        : [];
-    return botAccess.readable([viewer.actorId, ...room], rows);
+    if (!("scopeId" in viewer) || !rows.some((row) => row.botRootId)) return botAccess.readable([viewer.actorId], rows);
+    const room = await roomAudience(viewer);
+    if (!room.internalRoom) return rows.filter((row) => !row.botRootId);
+    return botAccess.readable([viewer.actorId, ...room.members.map((member) => member.id)], rows);
   }
 
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {

@@ -1,5 +1,5 @@
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
-import type { DriveChange, DriveRefusal, DriveRevision } from "../../drive/drive-store.ts";
+import { isDrivePath, type DriveChange, type DriveRefusal, type DriveRevision } from "../../drive/drive-store.ts";
 import { errMessage } from "../../util/errors.ts";
 import { mimeFromName } from "../../core/attachments.ts";
 import {
@@ -52,8 +52,10 @@ async function listDrive(ctx: ApiCtx): Promise<void> {
 async function driveHistory(ctx: ApiCtx): Promise<void> {
   const bound = await driveOf(ctx, "query");
   if (!bound) return;
+  const path = ctx.url.searchParams.get("path") ?? "";
+  if (!isDrivePath(path)) return sendJson(ctx.res, 400, { error: "invalid_path" });
   const before = Number(ctx.url.searchParams.get("before") ?? "");
-  const revisions = await bound.drive.history(ctx.url.searchParams.get("path") ?? "", {
+  const revisions = await bound.drive.history(path, {
     ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}),
     limit: PAGE + 1,
   });
@@ -68,6 +70,7 @@ async function driveContent(ctx: ApiCtx): Promise<void> {
   const bound = await driveOf(ctx, "query");
   if (!bound) return;
   const path = ctx.url.searchParams.get("path") ?? "";
+  if (!isDrivePath(path)) return sendJson(ctx.res, 400, { error: "invalid_path" });
   const seq = Number(ctx.url.searchParams.get("seq") ?? "");
   const opened = await bound.drive.open(path, Number.isSafeInteger(seq) && seq > 0 ? seq : undefined);
   if (!opened) return sendJson(ctx.res, 404, { error: "not_found" });

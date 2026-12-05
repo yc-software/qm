@@ -55,19 +55,19 @@ export async function sendToBotChat(
   await openSession(session);
   const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
   const agent = conversation?.state.agent;
-  const composer = agent ? conversation?.composer : undefined;
+  if (conversation && agent) await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
+  const composer = agent && conversation?.state.threadRef === session.threadRef ? conversation.composer : undefined;
   const typed = composer?.state.draft && composer.state.draft !== text ? composer.state.draft : stored;
   const unsent = { draft: typed === text ? "" : typed, attachments: composer?.state.attachments ?? [] };
-  if (conversation && composer && agent) {
+  if (composer) {
     composer.state.draft = text;
     composer.state.attachments = attachments;
-    await composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-    if (conversation.state.threadRef === session.threadRef) void composer.submit();
+    void composer.submit();
   }
   if (!unsent.draft && !unsent.attachments.length) return;
   const kept = [unsent.draft, storedDraft(session.threadRef)].filter(Boolean).join("\n\n");
   saveDraft(session.threadRef, kept);
-  if (!composer || conversation?.state.threadRef !== session.threadRef) return;
+  if (!conversation || !composer) return;
   composer.state.draft = kept;
   composer.restageAttachments(unsent.attachments, "");
   conversation.drawActiveChat(agent);
