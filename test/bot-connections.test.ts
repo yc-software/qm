@@ -94,16 +94,26 @@ async function teams() {
     assert.ok(asked.ok, JSON.stringify(asked));
     return asked.exchangeId;
   };
-  const settled = async (exchangeId: string, state: string) => {
+  const eventually = async <T>(exchangeId: string, what: string, read: () => Promise<T | undefined>): Promise<T> => {
     for (let tries = 0; tries < 200; tries++) {
       await app.advanceBotExchange(tenant, exchangeId);
-      const seen = state === "held" ? await view(DEVON, finance.room) : await view(MAYA, sales.room);
-      const found = seen.exchanges.find((exchange) => exchange.id === exchangeId);
-      if (found?.state === state) return found;
+      const seen = await read();
+      if (seen) return seen;
       await sleep(25);
     }
-    throw new Error(`exchange ${exchangeId} never became ${state}`);
+    throw new Error(`exchange ${exchangeId} never became ${what}`);
   };
+  const settled = (exchangeId: string, state: string) =>
+    eventually(exchangeId, state, async () =>
+      (state === "held" ? await view(DEVON, finance.room) : await view(MAYA, sales.room)).exchanges.find(
+        (exchange) => exchange.id === exchangeId && exchange.state === state,
+      ),
+    );
+  const paused = (exchangeId: string) =>
+    eventually(exchangeId, "paused", async () => {
+      const seen = await view(MAYA, sales.room);
+      return seen.state === "paused" ? seen : undefined;
+    });
   const connected = async (rule: "ask" | "auto", question = "expense review") => {
     const first = await ask(MAYA, question);
     assert.equal((await confirm(MAYA, first, { decision: "send" })).outcome.status, "done");
@@ -116,7 +126,23 @@ async function teams() {
     assert.equal(approved.outcome.status, "done");
     return { connectionId: id, first };
   };
-  return { built, app, tenant, sales, finance, save, confirm, view, ask, settled, connected, composed, during, faqSeq };
+  return {
+    built,
+    app,
+    tenant,
+    sales,
+    finance,
+    save,
+    confirm,
+    view,
+    ask,
+    settled,
+    paused,
+    connected,
+    composed,
+    during,
+    faqSeq,
+  };
 }
 
 test("two owners connect their Bots, and an approved reply is the only thing that crosses", async () => {
@@ -201,8 +227,7 @@ test("auto-reply answers only from the pinned version and holds everything else 
   ]);
   const orphaned = await t.ask(MAYA, "expense review", { connectionId });
   await t.confirm(MAYA, orphaned, { decision: "send" });
-  await t.app.advanceBotExchange(t.tenant, orphaned);
-  const after = await t.view(MAYA, t.sales.room);
+  const after = await t.paused(orphaned);
   assert.deepEqual(
     [after.state, after.exchanges.find((exchange) => exchange.id === orphaned)!.state],
     ["paused", "waiting"],
@@ -343,8 +368,7 @@ test("Bots with the same people talk without setup until their audiences differ"
   await share([]);
   const later = await t.ask(MAYA, "still ready?", { connectionId: id });
   await t.confirm(MAYA, later, { decision: "send" });
-  await t.app.advanceBotExchange(t.tenant, later);
-  const paused = await t.view(MAYA, t.sales.room);
+  const paused = await t.paused(later);
   assert.deepEqual(
     [paused.state, paused.exchanges.find((exchange) => exchange.id === later)!.state],
     ["paused", "waiting"],
