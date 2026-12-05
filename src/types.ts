@@ -214,11 +214,13 @@ export interface Session {
   surfaceBinding?: TurnSurfaceOrigin;
   runtime?: TurnRuntime;
   personaId?: string;
+  botRootId?: string;
   meetingId?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  needsYou?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;

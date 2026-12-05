@@ -48,6 +48,7 @@ import {
   type ScopeApp,
   type SessionPinView,
   type SessionSearchHit,
+  type SessionViewer,
 } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 
@@ -157,8 +158,8 @@ export function createSessionMethods(
     sessionAudienceFor,
     sessionsForViewer,
     sessionForViewer,
+    viewable,
     mayWriteSession,
-    managedProjectMemberships,
     filesForViewer,
     canUseContext,
     currentResourceScopesForViewer,
@@ -261,7 +262,9 @@ export function createSessionMethods(
     const session = await deps.sessions.get(sessionId);
     if (!session?.origin || !fireOrigins.has(session.origin)) return null;
     if (fireScope !== "accessible" && session.scopeId !== fireScope) return null;
-    return (await canUseContext(principalId, session.scopeId)) ? session : null;
+    return (await canUseContext(principalId, session.scopeId))
+      ? ((await viewable(principalId, [session]))[0] ?? null)
+      : null;
   };
   const pinView = (
     rec: { id: string; text?: string; entrySeq?: number; addedBy: string; createdAt: number },
@@ -347,32 +350,25 @@ export function createSessionMethods(
   };
 
   const titleSearchHits = async (
-    principalId: string,
+    viewer: SessionViewer,
     query: string,
     capped: number,
-    botActor: boolean | undefined,
     room?: SessionSearchRoom,
   ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(principalId, query, capped, botActor, room);
+    const matches = await deps.sessions.searchSessionTitles(viewer.actorId, query, capped, viewer.botActor, room);
     if (!matches.length) return [];
-    const allowed = await managedProjectMemberships(
-      matches.map((s) => s.scopeId),
-      principalId,
-    );
-    return matches
-      .filter((s) => allowed.get(s.scopeId) !== false)
-      .map((s) => ({
-        sessionId: s.id,
-        title: s.title ?? null,
-        scopeId: s.scopeId,
-        ...(s.channelName ? { channelName: s.channelName } : {}),
-        ...(s.surface ? { surface: s.surface } : {}),
-        seq: 0,
-        entryType: "title",
-        snippet: s.title ?? s.id,
-        createdAt: s.lastActivityAt ?? s.createdAt,
-        ...(s.archived ? { archived: true } : {}),
-      }));
+    return (await viewable(viewer, matches)).map((s) => ({
+      sessionId: s.id,
+      title: s.title ?? null,
+      scopeId: s.scopeId,
+      ...(s.channelName ? { channelName: s.channelName } : {}),
+      ...(s.surface ? { surface: s.surface } : {}),
+      seq: 0,
+      entryType: "title",
+      snippet: s.title ?? s.id,
+      createdAt: s.lastActivityAt ?? s.createdAt,
+      ...(s.archived ? { archived: true } : {}),
+    }));
   };
 
   const ownRunState = (run: Run | undefined) =>
@@ -398,7 +394,14 @@ export function createSessionMethods(
       )
         approvalRows.push(record);
     }
-    const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
+    const blocking = approvalRows.filter((r) => r.blocksInput !== false);
+    const waiting = new Set(blocking.map((r) => r.sessionId));
+    const rootOf = new Map(descendants.map((d) => [d.id, d.rootId]));
+    const needsYou = new Set(
+      blocking
+        .filter((r) => samePerson(r.allowedInputBy ?? r.cardTo ?? r.request?.actor.externalId, principalId))
+        .flatMap((r) => [r.sessionId, rootOf.get(r.sessionId) ?? r.sessionId]),
+    );
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
@@ -502,6 +505,7 @@ export function createSessionMethods(
       ...s,
       ...(workingThreadRefs.has(s.threadRef) ? { working: true } : {}),
       ...(waiting.has(s.id) ? { awaitingInput: true } : {}),
+      ...(needsYou.has(s.id) ? { needsYou: true } : {}),
       ...(failedChildren.has(s.id) ? { lastTurnFailed: true } : {}),
       ...(jobCounts.has(s.threadRef) ? { backgroundJobs: jobCounts.get(s.threadRef)! } : {}),
       ...(watchCounts.has(s.threadRef) ? { watches: watchCounts.get(s.threadRef)! } : {}),
@@ -557,7 +561,7 @@ export function createSessionMethods(
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       let fireScope: "accessible" | ScopeId | undefined;
       if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
-      const participantSession = await sessionForViewer(sessionId, principalId);
+      const participantSession = await sessionForViewer(sessionId, viewer);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
@@ -809,14 +813,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
-      const viewable = async (rows: Session[]) => {
-        const allowed = await managedProjectMemberships(
-          rows.map((row) => row.scopeId),
-          principalId,
-        );
-        return rows.filter((row) => allowed.get(row.scopeId) !== false);
-      };
-      const rows = await viewable([...(pinned?.sessions ?? []), ...page.sessions]);
+      const rows = await viewable(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
@@ -831,12 +828,8 @@ export function createSessionMethods(
     async sideChats(principalId, sessionId) {
       if (!(await sessionForViewer(sessionId, principalId))) return null;
       const rows = await deps.sessions.sideChatsOf(sessionId, principalId);
-      const membership = await managedProjectMemberships(
-        rows.map((row) => row.scopeId),
-        principalId,
-      );
       const sharedAccess = new Map<string, Promise<boolean>>();
-      const visible = rows.filter((row) => membership.get(row.scopeId) !== false);
+      const visible = await viewable(principalId, rows);
       const running = await deps.runs.activeForThreads(visible.map((row) => row.threadRef));
       return Promise.all(
         visible.map(async (row) => ({
@@ -879,33 +872,24 @@ export function createSessionMethods(
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room);
+      if (titlesOnly) return titleSearchHits(viewer, query, capped, room);
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room),
-        titleSearchHits(principalId, query, capped, viewer.botActor, room),
+        titleSearchHits(viewer, query, capped, room),
       ]);
-      const allowed = await managedProjectMemberships(
-        hits.map((hit) => hit.scopeId),
-        principalId,
-      );
-      const entryHits: SessionSearchHit[] = hits.flatMap((hit) => {
-        if (allowed.get(hit.scopeId) === false) return [];
-        return [
-          {
-            sessionId: hit.sessionId,
-            title: hit.title ?? null,
-            scopeId: hit.scopeId,
-            ...(hit.channelName ? { channelName: hit.channelName } : {}),
-            ...(hit.surface ? { surface: hit.surface } : {}),
-            seq: hit.seq,
-            entryType: hit.type,
-            ...(hit.author ? { author: hit.author } : {}),
-            snippet: searchSnippet(hit.text, searchTerms(query)),
-            createdAt: hit.createdAt,
-            ...(hit.archived ? { archived: true } : {}),
-          },
-        ];
-      });
+      const entryHits: SessionSearchHit[] = (await viewable(viewer, hits)).map((hit) => ({
+        sessionId: hit.sessionId,
+        title: hit.title ?? null,
+        scopeId: hit.scopeId,
+        ...(hit.channelName ? { channelName: hit.channelName } : {}),
+        ...(hit.surface ? { surface: hit.surface } : {}),
+        seq: hit.seq,
+        entryType: hit.type,
+        ...(hit.author ? { author: hit.author } : {}),
+        snippet: searchSnippet(hit.text, searchTerms(query)),
+        createdAt: hit.createdAt,
+        ...(hit.archived ? { archived: true } : {}),
+      }));
       const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
       const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
       const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
@@ -1344,6 +1328,7 @@ export function createSessionMethods(
           source.scopeId,
           source.channelName,
           "web",
+          source.botRootId ? { botRootId: source.botRootId } : undefined,
         );
         const copiedItems = await deps.sessions.appendMany(
           { sessionId: forked.id },

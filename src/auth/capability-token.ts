@@ -77,6 +77,7 @@ export type ScopeAuthorizationClaims = Pick<
   | "members"
   | "keychainMembers"
   | "runId"
+  | "threadRef"
 >;
 
 export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuthorizationClaims {
@@ -90,6 +91,7 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
     ...(c.members !== undefined ? { members: c.members } : {}),
     ...(c.keychainMembers !== undefined ? { keychainMembers: c.keychainMembers } : {}),
     ...(c.runId ? { runId: c.runId } : {}),
+    ...(c.threadRef ? { threadRef: c.threadRef } : {}),
   };
 }
 

@@ -1,4 +1,6 @@
 import type { PersonaHandover } from "../personas/persona-handover.ts";
+import type { DriveStore } from "../drive/drive-store.ts";
+import type { BotDrive } from "./app-bot-rooms.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { TeamStore } from "../teams/teams.ts";
@@ -482,6 +484,21 @@ export interface App {
     principalId: string,
     opts: { scopeId: ScopeId; title?: string; threadRef?: string },
   ): Promise<{ session: Session } | null>;
+  botReadable<S extends Pick<Session, "botRootId">>(
+    principalIds: readonly string[],
+    sessions: readonly S[],
+  ): Promise<S[]>;
+  botReaders(sessionId: string, principalIds: readonly string[]): Promise<string[]>;
+  sessionUnavailable(
+    sessionId: string,
+    principalId: string,
+  ): Promise<{ reason: "bot_access" | "unavailable"; message: string }>;
+  standingBotSession(
+    tenant: Tenant,
+    principalId: string,
+    bot: { scopeId?: ScopeId; personaId: string; existing?: true },
+  ): Promise<Session | null>;
+  botDrive(tenant: Tenant, principalId: string, sessionId: string): Promise<BotDrive | null>;
   deleteSession(
     tenant: Tenant,
     sessionId: string,
@@ -847,6 +864,7 @@ interface AppGitPrincipals {
 }
 
 export interface AppDeps {
+  drive?: DriveStore;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;

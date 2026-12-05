@@ -35,6 +35,7 @@ export interface PersonaGrant {
 }
 
 export interface PersonaDetail extends PersonaView {
+  homeScopeId: string;
   access: PersonaGrant[];
   credentials: Array<{ grantId: string; service: string; ownerId: string }>;
   skills?: Array<{ id: string; name: string; description: string }>;

@@ -9,7 +9,7 @@ import { icon } from "./icons";
 import { avatarTpl, menuSelect } from "./ui";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
-import { sendToNewChat } from "./bot-chat";
+import { sendToBotChat } from "./bot-chat";
 import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
@@ -172,7 +172,7 @@ function removableRow(
 }
 
 function askPersona(persona: PersonaView, prompt: string): Promise<void> {
-  return md().busy(persona, () => sendToNewChat(persona.id, prompt), `Couldn't start a chat with ${persona.name}.`);
+  return md().busy(persona, () => sendToBotChat(persona.id, prompt), `Couldn't start a chat with ${persona.name}.`);
 }
 
 function skillsSection(persona: PersonaDetail): TemplateResult {

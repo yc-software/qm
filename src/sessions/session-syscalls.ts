@@ -396,6 +396,7 @@ export interface SessionSyscallDeps {
   advisoryLock: AdvisoryLock;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   authorize?: (target: Session, request: SessionSyscallBinding["request"]) => Promise<boolean>;
+  botAccess?: (principalIds: readonly string[], targets: readonly Session[]) => Promise<Session[]>;
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
@@ -777,6 +778,17 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
+      async function botReadable(targets: readonly Session[]): Promise<Session[]> {
+        if (!deps.botAccess) return [...targets];
+        const { audience } = binding.request.conversation;
+        return deps.botAccess(
+          (audience.length ? audience : [binding.request.actor]).map((person) => person.id),
+          targets,
+        );
+      }
+
+      const botAllows = async (target: Session): Promise<boolean> => (await botReadable([target])).length > 0;
+
       function uniquePrincipals(principals: readonly Principal[]): Principal[] {
         const seen = new Map<string, Principal>();
         for (const person of principals) {
@@ -882,7 +894,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         );
       }
 
-      async function filterVisibleChildren(current: Session, children: readonly Session[]): Promise<Session[]> {
+      async function filterVisibleChildren(current: Session, candidates: readonly Session[]): Promise<Session[]> {
+        const children = await botReadable(candidates);
         if (!children.length) return [];
         const audience = await liveAudience();
         if (audience) return filterByParticipants(children, audience.members);
@@ -910,6 +923,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             binding.request.actor.id === ambientActorId()
               ? `an unprompted channel run can start helpers only in its own channel (${binding.scopeId} here), with an internal audience that external Slack policy allows, and this run doesn't meet that; nothing was started or sent.`
               : `${binding.request.actor.id} can't currently be confirmed as a member of ${binding.scopeId}, so helpers can't run here; nothing was started or sent.`,
+          );
+        if (!(await botAllows(current)))
+          throw new Error(
+            "someone in this conversation no longer has access to this Bot; nothing was started or sent.",
           );
         const request: OrchestratorInput = {
           ...binding.request,
@@ -958,7 +975,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   if (
                     sender &&
                     sender.scopeId === binding.scopeId &&
-                    (!deps.authorize || (await deps.authorize(sender, caller)))
+                    (!deps.authorize || (await deps.authorize(sender, caller))) &&
+                    (await botAllows(sender))
                   ) {
                     if (audience?.inOwnPrivate) {
                       ok = await canAccessCrossTree(
@@ -1139,7 +1157,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   message:
                     "that subagent finished and retired; open a fresh one with `open` (its result is already in your transcript).",
                 };
-              if (deps.authorize && !(await deps.authorize(target, caller)))
+              if ((deps.authorize && !(await deps.authorize(target, caller))) || !(await botAllows(target)))
                 return { ok: false, message: "you no longer have access to the target session" };
               const meta = storedContext(target);
               if (!meta) return { ok: false, message: "the target has no verified runtime context yet" };
@@ -1361,7 +1379,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (typeof target === "string") return { ok: false, message: target };
           const limit = Math.min(Math.max(1, input.limit ?? READ_DEFAULT_LIMIT), 200);
           const maxChars = Math.min(Math.max(200, input.maxChars ?? READ_DEFAULT_MAX_CHARS), READ_MAX_CHARS_CEILING);
-          if (!(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)))
+          if (
+            !(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)) ||
+            !(await botAllows(target))
+          )
             return { ok: false, message: missingTarget(input.target) };
           if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
             return { ok: false, message: AMBIENT_REACH_REFUSAL };
@@ -1448,7 +1469,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const candidates = (await conversations.list(binding.capability)).filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
-          const visible = await filterByParticipants(candidates, audience.members);
+          const visible = await filterByParticipants(await botReadable(candidates), audience.members);
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);

@@ -1,21 +1,26 @@
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
-import { ensureContexts, personalScopeId } from "./contexts";
 import { allConversations } from "./conversations";
 import { api, type CoreSession } from "./core-bridge";
-import { saveDraft } from "./drafts";
+import { saveDraft, storedDraft } from "./drafts";
 import { openSession, replacePendingSession } from "./sessions";
 import { appState } from "./shell-state";
 
-async function startPersonaChat(personaId: string): Promise<CoreSession> {
-  await ensureContexts();
-  const scopeId = personalScopeId() ?? appState.me?.personalScope ?? "";
-  const { session } = await api<{ session: CoreSession }>("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ scopeId }),
-  });
-  await wearPersona(session, personaId);
-  return { ...session, personaId };
+export async function botChat(personaId: string, scopeId?: string): Promise<CoreSession> {
+  const { session } = await api<{ session: CoreSession & { runtime?: { modelId?: string } } }>(
+    `/api/personas/${encodeURIComponent(personaId)}/session`,
+    { method: "POST", body: JSON.stringify(scopeId ? { scopeId } : {}) },
+  );
+  if (session.runtime?.modelId) rememberThreadPick(session.threadRef, session.runtime.modelId);
+  replacePendingSession(session.threadRef, session);
+  return session;
+}
+
+export async function standingBotChat(personaId: string, scopeId: string): Promise<CoreSession | null> {
+  const { session } = await api<{ session: CoreSession | null }>(
+    `/api/personas/${encodeURIComponent(personaId)}/session?scopeId=${encodeURIComponent(scopeId)}`,
+  );
+  return session;
 }
 
 export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">, personaId: string | null) {
@@ -27,22 +32,43 @@ export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">
   return persona;
 }
 
-export async function openPersonaChat(personaId: string, draft = ""): Promise<CoreSession> {
-  const session = await startPersonaChat(personaId);
-  if (draft) saveDraft(session.threadRef, draft);
-  replacePendingSession(session.threadRef, session);
+export async function openBotChat(personaId: string, draft = "", scopeId?: string): Promise<CoreSession> {
+  const session = await botChat(personaId, scopeId);
+  const unsent = storedDraft(session.threadRef);
+  if (draft && draft !== unsent) saveDraft(session.threadRef, [unsent, draft].filter(Boolean).join("\n\n"));
   await openSession(session);
   return session;
 }
 
-export const composeKey = (personaId: string): string => `bot-compose:${appState.me?.user ?? "anon"}:${personaId}`;
+export const composeKey = (personaId: string, scopeId: string): string =>
+  `bot-compose:${appState.me?.user ?? "anon"}:${personaId}:${scopeId}`;
 
-export async function sendToNewChat(personaId: string, text: string, attachments: Attachment[] = []): Promise<void> {
-  const session = await openPersonaChat(personaId, text);
+export async function sendToBotChat(
+  personaId: string,
+  text: string,
+  attachments: Attachment[] = [],
+  scopeId?: string,
+): Promise<void> {
+  const session = await botChat(personaId, scopeId);
+  const stored = storedDraft(session.threadRef);
+  saveDraft(session.threadRef, text);
+  await openSession(session);
   const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
   const agent = conversation?.state.agent;
-  if (!conversation || !agent) return;
-  if (attachments.length) conversation.composer.restageAttachments(attachments, "");
-  await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-  if (conversation.state.threadRef === session.threadRef) void conversation.composer.submit();
+  if (conversation && agent) await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
+  const composer = agent && conversation?.state.threadRef === session.threadRef ? conversation.composer : undefined;
+  const typed = composer?.state.draft && composer.state.draft !== text ? composer.state.draft : stored;
+  const unsent = { draft: typed === text ? "" : typed, attachments: composer?.state.attachments ?? [] };
+  if (composer) {
+    composer.state.draft = text;
+    composer.state.attachments = attachments;
+    void composer.submit();
+  }
+  if (!unsent.draft && !unsent.attachments.length) return;
+  const kept = [unsent.draft, storedDraft(session.threadRef)].filter(Boolean).join("\n\n");
+  saveDraft(session.threadRef, kept);
+  if (!conversation || !composer) return;
+  composer.state.draft = kept;
+  composer.restageAttachments(unsent.attachments, "");
+  conversation.drawActiveChat(agent);
 }

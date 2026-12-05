@@ -73,6 +73,7 @@ function apiHarness(directory?: Dir, personas?: { role: (who: string) => Promise
     acl,
     auditLog: { record() {} },
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+    sessions: { getByThread: async () => null },
     ...(directory ? { directory } : {}),
     ...(personas ? { personas } : {}),
   } as unknown as Parameters<typeof createApp>[0]);
@@ -619,6 +620,7 @@ test("without an apps domain, a public link is refused on the share route and th
     advisoryLock: testAdvisoryLock(),
     deploy,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+    sessions: { getByThread: async () => null },
   } as unknown as Parameters<typeof createApp>[0]);
   await app.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -641,6 +643,7 @@ test("the apps tool and the share action raise an approval card before an app go
     advisoryLock: testAdvisoryLock(),
     deploy,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+    sessions: { getByThread: async () => null },
   } as unknown as Parameters<typeof createApp>[0]);
   await app.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -671,6 +674,7 @@ test("with external app sharing off, public links and outside emails are refused
     acl,
     auditLog: { record() {} },
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+    sessions: { getByThread: async () => null },
   } as unknown as Parameters<typeof createApp>[0]);
   const off = { enabled: async () => false } as unknown as FeatureFlagStore;
   await app.deploy({

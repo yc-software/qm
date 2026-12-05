@@ -18,7 +18,12 @@ function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): Core
   if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
   const current = dragged.map((s) => sessionsState.list.find((row) => row.id === s.id) ?? s);
   return current.filter(
-    (s) => Boolean(s.id) && !s.parentSessionId && (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
+    (s) =>
+      Boolean(s.id) &&
+      !s.parentSessionId &&
+      s.botRootId !== s.id &&
+      (repliesAsViewer(s) || Boolean(s.canContinue)) &&
+      arrives(s),
   );
 }
 

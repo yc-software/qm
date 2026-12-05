@@ -1,6 +1,6 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
-import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
+import { audit, isObj, isOrgAdmin, orgScope, principalOf, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
@@ -8,26 +8,9 @@ import type { ProjectIcon } from "../../projects/project-store.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { parseScopeId, scopeId } from "../../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../../types.ts";
+import { CONVERSATION_UNAVAILABLE } from "../app-bot-rooms.ts";
 import { actionApproved } from "../action-approval.ts";
-
-function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
-  const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
-  const raw = from === "query" ? (ctx.url.searchParams.get("principalId") ?? "") : body;
-  const requested = raw.trim();
-  if (ctx.capability) {
-    if (requested && requested !== ctx.capability.actorId) {
-      sendJson(ctx.res, 404, { error: "not_found" });
-      return null;
-    }
-    return ctx.capability.actorId;
-  }
-  if (!requested) {
-    sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
-    return null;
-  }
-  return requested;
-}
 
 function respond<T>(ctx: ApiCtx, result: PersonaResult<T>, key: string | null, okStatus = 200): void {
   if (result.status === "ok") return sendJson(ctx.res, okStatus, key === null ? result.value : { [key]: result.value });
@@ -316,6 +299,33 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   respond(ctx, await personas.assign(principalId, viewed.session, personaId), "persona");
 }
 
+async function standingSession(ctx: ApiCtx, from: "query" | "body", scope: unknown) {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, from);
+  if (!personas || !principalId || !requirePersonAuthority(ctx)) return undefined;
+  if (!(await personas.enabledFor(principalId))) {
+    respond(ctx, { status: "disabled" }, null);
+    return undefined;
+  }
+  return ctx.app.standingBotSession(tenantOf(ctx), principalId, {
+    ...(typeof scope === "string" && scope ? { scopeId: scope as ScopeId } : {}),
+    personaId: ctx.params.id!,
+    ...(from === "query" ? { existing: true } : {}),
+  });
+}
+
+async function openStandingSession(ctx: ApiCtx): Promise<void> {
+  const session = await standingSession(ctx, "body", isObj(ctx.body) ? ctx.body.scopeId : undefined);
+  if (session === undefined) return;
+  if (!session) return sendJson(ctx.res, 404, { error: "not_found", message: CONVERSATION_UNAVAILABLE });
+  sendJson(ctx.res, 200, { session });
+}
+
+async function findStandingSession(ctx: ApiCtx): Promise<void> {
+  const session = await standingSession(ctx, "query", ctx.url.searchParams.get("scopeId"));
+  if (session !== undefined) sendJson(ctx.res, 200, { session });
+}
+
 async function authorizePersonaSlack(
   ctx: ApiCtx,
   principalId: string,
@@ -442,6 +452,7 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/personas/:id", browser: true, auth: "either", handle: getPersona },
     { method: "GET", path: "/v1/personas/:id/versions", browser: true, auth: "either", handle: listPersonaVersions },
     { method: "GET", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: getPersonaSlack },
+    { method: "GET", path: "/v1/personas/:id/session", browser: true, auth: "source", handle: findStandingSession },
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
@@ -475,5 +486,6 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "PUT", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: putPersonaSlack },
     { method: "DELETE", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: deletePersonaSlack },
     { method: "PUT", path: "/v1/sessions/:id/persona", browser: true, auth: "either", handle: setSessionPersona },
+    { method: "POST", path: "/v1/personas/:id/session", browser: true, auth: "source", handle: openStandingSession },
   ]),
 ];

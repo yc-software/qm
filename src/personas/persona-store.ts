@@ -79,8 +79,13 @@ export interface PersonaStore {
   access(id: string): Promise<PersonaAccess[]>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
-  sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
+  sharedGrantees(tenant: Tenant, ids?: readonly string[]): Promise<ScopeId[]>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
+  holders(
+    tenant: Tenant,
+    grantees: readonly ScopeId[],
+    ids: readonly string[],
+  ): Promise<Array<{ scopeId: ScopeId; personaId: string }>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
@@ -272,12 +277,12 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       );
       return new Map(rows.map((r) => [r.grantee_scope_id as ScopeId, r.persona_id as string]));
     },
-    async sharedGrantees(tenant, id) {
+    async sharedGrantees(tenant, ids) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT DISTINCT grantee_scope_id FROM persona_access
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2)
+          WHERE tenant_id = $1 AND ($2::text[] IS NULL OR persona_id = ANY($2))
             AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
-        [tenant.id, id ?? null],
+        [tenant.id, ids ? [...ids] : null],
       );
       return rows.map((r) => r.grantee_scope_id as ScopeId);
     },
@@ -288,6 +293,14 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         [[...new Set(grantees)], id ?? null],
       );
       return new Map(rows.map((r) => [r.persona_id as string, r.role as PersonaRole]));
+    },
+    async holders(tenant, grantees, ids) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT grantee_scope_id, persona_id FROM persona_access
+          WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND persona_id = ANY($3)`,
+        [tenant.id, [...new Set(grantees)], [...ids]],
+      );
+      return rows.map((r) => ({ scopeId: r.grantee_scope_id as ScopeId, personaId: r.persona_id as string }));
     },
     async listFor(grantees) {
       const rows = await q(

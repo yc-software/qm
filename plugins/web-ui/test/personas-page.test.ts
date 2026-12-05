@@ -47,6 +47,7 @@ const defaultAccess = (): Grant[] => [
 let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
+let driveDown = false;
 let access = defaultAccess();
 let personaGate: Promise<unknown> = Promise.resolve();
 
@@ -85,6 +86,19 @@ const { vite, dom, close } = await browserEnv({
         slackIconWarning: "Slack app icon not set.",
       });
     if (path.includes("/credentials")) return json({ credential: { grantId: "g-2" } });
+    if (path.includes("/session?scopeId=")) return driveDown ? json({ error: "down" }, 500) : json({ session: null });
+    if (path.startsWith("/api/personas/") && path.endsWith("/session") && method === "POST")
+      return json({
+        session: {
+          id: "s-new",
+          type: "dm",
+          scopeId: "personal:tester",
+          threadRef: "web:tester:new",
+          createdAt: 1,
+          personaId: path.split("/")[3],
+          runtime: { modelId: "alpha" },
+        },
+      });
     if (path.startsWith("/api/personas/") && path.endsWith("/access"))
       return accessError
         ? json({ error: "invalid", message: "a persona must keep at least one owner" }, 400)
@@ -99,6 +113,7 @@ const { vite, dom, close } = await browserEnv({
           access,
           version: 3,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
+          homeScopeId: "personal:tester",
         },
         ...(method === "PATCH" && calls.at(-1)!.body!.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
       });
@@ -114,13 +129,6 @@ const { vite, dom, close } = await browserEnv({
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
     if (path === "/api/contexts")
       return json({ contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 }] });
-    if (path === "/api/sessions" && method === "POST")
-      return json(
-        { session: { id: "s-new", type: "dm", scopeId: "personal:tester", threadRef: "web:tester:new", createdAt: 1 } },
-        201,
-      );
-    if (path === "/api/sessions/s-new/persona" && method === "PUT")
-      return json({ persona: { id: "p-cy", name: "Cy", sessionModelId: "alpha" } });
     if (path.includes("/persona")) return json({ persona: null });
     if (path.startsWith("/api/sessions/s-new"))
       return json({
@@ -196,7 +204,7 @@ test("each bot is a row with its role when it isn't the owner, its description a
   ]);
 });
 
-test("a working bot leads the list, and its page lists its chats and starts a new one from the composer", async () => {
+test("a bot that needs you leads the list, and its page lists its chats and sends to its chat from the composer", async () => {
   const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
   const chat = (id: string, title: string, extra: Record<string, unknown>) => ({
     id,
@@ -210,12 +218,12 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
   });
   sessionsState.list = [
     chat("s-w", "Counting sheep", { working: true, workingSince: Date.now() - 5_000 }),
-    chat("s-a", "Pick a color", { awaitingInput: true }),
+    chat("s-a", "Pick a color", { needsYou: true }),
   ];
   try {
     const { main } = await mountPage();
     const first = main.querySelector<HTMLElement>(".bot-row")!;
-    assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "working"]);
+    assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "waiting"]);
     personaGate = new Promise((resolve) => setTimeout(resolve, 2_100));
     openBot(main, "Cy");
     await personaGate.then(settle);
@@ -225,8 +233,8 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
         row.dataset.state,
       ]),
       [
-        ["Counting sheep", "working"],
         ["Pick a color", "waiting"],
+        ["Counting sheep", "working"],
       ],
     );
     const input = main.querySelector<HTMLTextAreaElement>(".embedded-composer textarea")!;
@@ -238,12 +246,9 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
     assert.deepEqual(
       calls
         .filter((c) => c.method !== "GET")
-        .slice(0, 2)
+        .slice(0, 1)
         .map((c) => [c.method, c.path, c.body]),
-      [
-        ["POST", "/api/sessions", { scopeId: "personal:tester" }],
-        ["PUT", "/api/sessions/s-new/persona", { personaId: "p-cy" }],
-      ],
+      [["POST", "/api/personas/p-cy/session", { scopeId: "personal:tester" }]],
     );
   } finally {
     sessionsState.list = [];
@@ -265,16 +270,13 @@ test("when personas are off for the person, Browse has no Bots entry and the pag
   assert.equal(offersBots(), true);
 });
 
-test("Chat starts a conversation, sets its persona before anything is sent, and opens on the model core started it on", async () => {
+test("Chat opens the bot's own chat before anything is sent, on the model core started it on", async () => {
   const { main } = await mountPage();
   calls = [];
   button(main, "Chat", "Cy").click();
   await settle();
   const writes = calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.path, c.body]);
-  assert.deepEqual(writes.slice(0, 2), [
-    ["POST", "/api/sessions", { scopeId: "personal:tester" }],
-    ["PUT", "/api/sessions/s-new/persona", { personaId: "p-cy" }],
-  ]);
+  assert.deepEqual(writes.slice(0, 1), [["POST", "/api/personas/p-cy/session", {}]]);
   assert.equal(
     calls.some((c) => c.path === "/api/turn"),
     false,
@@ -484,23 +486,38 @@ test("an owner attaches one of their credentials and detaches one", async () => 
   );
 });
 
-test("New cron and Ask QM open a chat wearing the persona with the request started", async () => {
+test("New cron and Ask QM open the bot's chat with the request started", async () => {
   const { main } = await openPersonaPage("Ada");
+  const { saveDraft, storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
+  saveDraft("web:tester:new", "half a thought");
   calls = [];
   button(main, "New cron").click();
   await settle();
   assert.deepEqual(
     calls
       .filter((c) => c.method !== "GET")
-      .slice(0, 2)
+      .slice(0, 1)
       .map((c) => [c.method, c.path, c.body]),
-    [
-      ["POST", "/api/sessions", { scopeId: "personal:tester" }],
-      ["PUT", "/api/sessions/s-new/persona", { personaId: "p-ada" }],
-    ],
+    [["POST", "/api/personas/p-ada/session", {}]],
   );
-  const { storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
-  assert.equal(storedDraft("web:tester:new"), "Let's add a new cron to the Bot Ada");
+  assert.equal(storedDraft("web:tester:new"), "half a thought");
+  const turn = calls.find((c) => c.path === "/api/turn")?.body as { text?: string } | undefined;
+  assert.equal(turn?.text, "Let's add a new cron to the Bot Ada");
+});
+
+test("a Drive that fails to load says so instead of waiting", async () => {
+  const { main } = await mountPage();
+  openBot(main, "Cy");
+  await settle();
+  driveDown = true;
+  try {
+    [...main.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.trim() === "Drive")!.click();
+    await settle();
+    assert.match(main.querySelector(".persona-action-error")?.textContent ?? "", /\S/);
+    assert.equal(main.querySelector('.bot-feed [role="status"]'), null);
+  } finally {
+    driveDown = false;
+  }
 });
 
 test("an editor saves name, description and instructions inline with PATCH", async () => {

@@ -219,6 +219,7 @@ import {
 } from "./files/durable-byte-store.ts";
 import type { FileArtifactStore } from "./files/file-artifact-store.ts";
 import { createPostgresFileArtifactStore } from "./files/postgres-file-artifact-store.ts";
+import { createPostgresDriveStore } from "./drive/drive-store.ts";
 import { createAwsSandbox, type StoredMicrovm } from "./sandbox/aws-sandbox.ts";
 import { createLocalSandbox } from "./sandbox/local-sandbox.ts";
 import { createSpritesSandbox, type StoredSprite } from "./sandbox/sprites-sandbox.ts";
@@ -805,6 +806,7 @@ export function buildApp(
         })
       : createLocalDurableByteStore(join(config.dataDir, "docstore"));
   const files: FileArtifactStore = createPostgresFileArtifactStore(databaseUrl, fileBytes);
+  const drive = createPostgresDriveStore(databaseUrl, fileBytes);
   const fileUploads =
     config.snapshotStore === "s3" && config.s3Bucket
       ? createDirectFileUploads({
@@ -2126,6 +2128,7 @@ export function buildApp(
     advisoryLock,
     prepareRequest: prepareSessionRequest,
     authorize: (target, request) => canActInScope(request, target.scopeId),
+    botAccess: (principalIds, targets) => app.botReadable(principalIds, targets),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
     conversations: {
@@ -2198,6 +2201,7 @@ export function buildApp(
     sessions,
     files,
     toolOutput,
+    botDrive: (tenant, principalId, sessionId) => app.botDrive(tenant, principalId, sessionId),
     sandbox,
     sandboxResources,
     swarms,
@@ -2376,6 +2380,7 @@ export function buildApp(
     monitors,
   };
   const appDeps: AppDeps = {
+    drive,
     inviteMailer,
     errors,
     settleTreeWakes: (root, botRunsOnly) => settleTreeWakes(subagentMail, root, botRunsOnly),
@@ -2551,6 +2556,7 @@ export function buildApp(
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
+    readers: (sessionId, principalIds) => app.botReaders(sessionId, principalIds),
     ...(apns ? { send: apns.send } : {}),
   });
   let lastSignalPrune = 0;

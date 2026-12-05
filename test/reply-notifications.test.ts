@@ -48,7 +48,13 @@ async function cronReplyInto(
   bus.subscribe((event) => void (event.state === "notify" && shown.push(event)));
   const notifiable = async () => ["Alice@example.com"];
   for (let instance = 0; instance < 2; instance++)
-    watchReplyNotices({ bus, sessions, notifiable, ...(send ? { send } : {}) });
+    watchReplyNotices({
+      bus,
+      sessions,
+      notifiable,
+      readers: async (_session, people) => people,
+      ...(send ? { send } : {}),
+    });
   const reply = async (text: string) => {
     await deliveries.enqueue({
       destination: { type: "web", target: threadRef, audienceScopeId: SCOPE },

@@ -21,7 +21,8 @@ const HIT_COLUMNS = `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
   i.text, ${msOf("i.created_at")} AS created_at`;
 const MATCHING_ITEM = `i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}`;
 const NEWEST_FIRST = "ORDER BY i.created_at DESC, i.session_id, i.seq DESC LIMIT $3";
-const SESSION_COLUMNS = "s.scope_id, COALESCE(p.title, s.title) AS title, s.channel_name, s.surface, p.archived";
+const SESSION_COLUMNS =
+  "s.scope_id, COALESCE(p.title, s.title) AS title, s.channel_name, s.surface, s.bot_root_id, p.archived";
 
 type Row = Record<string, unknown>;
 
@@ -48,6 +49,7 @@ function toHits(rows: Row[]): EntrySearchHit[] {
         ...(r.title != null ? { title: r.title as string } : {}),
         ...(r.channel_name ? { channelName: r.channel_name as string } : {}),
         ...(r.surface ? { surface: r.surface as string } : {}),
+        ...(r.bot_root_id ? { botRootId: r.bot_root_id as string } : {}),
         ...(r.archived ? { archived: true } : {}),
         seq: Number(r.seq),
         type: r.type as EntrySearchHit["type"],

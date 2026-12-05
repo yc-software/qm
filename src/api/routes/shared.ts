@@ -1,3 +1,4 @@
+import { isObj } from "../../util/objects.ts";
 import { orgId as configOrgId, orgScope as configOrgScope } from "../../config.ts";
 import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import { parseScopeId, scopeId, type Principal } from "../../types.ts";
@@ -28,7 +29,7 @@ export function exportTokenAccepted(ctx: Pick<BaseCtx, "req" | "res">, token: st
   return false;
 }
 
-export { isObj } from "../../util/objects.ts";
+export { isObj };
 
 export const BOT_WORK_PERSON_CREDENTIAL =
   "this work runs with a Slack bot's restrictions because a bot started it, so it can't ask for a person's credential; ask for it from your own conversation instead";
@@ -206,4 +207,22 @@ export async function verifiedConversationSpeaker(
     return { error: `${onBehalfOf} isn't an internal teammate` };
   }
   return { principalId: match };
+}
+
+export function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
+  const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
+  const raw = from === "query" ? (ctx.url.searchParams.get("principalId") ?? "") : body;
+  const requested = raw.trim();
+  if (ctx.capability) {
+    if (requested && requested !== ctx.capability.actorId) {
+      sendJson(ctx.res, 404, { error: "not_found" });
+      return null;
+    }
+    return ctx.capability.actorId;
+  }
+  if (!requested) {
+    sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
+    return null;
+  }
+  return requested;
 }

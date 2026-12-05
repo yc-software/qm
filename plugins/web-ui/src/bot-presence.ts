@@ -32,7 +32,7 @@ export interface BotStatus {
   lastActiveAt: number | null;
 }
 
-const STATE_RANK: Record<BotState, number> = { working: 0, waiting: 1, scheduled: 2, resting: 3 };
+const STATE_RANK: Record<BotState, number> = { waiting: 0, working: 1, scheduled: 2, resting: 3 };
 
 export const BOT_STATE_LABELS: Record<BotState, string> = {
   working: "Working",
@@ -48,7 +48,7 @@ export function botStatus(
 ): BotStatus {
   const mine = sessions.filter((s) => s.personaId === personaId && !s.archived && !s.parentSessionId);
   const working = mine.filter((s) => s.working);
-  const waiting = mine.filter((s) => !s.working && (s.awaitingInput || (s.subagents?.waiting ?? 0) > 0));
+  const waiting = mine.filter((s) => s.needsYou);
   const recent = mine.filter((s) => !s.working).sort((a, b) => activityOf(b) - activityOf(a));
   const upcoming = crons
     .flatMap((cron) => {
@@ -62,8 +62,8 @@ export function botStatus(
       .sort((a, b) => b.at - a.at)[0] ?? null;
   const last = Math.max(0, ...mine.map(activityOf), ...crons.map((cron) => cron.lastFiredAt ?? 0));
   let state: BotState = "resting";
-  if (working.length) state = "working";
-  else if (waiting.length) state = "waiting";
+  if (waiting.length) state = "waiting";
+  else if (working.length) state = "working";
   else if (upcoming.length) state = "scheduled";
   return { state, working, waiting, recent, upcoming, note, lastActiveAt: last || null };
 }
@@ -96,6 +96,14 @@ export function botStatusText(
   cronTitleOf: (cron: BotCron) => string,
   now = Date.now(),
 ): BotStatusText {
+  if (status.state === "waiting") {
+    const many = status.waiting.length > 1;
+    return {
+      lead: many ? `Needs you in ${status.waiting.length} chats` : "Needs you in",
+      subject: many ? "" : titleOf(status.waiting[0]!),
+      time: "",
+    };
+  }
   if (status.state === "working") {
     const jobs = status.working.map((session) => ({
       title: titleOf(session),
@@ -106,14 +114,6 @@ export function botStatusText(
       lead: many ? `Working on ${jobs.length} things` : "Working on",
       subject: many ? "" : jobs[0]!.title,
       time: elapsedLabel(Math.min(...jobs.map((job) => job.since)), now),
-    };
-  }
-  if (status.state === "waiting") {
-    const many = status.waiting.length > 1;
-    return {
-      lead: many ? `Waiting on you in ${status.waiting.length} chats` : "Waiting on you in",
-      subject: many ? "" : titleOf(status.waiting[0]!),
-      time: "",
     };
   }
   if (status.state === "scheduled") {

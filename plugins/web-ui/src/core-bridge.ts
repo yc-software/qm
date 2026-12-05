@@ -165,6 +165,7 @@ export interface CoreSession {
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;
+  needsYou?: boolean;
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -181,6 +182,7 @@ export interface CoreSession {
   workingRun?: string;
   purpose?: string;
   personaId?: string;
+  botRootId?: string;
   meetingId?: string;
   fireAndForget?: boolean;
 }
@@ -220,13 +222,28 @@ export async function fetchSessionChildren(id: string): Promise<CoreSession[] | 
   }
 }
 
-export async function fetchSessionRow(ref: { id: string } | { threadRef: string }): Promise<CoreSession | null> {
+export interface SessionDenial {
+  message: string;
+  botAccess: boolean;
+}
+
+export function sessionDenial(err: unknown): SessionDenial | null {
+  const body =
+    err instanceof ApiError && err.status === 404 ? (err.body as { message?: string; reason?: string }) : null;
+  return body?.message ? { message: body.message, botAccess: body.reason === "bot_access" } : null;
+}
+
+export async function fetchSessionRow(
+  ref: { id: string } | { threadRef: string },
+  denied?: (denial: SessionDenial | null) => void,
+): Promise<CoreSession | null> {
   const qs = new URLSearchParams("id" in ref ? { id: ref.id } : { threadRef: ref.threadRef });
   try {
     return (await api<{ session: CoreSession }>(`/api/sessions/row?${qs.toString()}`)).session;
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return null;
-    throw err;
+    if (!(err instanceof ApiError && err.status === 404)) throw err;
+    denied?.(sessionDenial(err));
+    return null;
   }
 }
 

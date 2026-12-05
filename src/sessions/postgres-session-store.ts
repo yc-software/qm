@@ -111,7 +111,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(surface ? { surface } : {}),
       };
       const rows = await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget, bot_root_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11,$12) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
         [
           session.id,
           session.type,
@@ -124,6 +124,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           cronIdOf(threadRef),
           facts?.ephemeral === true,
           facts?.fireAndForget === true,
+          facts?.botRootId ?? null,
         ],
       );
       return heal(rows[0]!);
@@ -251,7 +252,10 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async setParentSession(sessionId, parentSessionId): Promise<void> {
-      await q("UPDATE sessions SET parent_session_id = $2 WHERE id = $1", [sessionId, parentSessionId]);
+      await q(
+        "UPDATE sessions SET parent_session_id = $2, bot_root_id = COALESCE((SELECT p.bot_root_id FROM sessions p WHERE p.id = $2), bot_root_id) WHERE id = $1",
+        [sessionId, parentSessionId],
+      );
     },
 
     async setSpawnMeta(sessionId, meta): Promise<void> {
@@ -265,8 +269,33 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       ]);
     },
 
-    async setPersona(sessionId, personaId): Promise<void> {
-      await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
+    async setPersona(sessionId, personaId): Promise<boolean> {
+      const changed = await q(
+        "UPDATE sessions SET persona_id = $2 WHERE id = $1 AND bot_root_id IS DISTINCT FROM id RETURNING id",
+        [sessionId, personaId],
+      );
+      return changed.length > 0;
+    },
+
+    async standingBotRoot(tenant, scope, personaId): Promise<Session | null> {
+      const rows = await db
+        .forTenant(tenant)
+        .q("SELECT * FROM sessions WHERE tenant_id = $1 AND scope_id = $2 AND persona_id = $3 AND bot_root_id = id", [
+          tenant.id,
+          scope,
+          personaId,
+        ]);
+      return rows[0] ? rowToSession(rows[0]) : null;
+    },
+
+    async claimBotRoot(tenant, sessionId, personaId): Promise<void> {
+      await db
+        .forTenant(tenant)
+        .q("UPDATE sessions SET persona_id = $3, bot_root_id = id WHERE tenant_id = $1 AND id = $2", [
+          tenant.id,
+          sessionId,
+          personaId,
+        ]);
     },
 
     async personasOfThreads(threadRefs): Promise<Map<string, Set<string>>> {
@@ -313,6 +342,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
              UNION ALL
              SELECT s.id, s.thread_ref FROM sessions s
               WHERE s.tenant_id = $1 AND s.forked_from_session_id = t.id AND NOT ${LISTED_SIDE_CHAT}
+             UNION ALL
+             SELECT id, thread_ref FROM sessions WHERE tenant_id = $1 AND bot_root_id = t.id AND id <> t.id
            ) c
          )
          SELECT id, thread_ref FROM tree WHERE thread_ref IS NOT NULL`,

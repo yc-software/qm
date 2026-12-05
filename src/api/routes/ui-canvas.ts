@@ -58,7 +58,7 @@ async function liveWebTurn(ctx: ApiCtx): Promise<UiTurn | null> {
   };
   if (!selfReadAudience(cap, cap.actorId).inOwnPrivate) return notPrivate();
   const session = await deps.sessions.getByThread(threadRef);
-  if (!session) {
+  if (!session || !(await ctx.app.botReadable([cap.actorId], [session])).length) {
     sendJson(res, 404, { error: "not_found", message: "no such conversation" });
     return null;
   }
@@ -241,7 +241,11 @@ async function resolveCanvasTarget(
   }
   if (target === ALWAYS_ON_CANVAS) return { kind: "always-on" };
   const session = await ctx.deps.sessions.get(target);
-  if (session && attestableAudience(principalId, session.scopeId))
+  if (
+    session &&
+    attestableAudience(principalId, session.scopeId) &&
+    (await ctx.app.botReadable([principalId], [session])).length
+  )
     return { kind: "session", threadRef: session.threadRef };
   sendJson(ctx.res, 404, { error: "not_found" });
   return null;

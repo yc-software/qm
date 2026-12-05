@@ -965,6 +965,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               boundPersona,
               actor.id,
               scopeId,
+              storedSession?.id !== undefined && storedSession.botRootId === storedSession.id,
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) {
@@ -1895,6 +1896,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           context,
           deploy: deps.deploy,
           ...(editingApp ? { editingApp } : {}),
+          ...(session.botRootId && deps.botDrive ? { drive: () => deps.botDrive!(tenant, actor.id, session.id) } : {}),
           acl: deps.acl,
           files: deps.files,
           auditLog: deps.auditLog,
