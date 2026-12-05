@@ -348,12 +348,6 @@ export async function openShareDialog(
     }
     if (view.invitation?.emailProblem)
       error = `Access granted, but no invitation email was sent: ${view.invitation.emailProblem}`;
-    else if (
-      landed?.startsWith("personal:") &&
-      change.access !== "none" &&
-      !view.grantees.some((grant) => grant.scope === landed)
-    )
-      error = `${nameOf(landed)} could not be added.`;
     return () => adopt(view);
   };
   const mutate = (optimistic: () => void, request: () => Promise<() => void>, failure: string): void => {
