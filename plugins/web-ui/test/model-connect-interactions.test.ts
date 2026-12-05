@@ -152,6 +152,20 @@ test("AI access", async (t) => {
     assert.equal(changed, 1);
   });
 
+  await t.test("a rejected key keeps the field focused after clicking Connect", async () => {
+    await mount({});
+    const input = await keyField("anthropic");
+    fetcher = async (path, init) =>
+      path.endsWith("/api-key") ? Response.json({ error: "invalid_api_key" }, { status: 400 }) : server(path, init);
+    input.value = "sk-ant-rejected";
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await tick();
+    doc.querySelector<HTMLButtonElement>(".mc-field button")!.focus();
+    await press("Connect");
+    assert.match(row("anthropic").querySelector('[role="alert"]')!.textContent!, /rejected/);
+    assert.equal(doc.activeElement, doc.querySelector(".mc-field input"));
+  });
+
   await t.test("leaving Settings while a key is saving still makes it the active account", async () => {
     const el = await mount({});
     let release!: () => void;

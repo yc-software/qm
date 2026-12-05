@@ -329,6 +329,8 @@ class ModelConnect extends LitElement {
       if (!live()) return;
       this.working = null;
       this.fail(id, friendly(e));
+      await this.updateComplete;
+      this.querySelector<HTMLInputElement>(".mc-field input")?.focus();
     }
   }
 
