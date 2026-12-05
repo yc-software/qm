@@ -75,13 +75,18 @@ export function leaveViewer(dialog: HTMLElement, leaving: Animation | null, done
   setTimeout(done, reducedMotion() ? 0 : 180);
 }
 
-export function mountViewer(dialog: HTMLDialogElement, close: () => void, step: (by: number) => void): void {
+export function mountViewer(
+  dialog: HTMLDialogElement,
+  count: number,
+  close: () => void,
+  step: (by: number) => void,
+): void {
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     close();
   });
   dialog.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (count < 2 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
     if ((event.target as Element).closest(".cm-editor, input, textarea, [role='slider']")) return;
     event.preventDefault();
     step(event.key === "ArrowLeft" ? -1 : 1);

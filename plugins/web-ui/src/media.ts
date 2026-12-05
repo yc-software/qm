@@ -664,7 +664,7 @@ export function openMediaViewer(all: readonly MediaItem[], start = 0, options: V
     player()?.toggle();
   });
   draw();
-  mountViewer(dialog, close, (by) => show(index + by));
+  mountViewer(dialog, items.length, close, (by) => show(index + by));
   options.onShow?.(all.indexOf(items[index]!));
   morph(true);
 }

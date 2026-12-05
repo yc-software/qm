@@ -268,7 +268,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
 
   installMarkdownSanitizer();
   void load();
-  mountViewer(dialog, close, (by) => show(index + by));
+  mountViewer(dialog, files.length, close, (by) => show(index + by));
   options.onShow?.(index);
   morph(true);
 }

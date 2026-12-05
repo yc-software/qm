@@ -36,8 +36,8 @@ export function filePreviewKind(name: string, mimetype = ""): TextKind | null {
 export function fileKind(name: string, mimetype = ""): FileKind | null {
   const mime = baseMime(mimetype);
   const extension = fileExtension(name);
-  if (mime === "image/svg+xml" || extension === "svg") return "picture";
-  if (mime === "application/pdf" || extension === "pdf") return "pdf";
+  if (mime === "image/svg+xml" || (!mime && extension === "svg")) return "picture";
+  if (mime === "application/pdf" || (!mime && extension === "pdf")) return "pdf";
   return filePreviewKind(name, mime) ?? mediaKind(name, mime);
 }
 
@@ -57,7 +57,9 @@ interface PreviewOptions {
 function viewerOf(file: PreviewFile): "media" | "file" | null {
   const kind = fileKind(file.name, file.mimetype);
   if (kind === "image" || kind === "video") return "media";
-  if (!kind || (kind === "pdf" && (isTouch() || navigator.pdfViewerEnabled === false))) return null;
+  if (!kind) return null;
+  if (kind === "pdf" && (file.href.startsWith("blob:") || isTouch() || navigator.pdfViewerEnabled === false))
+    return null;
   return "file";
 }
 

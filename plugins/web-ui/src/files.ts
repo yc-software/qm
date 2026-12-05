@@ -353,13 +353,14 @@ function onFilesKey(event: KeyboardEvent): void {
     search?.focus();
 }
 
-async function refreshFirstPage(): Promise<void> {
+async function refreshFirstPage(added: number): Promise<void> {
+  if (added >= PAGE_SIZE) return loadFiles(appState.viewRenderSeq);
   const requestSeq = filesRequestSeq;
   try {
     const page = await fetchFilePage();
     if (requestSeq !== filesRequestSeq) return;
-    mergeRows(page.rows);
     if (!fileRows.length) filesNextCursor = page.nextCursor;
+    mergeRows(page.rows);
   } catch (e) {
     if (requestSeq === filesRequestSeq) filesNotice = errMessage(e, "Failed to load files.");
   }
@@ -389,18 +390,23 @@ async function runUploads(): Promise<void> {
   const failed = troubles.length;
   uploadsRunning = false;
   if (failed)
-    filesNotice = [added ? `Added ${added} of ${added + failed}.` : "", ...troubles].filter(Boolean).join(" ");
+    filesNotice = [filesNotice, added ? `Added ${added} of ${added + failed}.` : "", ...troubles]
+      .filter(Boolean)
+      .join(" ");
   filesSaid = added ? `Added ${added} ${added === 1 ? "file" : "files"}.` : "";
   if (!added) return drawFiles();
-  await refreshFirstPage();
+  await refreshFirstPage(added);
   freshFiles = new Set(fileRows.filter((f) => !known.has(f.id)).map((f) => f.id));
   drawFiles();
   filesHost?.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function addFiles(files: readonly globalThis.File[], troubles: readonly string[] = []): void {
-  if (troubles.length) filesNotice = troubles.join(" ");
-  const scope = uploadScope();
+function addFiles(
+  files: readonly globalThis.File[],
+  troubles: readonly string[] = [],
+  scope: string | null = uploadScope(),
+): void {
+  filesNotice = troubles.join(" ");
   const added = files.map((file): FileUpload => ({
     key: crypto.randomUUID(),
     file,
@@ -433,7 +439,8 @@ function onFileDrop(e: DragEvent): void {
   e.preventDefault();
   e.stopPropagation();
   filesDrag.reset();
-  void droppedFiles(e.dataTransfer).then(({ files, troubles }) => addFiles(files, troubles));
+  const scope = uploadScope();
+  void droppedFiles(e.dataTransfer).then(({ files, troubles }) => addFiles(files, troubles, scope));
 }
 
 function onFilesPaste(e: ClipboardEvent): void {

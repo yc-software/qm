@@ -81,6 +81,7 @@ const LOOK_BY_EXTENSION = new Map<string, FileLook>([
   ...["ppt", "pptx", "key", "odp"].map((extension): [string, FileLook] => [extension, "slides"]),
   ...["doc", "docx", "odt", "rtf", "pages"].map((extension): [string, FileLook] => [extension, "doc"]),
   ...["zip", "tar", "gz", "tgz", "rar", "7z"].map((extension): [string, FileLook] => [extension, "archive"]),
+  ["pdf", "pdf"],
 ]);
 
 export function fileLook(name: string, mimetype: string): FileLook {
