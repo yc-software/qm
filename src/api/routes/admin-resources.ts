@@ -382,7 +382,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     },
     apply: async (ctx, actor, scope) => {
       const change = parseTeamChange(ctx.body);
-      if ("error" in change || !ctx.deps.teams) return { error: "invalid team change" };
+      if ("error" in change) return change;
+      if (!ctx.deps.teams) return { error: "not available on this deployment", status: 404 };
       await ctx.deps.teams.apply(tenantOf(ctx), change, actor.id);
       audit(ctx, {
         principalId: actor.id,
@@ -810,9 +811,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     apply: async (ctx, actor, scope) => {
       const { deps } = ctx;
       const b = ctx.body as {
-        provider?: unknown;
-        clientId?: unknown;
-        clientSecret?: unknown;
+        provider: string;
+        clientId: string;
+        clientSecret: string;
         scopes?: unknown;
         redirectAllowlist?: unknown;
         consentMode?: unknown;
@@ -820,14 +821,10 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         enabled?: unknown;
         delete?: unknown;
       };
-      const provider = typeof b.provider === "string" ? b.provider : "";
-      if (!PROVIDERS[provider]) return { error: `unknown OAuth provider: ${provider}` };
+      const provider = b.provider;
       if (b.delete === true) {
         await deps.config.deleteConnectorClient(scope, provider);
         return { ok: true };
-      }
-      if (typeof b.clientId !== "string" || typeof b.clientSecret !== "string") {
-        return { error: "connectors requires { provider, clientId, clientSecret }" };
       }
       await deps.config.setConnectorClient(scope, provider, {
         clientId: b.clientId,
@@ -874,8 +871,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         delete?: unknown;
         expectedUpdatedAt?: unknown;
       };
-      const slug = typeof b.slug === "string" ? b.slug : "";
-      if (!isValidCredentialSlug(slug)) return { error: "slug must be lowercase kebab-case (a-z, 0-9, -)" };
+      const slug = b.slug as string;
       const ref = encodeRef(serviceCredRef(slug));
       const allCreds = (await deps.serviceCreds.listServiceCredentials(scope)).filter((c) => !isDeploymentDefault(c));
       const existing = allCreds.find((c) => c.slug === slug);

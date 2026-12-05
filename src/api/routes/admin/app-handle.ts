@@ -23,7 +23,8 @@ export const appHandleResource: AdminResource = {
   apply: async (ctx) => {
     const setAppHandle = ctx.deps.directory.setAppHandle;
     const parsed = parseHandle(ctx.body);
-    if (!setAppHandle || !parsed.success) return { error: "invalid handle" };
+    if (!setAppHandle) return { error: "app handles are not available on this install", status: 404 };
+    if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "invalid handle" };
     for (const d of await ctx.app.listApps()) {
       const problem = appLabelLimitError(parsed.data, d.name ?? d.id);
       if (problem) return { error: problem };
