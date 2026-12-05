@@ -3,6 +3,7 @@ import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import { isShownReply, isUserItem, type Item } from "../sessions/items.ts";
 import { currentVersions } from "../sessions/message-revisions.ts";
+import { replaceUnique } from "../util/text.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 
 export type SideChatSourceEdit = (oldText: string, newText: string) => Promise<{ ok: boolean; message: string }>;
@@ -91,11 +92,14 @@ export async function editSideChatSource(
   const currentVersion = async () => (await currentVersions(deps.sessions, parent.id, [reply])).get(reply.seq)!;
   const version = await currentVersion();
   const text = version.text;
-  const start = oldText ? text.indexOf(oldText) : -1;
-  if (start < 0) return fail(`old_text does not appear in the message; copy it exactly. The message reads:\n${text}`);
-  if (text.indexOf(oldText, start + 1) >= 0)
-    return fail("old_text appears more than once in the message; include more surrounding text.");
-  const edited = text.slice(0, start) + newText + text.slice(start + oldText.length);
+  const replaced = replaceUnique(text, oldText, newText);
+  if (!replaced.ok)
+    return fail(
+      replaced.reason === "missing"
+        ? `old_text does not appear in the message; copy it exactly. The message reads:\n${text}`
+        : "old_text appears more than once in the message; include more surrounding text.",
+    );
+  const { at: start, text: edited } = replaced;
   if (!edited.trim()) return fail("The edit would leave the message empty.");
   if (await hasRunningRun(deps.runs, parent.threadRef))
     return fail("The parent conversation is in the middle of a turn; try again when it finishes.");
@@ -104,8 +108,14 @@ export async function editSideChatSource(
     {
       kind: "Retraction",
       targetSeq: reply.seq,
-      text: edited,
-      body: { action: "edited", replaces: version.seq, sourceRole: "agent", sideChatId: sideChat.id, speakerId },
+      body: {
+        action: "edited",
+        text: edited,
+        replaces: version.seq,
+        sourceRole: "agent",
+        sideChatId: sideChat.id,
+        speakerId,
+      },
     },
     version.seq,
   );

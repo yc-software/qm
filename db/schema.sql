@@ -2708,7 +2708,7 @@ CREATE TABLE public.items (
     CONSTRAINT items_step_kind CHECK (((step IS NULL) OR (kind = ANY (ARRAY['ToolCall'::public.item_kind, 'ToolResult'::public.item_kind, 'Reasoning'::public.item_kind, 'AgentMessage'::public.item_kind])))),
     CONSTRAINT items_target_seq_kind CHECK (((target_seq IS NULL) OR (kind = 'Retraction'::public.item_kind))),
     CONSTRAINT items_text_check CHECK ((text <> ''::text)),
-    CONSTRAINT items_text_kind CHECK (((text IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind, 'Reasoning'::public.item_kind, 'ToolResult'::public.item_kind, 'Error'::public.item_kind, 'ContextCompaction'::public.item_kind, 'Retraction'::public.item_kind])))),
+    CONSTRAINT items_text_kind CHECK (((text IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind, 'Reasoning'::public.item_kind, 'ToolResult'::public.item_kind, 'Error'::public.item_kind, 'ContextCompaction'::public.item_kind])))),
     CONSTRAINT items_through_seq_kind CHECK (((through_seq IS NULL) OR (kind = 'ContextCompaction'::public.item_kind))),
     CONSTRAINT items_tool_call_id_present CHECK (((call_id IS NOT NULL) OR (kind <> ALL (ARRAY['ToolCall'::public.item_kind, 'ToolResult'::public.item_kind])))),
     CONSTRAINT items_tool_check CHECK ((tool <> ''::text)),
@@ -5565,6 +5565,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-message-edits', 'f9a2637f9879d1916abe420c8899ca41f42bb3d771f844d61bef779b54ef5a42');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-message-edit-constraints', '6649e1dbe1ba64b336d7947771f107e31fb3fb36967f0c4661009d853d8680ee');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-message-edits', 'a5193514fa150f7420c54e7bc81595f15d94ff6ea252afd3ab585edb6e0d3233');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');

@@ -2184,7 +2184,7 @@ function goalCancelledNote(item: Item): GoalCancelledNote | null {
 }
 
 function applyMessageEdit(out: AgentMessage[], edit: Item): void {
-  const text = edit.text ?? "";
+  const text = typeof edit.body.text === "string" ? edit.body.text : "";
   const target = out.findLast(
     (message) =>
       (message as AssistantWork).role === "assistant" &&
@@ -2199,8 +2199,7 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
 
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
   if (item.kind !== "Retraction") return null;
-  const { action, ts, name, sourceRole } = item.body;
-  const text = item.text ?? item.body.text;
+  const { action, ts, text, name, sourceRole } = item.body;
   if (action !== "edited" && action !== "deleted") return null;
   if (typeof ts !== "string" || !ts) return null;
   const byAgent = sourceRole === "agent";

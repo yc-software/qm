@@ -24,7 +24,7 @@ import {
   type ReachResolution,
 } from "../reach/reach.ts";
 import { signInMembers } from "../directory/sign-in-members.ts";
-import { hasRevisionEvents, recordMessageRevisions } from "../sessions/message-revisions.ts";
+import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
 import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";

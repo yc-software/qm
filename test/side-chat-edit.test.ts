@@ -4,7 +4,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { editSideChatSource, shiftedAnchor } from "../src/core/side-chat-edit.ts";
 import { sideChatContext } from "../src/core/side-chat-context.ts";
-import { appendCopies, currentVersions } from "../src/sessions/message-revisions.ts";
+import { currentVersions } from "../src/sessions/message-revisions.ts";
 import { createTranscriptSource } from "../src/sessions/transcript-source.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { personalScope } from "../src/types.ts";
@@ -71,7 +71,7 @@ test("a side chat edits its anchored reply in place, and every reader sees the c
   assert.equal(
     await store.appendEdit(
       { sessionId: parent.id },
-      { kind: "Retraction", targetSeq: reply.seq, text: "stale", body: { action: "edited" } },
+      { kind: "Retraction", targetSeq: reply.seq, body: { action: "edited", text: "stale" } },
       reply.seq,
     ),
     null,
@@ -94,7 +94,7 @@ test("a side chat edits its anchored reply in place, and every reader sees the c
 
   const context = await sideChatContext(store, parent, ["alice"], 10000);
   assert.match(context, /"passage":"Ship on Monday"/);
-  assert.match(context, /"passage":"Ship on Monday\. Tell the team Monday\."/);
+  assert.match(context, new RegExp(`"editedMessageSeq":${reply.seq}`));
 
   const earlier = await createTranscriptSource(store).forRender(parent.id, { beforeSeq: reply.seq + 1 });
   assert.deepEqual(
@@ -103,7 +103,7 @@ test("a side chat edits its anchored reply in place, and every reader sees the c
   );
 
   const fork = await store.getOrCreateByThread("web:alice:fork", "dm", parent.scopeId, undefined, "web");
-  const copied = await appendCopies(store, { sessionId: fork.id }, (await store.getItems(parent.id)).slice(2));
+  const copied = await store.appendCopies({ sessionId: fork.id }, (await store.getItems(parent.id)).slice(2));
   assert.deepEqual(
     copied.map((item) => [item.seq, item.targetSeq]),
     [

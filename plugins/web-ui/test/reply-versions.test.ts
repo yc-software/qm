@@ -60,7 +60,7 @@ test("a superseded chain folds into one work row and its newest reply, with earl
 
 test("an edit of an earlier reply replaces its text in place, with the original behind the footer", async () => {
   const edit = (seq: number, text: string) =>
-    item("Retraction", { seq, createdAt: at + seq * 1000, targetSeq: 1, text, body: { action: "edited" } });
+    item("Retraction", { seq, createdAt: at + seq * 1000, targetSeq: 1, body: { action: "edited", text } });
   const { h, replies, texts } = await rendered([...transcript(), edit(10, "First, revised"), edit(11, "First, final")]);
   try {
     assert.deepEqual(replies(), ["First, final", "Second report", "Third report"]);

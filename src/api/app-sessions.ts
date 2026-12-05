@@ -21,7 +21,6 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
-import { appendCopies } from "../sessions/message-revisions.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
@@ -1349,7 +1348,7 @@ export function createSessionMethods(
           source.channelName,
           "web",
         );
-        const copiedItems = await appendCopies(deps.sessions, { sessionId: forked.id }, copied);
+        const copiedItems = await deps.sessions.appendCopies({ sessionId: forked.id }, copied);
         const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
         if (forkBoundarySeq !== null) {
           await deps.sessions.updateForkProvenance(forked.id, {

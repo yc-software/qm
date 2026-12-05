@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  messageRevision,
   reconcileMessageRevisions,
   recordMessageRevisions,
-  renderMessageRevision,
   revisionAnchorAt,
   slackTsToMs,
+} from "../src/slack/message-revisions.ts";
+import {
+  messageRevision,
+  renderMessageRevision,
   type MessageRevisionPayload,
 } from "../src/sessions/message-revisions.ts";
 import { parseSlackThreadRef, slackThreadRefCandidates } from "../src/slack/message-gating.ts";
