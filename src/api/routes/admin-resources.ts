@@ -55,7 +55,9 @@ type Actor = { id: string };
 
 type AdminResourceKind = "boolean" | "string" | "text" | "string-list" | "enum" | "secret" | "custom";
 
-type ApplyResult = { ok: true } | { error: string; code?: string; status?: number };
+type ApplyError = { error: string; code?: string; status?: number };
+type ApplyResult = { ok: true } | ApplyError;
+type CheckResult = { ok: true; summary?: string } | ApplyError;
 
 export interface AdminResource {
   id: string;
@@ -63,6 +65,7 @@ export interface AdminResource {
   readKey?: string;
   get?: (deps: ServerDeps, scope: string, tenant: Tenant) => unknown | Promise<unknown>;
   apply: (ctx: ApiCtx, actor: Actor, scope: string) => Promise<ApplyResult>;
+  check?: (ctx: ApiCtx, scope: string) => Promise<CheckResult>;
   target?: "org" | "any";
   secret?: boolean;
   clearable?: boolean;
@@ -73,17 +76,20 @@ export interface AdminResource {
 }
 
 function generic<V>(
-  parse: (
-    body: unknown,
-    ctx: { scope: string; deps: ServerDeps },
-  ) => { value: V } | { error: string; code?: string; status?: number },
+  parse: (body: unknown, ctx: { scope: string; deps: ServerDeps }) => { value: V } | ApplyError,
   set: (deps: ServerDeps, scope: string, value: V) => Promise<void>,
-): AdminResource["apply"] {
-  return async (ctx, _actor, scope) => {
-    const parsed = parse(ctx.body, { scope, deps: ctx.deps });
-    if ("error" in parsed) return parsed;
-    await set(ctx.deps, scope, parsed.value);
-    return { ok: true };
+): Pick<AdminResource, "apply" | "check"> {
+  return {
+    check: async (ctx, scope) => {
+      const parsed = parse(ctx.body, { scope, deps: ctx.deps });
+      return "error" in parsed ? parsed : { ok: true };
+    },
+    apply: async (ctx, _actor, scope) => {
+      const parsed = parse(ctx.body, { scope, deps: ctx.deps });
+      if ("error" in parsed) return parsed;
+      await set(ctx.deps, scope, parsed.value);
+      return { ok: true };
+    },
   };
 }
 
@@ -143,7 +149,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "securityPosture",
     enumValues: SECURITY_POSTURES,
     get: (deps, scope) => deps.config.getSecurityPostureDurable(scope),
-    apply: generic<SecurityPosture>(
+    ...generic<SecurityPosture>(
       (body) => {
         const posture = parseSecurityPosture((body as { posture?: unknown }).posture);
         return posture
@@ -162,7 +168,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "sharingPosture",
     enumValues: SHARING_POSTURES,
     get: (deps, scope) => deps.config.getSharingPostureDurable(scope),
-    apply: generic<SharingPosture | null>(
+    ...generic<SharingPosture | null>(
       (body) => {
         if ((body as { inherit?: unknown }).inherit === true) return { value: null };
         const posture = parseSharingPosture((body as { posture?: unknown }).posture);
@@ -183,7 +189,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       'Which standing HiLO approval options are offered: "Allow session" and "Allow always". Composes tighten-only with the org value; disabling a mode also suspends existing grants of that mode until re-enabled.',
     readKey: "approvalGrantModes",
     get: (deps, scope) => deps.config.getApprovalGrantModesDurable(scope),
-    apply: generic<ApprovalGrantModes>(
+    ...generic<ApprovalGrantModes>(
       (body) => {
         const b = body as { session?: unknown; always?: unknown };
         if (typeof b.session !== "boolean" || typeof b.always !== "boolean") {
@@ -199,7 +205,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "custom",
     readKey: "commandPolicy",
     get: (deps, scope) => deps.config.getCommandPolicy(scope),
-    apply: generic<CommandPolicy>(
+    ...generic<CommandPolicy>(
       (body) => {
         const p = parseCommandPolicy(body);
         return "error" in p ? { error: p.error } : { value: p.policy };
@@ -288,7 +294,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     kind: "custom",
     readKey: "egress",
     get: (deps, scope) => deps.config.getEgress(scope),
-    apply: generic(
+    ...generic(
       (body) => {
         const parsed = parseEgressPolicy(body);
         return "error" in parsed ? parsed : { value: parsed.policy };
@@ -363,7 +369,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
     readKey: "externalSlackParticipants",
     get: (deps, scope) => deps.config.getExternalSlackParticipants(scope),
-    apply: generic<boolean>(
+    ...generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
         if (bad) return bad;
@@ -380,7 +386,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Channel pinned-header default: on means the agent posts and pins its header message (naming the model in use) in every Slack channel unless a channel explicitly turns it off.",
     readKey: "channelHeaderPinDefault",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getChannelHeaderPin(scope) : undefined),
-    apply: generic<boolean>(
+    ...generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the channel pinned-header default is org-wide");
         if (bad) return bad;
@@ -397,7 +403,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Ambient behavior org-wide: off means the agent never acts on overheard messages anywhere, regardless of per-channel settings.",
     readKey: "orgAmbient",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getOrgAmbient() : undefined),
-    apply: generic<boolean>(
+    ...generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the ambient switch here is org-wide");
         if (bad) return bad;
@@ -414,7 +420,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Fast mode for interactive turns org-wide: on means human turns run in fast mode on fast-capable models unless the turn asks otherwise. Requires fast-mode quota with the provider.",
     readKey: "interactiveFastMode",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getInteractiveFastMode() : undefined),
-    apply: generic<boolean>(
+    ...generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the interactive fast-mode switch is org-wide");
         if (bad) return bad;
@@ -431,7 +437,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Individual authorization for AI usage org-wide: on means each user must connect their own Claude or Codex account (API key or subscription login) before using the assistant; the org's shared model credentials are not used for their turns.",
     readKey: "individualModelAuth",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getIndividualModelAuth() : undefined),
-    apply: generic<boolean>(
+    ...generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the individual-authorization switch is org-wide");
         if (bad) return bad;
@@ -567,7 +573,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       return selectableBaseModels();
     },
     get: (deps, scope) => deps.config.getWebuiModels(scope),
-    apply: generic<string[] | null>(
+    ...generic<string[] | null>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the web UI model picker is org-wide");
         if (bad) return bad;
@@ -593,7 +599,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Slack ack emoji (names the bot may react with to acknowledge a message). Empty restores the built-in rotation.",
     readKey: "ackEmoji",
     get: (deps, scope) => deps.config.getAckEmoji(scope),
-    apply: generic<string[] | null>(
+    ...generic<string[] | null>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the ack emoji set is org-wide");
         if (bad) return bad;
@@ -652,7 +658,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "This organization's starting suggested activities and welcome: { seeds: { activities, apps? } }, or { seeds: null } to clear.",
     readKey: "activitySeeds",
     get: (deps, scope) => deps.config.getActivitySeeds(scope),
-    apply: generic<ActivitySeeds | null>(
+    ...generic<ActivitySeeds | null>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "activity seeds are org-wide");
         if (bad) return bad;
@@ -675,7 +681,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label: "Max browser steps per browse task (empty restores the default of 50).",
     readKey: "browseMaxSteps",
     get: (deps, scope) => deps.config.getBrowseMaxSteps(scope),
-    apply: generic<number | null>(
+    ...generic<number | null>(
       (body, { scope }) =>
         orgOnly(scope, "the browse step limit is org-wide") ??
         clearableInt(
@@ -695,7 +701,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label: `Percent of the history budget compaction keeps verbatim, ${COMPACT_KEEP_PERCENT.min}-${COMPACT_KEEP_PERCENT.max} (empty restores the default of ${COMPACT_KEEP_PERCENT.default}). Lower keeps less recent history verbatim but compacts less often and costs less.`,
     readKey: "compactionKeepPercent",
     get: (deps) => deps.config.getCompactionSettings().keepPercent,
-    apply: generic<number | null>(
+    ...generic<number | null>(
       (body, { scope }) =>
         orgOnly(scope, "the compaction keep percent is org-wide") ??
         clearableInt(
@@ -715,7 +721,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label: `Ceiling on the conversation history budget in tokens, a positive integer (empty restores the default of ${HISTORY_BUDGET_DEFAULT_TOKENS}). The budget still never exceeds half of a model's usable context window. Applies to every model. Lower makes long conversations cheaper on per-token providers but keeps less history verbatim.`,
     readKey: "historyBudgetTokens",
     get: (deps) => deps.config.getCompactionSettings().historyBudgetTokens,
-    apply: generic<number | null>(
+    ...generic<number | null>(
       (body, { scope }) =>
         orgOnly(scope, "the history budget is org-wide") ??
         clearableInt(
@@ -735,7 +741,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Model spend caps in USD: { dailyUsd?, monthlyUsd? } per UTC day and month. On the org scope it is the default for each person's personal scope; on any other scope it caps that scope and overrides the default. {} means no cap there; { inherit: true } clears it.",
     readKey: "spendLimit",
     get: (deps, scope) => deps.config.getSpendLimitDurable(scope),
-    apply: generic<SpendLimit | null>(
+    ...generic<SpendLimit | null>(
       (body) => parseSpendLimit(body),
       (deps, scope, limit) => deps.config.setSpendLimit(scope, limit),
     ),

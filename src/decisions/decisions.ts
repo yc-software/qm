@@ -87,10 +87,16 @@ const MAX_TEXT_CHARS = 500;
 const MAX_STATE_CHARS = 8_000;
 const MAX_RULE_TEXT_CHARS = 16_000;
 const WILDCARD_PERSONA = "*";
+const PROVIDER_FIELDS = ["id", "protocol", "baseUrl", "credential"];
 
 export function parseDecisionProvider(raw: unknown): { provider: DecisionProvider } | { error: string } {
   const r = (raw ?? {}) as Record<string, unknown>;
   if (typeof r.id !== "string" || !ID.test(r.id)) return { error: `provider id must match ${ID}` };
+  const unknown = Object.keys(r).filter((key) => !PROVIDER_FIELDS.includes(key));
+  if (unknown.length)
+    return {
+      error: `provider ${r.id}: unknown field ${unknown.join(", ")}; a decision provider has only ${PROVIDER_FIELDS.join(", ")} and lists no models`,
+    };
   if (!DECISION_PROTOCOLS.includes(r.protocol as DecisionProvider["protocol"]))
     return { error: `provider ${r.id}: protocol must be one of ${DECISION_PROTOCOLS.join(", ")}` };
   if ((r.baseUrl === undefined) !== (r.credential === undefined))
