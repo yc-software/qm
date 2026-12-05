@@ -1031,30 +1031,27 @@ export function createAgent(opts?: AgentOptions): Agent {
           const partial = lastFreshAssistant
             ? textFromContent((lastFreshAssistant as { content?: unknown }).content)
             : "";
+          const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
           await recordStoppedTurn(
             turn,
-            partial,
+            reply,
             userAborted ? abortReason : "because the run was cancelled",
-            steps.closing(partial.trim() ? partial : ""),
+            steps.closing(reply),
           );
-          return result(withAnswersBeforeSteers(partial), {
-            stopped: true,
-            ...(abortScope ? { stopScope: abortScope } : {}),
-          });
+          return result(reply, { stopped: true, ...(abortScope ? { stopScope: abortScope } : {}) });
         }
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : closingText;
+        const reply = withAnswersBeforeSteers(entry.ref.silentRequested ? "" : closingText);
         const closing = steps.closing(reply);
         await turn.emit({ kind: "AgentMessage", text: reply, step: closing?.step ?? null, body: { ...closing?.body } });
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
-        const delivered = withAnswersBeforeSteers(reply);
-        return result(delivered, {
+        return result(reply, {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
-          ...(entry.ref.silentRequested && !delivered ? { silent: true } : {}),
+          ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
         });
       } finally {
         removeIsolatedDirs(entry);
