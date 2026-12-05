@@ -504,6 +504,7 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
+  visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
 
   recentPrompts(
     tenant: Tenant,
@@ -558,6 +559,7 @@ export interface SessionStore {
   distinctParticipants(): Promise<string[]>;
 
   participantsOf(sessionId: string): Promise<string[]>;
+  participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
 
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }

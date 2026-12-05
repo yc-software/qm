@@ -115,6 +115,15 @@ export function samePerson(a: string | null | undefined, b: string | null | unde
   return key !== "" && key === personKey(b);
 }
 
+export function hasAllPeople(presentIds: readonly string[], requiredIds: readonly string[]): boolean {
+  if (!requiredIds.length) return false;
+  const present = new Set(presentIds.map(personKey).filter(Boolean));
+  return requiredIds.every((id) => {
+    const key = personKey(id);
+    return key !== "" && present.has(key);
+  });
+}
+
 export interface RosterPerson {
   principalId?: string;
   slackId?: string;

@@ -117,6 +117,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "roomAudience"
+  | "canReadRoomSession"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -150,6 +151,7 @@ export function createSessionMethods(
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
+    canReadRoomSession,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
@@ -286,7 +288,7 @@ export function createSessionMethods(
   const storedItemsAt = (sessionId: string, seqs: number[]) => deps.sessions.getItems(sessionId, { seqs });
 
   const viewerStoredItemsAt = async (sessionId: string, principalId: string, seqs: number[]) => {
-    if (!(await deps.sessions.participantsOf(sessionId)).includes(principalId)) return [];
+    if (!(await deps.sessions.participantsOf(sessionId)).some((id) => samePerson(id, principalId))) return [];
     return storedItemsAt(sessionId, seqs);
   };
 
@@ -1219,6 +1221,7 @@ export function createSessionMethods(
     },
 
     roomAudience,
+    canReadRoomSession,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },
@@ -1361,7 +1364,7 @@ export function createSessionMethods(
       return projects.withRosterLock(projectId, async (project) => {
         if (project.orgId !== orgIdOf()) return null;
         const members = await projects.members(parsed.ref);
-        if (!members?.includes(principalId)) return null;
+        if (!members?.some((id) => samePerson(id, principalId))) return null;
         return fork(members);
       });
     },
@@ -1390,7 +1393,7 @@ export function createSessionMethods(
         return { session: { ...stored, canContinue: await canContinueOnWeb(principalId, stored) } };
       };
       if (parsed.kind === "personal") {
-        return parsed.ref === principalId ? create() : null;
+        return samePerson(parsed.ref, principalId) ? create() : null;
       }
       const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
       if (projectId) {
@@ -1399,7 +1402,7 @@ export function createSessionMethods(
         return projects.withRosterLock(projectId, async (project) => {
           if (project.orgId !== orgIdOf()) return null;
           const members = await projects.members(parsed.ref);
-          if (!members?.includes(principalId)) return null;
+          if (!members?.some((id) => samePerson(id, principalId))) return null;
           return create(members, project.name);
         });
       }
