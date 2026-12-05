@@ -182,10 +182,16 @@
   font: inherit;
   field-sizing: content;
 }
-.meeting-writeup {
+.meeting-writeup,
+.meeting-followups {
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
+}
+.meeting-followups .suggested-activities {
+  width: auto;
+  margin: 0 -10px;
+  padding: 0;
 }
 .meeting-empty {
   color: var(--muted-foreground);
