@@ -35,10 +35,9 @@ export class ProviderTurnError extends Error {
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
-  readonly dailyCap: boolean;
   constructor(
     message: string,
-    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string; dailyCap?: boolean },
+    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string },
   ) {
     super(message);
     this.name = "ProviderTurnError";
@@ -46,7 +45,6 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
-    this.dailyCap = info.dailyCap ?? false;
   }
 }
 
@@ -93,15 +91,10 @@ const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The de
 
 export const MODEL_BUDGET_TEXT = modelBudgetMessage({});
 
-export function dailyBudgetReset(err: ProviderTurnError, now: Date): Date | undefined {
-  if (!err.dailyCap) return undefined;
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
-}
-
 function resetWhen(resetsAt: Date, now: Date): string {
   const hours = Math.round((resetsAt.getTime() - now.getTime()) / 3_600_000);
-  if (hours < 1) return "at midnight UTC, in under an hour";
-  return `at midnight UTC, in about ${hours} hour${hours === 1 ? "" : "s"}`;
+  if (hours < 1) return "in under an hour";
+  return `in about ${hours} hour${hours === 1 ? "" : "s"}`;
 }
 
 export function modelBudgetMessage(opts: {

@@ -6,21 +6,23 @@ import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow } from "../../util/errors.ts";
-import { dailyBudgetReset, modelBudgetMessage, type ProviderTurnError } from "../turn-error.ts";
+import { modelBudgetMessage } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "publicWebUrl" | "userModelCredentials">,
+  deps: Pick<
+    OrchestratorDeps,
+    "admin" | "deliveries" | "publicWebUrl" | "userModelCredentials" | "gatewayDailyBudgetReset"
+  >,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
   external: boolean,
   persona: WornPersona | undefined,
-  err?: ProviderTurnError,
   hostChat = false,
 ): Promise<string> {
+  const resetsAt = await deps.gatewayDailyBudgetReset?.();
   const now = new Date();
-  const resetsAt = err && dailyBudgetReset(err, now);
   const providersUrl = deps.publicWebUrl ? adminProvidersUrl(deps.publicWebUrl) : undefined;
   const settingsUrl = deps.publicWebUrl ? personalSettingsUrl(deps.publicWebUrl) : undefined;
   const internalMember = !external && actor.type === "internal";

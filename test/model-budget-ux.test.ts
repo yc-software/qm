@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleModelBudgetCap } from "../src/core/orchestrator/model-budget.ts";
 import { MODEL_BUDGET_TEXT } from "../src/core/turn-error.ts";
-import { providerTurnError } from "../src/model/provider-error.ts";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { gatewayDailyBudgetReset } from "../src/model/gateway-budget.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { AdminGrant, AdminService } from "../src/admin/admin-service.ts";
 import { withTenant } from "../src/tenants/context.ts";
@@ -60,20 +59,22 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));
 
-test("a gateway's daily cap hit in a host app's chat says when it resets and links nowhere", () =>
+test("a daily gateway cap in a host app's chat says when it resets and links nowhere", () =>
   withTenant(TEST_TENANT, async (tenant) => {
-    const deps = { admin: fakeAdmin, deliveries: createDeliveryStore(), publicWebUrl: URL };
-    const body = {
-      message: "ExceededBudget: Key over 1d budget. Spend=$1000.0144, Limit=$1000.00",
-      type: "budget_exceeded",
+    const resetAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    const info = {
+      budget_limits: [{ reset_at: resetAt, max_budget: 1e-6, budget_duration: "1d" }],
+      budget_limits_usage: { "1d": { current_spend: 0.0001 } },
     };
-    const err = providerTurnError({
-      providerError: { status: 422, type: "budget_exceeded", body },
-    } as AssistantMessage);
-    const reply = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, undefined, err, true);
-    assert.match(
+    const gateway = { url: "https://gw.example.com/v1", apiKey: "k", apiKeyHeader: "authorization", models: {} };
+    const fetcher = (async () => Response.json({ info })) as typeof fetch;
+    const deps = { admin: fakeAdmin, deliveries: createDeliveryStore(), publicWebUrl: URL };
+    const daily = { ...deps, gatewayDailyBudgetReset: () => gatewayDailyBudgetReset(gateway, fetcher) };
+    const reply = await handleModelBudgetCap(daily, tenant, { kind: "dm" }, admin1, false, undefined, true);
+    assert.equal(
       reply,
-      /^I've reached today's usage limit for your team, so I can't reply right now\. It resets at midnight UTC/,
+      "I've reached today's usage limit for your team, so I can't reply right now. It resets in about 3 hours.",
     );
-    assert.doesNotMatch(reply, /qm\.example\.com|API key|workspace/);
+    const unknown = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, undefined, true);
+    assert.equal(unknown, "I've reached the usage limit for your team, so I can't reply right now.");
   }));

@@ -3024,7 +3024,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           return { status: "refused", sessionId: session.id, reason: err.message };
         }
-        const budget = isModelBudget(err) && !input.cancel?.aborted ? err : undefined;
+        const budget = isModelBudget(err) && !input.cancel?.aborted;
         deps.errors.record(
           tenant,
           {
@@ -3044,7 +3044,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               actor,
               external,
               wornPersona,
-              budget,
               (automationDestination === undefined ? effectiveSurface : (destinationSurface ?? effectiveSurface))
                 ?.capabilities.hostSignIn,
             )
