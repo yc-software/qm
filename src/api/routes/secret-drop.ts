@@ -104,6 +104,7 @@ function sendDropPage(res: ServerResponse, status: number, html: string): void {
   res.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
     "content-security-policy": DROP_PAGE_CSP,
+    "cross-origin-opener-policy": "same-origin",
     "x-content-type-options": "nosniff",
   });
   res.end(html);
