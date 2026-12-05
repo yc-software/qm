@@ -160,10 +160,9 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       };
 
       const cached = sessionByName.get(name);
-      const stored = await store.get(scope);
-      if (cached && stored?.preservationState === "paused") sessionByName.delete(name);
-      else if (cached) return pauseFailed.delete(name) ? adopt(cached, {}) : { session: cached, coldStart: false };
+      if (cached) return pauseFailed.delete(name) ? adopt(cached, {}) : { session: cached, coldStart: false };
 
+      const stored = await store.get(scope);
       if (stored) {
         try {
           const session = await client.connect(stored.sandboxId);
@@ -404,6 +403,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
+        if ((await store.get(scope))?.preservationState === "paused") sessionByName.delete(name);
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 

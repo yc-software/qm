@@ -465,6 +465,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
+        if ((await store.get(scope))?.preservationState === "paused") sessionByName.delete(name);
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 
