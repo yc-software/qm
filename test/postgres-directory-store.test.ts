@@ -501,6 +501,8 @@ test("pg directory: group observations are ordered per room", { skip }, async ()
   const group = "G-fresh";
   await store.upsertGroup(group, ["U-one"], "slack", 100);
   assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 50), true);
+  assert.equal(await store.upsertGroup(group, ["U-two"], "slack", 100), false);
+  assert.equal(await store.rosterCoversAudience(group, "group"), false);
   await store.upsertGroup(group, undefined, "slack", 300);
   assert.equal(await store.upsertGroup(group, undefined, "slack", 300), true);
   assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 300), false);

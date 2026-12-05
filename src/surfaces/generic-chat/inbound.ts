@@ -130,11 +130,10 @@ export function createGenericChatInbound(deps: {
     });
   }
 
+  const normEmail = (email: string | undefined) => email?.trim().toLowerCase();
+
   async function classifyHuman(user: GenericChatUser) {
-    return genericChatPrincipal(
-      user,
-      await deps.isInternalEmail(user.email?.trim().toLowerCase() ?? "", user.member === true),
-    );
+    return genericChatPrincipal(user, await deps.isInternalEmail(normEmail(user.email) ?? "", user.member === true));
   }
 
   async function participants(
@@ -152,8 +151,8 @@ export function createGenericChatInbound(deps: {
       return { ignored: "not_one_to_one" } as const;
     }
     const listed = chat.members.find((m) => m.id === actorUser.id);
-    const actorEmail = actorUser.email?.trim().toLowerCase();
-    const listedEmail = listed?.email?.trim().toLowerCase();
+    const actorEmail = normEmail(actorUser.email);
+    const listedEmail = normEmail(listed?.email);
     const actorConflict = Boolean(
       listed &&
       ((actorEmail && actorEmail !== listedEmail) ||

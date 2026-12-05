@@ -347,11 +347,12 @@ export function createDirectorySync(deps: {
         const previous = roster.rows.flatMap((r) => (r.principal_id ? [String(r.principal_id)] : []));
         const sameRoster =
           prior?.roster_known === known && ids.size === previous.length && previous.every((id) => ids.has(id));
+        const sameStampConflict = prior?.observed_at != null && Number(prior.observed_at) === observedAt && !sameRoster;
         if (
           prior?.observed_at != null &&
           (observedAt === undefined ||
             Number(prior.observed_at) > observedAt ||
-            (Number(prior.observed_at) === observedAt && !prior.roster_known && known))
+            (sameStampConflict && !prior.roster_known && known))
         )
           return sameRoster;
         if (!prior && surface === SLACK && observedAt !== undefined) {
@@ -370,23 +371,24 @@ export function createDirectorySync(deps: {
             ]);
           return true;
         }
+        const persistKnown = known && !sameStampConflict;
         await client.query(
           `INSERT INTO directory_groups (org_id, group_id, roster_known, surface, observed_at) VALUES ($1, $2, $3, $4, $5)
            ON CONFLICT (tenant_id, org_id, group_id) DO UPDATE SET roster_known = EXCLUDED.roster_known, observed_at = EXCLUDED.observed_at`,
-          [orgId, groupId, known, surface, observedAt ?? null],
+          [orgId, groupId, persistKnown, surface, observedAt ?? null],
         );
         await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = $2", [orgId, groupId]);
         await client.query(
           `INSERT INTO directory_group_members (org_id, group_id, principal_id)
            SELECT $1, $2, * FROM unnest($3::text[])`,
-          [orgId, groupId, [...ids]],
+          [orgId, groupId, persistKnown ? [...ids] : []],
         );
         if (surface === SLACK)
           await client.query(
             "UPDATE directory_sync SET groups_hash = '', updated_at = $2 WHERE org_id = $1 AND groups_hash IS NOT NULL",
             [orgId, Date.now()],
           );
-        return true;
+        return !sameStampConflict || !known;
       });
     },
   };
