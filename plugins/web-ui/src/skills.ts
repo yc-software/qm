@@ -159,7 +159,7 @@ function useSkill(skill: SkillItem): void {
 
 function teachSkill(about = ""): void {
   const scopeId = scopedSession.active?.scopeId ?? null;
-  const shared = scopeId && scopeId !== appState.me?.personalScope ? ` to ${placeLabel(placeOf(scopeId))}` : "";
+  const shared = scopeId && !isOwnPlace(placeOf(scopeId)) ? ` to ${placeLabel(placeOf(scopeId))}` : "";
   startChat(about ? `Let's add a new skill${shared}: ${about}` : `Let's add a new skill${shared} that `);
 }
 
@@ -243,7 +243,7 @@ function rowTpl(skill: SkillItem): TemplateResult {
         ></span
       >
       <span class="skill-row-about">
-        <span class="skill-row-description" dir="auto" ${tip(skill.description)}>${marked(skill.description)}</span>
+        <span class="skill-row-description" dir="auto" ${tip(skill.description)}>${skill.description}</span>
         ${skill.pack ? html`<span class="badge skill-tag">${icon(Package, 11)}Pack</span>` : nothing}
         ${
           others.length

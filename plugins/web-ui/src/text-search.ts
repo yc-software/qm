@@ -9,12 +9,20 @@ export function matchesTerms(text: string, terms: readonly string[]): boolean {
   return terms.every((term) => lower.includes(term));
 }
 
+const sameLengthLower = (text: string): string =>
+  Array.from(text, (char) => {
+    const lower = char.toLowerCase();
+    return lower.length === char.length ? lower : char;
+  }).join("");
+
 export function markTerms(text: string, terms: readonly string[]): TemplateResult {
-  const lower = text.toLowerCase();
-  if (lower.length !== text.length) return html`${text}`;
+  const lower = sameLengthLower(text);
   const hits = terms
-    .map((term) => ({ at: lower.indexOf(term), term }))
-    .filter((hit) => hit.at >= 0)
+    .flatMap((term) => {
+      const found: Array<{ at: number; term: string }> = [];
+      for (let at = lower.indexOf(term); at >= 0; at = lower.indexOf(term, at + term.length)) found.push({ at, term });
+      return found;
+    })
     .sort((a, b) => a.at - b.at);
   const parts: Array<TemplateResult | string> = [];
   let from = 0;

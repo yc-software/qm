@@ -59,12 +59,12 @@ test("a shared edit publishes only the exact text that was confirmed", async () 
   const save = host.querySelector<HTMLButtonElement>(".skill-save")!;
   type("Confirmed");
   save.click();
-  assert.match(save.textContent!, /Publish to/);
+  assert.ok(save.textContent!.includes("Publish to"));
   type("Changed after confirming");
   save.click();
   await settle();
   assert.deepEqual(puts, []);
-  assert.match(save.textContent!, /Publish to/);
+  assert.ok(save.textContent!.includes("Publish to"));
   save.click();
   await settle();
   assert.deepEqual(puts, [{ description: "Ship it", body: "Changed after confirming" }]);

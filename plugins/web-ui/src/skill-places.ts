@@ -1,8 +1,9 @@
 import { Bot, Building2, UsersRound, type IconNode } from "lucide";
-import { botTint } from "./bot-presence";
 import type { SkillItem } from "./composer";
 import { scopeGlyph, scopeTitle } from "./contexts";
-import { appState, orgName, personasState } from "./shell-state";
+import { personaName } from "./personas";
+import { appState, orgName } from "./shell-state";
+import { shelfKey } from "./skill-registry";
 import { hashOf } from "./ui";
 
 type Placed = Pick<SkillItem, "scope" | "scopeId">;
@@ -15,9 +16,6 @@ export function placeOf(scopeId: string): Placed {
 
 export const scopeRef = (place: Placed): string => (place.scopeId ?? "").split(":").slice(1).join(":");
 
-const placeBot = (place: Placed) =>
-  place.scope === "persona" ? personasState.list.find((persona) => persona.id === scopeRef(place)) : undefined;
-
 export function isOwnPlace(place: Placed): boolean {
   return place.scope === "personal" && place.scopeId === appState.me?.personalScope;
 }
@@ -25,7 +23,7 @@ export function isOwnPlace(place: Placed): boolean {
 export function placeLabel(place: Placed): string {
   if (isOwnPlace(place)) return "Yours";
   if (place.scope === "org") return orgName("Organization");
-  if (place.scope === "persona") return placeBot(place)?.name ?? "Bot";
+  if (place.scope === "persona") return personaName(scopeRef(place));
   if (place.scope === "team") return `Team ${scopeRef(place)}`;
   if (place.scopeId && ["personal", "channel", "group"].includes(place.scope)) return scopeTitle(place.scopeId);
   return place.scope ? place.scope.charAt(0).toUpperCase() + place.scope.slice(1) : "Skills";
@@ -49,9 +47,5 @@ export function placeGlyph(place: Placed): IconNode {
 export function placeTint(place: Placed): string {
   if (isOwnPlace(place)) return "--skill-hue:277;--skill-sat:1";
   if (place.scope === "org") return "--skill-hue:250;--skill-sat:0.12";
-  const bot = placeBot(place);
-  const tint = bot
-    ? botTint(bot)
-    : { hue: SHELF_HUES[hashOf(place.scopeId ?? place.scope) % SHELF_HUES.length]!, sat: 1 };
-  return `--skill-hue:${tint.hue};--skill-sat:${tint.sat}`;
+  return `--skill-hue:${SHELF_HUES[hashOf(shelfKey(place)) % SHELF_HUES.length]};--skill-sat:1`;
 }

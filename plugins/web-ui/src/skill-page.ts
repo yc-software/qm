@@ -255,7 +255,12 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
       ></textarea>`
     : html`<p class="skill-doc-lede" dir="auto">${shown.description}</p>`;
   return html`<header class="skill-doc-head">
-    ${p.skill ? html`<h1 class="skill-doc-title">${name}</h1>` : html`<div class="skill-doc-title">${name}</div>`}
+    ${
+      p.skill
+        ? html`<h1 class="skill-doc-title">${name}</h1>`
+        : html`<h1 class="sr-only">New skill</h1>
+            <div class="skill-doc-title">${name}</div>`
+    }
     ${lede}
   </header>`;
 }

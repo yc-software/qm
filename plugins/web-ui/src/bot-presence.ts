@@ -208,16 +208,12 @@ export const BOT_BG_COLORS: readonly BotBgColor[] = [
 
 const BOT_BG_BY_KEY = new Map(BOT_BG_COLORS.map((c) => [c.key, c]));
 
-export function botTint(bot: { id: string; icon?: ProjectIcon | null }): { hue: number; sat: number } {
+export function botTintStyle(bot: { id: string; icon?: ProjectIcon | null }): string {
   const hash = hashOf(bot.id);
   const fallback = { hue: FALLBACK_HUES[hash % FALLBACK_HUES.length]!, sat: bot.icon ? 0.55 : 1 };
   const explicit = bot.icon?.bg ? BOT_BG_BY_KEY.get(bot.icon.bg) : undefined;
   const emoji = bot.icon?.kind === "emoji" ? emojiTint(bot.icon.value) : null;
-  return explicit ?? emoji ?? fallback;
-}
-
-export function botTintStyle(bot: { id: string; icon?: ProjectIcon | null }): string {
-  const tint = botTint(bot);
+  const tint = explicit ?? emoji ?? fallback;
   return `--bot-hue:${tint.hue};--bot-sat:${tint.sat}`;
 }
 
