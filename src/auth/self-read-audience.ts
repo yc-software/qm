@@ -1,4 +1,4 @@
-import { ownPrivateConversation } from "../directory/person.ts";
+import { ownPrivateConversation, samePerson } from "../directory/person.ts";
 import { isSystemActor, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { CapabilityClaims } from "./capability-token.ts";
 
@@ -8,10 +8,20 @@ export interface SelfReadAudience {
   internalRoom: boolean;
 }
 
+export function deliveredToRoomMember(capability: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "members">) {
+  const home = parseScopeId(capability.scopeId).kind;
+  const { kind, ref } = parseScopeId(capability.audienceScopeId ?? "");
+  return (
+    (home === "channel" || home === "group") &&
+    kind === "personal" &&
+    capability.members?.some((member) => samePerson(member.id, ref)) === true
+  );
+}
+
 function internalDeliveryAudience(capability: CapabilityClaims): boolean {
   return (
     capability.internalAudience === true &&
-    capability.audienceScopeId === capability.scopeId &&
+    (capability.audienceScopeId === capability.scopeId || deliveredToRoomMember(capability)) &&
     !capability.members?.some((member) => member.type !== "internal")
   );
 }
@@ -25,6 +35,9 @@ export function selfReadAudience(
   const audience = capability.audienceScopeId ?? capability.destination?.audienceScopeId;
   if (internal && ownPrivateConversation(principalId, capability.scopeId, audience)) {
     return { inOwnPrivate: true, internalRoom: false };
+  }
+  if (internal && deliveredToRoomMember(capability)) {
+    return { inOwnPrivate: false, roomScope: capability.scopeId, internalRoom: true };
   }
   const ownSystemScope = internal && isSystemActor(principalId) && audience === scopeId("personal", principalId);
   const isRoom = audience !== undefined && parseScopeId(audience).kind !== "personal";
