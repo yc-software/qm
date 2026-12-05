@@ -75,6 +75,7 @@ export interface ShareChange {
   email?: string;
   access?: string;
   public?: boolean;
+  principalId?: string;
 }
 
 type Role = "view" | "manage";
@@ -113,6 +114,7 @@ interface Candidate {
   avatarUrl?: string;
   glyph?: IconNode;
   email?: string;
+  principalId?: string;
 }
 
 const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot" };
@@ -145,7 +147,8 @@ function artifactSource({ type, id, title, owner }: Shareable): ShareSource {
     owner,
     link: linkTo(LINK_VIEW[type], id),
     load: async () => badged(await api<ShareView & { offers: Offers }>(endpoint)),
-    send: async (change) => badged(await api<ShareView>(endpoint, { method: "POST", body: JSON.stringify(change) })),
+    send: async ({ principalId: _person, ...change }) =>
+      badged(await api<ShareView>(endpoint, { method: "POST", body: JSON.stringify(change) })),
   };
 }
 
@@ -174,7 +177,8 @@ function botSource({ id, title, owner }: Shareable): ShareSource {
     link: linkTo("personas", id),
     roles: BOT_ROLES,
     note: (level) => {
-      if (level === "org") return `Everyone at ${orgDisplayName(appState.me?.companyName)} can chat with it`;
+      if (level === "org")
+        return `Everyone at ${appState.me?.companyName?.trim() || "your organization"} can chat with it`;
       return "Only people with access can chat with it";
     },
     load: async () => {
@@ -261,7 +265,8 @@ export async function openShareDialog(
   let error = "";
   if (appState.me?.displayName) people.set(appState.me.personalScope, { name: appState.me.displayName });
 
-  const me = (scope: string): boolean => scope === appState.me?.personalScope;
+  const me = (scope: string): boolean =>
+    scope === appState.me?.personalScope || scope === `personal:${appState.me?.user}`;
   const inviting = (): boolean => offers.people !== false;
   const places = (): boolean => offers.places !== false;
   const principal = (scope: string): string => (scope.startsWith("personal:") ? scopePerson(scope) : scope);
@@ -270,6 +275,8 @@ export async function openShareDialog(
   const generalAccess = (): GeneralAccess => generalAccessOf({ public: publicAccess, grantees });
   const hasAccess = (scope: string): boolean =>
     scope === owner || grantees.some((grant) => grant.scope === scope && !leaving.has(scope));
+  const holds = (candidate: Candidate): boolean =>
+    hasAccess(candidate.scope) || (!!candidate.principalId && hasAccess(`personal:${candidate.principalId}`));
   const placeName = (scope: string, name?: string | null): string => {
     const shown = scopeTitle(scope, name);
     return shown.startsWith("#") ? shown.slice(1) : shown;
@@ -404,7 +411,7 @@ export async function openShareDialog(
     if (value === "none") focusSearch();
   };
   const add = (candidate: Candidate): void => {
-    if (loading || hasAccess(candidate.scope)) return;
+    if (loading || holds(candidate)) return;
     const access = candidate.email ? "view" : role;
     people.set(candidate.scope, {
       name: candidate.name,
@@ -420,7 +427,12 @@ export async function openShareDialog(
           { scope: candidate.scope, permission: permissionOf(access) },
         ];
       },
-      () => send({ ...(candidate.email ? { email: candidate.email } : { scope: candidate.scope }), access }),
+      () =>
+        send({
+          ...(candidate.email ? { email: candidate.email } : { scope: candidate.scope }),
+          ...(candidate.principalId ? { principalId: candidate.principalId } : {}),
+          access,
+        }),
       "Could not update permissions.",
     );
     focusSearch();
@@ -463,6 +475,7 @@ export async function openShareDialog(
           scope: match.scopeId,
           name: match.displayName,
           detail: match.principalId.includes("@") ? match.principalId : "",
+          principalId: match.principalId,
           ...(match.avatarUrl ? { avatarUrl: match.avatarUrl } : {}),
         }));
       const rooms: Candidate[] = places()
@@ -476,7 +489,7 @@ export async function openShareDialog(
             }))
             .filter((place) => place.name.toLowerCase().includes(needle))
         : [];
-      matches = [...found, ...rooms].filter((candidate) => candidate.scope !== owner).slice(0, 6);
+      matches = [...found, ...rooms].filter((candidate) => candidate.scope !== owner).slice(0, 5);
     } catch (e) {
       if (sequence !== searchSequence || !dialog.isConnected) return;
       matches = [];
@@ -513,7 +526,7 @@ export async function openShareDialog(
       },
     ];
   };
-  const choosable = (): Candidate[] => options().filter((option) => !hasAccess(option.scope));
+  const choosable = (): Candidate[] => options().filter((option) => !holds(option));
   const chosen = (): Candidate | undefined => {
     const list = choosable();
     return list[Math.min(active, list.length - 1)];
@@ -731,7 +744,7 @@ export async function openShareDialog(
       aria-busy=${stale ? "true" : "false"}
     >
       ${found.map((option, index) => {
-        const granted = hasAccess(option.scope);
+        const granted = holds(option);
         const person = option.scope.startsWith("personal:");
         const grouped =
           found.some((other) => other.scope.startsWith("personal:") !== person) &&
@@ -772,6 +785,7 @@ export async function openShareDialog(
     if (places()) return offers.email ? "Add people, channels or emails" : "Add people or channels";
     return offers.email ? "Add people or emails" : "Add people";
   };
+  let searchedBefore = false;
   const morph = (from: number): void => {
     const body = dialog.querySelector<HTMLElement>(".share-body");
     if (!body || from === body.offsetHeight || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -784,6 +798,8 @@ export async function openShareDialog(
     const searching = query.trim() !== "";
     const current = searching ? chosen() : undefined;
     const before = dialog.querySelector<HTMLElement>(".share-body")?.offsetHeight ?? 0;
+    if (searching && !searchedBefore) dialog.style.setProperty("--share-body-height", `${before}px`);
+    searchedBefore = searching;
     dialog.classList.toggle("is-saving", saving > 0 || copying);
     render(
       html`
@@ -826,7 +842,9 @@ export async function openShareDialog(
                       : nothing
                   }
                 </div>
-                <div class="share-body">${searching ? resultsTpl() : accessTpl()}</div>`
+                <div class="share-body ${searching ? "is-searching" : ""}">
+                  ${searching ? resultsTpl() : accessTpl()}
+                </div>`
             : nothing
         }
         ${!loading && (offers.org || offers.public) ? generalTpl() : nothing}

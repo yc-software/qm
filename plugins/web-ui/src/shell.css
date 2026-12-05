@@ -11848,6 +11848,10 @@ body.app-edit-embed .main {
 .share-body {
   padding: 6px calc(var(--share-inset) - 10px) 8px;
 }
+.share-body.is-searching {
+  min-height: max(var(--share-body-height, 0px), 300px);
+  box-sizing: border-box;
+}
 .share-section-label {
   padding: 6px 10px 2px;
   color: var(--muted-foreground);

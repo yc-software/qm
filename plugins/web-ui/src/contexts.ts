@@ -1198,8 +1198,7 @@ function projectShare(context: CoreContext): ShareSource {
       ...view(),
       offers: { org: false, manage: false, email: false, public: false, places: false },
     }),
-    send: async ({ scope = "", access }) => {
-      const principalId = scope.slice("personal:".length);
+    send: async ({ scope = "", access, principalId = scope.slice("personal:".length) }) => {
       const response = await api(
         access === "none" ? `${members}/${encodeURIComponent(principalId)}` : members,
         access === "none" ? { method: "DELETE" } : { method: "POST", body: JSON.stringify({ memberId: principalId }) },
@@ -1209,7 +1208,7 @@ function projectShare(context: CoreContext): ShareSource {
       project = next;
       upsertProject(next);
       drawContexts();
-      return { ...view(), target: { scope } };
+      return { ...view(), target: { scope: personal(principalId) } };
     },
   };
 }

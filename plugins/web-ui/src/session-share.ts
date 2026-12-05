@@ -1,4 +1,3 @@
-import { orgDisplayName } from "../../chassis/src/app-access.ts";
 import { api, withBase } from "./core-bridge";
 import { openShareDialog, type ShareView } from "./share-dialog";
 import { appState } from "./shell-state";
@@ -32,7 +31,7 @@ export function openSessionShare(id: string, title: string): Promise<void> {
     note: (level) =>
       level === "public"
         ? "Anyone on the internet with the link can read it as it is now. Check what you're sharing."
-        : `Anyone at ${orgDisplayName(appState.me?.companyName)} with the link can read it as it is now.`,
+        : `Anyone at ${appState.me?.companyName?.trim() || "your organization"} with the link can read it as it is now.`,
     copyLink: async () => {
       const { share } = await api<ShareState>(endpoint, { method: "POST", body: JSON.stringify({ audience }) });
       if (!share) throw new Error("Could not create the link.");
