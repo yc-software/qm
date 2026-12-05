@@ -54,6 +54,7 @@ export type AttestAudience = "personal" | "any";
 export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
+  messageId?: string;
 }
 
 export function attestsInAudience(
