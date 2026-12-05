@@ -40,11 +40,14 @@ interface FakeRecord {
   failNextCheckpoint: boolean;
   failNextCheckpointDelete: boolean;
   failNextRollback: boolean;
+  sizeSlug?: string;
 }
 
 export interface FakeManagedAgents {
   client: ManagedAgentsClient;
-  current(name: string): { sessionId: string; sandboxId: string; state: ManagedAgentsSessionState } | null;
+  current(
+    name: string,
+  ): { sessionId: string; sandboxId: string; state: ManagedAgentsSessionState; sizeSlug?: string } | null;
   createdCount(name: string): number;
   homeDir(name: string): string;
   pause(name: string): void;
@@ -228,6 +231,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
         failNextCheckpoint: false,
         failNextCheckpointDelete: false,
         failNextRollback: false,
+        ...(opts.sizeSlug ? { sizeSlug: opts.sizeSlug } : {}),
       };
       mkdirSync(r.home, { recursive: true });
       records.set(id, r);
@@ -271,7 +275,9 @@ export function installFakeManagedAgents(): FakeManagedAgents {
     client,
     current: (name) => {
       const r = byName(name);
-      return r && !gone(r.state) ? { sessionId: r.sessionId, sandboxId: r.sandboxId, state: r.state } : null;
+      return r && !gone(r.state)
+        ? { sessionId: r.sessionId, sandboxId: r.sandboxId, state: r.state, sizeSlug: r.sizeSlug }
+        : null;
     },
     createdCount: (name) => [...records.values()].filter((r) => r.name === name).length,
     homeDir: (name) => need(name).home,

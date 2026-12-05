@@ -54,6 +54,7 @@ interface RenderCreateOptions {
   snapshotId?: string;
   image?: string;
   lifetimeSec?: number;
+  plan?: string;
   egressAllowlist?: string[];
   onCreated?: (sandboxId: string) => Promise<void>;
 }
@@ -241,7 +242,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     }
   };
   return {
-    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({ name, snapshotId, image, lifetimeSec, plan, egressAllowlist, onCreated }) {
       let source: { snapshotId: string } | { image: string } | Record<string, never> = {};
       if (snapshotId) source = { snapshotId };
       else if (image) source = { image };
@@ -249,7 +250,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       const created = await retryOperation(
         () =>
           api.create({
-            plan: RENDER_SANDBOX_PLAN,
+            plan: plan ?? RENDER_SANDBOX_PLAN,
             timeoutSeconds: lifetimeSec ?? 0,
             idleTimeoutSeconds: 0,
             networkPolicy: egressAllowlist

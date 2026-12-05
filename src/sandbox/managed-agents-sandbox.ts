@@ -42,6 +42,7 @@ import {
 } from "./home-snapshot.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecOptions,
   ExecResult,
@@ -121,6 +122,24 @@ export interface ManagedAgentsSandboxOptions extends BlobStagingOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
+const SIZES = [
+  { slug: "mars-1vcpu-1gb", cpus: 1, memoryGb: 1 },
+  { slug: "mars-2vcpu-2gb", cpus: 2, memoryGb: 2 },
+  { slug: "mars-2vcpu-4gb", cpus: 2, memoryGb: 4 },
+  { slug: "mars-4vcpu-8gb", cpus: 4, memoryGb: 8 },
+  { slug: "mars-16vcpu-32gb", cpus: 16, memoryGb: 32 },
+];
+
+const sizeSlugFor = (size: ComputerSize | undefined): { sizeSlug?: string } => {
+  if (!size?.cpus && !size?.memoryGb) return {};
+  const fit = SIZES.find((s) => s.cpus >= (size.cpus ?? 0) && s.memoryGb >= (size.memoryGb ?? 0));
+  if (!fit)
+    throw new Error(
+      `do-managed-agents has no size with ${size.cpus ?? "any"} vCPU and ${size.memoryGb ?? "any"} GiB; its sizes are ${SIZES.map((s) => s.slug).join(", ")}`,
+    );
+  return { sizeSlug: fit.slug };
+};
+
 export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): Sandbox {
   const client = opts.client;
   const prefix = opts.namePrefix ?? "qm";
@@ -140,6 +159,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
     opts.onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
   };
 
+  const sizeByScope = new Map<string, ComputerSize>();
   const homeSnapshots = opts.snapshots
     ? createHomeSnapshotOps<ManagedAgentsSession>({
         label: "do-managed-agents",
@@ -263,7 +283,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
 
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
-      const session = await client.create({ name, ...egressAllow, ...(template ? { template } : {}) });
+      const session = await client.create({
+        name,
+        ...egressAllow,
+        ...(template ? { template } : {}),
+        ...sizeSlugFor(sizeByScope.get(scope)),
+      });
       sessionByName.set(name, session);
       await recordSession(scope, session, Date.now());
       let hydrated: boolean;
@@ -350,6 +375,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
 
   const profile: AgentComputerProfile = {
     backend: "do-managed-agents",
+    sizing: homeSnapshots ? { cpus: true, restartKeeps: "home" } : { cpus: true },
     writablePersistence: client.nativePause ? "provider_managed" : "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
@@ -465,6 +491,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       } else {
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
+        if (provOpts?.size) sizeByScope.set(scope, provOpts.size);
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 
@@ -546,8 +573,10 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         }
       : {}),
 
-    async restartComputer(scopeId: string): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       const name = sandboxScopeName(prefix, scopeId);
+      sizeSlugFor(size);
+      if (size) sizeByScope.set(scopeId, size);
       scopeByName.set(name, scopeId);
       return provisionQueue(scopeId, async () => {
         const stored = await store.get(scopeId);

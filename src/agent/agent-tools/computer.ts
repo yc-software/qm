@@ -230,9 +230,9 @@ export function computerTools(kit: ToolKit) {
     [
       [
         sizedWhere((b) => b.restartKeeps === "running"),
-        "restart resizes it live without rebooting, keeping disk and running processes; memory only grows",
+        "restart resizes it live without rebooting, keeping disk and running processes",
       ],
-      [sizedWhere((b) => b.restartKeeps === "disk"), "restart resizes in place and keeps the disk"],
+      [sizedWhere((b) => b.restartKeeps === "disk"), "restart reboots it at the new size and keeps the disk"],
       [sizedWhere((b) => b.restartKeeps === "home"), "restart resizes onto a fresh machine that keeps only $HOME"],
       [sizedWhere((b) => !b.restartKeeps), "size is fixed when created"],
     ] as const
