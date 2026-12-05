@@ -317,6 +317,15 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     return true;
   }
 
+  async function rebootSprite(name: string): Promise<void> {
+    await attempt(`restart ${name}`, () => sprite(name).restart());
+    await retryOperation(() => execRaw(name, "true", GUEST_PROBE_TIMEOUT_SEC), "idempotent", {
+      attempts: Number.POSITIVE_INFINITY,
+      statusOf: () => undefined,
+      networkError: (e) => e instanceof Error && e.message.includes("(script not submitted)"),
+    });
+  }
+
   async function spriteExists(name: string): Promise<boolean> {
     try {
       await retrySpritesControl(() => client.getSprite(name));
@@ -446,7 +455,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const scope = base.scopeFor(name);
         try {
           if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
-          if (await applyResources(name)) await attempt(`restart ${name}`, () => sprite(name).restart());
+          if (await applyResources(name)) await rebootSprite(name);
           const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
