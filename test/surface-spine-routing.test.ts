@@ -569,9 +569,13 @@ test("post with an explicit ts targets the thread that message belongs to", asyn
   try {
     const channel = "C-top";
     const root = "800.1";
-    await built.surfaceCache.ingest([{ container: channel, ts: "800.5", sub: root, text: "a reply in the thread" }]);
+    await built.surfaceCache.ingest([
+      { container: channel, ts: "800.5", sub: root, text: "a reply in the thread" },
+      { container: channel, ts: "800.7", sub: root, text: "a deleted reply", deleted: true },
+    ]);
     for (const [ts, thread] of [
       ["800.5", root],
+      ["800.7", root],
       ["900.1", "900.1"],
     ]) {
       await built.app.turn({

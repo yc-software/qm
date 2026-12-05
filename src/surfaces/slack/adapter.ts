@@ -103,6 +103,7 @@ export function createSlackSurface(deps: {
       const [message] = await deps.surfaceCache.readMessages(container, {
         timestamps: [threadTs],
         limit: 1,
+        includeDeleted: true,
         noFallback: true,
       });
       return `${container}:${message?.sub ?? threadTs}`;

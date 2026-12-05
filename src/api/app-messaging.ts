@@ -31,7 +31,7 @@ import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
 import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
-import { editableIn, SLACK } from "../surfaces/registry.ts";
+import { editableIn, SLACK, threadTargetIn } from "../surfaces/registry.ts";
 import { trialBeforeSave } from "../cron/script.ts";
 
 import type { App, AppDeps, CronEditor, ReachNowResult } from "./app-types.ts";
@@ -636,10 +636,10 @@ export function createMessagingMethods(
             message: "threadTs requires a Slack channel, group DM, or person DM",
           };
         }
-        const surface = deps.surfaces.get(baseDestination.type);
-        baseDestination = surface?.threadTarget
-          ? { ...baseDestination, target: await surface.threadTarget(baseDestination.target, input.threadTs) }
-          : withThread(baseDestination, input.threadTs);
+        baseDestination =
+          baseDestination.type === "principal"
+            ? withThread(baseDestination, input.threadTs)
+            : { ...baseDestination, target: await threadTargetIn(deps.surfaces, baseDestination, input.threadTs) };
       }
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);

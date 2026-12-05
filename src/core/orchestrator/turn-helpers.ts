@@ -297,12 +297,6 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
   };
 }
 
-export function replaceThreadSegment(target: string, threadTs: string): string {
-  const i = target.lastIndexOf(":");
-  const channel = i < 0 ? target : target.slice(0, i);
-  return `${channel}:${threadTs}`;
-}
-
 export function deliveryCandidatesFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
