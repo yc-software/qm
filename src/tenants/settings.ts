@@ -57,7 +57,7 @@ export async function loadTenantSettings(db: Pick<PgPool, "q">): Promise<void> {
     `SELECT settings, qm_tenant_handle(settings) AS handle FROM tenants WHERE id = qm_bound_tenant()`,
   );
   const state = loaded();
-  state.settings = tenantSettingsSchema.parse(rows[0]?.settings ?? {});
+  state.settings = tenantSettingsSchema.strip().parse(rows[0]?.settings ?? {});
   state.handle = typeof rows[0]?.handle === "string" ? rows[0].handle : undefined;
 }
 

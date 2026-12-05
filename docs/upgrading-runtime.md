@@ -76,6 +76,19 @@ Stop all older core and worker processes and back up the database before the v0.
 step: the old binary cannot read the converted schema, and a rollback after the
 conversion requires restoring that backup as well as the previous images.
 
+A database from 0.1.16 through 0.1.19 also upgrades in two steps: run the v0.1.20 release's
+migrations until they finish, then upgrade to the current release. v0.1.20 is the last
+release that ships the individual migrations `db/schema.sql` replaces, and a database that
+has not recorded all of them refuses to start, naming the ones it is missing.
+
+A v0.1.20 database upgrades in place, and v0.1.20 processes keep working beside the new
+release and after a rollback to v0.1.20: every table and unique index v0.1.20 names is still
+there, and CI fails a change that drops one. Two of them, the `ambient_cursors` table and the
+`tenants_partner_chat_account` index, are kept only for v0.1.20 and can be dropped once the
+release after v0.1.20 is published. Trigger bots are the one thing a rollback does not bring
+back: channel bot lists are rewritten from bot names to bot IDs, which v0.1.20 reads as no
+bots listed until the database is restored.
+
 Later releases no longer register the 0.1.15 conversion steps (session migrations `0034`
 through `0046`, run migration `0010`, `surfaces/0003` through `0005`) or
 `sessions/store/0054-session-facts-copy`. Their rows stay in `qm_schema_migrations`, and the

@@ -40,6 +40,18 @@ migrate() {
   fi
 }
 
+relations() {
+  node --input-type=module -e '
+    import pg from "pg";
+    const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    const { rows } = await client.query(`SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema()
+      UNION SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE i.indisunique AND c.relnamespace = current_schema()::regnamespace`);
+    console.log(rows.map((row) => row.name).join("\n"));
+    await client.end();' | LC_ALL=C sort
+}
+
 echo "Installing published release $base"
 (cd "$worktree" && npm ci --ignore-scripts --no-audit --no-fund && npm run build:connector-sdk) >/dev/null
 
@@ -53,6 +65,15 @@ node --input-type=module -e '
   const role = decodeURIComponent(new URL(process.env.QM_UPGRADE_APP_URL).username);
   await client.query(`REASSIGN OWNED BY CURRENT_USER TO ${client.escapeIdentifier(role)}`);
   await client.end();'
+before=$(relations)
 migrate "this checkout" "$root" "$QM_UPGRADE_APP_URL"
 migrate "this checkout (restart)" "$root" "$QM_UPGRADE_APP_URL"
-echo "Upgrade from $base applied cleanly."
+dropped=$(LC_ALL=C comm -23 <(echo "$before") <(relations) | while read -r name; do
+  if git -C "$worktree" grep -qwF "$name" -- src 'plugins/*/src'; then echo "$name"; fi
+done)
+if [ -n "$dropped" ]; then
+  echo "::error::this checkout drops tables or unique indexes that $base still names, so $base fails beside it or after a rollback: $(tr '\n' ' ' <<<"$dropped")" >&2
+  echo "Keep them until a release that no longer names them has shipped." >&2
+  exit 1
+fi
+echo "Upgrade from $base applied cleanly and kept every table and unique index $base names."
