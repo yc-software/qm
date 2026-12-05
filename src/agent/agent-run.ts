@@ -137,7 +137,7 @@ import {
   type TurnWallClockOutcome,
 } from "./turn-wall-clock.ts";
 
-import { createFloorCapPolicy, createGrindMeter, enforceGoal, type GovernorVerdict } from "./goal.ts";
+import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
 
 export interface AgentOptions {
   routes?: ModelRoutes;
@@ -627,6 +627,10 @@ export function createAgent(opts?: AgentOptions): Agent {
         const unsubscribe = subscribeTurnStream({ entry, steps, turn, grindMeter, callUsage });
         let wallClock!: TurnWallClockOutcome;
         const messagesBefore = entry.agentSession.messages.length;
+        let roundStartMessages = messagesBefore;
+        const startRound = (): void => {
+          roundStartMessages = entry.agentSession.messages.length;
+        };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
         entry.ref.guideInContext = (id) =>
@@ -635,12 +639,15 @@ export function createAgent(opts?: AgentOptions): Agent {
             return Array.isArray(guides) && guides.includes(id);
           });
         const freshAssistantStopReason = (): string | undefined => {
-          const fresh = entry.agentSession.messages.slice(messagesBefore);
+          const fresh = entry.agentSession.messages.slice(roundStartMessages);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as
             { stopReason?: string } | undefined;
           return last?.stopReason;
         };
         let userAborted = false;
+        let cancelInterrupted = false;
+        const isCancelAbortError = (err: unknown): boolean =>
+          turn.cancel?.aborted === true && (err as { name?: string } | null)?.name === "AbortError";
         let abortReason: string | undefined;
         let abortScope: StopScope | undefined;
         let recoveryDead = false;
@@ -751,12 +758,28 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.turnClock = createTurnClock({ startedAt: promptStart, timeLeftMs: floorCap.timeLeftMs });
         const raceCapMs = floorCap.raceCapMs;
         const roomToReprompt = () => turnWallClockMs <= 0 || raceCapMs() >= EMPTY_ENDING_MIN_BUDGET_MS;
-        const reprompt = (note: string) =>
-          raceTurnWallClock(entry.agentSession.prompt(note), {
-            capMs: raceCapMs(),
-            extendMs: floorCap.extendMs,
-            abort: () => entry.agentSession.abort(),
-          });
+        const reprompt = async (note: string): Promise<TurnWallClockOutcome> => {
+          if (turn.cancel?.aborted) {
+            cancelInterrupted = true;
+            return "aborted";
+          }
+          startRound();
+          try {
+            const outcome = await raceTurnWallClock(entry.agentSession.prompt(note), {
+              capMs: raceCapMs(),
+              extendMs: floorCap.extendMs,
+              abort: () => entry.agentSession.abort(),
+            });
+            if (outcome === "aborted" && turn.cancel?.aborted) cancelInterrupted = true;
+            return outcome;
+          } catch (err) {
+            if (isCancelAbortError(err)) {
+              cancelInterrupted = true;
+              return "aborted";
+            }
+            throw err;
+          }
+        };
         const refusedModelIds = new Set<string>();
         let fallbackFailure: ProviderTurnError | undefined;
         const attemptRefusalFallback = async (failure: ProviderTurnError): Promise<boolean> => {
@@ -780,17 +803,21 @@ export function createAgent(opts?: AgentOptions): Agent {
               turn.runtime?.effortLevel ??
               defaultInteractiveThinkingLevel(fallback.model);
             applyTurnEffort(entry.agentSession, entry.ref.effortLevel);
+            if (userAborted || turn.cancel?.aborted) return false;
             dropFailedAssistant(entry.agentSession, messagesBefore);
             const outcome = await reprompt(
               refusalFallbackNote(routeLabel(route), routeLabel(fallback), failure.message),
             );
-            if (userAborted) return false;
+            if (userAborted || cancelInterrupted) return false;
             if (outcome !== "ok") throw new Error(`the retry ended ${outcome}`);
             const failed = piAssistantFailure(messagesSince(entry.agentSession, messagesBefore));
             if (failed) throw failed;
             return true;
           } catch (e) {
-            if (userAborted || turn.cancel?.aborted) return false;
+            if (userAborted || turn.cancel?.aborted) {
+              if (isCancelAbortError(e)) cancelInterrupted = true;
+              return false;
+            }
             fallbackFailure = fallbackFailed(failure, fallback, e);
             throw fallbackFailure;
           }
@@ -819,7 +846,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           documentRetried = true;
           dropFailedAssistant(entry.agentSession, messagesBefore);
           const outcome = await reprompt(DOCUMENTS_DROPPED_RETRY_NOTE);
-          if (userAborted) return false;
+          if (userAborted || cancelInterrupted) return false;
           if (outcome !== "ok")
             throw new NonRetryableTurnError(
               `${documentRejection.message} (retry without inline documents was ${outcome})`,
@@ -849,17 +876,26 @@ export function createAgent(opts?: AgentOptions): Agent {
           );
           if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
           const goalAfterPrompt = entry.ref.goal;
-          if (wallClock === "ok" && goalAfterPrompt && !userAborted && !turn.cancel?.aborted) {
+          if (wallClock === "ok" && goalAfterPrompt && !userAborted) {
             await enforceGoal({
               goal: goalAfterPrompt,
               meter: grindMeter,
-              blocked: () =>
-                userAborted ||
-                !!turn.cancel?.aborted ||
-                !!entry.ref.runtimeHandoff ||
-                !!entry.ref.pausedOnApproval ||
-                !!entry.ref.pendingApprovals?.length ||
-                piRoundFailed(entry.agentSession, messagesBefore),
+              blocked: () => {
+                if (
+                  userAborted ||
+                  entry.ref.runtimeHandoff ||
+                  entry.ref.pausedOnApproval ||
+                  entry.ref.pendingApprovals?.length ||
+                  piRoundFailed(entry.agentSession, messagesBefore)
+                )
+                  return true;
+                if (turn.cancel?.aborted) {
+                  if (goalAfterPrompt.status === "active" || goalFloorUnmet(goalAfterPrompt, grindMeter))
+                    cancelInterrupted = true;
+                  return true;
+                }
+                return false;
+              },
               ...(entry.ref.governGoal
                 ? {
                     govern: (previous: GovernorVerdict | undefined) =>
@@ -877,6 +913,11 @@ export function createAgent(opts?: AgentOptions): Agent {
                 entry.ref.goalRound = (entry.ref.goalRound ?? 0) + 1;
                 entry.ref.silentRequested = false;
                 await thinkTail;
+                if (turn.cancel?.aborted) {
+                  cancelInterrupted = true;
+                  wallClock = "aborted";
+                  return false;
+                }
                 wallClock = roomToReprompt() ? await reprompt(note) : "aborted";
                 if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
                 return wallClock === "ok";
@@ -886,7 +927,6 @@ export function createAgent(opts?: AgentOptions): Agent {
           const note = emptyEndingNote({
             wallClock,
             userAborted,
-            cancelled: !!turn.cancel?.aborted,
             surfaceTools: !!turn.surfaceTools,
             replyOptional: !!turn.replyOptional,
             ref: entry.ref,
@@ -895,32 +935,35 @@ export function createAgent(opts?: AgentOptions): Agent {
             elapsedMs: turnWallClockMs > 0 ? turnWallClockMs - floorCap.remainingCapMs() : Date.now() - promptStart,
           });
           if (note) {
-            console.error(
-              `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
-            );
-            await thinkTail;
-            if (!userAborted && !turn.cancel?.aborted && roomToReprompt()) {
-              try {
-                const outcome = await reprompt(note);
-                if (outcome !== "ok" && !userAborted) {
+            if (turn.cancel?.aborted) {
+              cancelInterrupted = true;
+            } else {
+              console.error(
+                `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
+              );
+              await thinkTail;
+              if (!userAborted && roomToReprompt()) {
+                try {
+                  const outcome = await reprompt(note);
+                  if (outcome !== "ok" && !userAborted && !cancelInterrupted) {
+                    recoveryDead = true;
+                  } else if (
+                    outcome === "ok" &&
+                    !userAborted &&
+                    !(entry.agentSession.getLastAssistantText() ?? "").trim()
+                  ) {
+                    console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
+                  }
+                } catch (e) {
+                  swallow("pi: empty-ending re-prompt", e);
                   recoveryDead = true;
-                } else if (
-                  outcome === "ok" &&
-                  !userAborted &&
-                  !(entry.agentSession.getLastAssistantText() ?? "").trim()
-                ) {
-                  console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
                 }
-              } catch (e) {
-                swallow("pi: empty-ending re-prompt", e);
-                recoveryDead = true;
               }
             }
           }
-          const checkable = () =>
+          const checkEligible = () =>
             wallClock === "ok" &&
             !userAborted &&
-            !turn.cancel?.aborted &&
             !recoveryDead &&
             !entry.ref.silentRequested &&
             !entry.ref.runtimeHandoff &&
@@ -928,11 +971,22 @@ export function createAgent(opts?: AgentOptions): Agent {
             !entry.ref.pendingApprovals?.length &&
             !endedOnPurpose(entry.ref) &&
             roomToReprompt();
-          while (turn.checkReply && checkable()) {
+          while (turn.checkReply && checkEligible()) {
             const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
             if (!draft) break;
+            if (turn.cancel?.aborted) {
+              startRound();
+              cancelInterrupted = true;
+              break;
+            }
             const verdict = await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
-            if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkable()) break;
+            if (turn.cancel?.aborted) {
+              startRound();
+              cancelInterrupted = true;
+              break;
+            }
+            if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkEligible())
+              break;
             if (
               verdict.action === "prod" &&
               !(await Promise.resolve(turn.onInterimReply?.(draft) ?? false).catch(
@@ -945,35 +999,54 @@ export function createAgent(opts?: AgentOptions): Agent {
               `[pi] reply check ${verdict.action === "prod" ? "prodded" : "retracted"} the reply session=${turn.session.id} reason=${verdict.reason} round=${checked.retry.length + checked.prod.length}`,
             );
             steps.mark(verdict);
+            if (verdict.action === "retry") {
+              const retracted = entry.agentSession.agent.state.messages.at(-1);
+              if (retracted) retractedMessages.add(retracted);
+            }
+            startRound();
             await thinkTail;
             if (persistError) throw persistError;
+            if (turn.cancel?.aborted) {
+              cancelInterrupted = true;
+              break;
+            }
             await turn.onTextBlockStart?.();
             const prompt = replyCheckPrompt(verdict);
             const before = entry.agentSession.agent.state.messages.length;
             if (verdict.action === "retry") unrecordedPrompts.add(prompt);
-            wallClock = await reprompt(prompt);
-            if (verdict.action === "retry")
-              for (const m of entry.agentSession.agent.state.messages.slice(before - 1, before + 1))
-                retractedMessages.add(m);
+            try {
+              wallClock = await reprompt(prompt);
+            } finally {
+              if (verdict.action === "retry") {
+                const reminder = entry.agentSession.agent.state.messages[before];
+                if (reminder) retractedMessages.add(reminder);
+              }
+            }
             if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
           }
-          if (retractedMessages.size)
-            entry.agentSession.agent.state.messages = entry.agentSession.agent.state.messages.filter(
-              (m) => !retractedMessages.has(m),
-            );
         } catch (err) {
           if (persistError) throw persistError;
           if (fallbackFailure) throw fallbackFailure;
-          const cancelAbortRejection =
-            turn.cancel?.aborted === true && (err as { name?: string } | null)?.name === "AbortError";
+          const cancelAbortRejection = isCancelAbortError(err);
+          if (cancelAbortRejection) cancelInterrupted = true;
           if (!userAborted && !cancelAbortRejection) {
             const turnErr = piTurnError(entry.agentSession, err, messagesBefore);
             const recovered = await recoverFailedRound(turnErr).catch(swallowAs("pi: failed-round recovery", false));
             if (fallbackFailure) throw fallbackFailure;
-            if (!recovered && !userAborted) throw turnErr;
+            if (!recovered && !userAborted) {
+              if (!cancelInterrupted) throw turnErr;
+              swallow("pi: error after cancel", turnErr);
+            }
           }
           wallClock = "ok";
         } finally {
+          if (retractedMessages.size) {
+            const kept = entry.agentSession.agent.state.messages.filter((m) => !retractedMessages.has(m));
+            roundStartMessages -= entry.agentSession.agent.state.messages
+              .slice(0, roundStartMessages)
+              .filter((m) => retractedMessages.has(m)).length;
+            entry.agentSession.agent.state.messages = kept;
+          }
           turn.cancel?.removeEventListener("abort", onCancel);
           await stopSignalPoll?.();
           await liveApprovalTail;
@@ -1018,15 +1091,20 @@ export function createAgent(opts?: AgentOptions): Agent {
         }
         const freshStopReason = freshAssistantStopReason();
         const cancelStoppedCleanly =
-          turn.cancel?.aborted === true && (freshStopReason === "aborted" || freshStopReason === undefined);
+          turn.cancel?.aborted === true &&
+          (cancelInterrupted ||
+            wallClock === "aborted" ||
+            Boolean(entry.ref.runtimeHandoff) ||
+            Boolean(entry.ref.stoppedCalls?.size) ||
+            freshStopReason === "aborted" ||
+            freshStopReason === undefined);
         if (userAborted || cancelStoppedCleanly) {
-          const freshMessages = entry.agentSession.messages.slice(messagesBefore);
-          const lastFreshAssistant = [...freshMessages]
-            .reverse()
-            .find((m) => (m as { role?: string }).role === "assistant");
-          const partial = lastFreshAssistant
-            ? textFromContent((lastFreshAssistant as { content?: unknown }).content)
-            : "";
+          const freshMessages = entry.agentSession.messages.slice(roundStartMessages);
+          const trailing = freshMessages.at(-1) as
+            { role?: string; stopReason?: string; content?: unknown } | undefined;
+          const lastFreshAssistant =
+            trailing?.role === "assistant" && trailing.stopReason !== "toolUse" ? trailing : undefined;
+          const partial = lastFreshAssistant ? textFromContent(lastFreshAssistant.content) : "";
           const reply = partial.trim() ? partial : "";
           await settleGoal(userAborted);
           await recordStoppedTurn(
@@ -1034,21 +1112,32 @@ export function createAgent(opts?: AgentOptions): Agent {
             partial,
             userAborted ? abortReason : "because the run was cancelled",
             steps.closing(reply),
+            userAborted,
           );
-          return result(reply, { stopped: true, ...(abortScope ? { stopScope: abortScope } : {}) });
+          return result(reply, {
+            stopped: true,
+            ...(userAborted ? { stoppedByUser: true } : {}),
+            ...(abortScope ? { stopScope: abortScope } : {}),
+          });
         }
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
         const reply = entry.ref.silentRequested ? "" : closingText;
         const closing = steps.closing(reply);
-        await turn.emit({ kind: "AgentMessage", text: reply, step: closing?.step ?? null, body: { ...closing?.body } });
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
-        return result(reply, {
+        const finished = result(reply, {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
           ...(entry.ref.silentRequested ? { silent: true } : {}),
         });
+        await turn.emit({
+          kind: "AgentMessage",
+          text: reply,
+          step: closing?.step ?? null,
+          body: { ...closing?.body, ...(turn.surfaceReplyPending?.(finished) ? { surfaceReplyPending: true } : {}) },
+        });
+        return finished;
       } finally {
         removeIsolatedDirs(entry);
       }

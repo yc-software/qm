@@ -93,7 +93,12 @@ import { cleanBrandingLabel, resolveBranding } from "../resolution/branding.ts";
 import { resolveTurnContext } from "../resolution/turn-context.ts";
 import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
 import { reachEnqueue } from "../reach/reach.ts";
-import { deliverAddressedReply, interimReplyDelivery, turnGuidance } from "./orchestrator/reply-check.ts";
+import {
+  deliverAddressedReply,
+  interimReplyDelivery,
+  surfaceReplyAction,
+  turnGuidance,
+} from "./orchestrator/reply-check.ts";
 import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
 import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
@@ -119,6 +124,7 @@ import type {
   DetectResult,
   TurnLlmRequestRecord,
   AgentTurnInput,
+  AgentTurnResult,
   RuntimeChoice,
   SessionRoute,
 } from "../agent/agent.ts";
@@ -195,6 +201,7 @@ import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
   completedSurfaceEnqueues,
+  nextPostOrdinal,
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
@@ -1263,6 +1270,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
 
       const isRetry = (input.attempt ?? 1) > 1;
+      if (
+        isRetry &&
+        input.resumeCause &&
+        input.surface === "cron" &&
+        input.cronScriptTrial &&
+        input.cronScript &&
+        !input.sessionSenderId
+      )
+        return {
+          status: "refused",
+          sessionId: session.id,
+          reason: "The previous script trial did not save its result.",
+        };
       const recordedTurnForRun = async (): Promise<{ turn: RecordedTurn | null; items: Item[] } | null> => {
         if (!input.runId || !deps.runs) return null;
         const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
@@ -1274,8 +1294,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       };
       const recorded = isRetry ? await recordedTurnForRun() : null;
       const recordedTurn = recorded?.turn;
-      if (recorded && recordedTurn?.answer)
-        return replayRecordedAnswer(
+      if (recorded && recordedTurn?.answer) {
+        const replay = await replayRecordedAnswer(
           {
             deps,
             input,
@@ -1291,6 +1311,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           recordedTurn,
           recordedTurn.answer,
         );
+        if (replay) return replay;
+      }
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
       const snapshot = context.memorySnapshot(session.id);
@@ -1987,7 +2009,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           withdrawCallApprovals(pending, session.id, actor.id, card, audit);
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
         const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
-        const script = input.surface === "cron" && !input.sessionSenderId && !isRetry ? input.cronScript : undefined;
+        const script =
+          input.surface === "cron" && !input.sessionSenderId && (!isRetry || !input.resumeCause)
+            ? input.cronScript
+            : undefined;
         if (script && input.cronScriptTrial) {
           const trial = await trialCronScript(
             script,
@@ -2276,13 +2301,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             .join("\n\n");
         const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
         if (partial) {
-          const posted = completedSurfaceEnqueues(
-            filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
-            partial.userSeq,
-            surfaceName,
-          );
-          postKeys.seed(posted);
-          spine.surfaceOutboundCount += posted;
+          const turnItems = filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq }));
+          const succeeded = completedSurfaceEnqueues(turnItems, partial.userSeq, surfaceName);
+          const settledIds = [
+            ...new Set(
+              turnItems
+                .filter(
+                  (e) => e.seq > partial.userSeq && e.kind === "ToolResult" && typeof e.body.deliveryId === "string",
+                )
+                .map((e) => e.body.deliveryId as string),
+            ),
+          ];
+          const settledDeliveries = settledIds.length
+            ? (await Promise.all(settledIds.map((id) => deps.deliveries.get(id)))).filter((d) => d !== null)
+            : [];
+          const persistedNext = settledDeliveries.length ? nextPostOrdinal(settledDeliveries, turnKey) : 0;
+          postKeys.seed(Math.max(persistedNext, succeeded));
+          if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {
           audit({
@@ -2431,6 +2466,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        const replyAction = surfaceReplyAction({
+          surfaceTools: Boolean(surfaceToolDeps),
+          postedSoFar: () => spine.surfaceOutboundCount,
+          addressed: input.addressed === true,
+          sessionTurn,
+          origin: input.origin,
+          ackText: () => spineAckText,
+          isPollFire,
+        });
+        let primarySegment = true;
         const runAgentSegment = async (
           agentInput: string,
           extras: {
@@ -2492,6 +2537,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           let recordedRecall = false;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
+            const openingUserMessage = entry.kind === "UserMessage" && !entry.hidden && entry.body?.overheard !== true;
+            if (openingUserMessage && input.shutdown?.aborted) {
+              turnAbort.abort();
+              turnAbort.signal.throwIfAborted();
+            }
             const stamped = (entry: NewItem): NewItem => {
               const body = { ...entry.body };
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
@@ -2593,6 +2643,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             mirrored = mirrored
               .then(() => mirrorRunActivity(appended))
               .catch(swallowAs("orchestrator: run-activity mirror", undefined));
+            if (openingUserMessage && input.shutdown?.aborted) {
+              await mirrored;
+              turnAbort.abort();
+              turnAbort.signal.throwIfAborted();
+            }
             return appended;
           };
           const initialDocuments = [...documentInputs.documents];
@@ -2747,6 +2802,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             saveGoal,
             ...(goalInbox ? { goalInbox } : {}),
             ...(checkReply ? { checkReply } : {}),
+            ...(primarySegment && surfaceToolDeps
+              ? { surfaceReplyPending: (result: AgentTurnResult) => replyAction(result) === "nudge" }
+              : {}),
             onInterimReply: interimReplyDelivery({
               surfaceName,
               spineTurn: input.surfaceTools === true,
@@ -2848,31 +2906,33 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
           }
           await mirrored;
+          if (segment.runtimeHandoff && turnAbort.signal.aborted)
+            return { ...segment, stopped: true as const, reply: "" };
           return {
             ...segment,
             ...(segment.reply ? { reply: absoluteAppLinks(segment.reply, deps.publicWebUrl) } : {}),
           };
         };
-        let result = await runAgentTurn(turnInput, {
-          ...(priorTurns?.length ? { priorTurns } : {}),
-          ...(importedOverheard.length ? { overheard: importedOverheard } : {}),
-          ...(inbound.metas.length ? { attachments: inbound.metas } : {}),
-          ...(inbound.images.length ? { images: inbound.images } : {}),
-        });
+        let result = recordedTurn?.answer
+          ? { reply: recordedTurn.answer.text }
+          : await runAgentTurn(turnInput, {
+              ...(priorTurns?.length ? { priorTurns } : {}),
+              ...(importedOverheard.length ? { overheard: importedOverheard } : {}),
+              ...(inbound.metas.length ? { attachments: inbound.metas } : {}),
+              ...(inbound.images.length ? { images: inbound.images } : {}),
+            });
+        primarySegment = false;
         result = await deliverAddressedReply(
           {
             deps,
             input,
             session,
-            strictReadOnly,
-            sessionTurn,
-            surfaceToolDeps,
+            action: recordedTurn?.answer ? "nudge" : replyAction(result),
             spine,
             ackText: () => spineAckText,
             defaultDestination,
             postKeys,
             postProvenance,
-            isPollFire,
             surfaceName,
             inbound,
             replyCheck,
@@ -2891,7 +2951,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return fb?.closed && text ? text : undefined;
         })();
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
-        const cancelStopped = input.cancel?.aborted === true && result.stopped === true;
+        const cancelStopped = input.cancel?.aborted === true && result.stopped === true && !result.stoppedByUser;
 
         const outcome = deriveTurnOutcome({
           ...(reply !== undefined ? { reply } : {}),

@@ -4260,6 +4260,7 @@ for (const cancel of [false, true]) {
     else await assert.rejects(recovery, /write failed/);
     assert.equal(ref.runtimeHandoff, undefined);
     assert.equal(ref.runtimeMutationPending, false);
+    if (cancel) assert.equal(ref.stoppedCalls?.size, 1);
   });
 }
 

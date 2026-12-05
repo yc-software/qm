@@ -8,6 +8,9 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent } from "../src/agent/agent.ts";
+import { createAgent } from "../src/agent/agent-run.ts";
+import { createModelRoutes } from "../src/model/model-route.ts";
+import { anthropicStream } from "./support/gateway-stream.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
@@ -51,7 +54,7 @@ function fakeSandbox(): Sandbox {
   };
 }
 
-function buildScenario(interruptAfterToolResult = false) {
+function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTurn"]) {
   const turns: string[] = [];
   const continued: Array<boolean | undefined> = [];
   const environments: Array<string | undefined> = [];
@@ -76,6 +79,7 @@ function buildScenario(interruptAfterToolResult = false) {
     async screenSecurity() {
       return { decision: "auto" as const };
     },
+    ...(runTurn ? { runTurn } : {}),
   };
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
@@ -133,6 +137,27 @@ function buildScenario(interruptAfterToolResult = false) {
     asks,
   };
 }
+
+test("a reclaimed cron trial refuses an unknown outcome without asking the model", async () => {
+  const { orchestrator, input, turns, sandbox } = buildScenario();
+  let runs = 0;
+  sandbox.provision = async () => ({ id: "sb-1", rootDir: "/tmp" });
+  sandbox.run = async () => ((runs += 1), { code: 0, stdout: "", stderr: "", timedOut: false });
+  sandbox.listDir = async () => [];
+  sandbox.teardown = async () => {};
+  const trialInput = {
+    surface: "cron",
+    attempt: 2,
+    cronScriptTrial: true,
+    cronScript: { command: "true" },
+    origin: { kind: "automation" as const },
+  };
+  const refused = await orchestrator.handleTurn(input("true", { ...trialInput, resumeCause: { kind: "shutdown" } }));
+  assert.deepEqual([refused.status, runs], ["refused", 0]);
+  const preDispatch = await orchestrator.handleTurn(input("true", trialInput));
+  assert.deepEqual([preDispatch.status, runs], ["silent", 1]);
+  assert.deepEqual(turns, []);
+});
 
 test("a retry replays the answer the previous attempt recorded instead of asking again", async () => {
   const { orchestrator, runs, turns, input, asks } = buildScenario();
@@ -367,6 +392,44 @@ async function seedSlackTurn(
 
 const ANSWER = "it runs on this conversation's computer";
 
+for (const addressed of [false, true])
+  test(`a reclaimed ${addressed ? "addressed empty answer" : "human follow-up"} resumes only its delivery decision`, async (t) => {
+    const shutdown = new AbortController();
+    const pi = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
+    const prompts: string[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(anthropicStream(addressed && prompts.length === 1 ? "" : ANSWER), {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    );
+    const scenario = buildScenario(false, async (turn) => {
+      prompts.push(turn.input);
+      const result = await pi.runTurn(turn);
+      if (prompts.length === 1) shutdown.abort();
+      return result;
+    });
+    const input = { ...slackInput("", 1), addressed, origin: { kind: "human" as const } };
+    const { run } = await scenario.runs.enqueue({ sessionId: slackThread, request: input });
+    const first = await scenario.orchestrator.handleTurn({
+      ...input,
+      runId: run.id,
+      cancel: shutdown.signal,
+      shutdown: shutdown.signal,
+    });
+    assert.equal(first.stopped, true);
+    for (const attempt of [2, 3])
+      await scenario.orchestrator.handleTurn({ ...input, runId: run.id, attempt, resumeCause: { kind: "shutdown" } });
+    assert.equal(prompts.length, 2);
+    assert.notEqual(prompts[1], prompts[0]);
+    assert.deepEqual(
+      (await scenario.deliveries.pending("slack")).map((delivery) => delivery.text),
+      addressed ? [ANSWER] : [],
+    );
+  });
+
 test("a retried surface-tool turn does not post the reply its first attempt already delivered", async () => {
   const { orchestrator, runs, deliveries, turns } = buildScenario();
   const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
@@ -509,6 +572,94 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
     "the reply already sent as the fallback is not sent again",
   );
   assert.equal(turns.length, 0);
+});
+
+test("a resumed turn after a thrown enqueue and a persisted post seeds past the highest ordinal", async () => {
+  const scenario = buildScenario(false, async (turn) => {
+    await turn.tools.post!("after resume");
+    await turn.emit({ kind: "AgentMessage", text: "done" });
+    return { reply: "done", modelCalls: 1 };
+  });
+  const { orchestrator, runs, deliveries } = scenario;
+  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  const keys = turnPostKeys(run.id);
+  const key1 = keys.key(destination, 1);
+  const d1 = await deliveries.enqueue({
+    destination,
+    text: "sent at slot 1",
+    idempotencyKey: key1,
+    provenance: turnDeliveryProvenance({
+      origin: { kind: "direct" },
+      surface: "slack",
+      fireKey: key1,
+      sourceScopeId: scopeId("channel", "C1"),
+      sourceThreadRef: slackThread,
+    }),
+  });
+  for (let i = 0; i < 105; i++) {
+    await deliveries.enqueue({
+      destination,
+      text: `noise-${i}`,
+      idempotencyKey: `noise:${run.id}:${i}`,
+      provenance: turnDeliveryProvenance({
+        origin: { kind: "direct" },
+        surface: "slack",
+        fireKey: `noise:${run.id}:${i}`,
+        sourceScopeId: scopeId("channel", "C1"),
+        sourceThreadRef: slackThread,
+      }),
+    });
+  }
+  await seedSlackTurn(scenario, run.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "p0", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "p0", body: { ok: false, message: "enqueue threw" } },
+    { kind: "ToolCall", tool: "slack", callId: "p1", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "p1", body: { ok: true, deliveryId: d1.id } },
+  ]);
+  await orchestrator.handleTurn(slackInput(run.id, 2));
+  assert.deepEqual(
+    (await deliveries.pending("slack"))
+      .filter((d) => d.idempotencyKey.startsWith(`post:${run.id}:`))
+      .map((d) => d.text),
+    ["sent at slot 1", "after resume"],
+  );
+});
+
+test("a retry replays bare user Stop and stopped fallback nudges, while re-running bare lease-loss cancels", async () => {
+  const scenario = buildScenario();
+  const { orchestrator, runs, deliveries, turns } = scenario;
+  const userRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, userRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "Stop", body: { reason: "by user" } },
+  ]);
+  const userRetry = await orchestrator.handleTurn(slackInput(userRun.id, 2));
+  assert.deepEqual([userRetry.status, userRetry.stopped, userRetry.stoppedByUser], ["silent", true, true]);
+
+  const nudgeStopRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, nudgeStopRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "AgentMessage", text: "unposted primary draft" },
+    { kind: "Stop", body: { reason: "by user" } },
+  ]);
+  const nudgeStopRetry = await orchestrator.handleTurn(slackInput(nudgeStopRun.id, 2));
+  assert.deepEqual(
+    [nudgeStopRetry.status, nudgeStopRetry.stopped, nudgeStopRetry.stoppedByUser],
+    ["silent", true, true],
+  );
+  assert.deepEqual(await deliveries.pending("slack"), []);
+  assert.equal(turns.length, 0);
+
+  const leaseCancelRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, leaseCancelRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "Stop", body: { reason: "because the run was cancelled", cancelled: true } },
+  ]);
+  const leaseCancelRetry = await orchestrator.handleTurn(slackInput(leaseCancelRun.id, 2));
+  assert.equal(leaseCancelRetry.stopped, undefined);
+  assert.equal(turns.length, 1);
 });
 
 test("a retry of a stopped surface-tool turn stays silent, keeps the stop, and posts nothing", async () => {

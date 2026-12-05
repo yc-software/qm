@@ -608,6 +608,7 @@ export interface TurnResult {
   steerTs?: string;
   stopped?: boolean;
   stopScope?: StopScope;
+  stoppedByUser?: true;
   pendingApprovals?: PendingApproval[];
   attachments?: OutgoingAttachment[];
   sourceUserSeq?: number;

@@ -22,7 +22,7 @@ export async function replayRecordedAnswer(
   recorded: { items: Item[] },
   recordedTurn: RecordedTurn,
   recordedAnswer: NonNullable<RecordedTurn["answer"]>,
-): Promise<TurnResult> {
+): Promise<TurnResult | undefined> {
   const { deps, input, conversation, session, strictReadOnly, defaultDestination, surfaceName, postProvenance, audit } =
     turn;
   audit({
@@ -33,18 +33,23 @@ export async function replayRecordedAnswer(
   console.error(
     `[orchestrator] turn.already_answered attempt=${input.attempt} run=${input.runId} thread=${conversation.threadRef} answerSeq=${recordedAnswer.seq}`,
   );
-  const stopped = recordedAnswer.stopped ? { stopped: true } : {};
+  const stoppedByUser = recordedAnswer.stopped === true && recordedAnswer.cancelled !== true;
+  const stopped = recordedAnswer.stopped
+    ? { stopped: true, ...(stoppedByUser ? { stoppedByUser: true as const } : {}) }
+    : {};
   const surfaceTools = surfaceToolsActive({ input, strictReadOnly, defaultDestination });
+  if (recordedAnswer.surfaceReplyPending && !surfaceTools) return { status: "silent", sessionId: session.id };
   const held = heldReplyResult({
     sessionId: session.id,
     stopped: recordedAnswer.stopped === true,
+    stoppedByUser,
     runCancelled: recordedAnswer.cancelled === true,
     surfaceTools,
   });
   const text = absoluteAppLinks(recordedAnswer.text, deps.publicWebUrl);
   if (held) {
-    if (surfaceTools && !recordedAnswer.stopped)
-      await replayRecordedSurfaceAnswer({
+    if (surfaceTools && !recordedAnswer.stopped) {
+      const disposition = await replayRecordedSurfaceAnswer({
         deps,
         input,
         session,
@@ -52,9 +57,12 @@ export async function replayRecordedAnswer(
         surfaceName,
         turnItems: recorded.items,
         userSeq: recordedTurn.userSeq,
+        ...(recordedAnswer.surfaceReplyPending ? { pendingSince: recordedAnswer.seq } : {}),
         text,
         postProvenance,
       });
+      if (disposition === "nudge") return undefined;
+    }
     return held;
   }
   return text.trim()

@@ -50,6 +50,8 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
   completedSurfaceEnqueues,
+  nextPostOrdinal,
+  parseNonNegativeOrdinal,
   replaceThreadSegment,
   stripAckPrefix,
   turnPostKeys,
@@ -176,21 +178,45 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   surfaceName: string;
   turnItems: readonly Item[];
   userSeq: number;
+  pendingSince?: number;
   text: string;
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
-}): Promise<void> {
+}): Promise<"settled" | "nudge"> {
   const { deps, input, defaultDestination } = ctx;
-  const posted = completedSurfaceEnqueues(ctx.turnItems, ctx.userSeq, ctx.surfaceName);
-  if (!input.addressed || posted > 0 || !defaultDestination || !input.runId) return;
+  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
+  const items = ctx.turnItems.filter((item) => item.turnId === null || item.turnId === input.runId);
+  const succeeded = completedSurfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
+  if (succeeded > 0) return "settled";
+  const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
+    limit: 100,
+  });
   const keys = turnPostKeys(input.runId);
-  const directKey = keys.key(defaultDestination, posted);
-  const fallbackKey = keys.key(defaultDestination, posted + 1);
-  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return;
-  const ack = (await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef)).find(
-    (d) => d.idempotencyKey === keys.ackKey,
-  )?.text;
+  const destPrefix = `post:${input.runId}:${defaultDestination.type}:${defaultDestination.target}:`;
+  if (
+    sessionDeliveries.some(
+      (d) =>
+        !d.failedReason &&
+        d.idempotencyKey.startsWith(destPrefix) &&
+        parseNonNegativeOrdinal(d.idempotencyKey.slice(destPrefix.length)) !== undefined,
+    )
+  )
+    return "settled";
+  const nextSeq = Math.max(nextPostOrdinal(sessionDeliveries, input.runId), succeeded);
+  const directKey = keys.key(defaultDestination, nextSeq);
+  const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
+  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";
+  if (ctx.pendingSince !== undefined) {
+    const since = ctx.pendingSince;
+    return items.some(
+      (item) =>
+        item.seq > since && item.kind === "ToolResult" && item.tool === "finish_silently" && item.body.silent === true,
+    )
+      ? "settled"
+      : "nudge";
+  }
+  const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
-  if (!text) return;
+  if (!text) return "settled";
   await enqueueDirectReply({
     deliveries: deps.deliveries,
     destination: defaultDestination,
@@ -198,6 +224,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     key: directKey,
     postProvenance: ctx.postProvenance,
   });
+  return "settled";
 }
 
 export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps | undefined {
@@ -319,11 +346,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   const enqueue = async (
     destination: Destination,
     postText: string,
-    seq: number,
     attachments?: OutgoingAttachment[],
   ): Promise<SurfacePostResult> => {
+    let deliveryId: string | undefined;
     try {
-      const idempotencyKey = postKeys.key(destination, seq);
+      const idempotencyKey = postKeys.key(destination, postKeys.take());
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
         destination: await throughItsPoster(deps.deliveries, tenant, destination),
@@ -332,6 +359,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         idempotencyKey,
         provenance: postProvenance(idempotencyKey),
       });
+      deliveryId = delivery.id;
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);
       if (deliversOwnMessageTs(destination)) {
@@ -346,7 +374,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       }
       return { ok: true, deliveryId: delivery.id };
     } catch (e) {
-      return { ok: false, message: errMessage(e) };
+      return { ok: false, message: errMessage(e), ...(deliveryId ? { deliveryId } : {}) };
     }
   };
   const buildDebugFooter = (): string | undefined => {
@@ -403,7 +431,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   };
   return {
     post: async (postText, opts, files, sandboxId) => {
-      const seq = postKeys.take();
       let destination = currentDestination;
       if (opts?.ts && destination.type !== "principal") {
         const surface = deps.surfaces.get(destination.type);
@@ -436,7 +463,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         ...(editRef ? { editRef } : {}),
         ...(footer ? { debugFooter: footer } : {}),
       };
-      const sent = await enqueue(projectedDestination, postText, seq, f.attachments);
+      const sent = await enqueue(projectedDestination, postText, f.attachments);
       const withAttachments =
         sent.ok && f.attachments?.length ? { ...sent, attachments: postedFileMetas(f.attachments) } : sent;
       if (!unknownMentions?.length) return withAttachments;
@@ -449,7 +476,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       };
     },
     reach: async (postText, target, files, sandboxId) => {
-      const seq = postKeys.take();
       if (spine.crossConversationPosts >= 5) return { ok: false, message: "outbound limit reached for this turn" };
       const selectors = [
         target.channel !== undefined,
@@ -463,7 +489,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const sending = postText.trim().length > 0 || (f.attachments?.length ?? 0) > 0;
       const d = await resolveDestination(target, { mayOpenGroup: sending });
       if (!d.ok) return { ok: false, message: d.message };
-      const r0 = await enqueue(d.destination, postText, seq, f.attachments);
+      const r0 = await enqueue(d.destination, postText, f.attachments);
       if (!r0.ok) return r0;
       const r = f.attachments?.length ? { ...r0, attachments: postedFileMetas(f.attachments) } : r0;
       spine.crossConversationPosts += 1;
@@ -473,7 +499,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return { ...r, matched: label };
     },
     react: async (input: SurfaceReactInput) => {
-      const seq = postKeys.take();
       const d = await resolveDestination({
         ...(input.channel !== undefined ? { channel: input.channel } : {}),
         ...(input.participants !== undefined ? { participants: input.participants } : {}),
@@ -482,10 +507,9 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (d.destination.type === "principal")
         return { ok: false, message: "I can only react to a message in a channel, group DM, or this conversation." };
       if (textOnly(d.destination)) return { ok: false, message: "Reactions aren't supported in this conversation." };
-      return enqueue(withReact(d.destination, { messageTs: input.ts, emoji: input.emoji }), "", seq);
+      return enqueue(withReact(d.destination, { messageTs: input.ts, emoji: input.emoji }), "");
     },
     edit: async (input: SurfaceEditInput) => {
-      const seq = postKeys.take();
       const d = await resolveDestination({
         ...(input.channel !== undefined ? { channel: input.channel } : {}),
         ...(input.participants !== undefined ? { participants: input.participants } : {}),
@@ -493,17 +517,16 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!d.ok) return { ok: false, message: d.message };
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
-      return enqueue(withEdit(d.destination, input.ref), input.text, seq);
+      return enqueue(withEdit(d.destination, input.ref), input.text);
     },
     delete: async (input: SurfaceDeleteInput) => {
-      const seq = postKeys.take();
       const d = await resolveDestination({
         ...(input.channel !== undefined ? { channel: input.channel } : {}),
         ...(input.participants !== undefined ? { participants: input.participants } : {}),
       });
       if (!d.ok) return { ok: false, message: d.message };
       if (textOnly(d.destination)) return { ok: false, message: "Messages in this conversation can't be deleted." };
-      return enqueue(withDelete(d.destination, { messageTs: input.ref }), "", seq);
+      return enqueue(withDelete(d.destination, { messageTs: input.ref }), "");
     },
     readThread: async (opts?: { limit?: number }) => {
       if (!surfaceContext)

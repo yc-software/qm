@@ -8,7 +8,7 @@ import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { firstAttemptFailed } from "./support/settle.ts";
-import { completedSurfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
+import { completedSurfaceEnqueues, nextPostOrdinal, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 
 function freshApp() {
@@ -119,9 +119,21 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     result(6, "slack", "c", { action: "reach" }),
     call(7, "slack", "d", { action: "post" }),
     entry(8, { kind: "ToolResult", tool: "slack", callId: "d", isError: true, body: { interrupted: true } }),
+    call(9, "slack", "e", { action: "post" }),
+    entry(10, { kind: "ToolResult", tool: "slack", callId: "e", isError: true, body: { message: "boom" } }),
+    call(11, "slack", "f", { action: "post" }),
+    result(12, "slack", "f", { ok: false, message: "rejected" }),
+    call(13, "slack", "g", { action: "post" }),
+    result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
-  assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "the interrupted post at seq 7 is not counted");
+  assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "interrupted and failed posts are not counted");
   assert.equal(completedSurfaceEnqueues(entries, 5, "slack"), 0, "entries at or before sinceSeq are excluded");
+  const d = (idempotencyKey: string) => ({ idempotencyKey });
+  assert.equal(
+    nextPostOrdinal([d("post:r1:slack:C1:t1:1"), d("post:r1:slack:C1:t1:0:interim")], "r1"),
+    2,
+    "seeds past the highest persisted ordinal even when slot 0 threw before enqueueing",
+  );
 
   const noCallIds = [
     entry(0, { kind: "UserMessage", text: "!go" }),
