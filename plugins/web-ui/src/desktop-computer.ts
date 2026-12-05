@@ -112,13 +112,10 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
-  const name = await desk.name?.().catch((error: unknown) => {
-    reportHandledError("desktop-computer", error);
-    return undefined;
-  });
+  await primeDesktopName(desk);
   await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
     desktopClientId: windowId,
-    ...(name ? { name } : {}),
+    ...(machineName ? { name: machineName } : {}),
   }).catch(unlessGone);
 }
 
