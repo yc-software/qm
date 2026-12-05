@@ -32,6 +32,8 @@
   --composer-inset: 13px;
   --mention: #1264a3;
   --mention-bg: rgb(29 155 209 / 0.1);
+  --mention-bg-hover: rgb(29 155 209 / 0.2);
+  --mention-active: #1164a3;
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
   /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
      as the rhythm between message blocks. */
@@ -93,6 +95,7 @@
 .dark {
   --mention: oklch(0.8 0.07 250);
   --mention-bg: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
+  --mention-bg-hover: color-mix(in srgb, oklch(0.8 0.07 250) 28%, transparent);
   --ultrafast-accent: #ceadff;
   --markdown-link: #4c8edb;
   --cta: oklch(0.42 0.085 250);
@@ -1729,9 +1732,6 @@ a.chat-row-open {
   font-size: var(--font-14);
   text-align: left;
   cursor: pointer;
-}
-.members-option.active {
-  background: var(--secondary);
 }
 .members-option > .inbox-avatar {
   width: 26px;
@@ -4421,7 +4421,15 @@ qm-draft .draft-card-body {
   border-radius: 3px;
   color: var(--mention);
   background: var(--mention-bg);
-  box-shadow: 0 0 0 1px var(--mention-bg);
+  box-shadow:
+    -2px 0 0 var(--mention-bg),
+    2px 0 0 var(--mention-bg);
+}
+.composer-mention.hovered {
+  background: var(--mention-bg-hover);
+  box-shadow:
+    -2px 0 0 var(--mention-bg-hover),
+    2px 0 0 var(--mention-bg-hover);
 }
 .composer-approval-panel {
   display: grid;
@@ -4595,6 +4603,23 @@ qm-draft .draft-card-body {
 }
 .completion-end .chat-search-kbd {
   font-family: inherit;
+}
+.mention-completion .slash-option:hover:not(.active),
+.members-option:hover:not(.active) {
+  background: transparent;
+}
+.mention-completion .slash-option.active,
+.members-option.active {
+  background: var(--mention-active);
+  color: #fff;
+}
+:is(.mention-completion .slash-option, .members-option).active :is(.completion-detail, .completion-end) {
+  color: rgb(255 255 255 / 0.8);
+}
+:is(.mention-completion .slash-option, .members-option).active .chat-search-kbd {
+  border-color: rgb(255 255 255 / 0.35);
+  background: rgb(255 255 255 / 0.15);
+  color: #fff;
 }
 .slash-name {
   flex: 0 0 auto;
@@ -10519,9 +10544,66 @@ h3.ambient-field-label {
 }
 .slack-mention {
   padding: 0 2px;
-  border-radius: 4px;
+  border-radius: 3px;
   color: var(--mention);
   background: var(--mention-bg);
+}
+.slack-mention.hovered {
+  background: var(--mention-bg-hover);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.mention-card {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  min-width: 240px;
+  max-width: 340px;
+  padding: 18px 22px 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: var(--chat-surface-shadow);
+  font-size: var(--font-15);
+  animation: mention-card-in 120ms ease-out;
+}
+@keyframes mention-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+.mention-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mention-card-head > .inbox-avatar {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  border-radius: 8px;
+  font-size: 16px;
+}
+.mention-card-head strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 20px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-card-handle {
+  margin-top: 12px;
+}
+.mention-card-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted-foreground);
 }
 .inbox-text-link {
   color: var(--cta);

@@ -4,6 +4,7 @@ import { reportHandledError } from "./browser-errors";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
 import { chatRoom, peopleNames, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
+import { rememberMentionPeople } from "./mention-card";
 import { mentions } from "./mention-wire";
 import { searchInternalPeople, suggestedPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
@@ -109,6 +110,7 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
       const named = ` ${person.displayName} ${person.principalId}`.toLowerCase();
       if (person.principalId === me || rows.has(person.displayName) || !named.includes(` ${q}`)) return;
       known.set(person.displayName, person);
+      rememberMentionPeople([person]);
       rows.set(person.displayName, {
         key: person.principalId,
         label: person.displayName,

@@ -40,7 +40,7 @@ class EmojiCompletion extends AsyncDirective {
   private active = 0;
   private browsed = false;
   private id = `emoji-${crypto.randomUUID()}`;
-  private picked = new Set<string>();
+  private picked = new Map<string, string>();
   private rowsFor: string | null = null;
   private acceptWhenReady = false;
   private layer: HTMLDivElement | null = null;
@@ -76,7 +76,7 @@ class EmojiCompletion extends AsyncDirective {
   private paint = () => {
     if (!this.input?.isConnected) return;
     const text = this.input.value;
-    const found = this.picked.size ? findMentions(text, this.picked) : [];
+    const found = this.picked.size ? findMentions(text, this.picked.keys()) : [];
     if (!found.length) {
       this.input.classList.remove("mentioning");
       if (this.layer) this.layer.hidden = true;
@@ -123,7 +123,10 @@ class EmojiCompletion extends AsyncDirective {
     let from = 0;
     const parts: unknown[] = [];
     for (const { at, label } of found) {
-      parts.push(text.slice(from, at), html`<span class="composer-mention">@${label}</span>`);
+      parts.push(
+        text.slice(from, at),
+        html`<span class="composer-mention" data-status=${this.picked.get(label)!}>@${label}</span>`,
+      );
       from = at + 1 + label.length;
     }
     parts.push(`${text.slice(from)}\u200b`);
@@ -201,7 +204,7 @@ class EmojiCompletion extends AsyncDirective {
   private insert(row: Row) {
     if (!this.current()) return;
     const token = this.token!;
-    if (token.mention) this.picked.add(row.label);
+    if (token.mention) this.picked.set(row.label, row.status ? "Not in this chat" : "In this chat");
     this.close();
     this.input.setSelectionRange(token.start, token.end);
     if (this.input.ownerDocument.execCommand?.("insertText", false, row.insert)) return;
@@ -249,6 +252,12 @@ class EmojiCompletion extends AsyncDirective {
             class="slash-option ${index === this.active ? "active" : ""}"
             aria-selected=${index === this.active}
             @mousedown=${(event: MouseEvent) => event.preventDefault()}
+            @mousemove=${() => {
+              if (this.active === index) return;
+              this.active = index;
+              this.browsed = true;
+              this.draw();
+            }}
             @click=${() => this.insert(row)}
           >
             <span class="slash-icon">${row.lead}</span>

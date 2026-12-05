@@ -8,6 +8,7 @@ import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
 import { groupAvatarStackTpl } from "./group-avatars";
+import { rememberMentionPeople } from "./mention-card";
 import { startPrivateChat } from "./new-chat";
 import {
   memberRowTpl,
@@ -60,7 +61,10 @@ const path = (sessionId: string, memberId = ""): string =>
 
 function keep(sessionId: string, chat: ChatRoom | null): ChatRoom | null {
   const left = !chat && rosters.delete(sessionId);
-  if (chat) rosters.set(sessionId, chat);
+  if (chat) {
+    rosters.set(sessionId, chat);
+    rememberMentionPeople(chat.members);
+  }
   changed(left ? sessionId : undefined);
   return chat;
 }
