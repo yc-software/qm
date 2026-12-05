@@ -160,7 +160,7 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
         ["/api/sessions/sess-deep/participants", { memberIds: ["josh"], audience: ["josh"] }],
         ["/api/turn", personal.threadRef],
       ]);
-      assert.equal(posts.at(-1)!.body.text, "@Josh Smith");
+      assert.equal(posts.at(-1)!.body.text, "<@josh|Josh Smith>");
       assert.equal(dialog(), null);
       assert.match(document.querySelector(".members-button")!.getAttribute("aria-label")!, /^2 members/);
     });

@@ -327,6 +327,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     );
   }
 
+  function wired(text: string): string {
+    return mentionsOn() ? mentionAdds.wire(text) : text;
+  }
+
   function pendingAdds(): ChatMember[] {
     return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
   }
@@ -1589,7 +1593,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function queueDraft(agent: Agent, flipSteer = false): Promise<void> {
     const threadRef = ctx.chat.state.threadRef;
-    const text = composerState.draft.trim();
+    const typed = composerState.draft.trim();
+    const text = wired(typed);
     const staged = composerState.attachments;
     if ((!text && !staged.length) || !threadRef) return;
     clearActiveDraft();
@@ -1605,12 +1610,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const transientIds = new Set(skipped.filter((s) => !s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const sendable = staged.filter((a) => !droppedIds.has(a.id));
     if ((!text && !uploaded.length) || transientIds.size) {
-      if (stillHere()) restoreStagedOnFailure(text, sendable, composerState.error || "Could not queue the files.");
+      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error || "Could not queue the files.");
       return ctx.chat.drawActiveChat(agent);
     }
     const steer = willSteer(agent, flipSteer);
     if (!(await enqueueTurn(agent, threadRef, text, uploaded, queuedFilesKey(sendable), steer, sendable))) {
-      if (stillHere()) restoreStagedOnFailure(text, sendable, composerState.error);
+      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error);
     }
     ctx.chat.drawActiveChat(agent);
   }
@@ -1824,15 +1829,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (declining.length) declineOnSend(agent, declining);
     if (fireArmed() || (flipSteer && canFireAndForget())) return fireAway(agent, draft);
     const bot = canRouteToBot() ? botRoute.target() : null;
-    if (bot) return sendToBot(agent, bot, draft);
+    if (bot) return sendToBot(agent, bot, wired(draft));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
       !sideChat.expanded &&
       !agent.state.messages.length &&
       (options.includeSideChatExcerpt?.() ?? true)
-        ? sideChatExcerpt(sideChat.quote) + draft
-        : draft;
+        ? sideChatExcerpt(sideChat.quote) + wired(draft)
+        : wired(draft);
     const submit = options.prepareSubmit?.();
     if (submit) {
       const selection = submission();
@@ -1861,7 +1866,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
-    const draft = composerState.draft;
+    const draft = wired(composerState.draft);
     const attachments = [...composerState.attachments];
     let started: CoreSession | null;
     submitting = true;

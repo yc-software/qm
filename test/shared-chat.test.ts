@@ -251,7 +251,7 @@ test("people suggested for a mention are those the person shares the most chats 
       type: "internal" as const,
     })),
     { principalId: "helper", displayName: "a helper bot", type: "internal", isBot: true },
-    { principalId: "guest", displayName: "a guest", type: "external" },
+    { principalId: "guest", displayName: "a guest", type: "guest" },
   ]);
   assert.deepEqual(await suggested("owner"), ["member", "outsider"]);
 

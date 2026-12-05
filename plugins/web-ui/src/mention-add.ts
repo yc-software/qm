@@ -5,7 +5,7 @@ import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
 import { chatRoom, peopleNames, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
 import { rememberMentionPeople } from "./mention-card";
-import { mentions } from "./mention-wire";
+import { mentions, mentionWire, toSlackWire } from "./mention-wire";
 import { searchInternalPeople, suggestedPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
@@ -22,6 +22,7 @@ type AddAnswer = "add" | "skip" | "cancel";
 export interface MentionAdds {
   source: MentionSource;
   pending(draft: string): ChatMember[];
+  wire(text: string): string;
   confirm(people: ChatMember[]): Promise<AddAnswer>;
   forget(): void;
 }
@@ -77,7 +78,6 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
   let likely: Promise<DirectoryMatch[]> | null = null;
 
   const forget = () => {
-    known.clear();
     declined.clear();
     likely = null;
   };
@@ -146,6 +146,11 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
         skip.add(person.principalId);
         return [person];
       });
+    },
+    wire(text) {
+      if (!known.size) return text;
+      const wires = new Map([...known].map(([label, person]) => [label, mentionWire(person.principalId, label)]));
+      return toSlackWire(text, wires);
     },
     async confirm(people) {
       const choice = await askToAdd(people, Boolean(chat().sessionId), refocus);

@@ -39,21 +39,18 @@ export function toSlackWire(text: string, wires: Map<string, string>): string {
   return wire + text.slice(from);
 }
 
-const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
+export function mentionWire(principalId: string, label: string): string {
+  return `<@${principalId}|${label.replace(/[<>|\n]/g, "")}>`;
+}
 
-export function markMentions(text: string, names: readonly string[]): string {
-  if (!names.length || !text.includes("@")) return text;
-  return text
-    .split(CODE)
-    .map((part, index) => {
-      if (index % 2) return part;
-      let out = "";
-      let from = 0;
-      for (const { at, label } of mentions(part, names)) {
-        out += `${part.slice(from, at)}<@${label}>`;
-        from = at + 1 + label.length;
-      }
-      return out + part.slice(from);
-    })
-    .join("");
+const WIRE_MENTION = /<@([^<>|\s]+)(?:\|([^<>\n]*))?>/g;
+
+export function plainMentions(
+  text: string,
+  name: (principalId: string, label: string) => string = (principalId, label) => label || principalId.split("@")[0]!,
+): string {
+  return text.replace(
+    WIRE_MENTION,
+    (_, principalId: string, label?: string) => `@${name(principalId, label?.trim() ?? "")}`,
+  );
 }

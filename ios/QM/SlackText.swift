@@ -35,6 +35,26 @@ enum SlackText {
     return out
   }
 
+  private static let wireMention = try? NSRegularExpression(pattern: "<@([^<>|\\s]+)\\|([^<>\\n]+)>")
+
+  static func mentionLinks(_ text: String) -> String {
+    guard text.contains("<@"), let wireMention else { return text }
+    var out = ""
+    var cursor = text.startIndex
+    for match in wireMention.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+      guard let whole = Range(match.range, in: text), let id = Range(match.range(at: 1), in: text),
+        let label = Range(match.range(at: 2), in: text)
+      else { continue }
+      let name = text[label].trimmingCharacters(in: .whitespaces)
+        .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+      let target = text[id].addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+      out += String(text[cursor..<whole.lowerBound])
+      out += "[@\(name)](qm-mention:\(target))"
+      cursor = whole.upperBound
+    }
+    return out + String(text[cursor...])
+  }
+
   private static let marks: [Character: String] = ["*": "**", "_": "_", "~": "~~"]
   private static let markdownSyntax = Set("\\`*_~[]()<>#+-=.!|&")
 

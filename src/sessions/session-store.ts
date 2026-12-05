@@ -254,13 +254,18 @@ export interface SessionSummary {
   lastMessage: string;
 }
 
+export function plainMentions(text: string): string {
+  return text.replace(/<@[^<>|\s]+\|([^<>\n]+)>/g, "@$1");
+}
+
 export function userMessagePreview(text: string, maxLen = 160): string {
+  const plain = plainMentions(text);
   const kept =
-    text
+    plain
       .split("\n\n")
       .filter((p) => !/^\s*\[/.test(p))
       .join("\n\n")
-      .trim() || text.trim();
+      .trim() || plain.trim();
   const oneLine = kept.replace(/\s+/g, " ").trim();
   return oneLine.length > maxLen ? oneLine.slice(0, maxLen - 1) + "…" : oneLine;
 }

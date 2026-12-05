@@ -15,9 +15,10 @@ let anchor: Element | null = null;
 let showTimer: ReturnType<typeof setTimeout> | undefined;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let installed = false;
+let pointer = { x: 0, y: 0 };
 
 export function rememberMentionPeople(list: readonly MentionPerson[]): void {
-  for (const person of list) people.set(person.displayName.toLowerCase(), person);
+  for (const person of list) people.set(person.principalId, person);
   if (installed || typeof document === "undefined") return;
   installed = true;
   document.addEventListener("mousemove", onMove, { passive: true });
@@ -35,6 +36,7 @@ function composerMentionAt(input: HTMLTextAreaElement, x: number, y: number): El
 }
 
 function onMove(event: MouseEvent): void {
+  pointer = { x: event.clientX, y: event.clientY };
   const target = event.target instanceof Element ? event.target : null;
   if (target?.closest(".mention-card")) {
     clearTimeout(hideTimer);
@@ -63,11 +65,16 @@ function hover(mention: Element | null): void {
     return;
   }
   mention.classList.add("hovered");
-  const person = people.get((mention.textContent ?? "").trim().replace(/^@/, "").toLowerCase());
+  const id = mention.getAttribute("data-id");
+  const person = id ? (people.get(id) ?? { principalId: id, displayName: mentionName(id, "") }) : undefined;
   if (!person) return hide();
   clearTimeout(hideTimer);
   hideTimer = undefined;
   showTimer = setTimeout(() => show(person, mention), card ? 0 : 400);
+}
+
+export function mentionName(principalId: string, label: string): string {
+  return people.get(principalId)?.displayName || label || principalId.split("@")[0]!;
 }
 
 function hide(): void {
@@ -80,8 +87,17 @@ function hide(): void {
   card = null;
 }
 
-function show(person: MentionPerson, mention: Element): void {
-  if (!mention.isConnected) return hide();
+function show(person: MentionPerson, shown: Element): void {
+  const mention = shown.isConnected
+    ? shown
+    : document
+        .elementFromPoint(pointer.x, pointer.y)
+        ?.closest(`.slack-mention[data-id="${CSS.escape(person.principalId)}"]`);
+  if (!mention) return hide();
+  if (mention !== anchor) {
+    anchor = mention;
+    mention.classList.add("hovered");
+  }
   card ??= document.body.appendChild(document.createElement("div"));
   card.className = "mention-card";
   card.setAttribute("role", "tooltip");

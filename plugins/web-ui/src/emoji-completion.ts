@@ -12,7 +12,7 @@ export interface MentionRow {
   status?: string;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
-type Row = { lead: unknown; label: string; insert: string; detail?: string; status?: string };
+type Row = { lead: unknown; label: string; insert: string; key?: string; detail?: string; status?: string };
 
 function emojiToken(
   value: string,
@@ -40,7 +40,7 @@ class EmojiCompletion extends AsyncDirective {
   private active = 0;
   private browsed = false;
   private id = `emoji-${crypto.randomUUID()}`;
-  private picked = new Map<string, string>();
+  private picked = new Map<string, { key: string; status: string }>();
   private rowsFor: string | null = null;
   private acceptWhenReady = false;
   private layer: HTMLDivElement | null = null;
@@ -125,7 +125,12 @@ class EmojiCompletion extends AsyncDirective {
     for (const { at, label } of found) {
       parts.push(
         text.slice(from, at),
-        html`<span class="composer-mention" data-status=${this.picked.get(label)!}>@${label}</span>`,
+        html`<span
+          class="composer-mention"
+          data-id=${this.picked.get(label)!.key}
+          data-status=${this.picked.get(label)!.status}
+          >@${label}</span
+        >`,
       );
       from = at + 1 + label.length;
     }
@@ -204,7 +209,8 @@ class EmojiCompletion extends AsyncDirective {
   private insert(row: Row) {
     if (!this.current()) return;
     const token = this.token!;
-    if (token.mention) this.picked.set(row.label, row.status ? "Not in this chat" : "In this chat");
+    if (token.mention && row.key)
+      this.picked.set(row.label, { key: row.key, status: row.status ? "Not in this chat" : "In this chat" });
     this.close();
     this.input.setSelectionRange(token.start, token.end);
     if (this.input.ownerDocument.execCommand?.("insertText", false, row.insert)) return;
