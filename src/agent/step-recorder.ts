@@ -93,8 +93,9 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     const fields = stepFields(call.step, toolCallWire(item, call.block));
     return { ...item, step: fields.step, body: { ...item.body, ...fields.body } };
   };
-  const flush = (mark?: { retracted: string } | { prodded: string }): void => {
-    if (!pending) return;
+  const flush = (mark?: { retracted: string } | { prodded: string }): string => {
+    if (!pending) return "";
+    const flushed = pending.parts.map(({ block }) => block.text).join("");
     for (const { index, block } of pending.parts) {
       const { text, ...rest } = block;
       const fields = stepFields({ ...pending.step, index });
@@ -107,6 +108,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       });
     }
     pending = null;
+    return flushed;
   };
   const recordResult = (rawCallId: string, content: ToolResultMessage["content"], isError: boolean): void => {
     const callId = resolveCallId(rawCallId);

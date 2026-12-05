@@ -164,7 +164,12 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         assert.equal(pending[0]?.signal.text, "actually, do it differently");
         return;
       }
-      assert.equal(result.reply, "final reply");
+      assert.equal(
+        result.reply,
+        variant === "documents" ? "first step\n\nfinal reply\n\nfinal reply" : "first step\n\nfinal reply",
+        "an answer written before a steer is delivered with the run's reply",
+      );
+      assert.equal(sink.entries.filter(isAgentReply).at(-1)?.text, "final reply");
 
       if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes("YWJj"));
       if (variant === "documents") {
