@@ -504,8 +504,13 @@ async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: Appr
   }
 }
 
-const decidedFrom = (approval: NonNullable<OrchestratorInput["approval"]>) =>
-  messageSource(approval.source?.surface, approval.source?.client);
+export const approvalDecisionSource = (request: {
+  approval?: TurnRequest["approval"];
+  surface?: string;
+  clientSurface?: TurnRequest["clientSurface"];
+}) =>
+  messageSource(request.approval?.source?.surface, request.approval?.source?.client) ??
+  messageSource(request.surface, request.clientSurface);
 
 async function decideApproval(
   turn: ApprovalDecisionTurn,
@@ -556,7 +561,7 @@ async function decideApproval(
         { approved: false },
         actor.id,
         undefined,
-        decidedFrom(approval),
+        approvalDecisionSource({ ...turn.input, approval }),
       ))
     )
       return alreadyDecided(approval.requestId);
@@ -660,7 +665,7 @@ async function approveDecision(
       { approved: true, scope },
       actor.id,
       call,
-      decidedFrom(approval),
+      approvalDecisionSource({ ...turn.input, approval }),
     ))
   )
     return alreadyDecided(approval.requestId);
