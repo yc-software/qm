@@ -152,8 +152,9 @@ a.chat-row-open {
   color: var(--muted-foreground);
 }
 .session .tl {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  margin-right: auto;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -263,9 +264,6 @@ a.chat-row-open {
 .session-row.menu-open :is(.session-share-btn, .session-archive-btn) {
   display: none;
 }
-.session-row:is(:hover, .menu-open, :has(:focus-visible)) .session:has(.tl:dir(rtl)) {
-  padding-right: 101px;
-}
 .session-row.colored .session-menu-btn {
   color: var(--session-action-foreground);
 }
@@ -334,8 +332,9 @@ a.chat-row-open {
   color: var(--foreground);
 }
 .recent-project-name {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  margin-right: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -357,9 +356,6 @@ a.chat-row-open {
 .recent-project-head:hover .recent-project-tail,
 .recent-project-head:has(:focus-visible) .recent-project-tail {
   opacity: 0;
-}
-.recent-project-head:is(:hover, :has(:focus-visible)) .recent-project-toggle:has(.recent-project-name:dir(rtl)) {
-  padding-right: 75px;
 }
 .recent-project-head > .session-menu {
   right: 27px;
@@ -589,6 +585,14 @@ a.chat-row-open {
   transform: none;
 }
 
+@media (hover: hover) {
+  .session-row:is(:hover, .menu-open, :has(:focus-visible)) .tl {
+    max-width: calc(100% - 119px);
+  }
+  .recent-project-head:is(:hover, :has(:focus-visible)) .recent-project-name {
+    max-width: calc(100% - 93px);
+  }
+}
 @media (hover: none) {
   .chat-row-actions {
     opacity: 1;
@@ -652,5 +656,13 @@ a.chat-row-open {
 @media (max-width: 860px) and (hover: none) {
   :where(html:not(.desktop-embed)) .sidebar .recent-project-toggle {
     padding-right: 91px;
+  }
+}
+@media (max-width: 860px) and (hover: hover) {
+  :where(html:not(.desktop-embed)) .session-row:is(:hover, .menu-open, :has(:focus-visible)) .tl {
+    max-width: calc(100% - 50px);
+  }
+  :where(html:not(.desktop-embed)) .recent-project-head:is(:hover, :has(:focus-visible)) .recent-project-name {
+    max-width: calc(100% - 130px);
   }
 }
