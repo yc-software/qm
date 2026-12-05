@@ -1906,6 +1906,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
         const personAuthority = carriesPersonAuthority(runtimeClaims);
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
+        const answering = { messageId: input.origin.kind !== "automation" ? input.origin.id : undefined };
         const baseTools = createToolContext({
           tenant,
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
@@ -2014,7 +2015,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
-          ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
+          messageId: () => answering.messageId,
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
@@ -2721,6 +2722,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ingestDocuments,
               initialDocuments,
               documentInputs,
+              answering,
             }),
             ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
             ...(personalAuth && !purposeDefault && !restoredRuntime && runtimeHandoffs === 0
