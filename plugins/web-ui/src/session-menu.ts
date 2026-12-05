@@ -38,14 +38,8 @@ export interface SessionMenu {
   setColor: (color: string | null) => void;
 }
 
-function tile(glyph: IconNode, label: string, run: () => void, pressed = false): TemplateResult {
-  return html`<button
-    class="chat-menu-tile"
-    type="button"
-    role="menuitem"
-    aria-pressed=${pressed ? "true" : "false"}
-    @click=${run}
-  >
+function tile(glyph: IconNode, label: string, run: () => void, on = false): TemplateResult {
+  return html`<button class="chat-menu-tile ${on ? "on" : ""}" type="button" role="menuitem" @click=${run}>
     ${icon(glyph, 16)}<span>${label}</span>
   </button>`;
 }

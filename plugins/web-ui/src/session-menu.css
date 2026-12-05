@@ -1,18 +1,6 @@
 .chat-menu {
   width: calc(var(--sidebar-w) - 22px);
   max-width: 300px;
-  box-shadow: var(--chat-surface-shadow);
-  transform-origin: top right;
-  animation: chat-menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.chat-menu.drop-up {
-  transform-origin: bottom right;
-}
-@keyframes chat-menu-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
 }
 .chat-menu-tiles {
   display: grid;
@@ -45,7 +33,7 @@
 .chat-menu-tile svg {
   color: var(--muted-foreground);
 }
-.chat-menu-tile[aria-pressed="true"] svg {
+.chat-menu-tile.on svg {
   color: var(--foreground);
 }
 .session-menu-colors {
@@ -98,16 +86,7 @@
   color: var(--foreground);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chat-menu {
-    animation: none;
-  }
-}
 @media (max-width: 860px) {
-  :where(html:not(.desktop-embed)) .chat-menu {
-    box-shadow: none;
-    animation: sheet-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
   :where(html:not(.desktop-embed)) .chat-menu-tile {
     padding-block: 12px 10px;
     font-size: 12px;
