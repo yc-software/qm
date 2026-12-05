@@ -237,7 +237,7 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
           .value=${live(d!.name)}
           @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-lede-input")}
           @input=${(event: Event) => {
-            d!.name = (event.target as HTMLInputElement).value.replace(/\s+/g, "-").replace(/[^A-Za-z0-9._-]/g, "");
+            d!.name = (event.target as HTMLInputElement).value.replaceAll(" ", "-");
             deps.redraw();
           }}
         />`;
@@ -251,7 +251,7 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
         .value=${live(d.description)}
         @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-sheet-input")}
         @input=${(event: Event) => {
-          d.description = (event.target as HTMLTextAreaElement).value.replace(/\n/g, " ");
+          d.description = (event.target as HTMLTextAreaElement).value.replaceAll("\n", " ");
           deps.redraw();
         }}
       ></textarea>`

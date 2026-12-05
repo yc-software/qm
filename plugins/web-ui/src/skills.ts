@@ -221,8 +221,18 @@ function rowActions(skill: SkillItem): TemplateResult | typeof nothing {
 function marked(text: string): TemplateResult | string {
   const words = queryWords(query);
   if (!words.length) return text;
-  const pattern = new RegExp(`(${words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
-  return html`${text.split(pattern).map((part, at) => (at % 2 ? html`<mark>${part}</mark>` : part))}`;
+  const lower = text.toLowerCase();
+  const parts: Array<TemplateResult | string> = [];
+  let from = 0;
+  while (from < text.length) {
+    const hits = words.map((word) => ({ at: lower.indexOf(word, from), word })).filter((hit) => hit.at >= 0);
+    if (!hits.length) break;
+    const hit = hits.reduce((first, next) => (next.at < first.at ? next : first));
+    parts.push(text.slice(from, hit.at), html`<mark>${text.slice(hit.at, hit.at + hit.word.length)}</mark>`);
+    from = hit.at + hit.word.length;
+  }
+  parts.push(text.slice(from));
+  return html`${parts}`;
 }
 
 function rowTpl(skill: SkillItem): TemplateResult {

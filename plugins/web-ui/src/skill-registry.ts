@@ -63,7 +63,8 @@ export function skillVariants(skills: readonly SkillItem[]): Map<string, SkillIt
 }
 
 export function queryWords(query: string): string[] {
-  return query.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
+  const words = query.trim().toLowerCase();
+  return (words.startsWith("/") ? words.slice(1) : words).split(" ").filter(Boolean);
 }
 
 export function searchSkills(
