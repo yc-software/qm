@@ -110,7 +110,7 @@ const LINK_VIEW = { deploy: "apps", cron: "crons", skill: "skills", file: "files
 const GENERAL_GLYPH = { restricted: Lock, org: Building2, public: Globe };
 const ROLES: NonNullable<ShareSource["roles"]> = {
   view: { label: "Can view", description: "Open and use it" },
-  manage: { label: "Can manage", description: "Edit it and choose who has access" },
+  manage: { label: "Can manage", description: "Open and edit it" },
 };
 const BOT_ROLES: NonNullable<ShareSource["roles"]> = {
   view: { label: ROLE_LABELS.read, description: ROLE_HINTS.read },
@@ -795,7 +795,7 @@ export async function openShareDialog(
                     }}
                     @blur=${() => {
                       dropdown = false;
-                      draw();
+                      queueMicrotask(draw);
                     }}
                   />${
                     !loading && offers.manage && !current?.email
