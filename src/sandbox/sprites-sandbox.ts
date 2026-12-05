@@ -311,14 +311,13 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     egressPolicyByName.set(name, want);
   }
 
-  async function applyResources(name: string): Promise<boolean> {
+  async function applyResources(name: string): Promise<void> {
     const memoryGb = sizeByName.get(name);
-    if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return false;
+    if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return;
     await attempt(`resources policy ${name}`, () =>
       sprite(name).updateResourcesPolicy({ memory: { limitMB: memoryGb * 1024 } }),
     );
     appliedSize.set(name, memoryGb);
-    return true;
   }
 
   async function rebootSprite(name: string): Promise<void> {

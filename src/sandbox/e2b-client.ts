@@ -381,7 +381,7 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
       const lib = await loadSdk();
       const timeoutMs = Math.min(maxLifetimeMs, createOpts.timeoutMs ?? sandboxTtlMs);
       const base = createOpts.template ?? templateId;
-      const shape = createOpts.size && (await templateShape(lib, createOpts.fromSnapshot ?? base));
+      const shape = createOpts.size && (await templateShape(lib, base));
       const sizedLive = !!shape?.resizable;
       const template =
         createOpts.fromSnapshot ??

@@ -131,7 +131,7 @@ const SIZES = [
 ];
 
 const sizeSlugFor = (size: ComputerSize | undefined): { sizeSlug?: string } =>
-  size?.cpus || size?.memoryGb ? { sizeSlug: smallestFit("do-managed-agents", "size", SIZES, size).name } : {};
+  size ? { sizeSlug: smallestFit("do-managed-agents", "size", SIZES, size).name } : {};
 
 export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): Sandbox {
   const client = opts.client;
@@ -485,6 +485,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         name = sandboxScopeName(prefix, scope);
         scopeByName.set(name, scope);
         if (provOpts?.size) sizeByScope.set(scope, provOpts.size);
+        else sizeByScope.delete(scope);
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 

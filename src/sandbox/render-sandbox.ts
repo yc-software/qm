@@ -48,7 +48,7 @@ const PLANS = [
 ];
 
 const planFor = (size: ComputerSize | undefined): { plan?: string } =>
-  size?.cpus || size?.memoryGb ? { plan: smallestFit("Render", "plan", PLANS, size).name } : {};
+  size ? { plan: smallestFit("Render", "plan", PLANS, size).name } : {};
 import {
   RENDER_IDLE_STOP_MS,
   RENDER_BASE_TOOLS,
@@ -677,6 +677,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           else if (!temporary) scratch.delete(name);
         }
         if (options?.size && !options.scratch) sizeByScope.set(scope, options.size);
+        else if (!options?.scratch) sizeByScope.delete(scope);
         let handle: SandboxHandle;
         try {
           handle = await base.provision(scope, options);

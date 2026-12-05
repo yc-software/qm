@@ -218,7 +218,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
   }
 
   async function createInstance(name: string, size?: ComputerSize, chosen?: string): Promise<InstanceInfo> {
-    const sized = size?.cpus || size?.memoryGb ? { ...resources, ...shapeOf(size) } : resources;
+    const sized = size ? { ...resources, ...shapeOf(size) } : resources;
     const res = await fetchWithRetry(
       (signal) =>
         send(

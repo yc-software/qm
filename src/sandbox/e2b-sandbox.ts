@@ -497,6 +497,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       const name = sandboxScopeName(prefix, scopeId);
       const wanted = sizeMb(size);
       await provisionQueue(scopeId, async () => {
+        sizeByScope.set(scopeId, size);
         const stored = await store.get(scopeId);
         if (!stored) return;
         sessionByName.delete(name);
@@ -508,7 +509,6 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
           throw err;
         }
         sessionByName.set(name, session);
-        sizeByScope.set(scopeId, size);
         await store.merge(scopeId, { preservationState: "running", preservationError: undefined });
         const info = await client.info?.(stored.sandboxId);
         if (
