@@ -95,6 +95,9 @@ test("emoji completion converts names and accepts suggestions without sending", 
     type(":sweat-sm");
     root.querySelector<HTMLButtonElement>('[role="option"]')!.click();
     assert.equal(draft, "😅");
+    type("go :zap:");
+    key("Enter");
+    assert.deepEqual([draft, sends], ["go ⚡", 4]);
     type(":smile");
     render(null, root);
     assert.equal(root.querySelector('[role="listbox"]'), null);
