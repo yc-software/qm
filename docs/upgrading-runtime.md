@@ -82,8 +82,10 @@ release that ships the individual migrations `db/schema.sql` replaces, and a dat
 has not recorded all of them refuses to start, naming the ones it is missing.
 
 A v0.1.20 database upgrades in place, and v0.1.20 processes keep working beside the new
-release and after a rollback to v0.1.20: every table v0.1.20 names is still there, and CI
-fails a change that drops one. Trigger bots are the one thing a rollback does not bring
+release and after a rollback to v0.1.20: every table and unique index v0.1.20 names is still
+there, and CI fails a change that drops one. Two of them, the `ambient_cursors` table and the
+`tenants_partner_chat_account` index, are kept only for v0.1.20 and can be dropped once the
+release after v0.1.20 is published. Trigger bots are the one thing a rollback does not bring
 back: channel bot lists are rewritten from bot names to bot IDs, which v0.1.20 reads as no
 bots listed until the database is restored.
 

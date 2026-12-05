@@ -5589,4 +5589,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-restore-objects-the-last-release-reads', '80896535b85277d0961ccdf577843d17ad068a0f20b88ae2d87d966e21708b0c');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-restore-objects-the-last-release-reads', '0ebee9f730ccf606c7c643d35eab9353601a915ba12594ff39307396eba1ab7e');

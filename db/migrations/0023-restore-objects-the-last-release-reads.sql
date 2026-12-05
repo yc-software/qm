@@ -1,3 +1,4 @@
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS public.ambient_cursors (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -21,5 +22,4 @@ CREATE OR REPLACE FUNCTION public.claim_ambient_cursors_tenants() RETURNS TABLE(
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'ambient_cursors'::text FROM ambient_cursors WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-SET LOCAL lock_timeout = '5s';
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_partner_chat_account ON public.tenants ((settings->>'partnerChatAccount'));
