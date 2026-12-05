@@ -22,7 +22,7 @@ import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
 import { createSessionAdminReads } from "./session-admin-reads.ts";
 import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
-import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
+import { AWAITING_CLIENT, LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
@@ -73,13 +73,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         }
         const healSurface = !!surface && !s.surface;
         const healFire = facts?.fireAndForget === true && !s.fireAndForget;
-        if (healSurface || healFire) {
+        const claimClient = facts?.clientSurface && row.client_surface === AWAITING_CLIENT ? facts.clientSurface : null;
+        if (healSurface || healFire || claimClient) {
           await q(
-            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3 WHERE id = $1",
-            [s.id, surface ?? null, healFire],
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3, client_surface = CASE WHEN client_surface = $5 THEN COALESCE($4, client_surface) ELSE client_surface END WHERE id = $1",
+            [s.id, surface ?? null, healFire, claimClient, AWAITING_CLIENT],
           );
           if (healSurface) s.surface = surface;
           if (healFire) s.fireAndForget = true;
+          if (claimClient) s.clientSurface = claimClient;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
@@ -111,7 +113,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(surface ? { surface } : {}),
       };
       const rows = await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, client_surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$5,0,0,$9,$10,$11,$12) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
         [
           session.id,
           session.type,
@@ -120,6 +122,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           session.createdAt,
           channelName ?? null,
           surface ?? null,
+          facts?.clientSurface ?? (facts?.awaitingClient ? AWAITING_CLIENT : null),
           sessionOrigin(threadRef),
           cronIdOf(threadRef),
           facts?.ephemeral === true,
@@ -162,8 +165,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
            WHERE id IN (SELECT id FROM existing WHERE surface IS NULL)
          ),
          inserted AS (
-           INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget)
-           SELECT i.id, 'dm', i.scope_id, i.thread_ref, $2, 'web', $2, 0, 0, i.origin, i.origin_id, false, false
+           INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, surface, client_surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget)
+           SELECT i.id, 'dm', i.scope_id, i.thread_ref, $2, 'web', $3, $2, 0, 0, i.origin, i.origin_id, false, false
            FROM input i
            WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.thread_ref = i.thread_ref)
            ON CONFLICT (tenant_id, thread_ref) DO UPDATE
@@ -183,7 +186,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
            ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING
          )
          SELECT thread_ref FROM resolved`,
-        [jsonbStringify(rows), now()],
+        [jsonbStringify(rows), now(), AWAITING_CLIENT],
       );
       return new Map(homes.map(({ principalId, threadRef }) => [principalId, threadRef]));
     },

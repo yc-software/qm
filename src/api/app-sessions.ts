@@ -1347,6 +1347,7 @@ export function createSessionMethods(
           source.scopeId,
           source.channelName,
           "web",
+          { awaitingClient: true },
         );
         const copiedItems = await deps.sessions.appendMany(
           { sessionId: forked.id },
@@ -1397,7 +1398,9 @@ export function createSessionMethods(
         let kind: "group" | "channel" | "dm" = "dm";
         if (parsed.kind === "group") kind = "group";
         else if (parsed.kind === "channel") kind = "channel";
-        const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, channelName, "web");
+        const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, channelName, "web", {
+          awaitingClient: true,
+        });
         await Promise.all(
           (projectMembers ?? [principalId]).map((memberId) => deps.sessions.addParticipant(session.id, memberId)),
         );

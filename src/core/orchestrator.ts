@@ -1,3 +1,4 @@
+import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
@@ -127,6 +128,7 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  approvalDecisionSource,
   approvalView,
   createApprovalDecisions,
   createApprovalLedger,
@@ -825,7 +827,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalGrantsFor,
       });
       const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
+      const firstClient =
+        isPersonAuthored(input.origin.kind) &&
+        !sessionTurn &&
+        !input.approval &&
+        !(input.proactiveOpener && !input.text.trim())
+          ? input.clientSurface
+          : undefined;
       const sessionMode = {
+        ...(firstClient ? { clientSurface: firstClient } : {}),
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
       };
@@ -2337,6 +2347,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
+        const inputSource = messageSource(input.surface, input.clientSurface);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)
             ? {
@@ -2346,6 +2357,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 externalId: messageTs ?? entryTs ?? null,
                 body: {
                   ...(inboundIssues.length ? { environment: environmentNote(inboundIssuesNote(inboundIssues)) } : {}),
+                  ...(inputSource ? { source: inputSource } : {}),
                   ...(personSpoke ? { speakerId: actor.id } : {}),
                   ...(actor.displayName?.trim() ? { name: actor.displayName.trim() } : {}),
                   ...(input.displayText?.trim() ? { display: input.displayText } : {}),
@@ -2519,6 +2531,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
                 if (guidance) body.guidanceSnapshot = guidance.record;
+                if (inputSource && !syntheticPrompt && !continuation) body.source = inputSource;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
                 if (header.record !== undefined) body.conversationHeader = header.record;
@@ -2630,6 +2643,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     approved ? { approved, scope: "once" } : { approved },
                     deps.identity.resolve(request.actor).id,
                     call,
+                    approvalDecisionSource(request),
                   ),
                 grantOnce,
               }),
