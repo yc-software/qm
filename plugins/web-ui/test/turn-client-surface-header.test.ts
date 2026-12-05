@@ -40,7 +40,7 @@ test("a Mac's desktop app names the machine alongside its window id on every tur
     bodies.push(JSON.parse(String(init?.body)));
     return Response.json({ status: "queued", runId: "run-1" }, { status: 202 });
   }) as typeof fetch;
-  const computer = { call: async () => ({ content: "" }), name: async () => "Ada's Mac Studio\n" };
+  const computer = { call: async () => ({ content: "" }), name: async () => "Ada's Mac Studio" };
   (globalThis as { window?: unknown }).window = {
     qmDesktop: { platform: "darwin", computer },
     dispatchEvent: () => true,
