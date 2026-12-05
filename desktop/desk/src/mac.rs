@@ -1,16 +1,16 @@
 use crate::cancellation;
-use crate::outcome;
 
 mod clipboard;
-mod expect;
 mod input;
 mod markers;
 mod menus;
 mod windows;
+use crate::activity::now_ms;
+use crate::drive::{self, App, Platform, Shown};
 use crate::protocol::*;
 use crate::text::{self, Key as TextKey, Stroke};
-use crate::tree::{self, Item, Key, Locator, Props, ROOT};
-use crate::walk::{self, now_ms, web_ready, Walk, WalkAt, MAX_DEPTH, MAX_TREE_CHARS};
+use crate::tree::{self, Props};
+use crate::walk::{self, MAX_DEPTH};
 use core_foundation::array::CFArray;
 use core_foundation::attributed_string::{CFAttributedString, CFAttributedStringGetAttributes, CFAttributedStringGetString};
 use core_foundation::base::{CFGetTypeID, CFHash, CFRange, CFType, CFTypeRef, TCFType};
@@ -258,17 +258,6 @@ impl Drop for Observer {
     }
 }
 
-struct App {
-    name: String,
-    bundle: Option<String>,
-    pid: i32,
-    active: bool,
-    launched: Option<f64>,
-    path: Option<std::path::PathBuf>,
-}
-
-type Snapshot = walk::Snapshot<El>;
-
 struct Enablement {
     prior: Vec<(&'static str, bool)>,
     ready: bool,
@@ -276,19 +265,16 @@ struct Enablement {
 
 #[derive(Default)]
 pub struct Desk {
-    cache: HashMap<i32, Snapshot>,
-    touched: HashMap<i32, Instant>,
-    activity: std::sync::Arc<crate::activity::Registry>,
+    core: drive::Core<El>,
     watcher: Option<crate::intervention::ActivityWatcher>,
     enabled: HashMap<i32, Enablement>,
     observers: HashMap<i32, Observer>,
-    launches: HashMap<i32, Option<f64>>,
     enforcers: std::rc::Rc<crate::focus::Enforcers>,
 }
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        for (pid, launched) in &self.launches {
+        for (pid, launched) in &self.core.launches {
             let same = NSRunningApplication::runningApplicationWithProcessIdentifier(*pid)
                 .filter(|app| !app.isTerminated())
                 .is_some_and(|app| app.launchDate().map(|d| d.timeIntervalSinceReferenceDate()) == *launched);
@@ -300,7 +286,7 @@ impl Drop for Desk {
             let current = NSRunningApplication::runningApplicationWithProcessIdentifier(*pid)
                 .filter(|a| !a.isTerminated())
                 .map(|a| a.launchDate().map(|d| d.timeIntervalSinceReferenceDate()));
-            if current.as_ref() != self.launches.get(pid) {
+            if current.as_ref() != self.core.launches.get(pid) {
                 continue;
             }
             let ax = app_element(*pid);
@@ -348,6 +334,12 @@ fn dead(e: &El) -> bool {
 
 fn app_element(pid: i32) -> El {
     unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(pid)) }
+}
+
+fn app_root(pid: i32) -> El {
+    let ax = app_element(pid);
+    unsafe { AXUIElementSetMessagingTimeout(ax.as_CFTypeRef(), 1.5) };
+    ax
 }
 
 fn pid_of(element: &El) -> Option<i32> {
@@ -686,12 +678,6 @@ fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-struct Field {
-    element: El,
-    value: String,
-    selection: Option<(usize, usize)>,
-}
-
 fn held(v: &CFType) -> Option<text::Held> {
     if let Some(b) = v.downcast::<CFBoolean>() {
         return Some(text::Held::Flag(bool::from(b)));
@@ -710,7 +696,7 @@ pub(crate) fn secure_element(e: &El) -> bool {
     tree::secure(&role, str_attr(e, "AXSubrole").as_deref())
 }
 
-fn field(ax: &El) -> Option<Field> {
+fn field(ax: &El) -> Option<crate::pasteboard::Field<El>> {
     let element = attr(ax, "AXFocusedUIElement")?;
     if secure_element(&element) {
         return None;
@@ -719,7 +705,7 @@ fn field(ax: &El) -> Option<Field> {
     let selection = ax_value::<[isize; 2]>(&element, "AXSelectedTextRange", 4)
         .filter(|[start, len]| *start >= 0 && *len >= 0)
         .map(|[start, len]| (start as usize, len as usize));
-    Some(Field { element, value, selection })
+    Some(crate::pasteboard::Field { element, value, selection })
 }
 
 fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure> {
@@ -730,23 +716,9 @@ fn paste(pid: i32, ax: &El, s: &str, format: PasteFormat) -> Result<(), Failure>
     if attr(ax, "AXFocusedUIElement").is_some_and(|focused| secure_element(&focused)) {
         return Err(fail(ErrorCode::ActionFailed, crate::pasteboard::PASSWORD_PASTE));
     }
-    let before = field(ax);
-    let pasted = text::expected(s, format);
-    let mut check = || {
-        use crate::pasteboard::Check;
-        match (&before, field(ax)) {
-            (Some(b), Some(now))
-                if now.element == b.element && pasted.iter().any(|p| text::inserted(&b.value, b.selection, &now.value, p)) =>
-            {
-                Check::Landed
-            }
-            (Some(_), Some(_)) => Check::NotYet,
-            _ => Check::Unreadable,
-        }
-    };
     let cmd_v = || key(pid, v, CGEventFlags::CGEventFlagCommand, None, 0);
     let board = clipboard::Board(objc2_app_kit::NSPasteboard::generalPasteboard());
-    crate::pasteboard::paste(&board, s, format, cmd_v, &mut check, &active)
+    crate::pasteboard::paste(&board, s, format, cmd_v, || field(ax), &active)
 }
 
 fn active() -> Result<(), Failure> {
@@ -780,10 +752,6 @@ fn flags(mods: &[Modifier]) -> CGEventFlags {
             Modifier::Control => CGEventFlags::CGEventFlagControl,
         }
     })
-}
-
-fn center(w: &El) -> CGPoint {
-    frame(w).map(|f| pt(f.x + f.w / 2.0, f.y + f.h / 2.0)).unwrap_or(pt(0.0, 0.0))
 }
 
 fn primary_window<T>(focused: Option<T>, main: impl FnOnce() -> Option<T>, windows: impl FnOnce() -> Vec<T>) -> Option<T> {
@@ -1113,7 +1081,7 @@ fn extras(ax: &El, main: &El) -> Vec<El> {
     out
 }
 
-struct Source(Option<Cache>);
+pub struct Source(Option<Cache>);
 
 impl walk::Source for Source {
     type El = El;
@@ -1149,31 +1117,6 @@ fn electron_app(app: &App) -> bool {
         .and_then(|bundle| bundle.objectForInfoDictionaryKey(&NSString::from_str("NSPrincipalClass")))
         .and_then(|value| value.downcast::<NSString>().ok())
         .is_some_and(|class| class.to_string() == "AtomApplication")
-}
-
-fn visible_rect(e: &El, f: Rect, window: Rect) -> Option<Rect> {
-    let mut clips = vec![];
-    let mut root = None;
-    let mut parent = attr(e, "AXParent");
-    for _ in 0..MAX_DEPTH {
-        let Some(p) = parent else { break };
-        let role = str_attr(&p, "AXRole").unwrap_or_default();
-        if role == "AXWindow" || role == "AXApplication" {
-            root = Some((role, p));
-            break;
-        }
-        if walk::CLIPS.contains(&role.as_str()) {
-            clips.push((role, frame(&p)));
-        }
-        parent = attr(&p, "AXParent");
-    }
-    let base = match root {
-        Some((role, w)) if role == "AXWindow" => frame(&w).unwrap_or(window),
-        Some(_) => walk::EVERYWHERE,
-        None => window,
-    };
-    let clip = clips.iter().rev().fold(base, |c, (role, f)| walk::narrow(c, role, *f));
-    tree::visible(f, clip)
 }
 
 fn busy(e: &El) -> bool {
@@ -1220,11 +1163,11 @@ fn pump() {
 }
 
 fn quiet(since: Instant, notices: &Notices, minimum: Duration, silence: Duration, maximum: Duration) {
-    walk::quiet(since, &notices.last, pump, || active().is_err(), minimum, silence, maximum);
+    crate::activity::quiet(since, &notices.last, pump, || active().is_err(), minimum, silence, maximum);
 }
 
 fn settle(w: &El, since: Instant, notices: Option<&Notices>) {
-    walk::settle(since, notices.map(|n| &n.last), pump, || active().is_err(), || busy(w));
+    crate::activity::settle(since, notices.map(|n| &n.last), pump, || active().is_err(), || busy(w));
 }
 
 fn permissions(prompt: bool) -> Reply {
@@ -1244,23 +1187,56 @@ add the app that launches desk (QM, or your terminal when run alone) with +, swi
     Reply::Permissions { accessibility, screen_recording, input_monitoring, binary, help }
 }
 
-impl Desk {
-    fn sync_app(&mut self, app: &App) {
-        if self.launches.get(&app.pid) == Some(&app.launched) {
-            return;
-        }
-        let _ = self.enforcers.remove(app.pid, false);
-        self.cache.remove(&app.pid);
-        self.activity.session(app.pid, false);
-        self.touched.remove(&app.pid);
-        self.enabled.remove(&app.pid);
-        self.observers.remove(&app.pid);
-        self.launches.insert(app.pid, app.launched);
+impl drive::Element for El {
+    const SELECTS: &'static [&'static str] = &["AXRow", "AXCell", "AXOutlineRow", "AXListItem"];
+
+    fn role(&self) -> String {
+        str_attr(self, "AXRole").unwrap_or_default()
     }
 
+    fn parent(&self) -> Option<El> {
+        attr(self, "AXParent")
+    }
+
+    fn children(&self) -> Vec<El> {
+        attr(self, "AXChildren").map(list).unwrap_or_default()
+    }
+
+    fn actions(&self) -> Vec<String> {
+        actions(self)
+    }
+
+    fn frame(&self) -> Option<Rect> {
+        frame(self)
+    }
+
+    fn label(&self) -> Option<String> {
+        str_attr(self, "AXTitle")
+            .or_else(|| str_attr(self, "AXDescription"))
+            .or_else(|| (!secure_element(self)).then(|| str_attr(self, "AXValue")).flatten())
+    }
+
+    fn dead(&self) -> bool {
+        dead(self)
+    }
+
+    fn secure(&self) -> bool {
+        secure_element(self)
+    }
+
+    fn held(&self) -> Option<text::Held> {
+        attr(self, "AXValue").as_ref().and_then(held)
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        (!secure_element(self)).then(|| str_attr(self, "AXSelectedText")).flatten()
+    }
+}
+
+impl Desk {
     pub fn handle(&mut self, cmd: Command, pace: &mut dyn FnMut(u32, Point) -> Result<(), Failure>) -> Reply {
         if matches!(cmd, Command::Observe { .. } | Command::Act { .. } | Command::PressMenu { .. }) && self.watcher.is_none() {
-            match crate::intervention::ActivityWatcher::begin(std::sync::Arc::clone(&self.activity)) {
+            match crate::intervention::ActivityWatcher::begin(std::sync::Arc::clone(&self.core.activity)) {
                 Ok(watcher) => self.watcher = Some(watcher),
                 Err(error) => return Reply::Error(error),
             }
@@ -1275,7 +1251,7 @@ impl Desk {
             Command::Windows { app } => windows::reply(&app),
             Command::MenuBar { app } => menus::reply(&app),
             Command::PressMenu { app, path } => menus::press(&app, &path),
-            Command::Observe { app, screenshot, diff, tree, window: selected } => resolve(&app, |a| window(a, selected).map(drop))
+            Command::Observe { app, screenshot, diff, tree, window: selected } => Platform::resolve(self, &app, selected)
                 .and_then(|a| self.observe(&a, screenshot, diff, tree, selected))
                 .map(Reply::Observation),
             Command::Act { app, actions, observe, screenshot, pace: paced, diff, window: selected, expect } => {
@@ -1313,11 +1289,8 @@ impl Desk {
         if required && str_attr(w, "AXRole").as_deref() == Some("AXSheet") {
             return Ok(());
         }
-        for attempt in 0..=10 {
-            if cancellation::cancelled() {
-                return Err(fail(ErrorCode::ActionFailed, "Accessibility enablement cancelled"));
-            }
-            let ready = web_ready(w.clone(), required, |element| {
+        walk::await_web_ready(required, || {
+            walk::web_ready(w.clone(), required, |element| {
                 if cancellation::cancelled() {
                     return None;
                 }
@@ -1325,373 +1298,23 @@ impl Desk {
                 let role = values.next().flatten().as_ref().and_then(text_of)?;
                 let children = values.next().flatten().map(list).unwrap_or_default();
                 Some((role == "AXWebArea", children))
-            });
-            if cancellation::cancelled() {
-                return Err(fail(ErrorCode::ActionFailed, "Accessibility enablement cancelled"));
-            }
-            if ready == Some(true) || (!required && ready.is_none()) {
-                self.enabled.get_mut(&app.pid).unwrap().ready = true;
-                return Ok(());
-            }
-            if attempt < 10 {
-                cancellation::wait(Duration::from_millis(100));
-            }
-        }
-        if required {
-            Err(fail(ErrorCode::ActionFailed, "Electron accessibility content is not ready; observe again"))
-        } else {
-            self.enabled.get_mut(&app.pid).unwrap().ready = true;
-            Ok(())
-        }
-    }
-
-    fn observe(&mut self, app: &App, shot: bool, diff: bool, with_tree: bool, selected: Option<u32>) -> Result<Observation, Failure> {
-        if !with_tree && !shot {
-            return Err(fail(ErrorCode::BadRequest, "observe needs the tree, a screenshot or both"));
-        }
-        self.sync_app(app);
-        self.activity.session(app.pid, true);
-        self.wait_for_user(app, true)?;
-        let observed_at = Instant::now();
-        if let Some(at) = self.touched.remove(&app.pid) {
-            let (_, w) = window(app, selected)?;
-            settle(&w, at, self.observers.get(&app.pid).map(|o| &*o.notices));
-        }
-        let (ax, w) = window(app, selected)?;
-        if !with_tree {
-            return self.glance(app, &ax, &w, selected, observed_at);
-        }
-        self.enable(app, &ax, &w)?;
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.observers.entry(app.pid) {
-            if let Some(o) = Observer::new(app.pid, &ax) {
-                slot.insert(o);
-            }
-        }
-        let win = window_id(&w);
-        let f = frame(&w).unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
-        let mut prev = self.cache.remove(&app.pid).filter(|s| s.window == win);
-        let mut walk = Walk::new(
-            Source(self.observers.get_mut(&app.pid).map(Observer::take_cache)),
-            prev.as_mut().map(|p| std::mem::take(&mut p.ids)).unwrap_or_default(),
-            f,
-        );
-        let mut items = vec![];
-        let others = extras(&ax, &w);
-        if !others.is_empty() {
-            items.push(Item::leaf(Key::Section(0), "Open menus and other windows of this app:".into()));
-            for o in &others {
-                let n = complete(o, fetch(o), walk.source.0.as_mut());
-                walk.ancestors = attr(o, "AXParent").into_iter().collect();
-                walk.visit(o, n, WalkAt { depth: 0, anchor: ROOT, clip: walk::EVERYWHERE, at: Locator::ROOT }, true, &mut items);
-            }
-            let title = str_attr(&w, "AXTitle").unwrap_or_default();
-            items.push(Item::leaf(Key::Section(1), format!("Window \"{}\":", tree::clip(&title, 80))));
-        }
-        let kids = attr(&w, "AXChildren").map(list).unwrap_or_default();
-        walk.ancestors = vec![w.clone()];
-        walk.children(
-            &kids,
-            None,
-            WalkAt { depth: 0, anchor: ROOT, clip: if f.w > 0.0 && f.h > 0.0 { f } else { walk::EVERYWHERE }, at: Locator::ROOT },
-            false,
-            &mut items,
-        );
-        if let (Some(o), Some(c)) = (self.observers.get_mut(&app.pid), walk.source.0.take()) {
-            o.cache = c;
-        }
-        let moved = walk.finish(&mut items, dead);
-        let (mut lines, cut) = tree::layout(&items, MAX_TREE_CHARS);
-        if let Some(focus) = attr(&ax, "AXFocusedUIElement") {
-            walk::focus_lines(
-                &mut lines,
-                &walk.elements,
-                &focus,
-                || complete(&focus, fetch(&focus), None).props.describe().0,
-                || (!secure_element(&focus)).then(|| str_attr(&focus, "AXSelectedText")).flatten(),
-            );
-        }
-        let (screenshot, screenshot_error) = if shot {
-            let related = input::related_windows(app.pid, &w, f, &others);
-            match capture(&w, f, &related) {
-                Ok(shot) => (Some(shot), None),
-                Err(error) => (None, Some(error.message)),
-            }
-        } else {
-            (None, None)
-        };
-        let rendered = tree::render(&lines, prev.as_ref().filter(|_| diff).map(|p| &p.lines), &moved);
-        let obs = Observation {
-            app: app.name.clone(),
-            bundle_id: app.bundle.clone(),
-            pid: app.pid,
-            window: str_attr(&w, "AXTitle").unwrap_or_default(),
-            window_id: win,
-            frame: f,
-            elements: lines.iter().filter(|(k, _)| matches!(k, Key::Element(_))).count() as u32,
-            truncated: walk.truncated || cut,
-            diffed: rendered.diffed,
-            tree: rendered.tree,
-            removed: rendered.removed,
-            screenshot,
-            screenshot_error,
-        };
-        self.cache.insert(app.pid, walk.snapshot(win, w.clone(), f, lines.into_iter().collect(), selected));
-        self.activity.clear(app.pid, observed_at);
-        Ok(obs)
-    }
-
-    fn glance(&mut self, app: &App, ax: &El, w: &El, selected: Option<u32>, observed_at: Instant) -> Result<Observation, Failure> {
-        let win = window_id(w);
-        let f = frame(w).unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
-        let related = input::related_windows(app.pid, w, f, &extras(ax, w));
-        let screenshot = capture(w, f, &related)?;
-        match self.cache.get_mut(&app.pid) {
-            Some(snapshot) if snapshot.window == win && snapshot.selected == selected => {
-                snapshot.window_element = w.clone();
-                snapshot.frame = f;
-            }
-            _ => {
-                self.cache.insert(app.pid, Snapshot::unseen(win, w.clone(), f, selected));
-            }
-        }
-        self.activity.clear(app.pid, observed_at);
-        Ok(Observation {
-            app: app.name.clone(),
-            bundle_id: app.bundle.clone(),
-            pid: app.pid,
-            window: str_attr(w, "AXTitle").unwrap_or_default(),
-            window_id: win,
-            frame: f,
-            elements: 0,
-            truncated: false,
-            diffed: false,
-            tree: String::new(),
-            removed: vec![],
-            screenshot: Some(screenshot),
-            screenshot_error: None,
-        })
-    }
-
-    fn wait_for_user(&self, app: &App, observing: bool) -> Result<(), Failure> {
-        self.activity.wait_for_user(app.pid, &app.name, observing, || self.watcher.as_ref().map_or(Ok(()), |watcher| watcher.check()))
-    }
-
-    fn act(
-        &mut self,
-        query: &str,
-        actions: &[Action],
-        observe: Option<(bool, bool)>,
-        mut pace: Option<&mut dyn FnMut(u32, Point) -> Result<(), Failure>>,
-        selected: Option<u32>,
-        expect: Option<&Expect>,
-    ) -> Result<Reply, Failure> {
-        let app = resolve(query, |a| window(a, selected).map(drop))?;
-        self.sync_app(&app);
-        let Some(snapshot) = self.cache.get(&app.pid) else {
-            return Err(fail(ErrorCode::BadIndex, "Observe this app before acting; its previous observation is no longer available"));
-        };
-        if snapshot.selected != selected {
-            return Err(fail(ErrorCode::BadIndex, "The latest observation was of a different window; observe this window before acting"));
-        }
-        let (ax, w) = window(&app, selected)?;
-        let win = window_id(&w);
-        if !on_current_space(win) {
-            return Err(fail(ErrorCode::NoWindow, "Window is not visible on the current Space; switch Spaces and observe again"));
-        }
-        self.validate_window(&app)?;
-        let already = match expect {
-            Some(expect) => outcome::before(self.condition(&app, &expect.condition)?),
-            None => None,
-        };
-        let actions = if already.is_some() { &actions[..0] } else { actions };
-        let mut focus = if actions.iter().any(|a| !matches!(a, Action::Wait { .. } | Action::Raise)) {
-            Some(crate::focus::Focus::begin(app.pid, win, std::rc::Rc::clone(&self.enforcers))?)
-        } else {
-            None
-        };
-        let mut completed = 0;
-        let mut failure = None;
-        let mut previous = Instant::now();
-        for (i, a) in actions.iter().enumerate() {
-            if i > 0 && !matches!(a, Action::Wait { .. }) && !matches!(actions[i - 1], Action::Wait { .. }) {
-                if let Some(o) = self.observers.get(&app.pid) {
-                    quiet(previous, &o.notices, Duration::from_millis(60), Duration::from_millis(120), Duration::from_millis(800));
-                } else {
-                    cancellation::wait(Duration::from_millis(120).saturating_sub(previous.elapsed()));
-                }
-            }
-            if matches!(a, Action::Raise) {
-                if let Some(mut guard) = focus.take() {
-                    if let Err(mut error) = guard.finish() {
-                        error.action = Some(i as u32);
-                        failure = Some(error);
-                        break;
-                    }
-                }
-                if let Err(mut error) = self.enforcers.remove(app.pid, true) {
-                    error.action = Some(i as u32);
-                    failure = Some(error);
-                    break;
-                }
-            }
-            let paced = self
-                .wait_for_user(&app, false)
-                .and_then(|_| {
-                    focus
-                        .as_ref()
-                        .map_or(Ok(()), |f| f.check())
-                        .and_then(|_| self.validate_window(&app))
-                        .and_then(|_| self.check_menu(app.pid, &ax, a))
-                })
-                .and_then(|_| match pace.as_mut() {
-                    Some(p) => match self.aim(app.pid, &w, a) {
-                        Ok(Some(at)) => p(i as u32, Point { x: at.x, y: at.y }),
-                        Ok(None) => Ok(()),
-                        Err(e) => Err(e),
-                    },
-                    None => Ok(()),
-                });
-            if let Err(mut e) = paced.and_then(|_| self.validate_window(&app)).and_then(|_| self.step(&app, &ax, &w, a)) {
-                e.action = Some(i as u32);
-                failure = Some(e);
-                break;
-            }
-            completed += 1;
-            if let Err(mut error) = focus.as_ref().map_or(Ok(()), |f| f.check()) {
-                error.action = Some(completed);
-                failure = Some(error);
-                break;
-            }
-            previous = Instant::now();
-        }
-        if let Some(mut guard) = focus.take() {
-            if let Err(error) = guard.finish() {
-                if let Some(failure) = &mut failure {
-                    failure.message += &format!("; background focus cleanup also failed: {}", error.message);
-                } else {
-                    failure = Some(error);
-                }
-            }
-        }
-        let outcome = match (already, expect) {
-            (Some(already), _) => Some(already),
-            (None, Some(expect)) if failure.is_none() => {
-                match outcome::after(
-                    || self.condition(&app, &expect.condition),
-                    expect.timeout_ms.unwrap_or(outcome::DEFAULT_TIMEOUT_MS),
-                    cancellation::wait,
-                    cancellation::cancelled,
-                ) {
-                    Ok(outcome) => Some(outcome),
-                    Err(mut error) => {
-                        error.message = format!("The actions were sent, but checking the expected outcome failed: {}", error.message);
-                        failure = Some(error);
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let attempted = (completed as usize + 1).min(actions.len());
-        if actions[..attempted].iter().any(|a| !matches!(a, Action::Wait { .. })) {
-            self.touched.insert(app.pid, Instant::now());
-        }
-        if failure.is_some() || cancellation::cancelled() {
-            if let Err(error) = self.enforcers.clear() {
-                if let Some(failure) = failure.as_mut() {
-                    failure.message.push_str(&format!("; cleanup: {}", error.message));
-                } else {
-                    failure = Some(error);
-                }
-            }
-        }
-        let (observation, observation_failure) = match observe {
-            Some((shot, diff)) => match self.observe(&app, shot, diff, true, selected) {
-                Ok(observation) => (Some(observation), None),
-                Err(error) => (None, Some(error)),
-            },
-            None => (None, None),
-        };
-        Ok(Reply::Acted { completed, failure, observation, observation_failure, outcome })
-    }
-
-    fn validate_window(&self, app: &App) -> Result<(), Failure> {
-        active()?;
-        let snapshot = self.cache.get(&app.pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
-        let (_, current) = window(app, snapshot.selected)?;
-        let current_id = window_id(&current);
-        if !snapshot.matches_window(&current, current_id, frame(&current)) || !on_current_space(current_id) {
-            return Err(fail(ErrorCode::BadIndex, "The window changed or moved; observe again before acting"));
+            })
+        })?;
+        if let Some(state) = self.enabled.get_mut(&app.pid) {
+            state.ready = true;
         }
         Ok(())
     }
 
-    fn element(&self, pid: i32, index: u32) -> Result<El, Failure> {
-        let s = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "observe first"))?;
-        s.element(
-            index,
-            || (attr(&s.window_element, "AXChildren").map(list).unwrap_or_default(), extras(&app_element(pid), &s.window_element)),
-            dead,
-            |e| attr(e, "AXParent"),
-            fetch,
-        )
-    }
-
-    fn point(&self, pid: i32, t: Target) -> Result<CGPoint, Failure> {
-        match t {
-            Target::Point(p) => {
-                let o = self.cache.get(&pid).map(|s| (s.frame.x, s.frame.y)).unwrap_or((0.0, 0.0));
-                Ok(pt(o.0 + p.x, o.1 + p.y))
-            }
-            Target::Index(i) => {
-                let e = self.element(pid, i)?;
-                let window = self.cache.get(&pid).and_then(|s| frame(&s.window_element));
-                let visible = || {
-                    let f = frame(&e).ok_or_else(|| fail(ErrorCode::BadIndex, format!("element {i} has no frame")))?;
-                    Ok::<_, Failure>(window.map_or(Some(f), |w| visible_rect(&e, f, w)))
-                };
-                let r = match visible()? {
-                    Some(r) => r,
-                    None => {
-                        let scrolled = perform(&app_element(pid), &e, "AXScrollToVisible");
-                        cancellation::wait(Duration::from_millis(250));
-                        visible()?.ok_or_else(|| {
-                            let why = scrolled.err().map(|e| format!(" ({})", e.message)).unwrap_or_default();
-                            fail(
-                                ErrorCode::ActionFailed,
-                                format!(
-                                    "element {i} is offscreen and could not be scrolled into view{why}; scroll toward it and observe again"
-                                ),
-                            )
-                        })?
-                    }
-                };
-                input::clickable(&app_element(pid), &e, i, r)
-            }
-        }
-    }
-
-    fn check_menu(&self, pid: i32, ax: &El, action: &Action) -> Result<(), Failure> {
-        crate::menu::check_action(
-            action,
-            |index| {
-                let element = self.element(pid, index)?;
-                Ok(input::is_menu_item(&element) && actions(&element).iter().any(|action| action == "AXPress"))
-            },
-            || {
-                let snapshot = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
-                input::menu_open(ax, &snapshot.popups)
-            },
-        )
-    }
-
-    fn focus_field(&self, pid: i32, ax: &El, element: &El, index: u32) -> Result<(), Failure> {
+    fn focus_field(&self, pid: i32, w: &(El, El), element: &El, index: u32) -> Result<(), Failure> {
+        let ax = &w.0;
         input::focus_field(ax, element, || {
-            let snapshot = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
+            let snapshot = self.core.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
             if input::menu_open(ax, &snapshot.popups)? {
                 return Err(fail(ErrorCode::ActionFailed, crate::menu::MENU_OPEN));
             }
-            let point = self.point(pid, Target::Index(index))?;
+            let point = self.point(pid, w, Target::Index(index))?;
+            let point = pt(point.x, point.y);
             let (owner, press) = self.pointer(ax, point, true)?;
             click_at(owner, press, point, Button::Left, 1, &[], 0)
         })
@@ -1701,48 +1324,191 @@ impl Desk {
         let (owner, anchor, win, _) = input::service_at(ax, p)?;
         Ok((owner, prepare_window(owner, ax, anchor, win, p, lease)?))
     }
+}
 
-    fn pressed(&self, pid: i32, index: u32) -> Result<Option<El>, Failure> {
-        let e = self.element(pid, index)?;
-        let can_press = actions(&e).iter().any(|a| a == "AXPress");
-        let menu_item = input::is_menu_item(&e);
-        if menu_item && !can_press {
-            return Err(fail(ErrorCode::ActionFailed, "Menu item no longer supports AXPress; observe again"));
-        }
-        Ok((can_press && (menu_item || !input::simulate(&e) || frame(&e).is_none())).then_some(e))
+impl Platform for Desk {
+    type El = El;
+    type Window = (El, El);
+    type Guard = crate::focus::Focus;
+    type Source = Source;
+
+    fn core(&self) -> &drive::Core<El> {
+        &self.core
     }
 
-    fn aim(&self, pid: i32, w: &El, a: &Action) -> Result<Option<CGPoint>, Failure> {
-        match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 }
-                if modifiers.is_empty() && self.pressed(pid, *i)?.is_some() =>
-            {
-                Ok(None)
+    fn core_mut(&mut self) -> &mut drive::Core<El> {
+        &mut self.core
+    }
+
+    fn active(&self) -> Result<(), Failure> {
+        active()
+    }
+
+    fn hooks(&self) -> Result<(), Failure> {
+        self.watcher.as_ref().map_or(Ok(()), |watcher| watcher.check())
+    }
+
+    fn forget(&mut self, pid: i32) {
+        let _ = self.enforcers.remove(pid, false);
+        self.enabled.remove(&pid);
+        self.observers.remove(&pid);
+    }
+
+    fn resolve(&self, query: &str, selected: Option<u32>) -> Result<App, Failure> {
+        resolve(query, |a| window(a, selected).map(drop))
+    }
+
+    fn window(&self, app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
+        window(app, selected)
+    }
+
+    fn shown(&self, w: &(El, El)) -> Result<Shown<El>, Failure> {
+        Ok(Shown { element: w.1.clone(), id: window_id(&w.1), frame: frame(&w.1) })
+    }
+
+    fn bounds(&self, w: &(El, El)) -> Option<Rect> {
+        frame(&w.1)
+    }
+
+    fn title(&self, w: &(El, El)) -> String {
+        str_attr(&w.1, "AXTitle").unwrap_or_default()
+    }
+
+    fn visible(&self, id: u32) -> Result<(), Failure> {
+        if on_current_space(id) {
+            Ok(())
+        } else {
+            Err(fail(ErrorCode::NoWindow, "Window is not visible on the current Space; switch Spaces and observe again"))
+        }
+    }
+
+    fn extras(&self, pid: i32, _window: u32, element: &El) -> Vec<El> {
+        extras(&app_root(pid), element)
+    }
+
+    fn titles(&self, pid: i32) -> Result<Vec<String>, Failure> {
+        windows::titles(&app_element(pid))
+    }
+
+    fn capture(&self, pid: i32, w: &(El, El), frame: Rect, extras: &[El]) -> Result<Screenshot, Failure> {
+        let related = input::related_windows(pid, &w.1, frame, extras);
+        capture(&w.1, frame, &related)
+    }
+
+    fn settle(&self, pid: i32, w: &(El, El), since: Instant) {
+        settle(&w.1, since, self.observers.get(&pid).map(|o| &*o.notices));
+    }
+
+    fn prepare(&mut self, app: &App, w: &(El, El)) -> Result<(), Failure> {
+        self.enable(app, &w.0, &w.1)?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.observers.entry(app.pid) {
+            if let Some(o) = Observer::new(app.pid, &w.0) {
+                slot.insert(o);
             }
-            Action::Click { target, .. } | Action::Scroll { target: Some(target), .. } => self.point(pid, *target).map(Some),
-            Action::Scroll { target: None, .. } => Ok(Some(center(w))),
-            Action::Drag { from, .. } => self.point(pid, Target::Point(*from)).map(Some),
-            _ => Ok(None),
+        }
+        Ok(())
+    }
+
+    fn source(&mut self, pid: i32) -> Source {
+        Source(self.observers.get_mut(&pid).map(Observer::take_cache))
+    }
+
+    fn keep(&mut self, pid: i32, source: &mut Source) {
+        if let (Some(o), Some(c)) = (self.observers.get_mut(&pid), source.0.take()) {
+            o.cache = c;
         }
     }
 
-    fn step(&self, app: &App, ax: &El, w: &El, a: &Action) -> Result<(), Failure> {
+    fn fetch(&self, e: &El) -> Node {
+        fetch(e)
+    }
+
+    fn focused(&self, _pid: i32, w: &(El, El)) -> Option<El> {
+        attr(&w.0, "AXFocusedUIElement")
+    }
+
+    fn hit(&self, w: &(El, El), p: Point) -> Option<El> {
+        input::element_at(&w.0, pt(p.x, p.y))
+    }
+
+    fn perform(&self, w: &(El, El), e: &El, action: &str) -> Result<(), Failure> {
+        perform(&w.0, e, action)
+    }
+
+    fn menu_open(&self, _pid: i32, w: &(El, El), popups: &[El]) -> Result<bool, Failure> {
+        input::menu_open(&w.0, popups)
+    }
+
+    fn scroller(&self, e: &El) -> Option<El> {
+        input::scroll_area(e)
+    }
+
+    fn scroll_pages(&self, w: &(El, El), area: &El, direction: Direction, pages: f64) -> Result<bool, Failure> {
+        input::scroll_pages(&w.0, area, direction, pages)
+    }
+
+    fn wheel(&self, _pid: i32, w: &(El, El), p: Point, direction: Direction, pixels: i32) -> Result<(), Failure> {
+        let p = pt(p.x, p.y);
+        let (to, press) = self.pointer(&w.0, p, false)?;
+        let mut left = pixels;
+        while left > 0 {
+            active()?;
+            let n = left.min(120);
+            left -= n;
+            let (dy, dx) = match direction {
+                Direction::Up => (n, 0),
+                Direction::Down => (-n, 0),
+                Direction::Left => (0, n),
+                Direction::Right => (0, -n),
+            };
+            let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, dy, dx, 0)
+                .map_err(|_| fail(ErrorCode::ActionFailed, "scroll event"))?;
+            unsafe { CGEventSetLocation(e.as_ptr() as *mut c_void, p) };
+            validate_input_window(&press)?;
+            in_window(&e, press.win, &press.frame, p)?;
+            active()?;
+            post(e, to);
+        }
+        Ok(())
+    }
+
+    fn begin(&self, app: &App, window: u32, actions: &[Action]) -> Result<Option<crate::focus::Focus>, Failure> {
+        if actions.iter().any(|a| !matches!(a, Action::Wait { .. } | Action::Raise)) {
+            crate::focus::Focus::begin(app.pid, window, std::rc::Rc::clone(&self.enforcers)).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn pause(&self, pid: i32, previous: Instant) {
+        if let Some(o) = self.observers.get(&pid) {
+            quiet(previous, &o.notices, Duration::from_millis(60), Duration::from_millis(120), Duration::from_millis(800));
+        } else {
+            cancellation::wait(Duration::from_millis(120).saturating_sub(previous.elapsed()));
+        }
+    }
+
+    fn before(&self, pid: i32, guard: &mut Option<crate::focus::Focus>, a: &Action) -> Result<(), Failure> {
+        if !matches!(a, Action::Raise) {
+            return Ok(());
+        }
+        if let Some(mut focus) = guard.take() {
+            focus.finish()?;
+        }
+        self.enforcers.remove(pid, true)
+    }
+
+    fn check(&self, guard: Option<&crate::focus::Focus>) -> Result<(), Failure> {
+        guard.map_or(Ok(()), |f| f.check())
+    }
+
+    fn step(&self, app: &App, w: &(El, El), _guard: Option<&crate::focus::Focus>, a: &Action) -> Result<(), Failure> {
         let pid = app.pid;
+        let ax = &w.0;
         match a {
-            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                if let Some(e) = self.pressed(pid, *i)? {
-                    return perform(ax, &e, "AXPress");
-                }
-                match self.point(pid, Target::Index(*i)) {
-                    Ok(p) => {
-                        let (to, press) = self.pointer(ax, p, true)?;
-                        click_at(to, press, p, Button::Left, 1, &[], 0)
-                    }
-                    Err(e) => Err(e),
-                }
-            }
             Action::Click { target, button, count, modifiers, hold_ms } => {
-                let p = self.point(pid, *target)?;
+                let p = self.point(pid, w, *target)?;
+                let p = pt(p.x, p.y);
                 let (to, press) = self.pointer(ax, p, true)?;
                 click_at(to, press, p, *button, *count, modifiers, *hold_ms)
             }
@@ -1752,14 +1518,11 @@ impl Desk {
                 paste(to, &target, text, *format)
             }
             Action::SelectText { index, text, prefix, suffix, selection } => {
-                if self.cache.get(&pid).is_some_and(|snapshot| snapshot.markers.contains_key(index)) {
-                    return Err(fail(ErrorCode::ActionFailed, walk::MARKER_SELECTION));
-                }
                 let element = self.element(pid, *index)?;
                 select(
-                    || self.focus_field(pid, ax, &element, *index),
+                    || self.focus_field(pid, w, &element, *index),
                     &element,
-                    self.cache.get(&pid).and_then(|snapshot| snapshot.text.get(index)),
+                    self.core.cache.get(&pid).and_then(|snapshot| snapshot.text.get(index)),
                     text,
                     prefix,
                     suffix,
@@ -1780,54 +1543,9 @@ impl Desk {
                     *hold_ms,
                 )
             }
-            Action::Scroll { target, direction, amount } => {
-                let mut viewport = None;
-                if let Amount::Pages(n) = amount {
-                    let area = match target {
-                        Some(Target::Index(i)) => input::scroll_area(&self.element(pid, *i)?),
-                        Some(t) => input::area_at(ax, self.point(pid, *t)?),
-                        None => input::area_at(ax, center(w)),
-                    };
-                    if let Some(area) = area {
-                        viewport = frame(&area);
-                        if input::scroll_pages(ax, &area, *direction, *n)? {
-                            return Ok(());
-                        }
-                    }
-                }
-                let p = match target {
-                    Some(t) => self.point(pid, *t)?,
-                    None => center(w),
-                };
-                let view = match target {
-                    Some(Target::Index(i)) => frame(&self.element(pid, *i)?),
-                    _ => frame(w),
-                }
-                .unwrap_or(Rect { x: 0.0, y: 0.0, w: 600.0, h: 600.0 });
-                let (to, press) = self.pointer(ax, p, false)?;
-                let mut left = walk::scroll_pixels(*amount, *direction, viewport, view);
-                while left > 0 {
-                    active()?;
-                    let n = left.min(120);
-                    left -= n;
-                    let (dy, dx) = match direction {
-                        Direction::Up => (n, 0),
-                        Direction::Down => (-n, 0),
-                        Direction::Left => (0, n),
-                        Direction::Right => (0, -n),
-                    };
-                    let e = CGEvent::new_scroll_event(source()?, ScrollEventUnit::PIXEL, 2, dy, dx, 0)
-                        .map_err(|_| fail(ErrorCode::ActionFailed, "scroll event"))?;
-                    unsafe { CGEventSetLocation(e.as_ptr() as *mut c_void, p) };
-                    validate_input_window(&press)?;
-                    in_window(&e, press.win, &press.frame, p)?;
-                    active()?;
-                    post(e, to);
-                }
-                Ok(())
-            }
             Action::Drag { from, to } => {
-                let (a, b) = (self.point(pid, Target::Point(*from))?, self.point(pid, Target::Point(*to))?);
+                let (a, b) = (self.point(pid, w, Target::Point(*from))?, self.point(pid, w, Target::Point(*to))?);
+                let (a, b) = (pt(a.x, a.y), pt(b.x, b.y));
                 let none = CGEventFlags::empty();
                 let (pid, press) = self.pointer(ax, a, true)?;
                 mouse(pid, &press, CGEventType::LeftMouseDown, a, CGMouseButton::Left, 1, none)?;
@@ -1849,122 +1567,85 @@ impl Desk {
             }
             Action::SetValue { index, value, submit } => {
                 let element = self.element(pid, *index)?;
-                input::set_value(pid, &element, *index, value, *submit, || self.focus_field(pid, ax, &element, *index))
-            }
-            Action::Perform { index, action } => {
-                let name = if action.starts_with("AX") { action.clone() } else { format!("AX{action}") };
-                let element = self.element(pid, *index)?;
-                let listed = actions(&element);
-                if !listed.contains(&name) {
-                    return Err(fail(
-                        ErrorCode::ActionFailed,
-                        format!("action {name} is not listed for element {index}; listed actions: {}", listed.join(", ")),
-                    ));
-                }
-                perform(ax, &element, &name)
+                input::set_value(pid, &element, *index, value, *submit, || self.focus_field(pid, w, &element, *index))
             }
             Action::Raise => {
-                input::register_action_target(ax, w)?;
+                input::register_action_target(ax, &w.1)?;
                 let status = set_attr(ax, "AXFrontmost", &CFBoolean::true_value().as_CFType());
                 if status != 0 {
                     return Err(fail(ErrorCode::ActionFailed, format!("setting AXFrontmost failed (AXError {status})")));
                 }
-                perform(ax, w, "AXRaise")
+                perform(ax, &w.1, "AXRaise")
             }
-            Action::Wait { ms } => {
-                cancellation::wait(Duration::from_millis((*ms).min(10_000) as u64));
-                Ok(())
+            Action::Perform { .. } | Action::Scroll { .. } | Action::Wait { .. } => Ok(()),
+        }
+    }
+
+    fn finish(&self, mut guard: crate::focus::Focus, failure: &mut Option<Failure>) {
+        if let Err(error) = guard.finish() {
+            match failure {
+                Some(failure) => failure.message += &format!("; background focus cleanup also failed: {}", error.message),
+                None => *failure = Some(error),
+            }
+        }
+    }
+
+    fn cleanup(&self, failure: &mut Option<Failure>) {
+        if let Err(error) = self.enforcers.clear() {
+            match failure {
+                Some(failure) => failure.message.push_str(&format!("; cleanup: {}", error.message)),
+                None => *failure = Some(error),
             }
         }
     }
 }
 
 fn apps() -> Result<Reply, Failure> {
-    let apps = running(false).into_iter().map(|a| AppInfo { name: a.name, bundle_id: a.bundle, pid: a.pid, active: a.active }).collect();
-    Ok(Reply::Apps { apps })
+    Ok(Reply::Apps { apps: running(false).into_iter().map(App::info).collect() })
 }
 
 fn resolve(query: &str, ready: impl Fn(&App) -> Result<(), Failure>) -> Result<App, Failure> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err(fail(ErrorCode::PermissionMissing, "Accessibility not granted; run `desk permissions --prompt`"));
     }
-    let path = if std::path::Path::new(query).is_absolute() {
-        Some(
-            std::fs::canonicalize(query)
-                .map_err(|error| fail(ErrorCode::AppNotFound, format!("Cannot resolve app path {query}: {error}")))?,
-        )
-    } else {
-        None
-    };
-    let find = || select_app(running(true), query, path.as_deref());
-    if find()?.is_none() {
-        let flag = if path.is_none() && query.contains('.') && !query.contains(' ') { "-b" } else { "-a" };
-        let opened = std::process::Command::new("/usr/bin/open").args(["-g", flag, query]).status().is_ok_and(|s| s.success());
-        if !opened {
-            return Err(fail(ErrorCode::AppNotFound, format!("could not open {query}")));
-        }
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        active()?;
-        let pending = match find()? {
-            Some(app) => {
-                let launched =
-                    NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).is_some_and(|app| app.isFinishedLaunching());
-                if launched {
-                    match ready(&app) {
-                        Ok(()) => return Ok(app),
-                        Err(error) => error,
-                    }
+    drive::resolve(
+        query,
+        drive::Lookup {
+            find: |path: Option<&std::path::Path>| select_app(running(true), query, path),
+            open: |path: Option<&std::path::Path>| {
+                let flag = if path.is_none() && query.contains('.') && !query.contains(' ') { "-b" } else { "-a" };
+                std::process::Command::new("/usr/bin/open").args(["-g", flag, query]).status().is_ok_and(|s| s.success())
+            },
+            ready: |app: &App| {
+                if NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid).is_some_and(|app| app.isFinishedLaunching()) {
+                    ready(app)
                 } else {
-                    fail(ErrorCode::NoWindow, format!("{} did not finish launching", app.name))
+                    Err(fail(ErrorCode::NoWindow, format!("{} did not finish launching", app.name)))
                 }
-            }
-            None => fail(ErrorCode::AppNotFound, format!("{query} did not start or exited before becoming ready")),
-        };
-        if Instant::now() >= deadline {
-            return Err(pending);
-        }
-        CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, Duration::from_millis(100), false);
-    }
+            },
+            active,
+            pause: || {
+                CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, Duration::from_millis(100), false);
+            },
+        },
+    )
 }
 
 fn select_app(apps: Vec<App>, query: &str, path: Option<&std::path::Path>) -> Result<Option<App>, Failure> {
-    let mut matches: Vec<_> = apps
-        .into_iter()
-        .filter(|app| match path {
+    drive::select(
+        apps,
+        query,
+        |app| match path {
             Some(path) => app.path.as_deref() == Some(path),
             None => app.name.eq_ignore_ascii_case(query) || app.bundle.as_deref().is_some_and(|bundle| bundle.eq_ignore_ascii_case(query)),
-        })
-        .collect();
-    if matches.len() > 1 {
-        matches.sort_by_key(|app| app.pid);
-        let candidates = matches
-            .iter()
-            .map(|app| {
-                format!(
-                    "{} (PID {}, {}, {})",
-                    app.name,
-                    app.pid,
-                    app.bundle.as_deref().unwrap_or("no bundle ID"),
-                    app.path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "unknown path".into())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(fail(
-            ErrorCode::BadRequest,
-            format!(
-                "Ambiguous app {query:?}: {candidates}. Use a unique bundle ID or full application path, or close duplicate instances."
-            ),
-        ));
-    }
-    Ok(matches.pop())
+        },
+        "no bundle ID",
+        "bundle ID",
+    )
 }
 
 fn window(app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
-    let ax = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(app.pid)) };
-    unsafe { AXUIElementSetMessagingTimeout(ax.as_CFTypeRef(), 1.5) };
+    let ax = app_root(app.pid);
     let w = match selected {
         Some(id) => windows::all(&ax)
             .into_iter()
@@ -2008,12 +1689,12 @@ mod tests {
         use super::*;
         let desk = Desk::default();
         let app = App { name: "Test target".into(), bundle: None, pid: 12345, active: false, launched: None, path: None };
-        desk.activity.session(app.pid, true);
-        desk.activity.record(app.pid, Instant::now() - Duration::from_secs(6));
+        desk.core.activity.session(app.pid, true);
+        desk.core.activity.record(app.pid, Instant::now() - Duration::from_secs(6));
         assert!(desk.wait_for_user(&app, false).is_err());
         assert!(desk.wait_for_user(&app, true).is_ok());
         assert!(desk.wait_for_user(&app, false).is_err());
-        desk.activity.clear(app.pid, Instant::now());
+        desk.core.activity.clear(app.pid, Instant::now());
         assert!(desk.wait_for_user(&app, false).is_ok());
     }
 
@@ -2046,7 +1727,7 @@ mod tests {
     fn observed_window_rejects_rebound_identity_with_same_element_and_frame() {
         let element = app_element(10001);
         let frame = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
-        let snapshot = Snapshot::unseen(42, element.clone(), frame, None);
+        let snapshot = walk::Snapshot::unseen(42, element.clone(), frame, None);
         assert!(snapshot.matches_window(&element, 42, Some(frame)));
         assert!(!snapshot.matches_window(&element, 43, Some(frame)));
         assert!(!snapshot.matches_window(&element, 0, Some(frame)));

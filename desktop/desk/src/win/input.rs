@@ -172,7 +172,7 @@ fn inject(inputs: &[INPUT]) -> Result<(), Failure> {
     } else {
         Err(fail(
             ErrorCode::ActionFailed,
-            "Windows blocked the synthetic input; the target may run as administrator while QM does not, or the screen is locked",
+            format!("Windows rejected the synthetic input: {}", windows::core::Error::from_thread().message()),
         ))
     }
 }
@@ -220,7 +220,12 @@ fn chord_inputs(vk: u16, shift: bool, option: bool) -> Vec<INPUT> {
     out
 }
 
-pub(super) fn type_text(s: &str) -> Result<(), Failure> {
+fn released(inputs: &[INPUT]) -> Vec<INPUT> {
+    inputs.iter().copied().filter(|i| unsafe { i.Anonymous.ki.dwFlags }.0 & KEYEVENTF_KEYUP.0 != 0).collect()
+}
+
+pub(super) fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
+    let since = activity::now_ms();
     for key in text::plan(s, &keyboard()) {
         let inputs = match key {
             text::Key::Return => chord_inputs(0x0D, false, false),
@@ -234,7 +239,20 @@ pub(super) fn type_text(s: &str) -> Result<(), Failure> {
                 units.iter().map(|u| unicode_input(*u, false)).chain(units.iter().map(|u| unicode_input(*u, true))).collect()
             }
         };
-        send(&inputs)?;
+        active()?;
+        super::keyboard(pid)?;
+        if events::human_since(since) {
+            return Err(fail(
+                ErrorCode::ActionFailed,
+                "The user typed or clicked while desk was typing, so desk stopped; observe again before continuing",
+            ));
+        }
+        if let Err(mut error) = inject(&inputs) {
+            if let Err(release) = inject(&released(&inputs)) {
+                error.message = format!("{}; releasing the keys also failed: {}", error.message, release.message);
+            }
+            return Err(error);
+        }
         cancellation::wait(Duration::from_millis(8));
     }
     Ok(())
@@ -314,14 +332,14 @@ pub(super) fn click(p: Point, button: Button, count: u8, mods: &[Modifier], hold
         for i in 0..count.max(1) {
             send(&[mouse_input(down, 0, Some(p))])?;
             cancellation::wait(Duration::from_millis(if hold > 0 && i + 1 == count.max(1) { hold.min(10_000) as u64 } else { PRESS_MS }));
-            send(&[mouse_input(up, 0, Some(p))])?;
+            inject(&[mouse_input(up, 0, Some(p))])?;
             if i + 1 < count.max(1) {
                 cancellation::wait(Duration::from_millis(PRESS_MS));
             }
         }
         Ok(())
     })();
-    let released = send(&held.iter().rev().map(|m| key_input(*m, true, false)).collect::<Vec<_>>());
+    let released = inject(&held.iter().rev().map(|m| key_input(*m, true, false)).collect::<Vec<_>>());
     clicked.and(released)
 }
 
@@ -358,11 +376,11 @@ pub(super) fn drag(a: Point, b: Point) -> Result<(), Failure> {
         }
         Ok(())
     })();
-    let released = send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0, Some(last))]);
+    let released = inject(&[mouse_input(MOUSEEVENTF_LEFTUP, 0, Some(last))]);
     dragged.and(released)
 }
 
-pub(super) struct Foreground {
+pub struct Foreground {
     previous: HWND,
     cursor: Option<POINT>,
     raised: Cell<bool>,
@@ -389,8 +407,11 @@ impl Foreground {
         self.brought.set(true);
         activate(hwnd);
         if apps::root(apps::foreground()) != apps::root(hwnd) {
-            send(&[key_input(0xA4, false, false), key_input(0xA4, true, false)])?;
+            active()?;
+            let pressed = inject(&[key_input(0xA4, false, false)]);
             activate(hwnd);
+            let released = inject(&[key_input(0xA4, true, false)]);
+            pressed.and(released)?;
         }
         if apps::root(apps::foreground()) == apps::root(hwnd) {
             cancellation::wait(Duration::from_millis(60));

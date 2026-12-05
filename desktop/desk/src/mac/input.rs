@@ -1,46 +1,14 @@
 use super::*;
-use crate::tree::clip;
 use core_graphics::window::{create_description_from_array, kCGWindowBounds, kCGWindowOwnerPID};
 
-const MENU_ITEMS: &[&str] = &["AXMenuItem", "AXMenuBarItem"];
-const SELECTS: &[&str] = &["AXRow", "AXCell", "AXOutlineRow", "AXListItem"];
-const TEXT_ROLES: &[&str] = &["AXTextField", "AXTextArea", "AXComboBox"];
-
-fn element_at(root: &El, p: CGPoint) -> Option<El> {
+pub(super) fn element_at(root: &El, p: CGPoint) -> Option<El> {
     let mut v: CFTypeRef = std::ptr::null();
     let status = unsafe { AXUIElementCopyElementAtPosition(root.as_CFTypeRef(), p.x as f32, p.y as f32, &mut v) };
     ax_result(status, v)
 }
 
-pub(super) fn within(e: &El, ancestor: &El) -> bool {
-    let mut cur = Some(e.clone());
-    for _ in 0..MAX_DEPTH {
-        match cur {
-            Some(c) if c == *ancestor => return true,
-            Some(c) => cur = attr(&c, "AXParent"),
-            None => return false,
-        }
-    }
-    false
-}
-
 fn has_role(e: &El, roles: &[&str]) -> bool {
     str_attr(e, "AXRole").is_some_and(|r| roles.contains(&r.as_str()))
-}
-
-fn describe(e: &El) -> String {
-    let role = str_attr(e, "AXRole").unwrap_or_default();
-    let name = str_attr(e, "AXTitle")
-        .or_else(|| str_attr(e, "AXDescription"))
-        .or_else(|| (!secure_element(e)).then(|| str_attr(e, "AXValue")).flatten());
-    match name {
-        Some(n) => format!("{} \"{}\"", role.trim_start_matches("AX"), clip(&n, 40)),
-        None => role.trim_start_matches("AX").to_string(),
-    }
-}
-
-pub(super) fn clickable(ax: &El, e: &El, index: u32, visible: Rect) -> Result<CGPoint, Failure> {
-    walk::clickable_point(visible, index, |p| element_at(ax, pt(p.x, p.y)), |hit| within(hit, e), describe).map(|p| pt(p.x, p.y))
 }
 
 pub(super) fn window_geometry(id: u32) -> Option<(i32, Rect)> {
@@ -98,7 +66,7 @@ pub(super) fn register_target(host: &El, element: &El) -> Result<i32, Failure> {
 }
 
 pub(super) fn register_action_target(host: &El, element: &El) -> Result<(), Failure> {
-    if window_id(element) == 0 && is_menu_item(element) && within(element, host) {
+    if window_id(element) == 0 && drive::is_menu_item(element) && drive::within(element, host) {
         if let Some(owner) = pid_of(host).filter(|owner| pid_of(element) == Some(*owner)) {
             crate::intervention::include_target(owner);
             return active();
@@ -305,33 +273,6 @@ fn menu_shown(hidden: Option<bool>, expanded: Option<bool>, size: Option<(f64, f
     hidden != Some(true) && expanded != Some(false) && size.is_none_or(|(w, h)| w > 0.0 && h > 0.0)
 }
 
-pub(super) fn is_menu_item(e: &El) -> bool {
-    has_role(e, MENU_ITEMS)
-}
-
-fn in_web(e: &El) -> bool {
-    let mut cur = Some(e.clone());
-    for _ in 0..MAX_DEPTH {
-        let Some(c) = cur else { return false };
-        match str_attr(&c, "AXRole").as_deref() {
-            Some("AXWebArea") => return true,
-            Some("AXWindow") | Some("AXApplication") => return false,
-            _ => cur = attr(&c, "AXParent"),
-        }
-    }
-    false
-}
-
-pub(super) fn simulate(e: &El) -> bool {
-    if is_menu_item(e) {
-        return false;
-    }
-    if !actions(e).iter().any(|a| a == "AXPress") {
-        return true;
-    }
-    has_role(e, SELECTS) || in_web(e)
-}
-
 pub(super) fn scroll_area(e: &El) -> Option<El> {
     let mut cur = Some(e.clone());
     for _ in 0..MAX_DEPTH {
@@ -345,10 +286,6 @@ pub(super) fn scroll_area(e: &El) -> Option<El> {
         cur = attr(&c, "AXParent");
     }
     None
-}
-
-pub(super) fn area_at(ax: &El, p: CGPoint) -> Option<El> {
-    scroll_area(&element_at(ax, p)?)
 }
 
 fn number(e: &El, name: &str) -> Option<f64> {
@@ -508,7 +445,7 @@ pub(super) fn set_value(
         _ => cfs(value).as_CFType(),
     };
     let host = app_element(pid);
-    let texty = has_role(e, TEXT_ROLES);
+    let texty = has_role(e, drive::TEXT_ROLES);
     let require_focus = || {
         if has_focus(&host, e) {
             Ok(())

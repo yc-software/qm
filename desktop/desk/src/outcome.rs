@@ -100,7 +100,7 @@ pub fn confirm(
             now = read();
             Ok(Check::new(now.as_ref().is_some_and(|now| text::holds(want, now)), ""))
         },
-        crate::walk::SETTLE_MAX.as_millis() as u32,
+        crate::activity::SETTLE_MAX.as_millis() as u32,
         crate::cancellation::wait,
         crate::cancellation::cancelled,
     )?;

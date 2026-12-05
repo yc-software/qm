@@ -76,44 +76,30 @@ fn grab(width: i32, height: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Vec<u
     }
 }
 
-fn screen(r: Rect) -> Option<Vec<u8>> {
-    grab(r.w as i32, r.h as i32, |dc| unsafe {
-        let source = GetDC(None);
-        let copied = BitBlt(dc, 0, 0, r.w as i32, r.h as i32, Some(source), r.x as i32, r.y as i32, SRCCOPY | CAPTUREBLT).is_ok();
-        ReleaseDC(None, source);
-        copied
-    })
-}
-
 fn union(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
-pub(super) fn window(hwnd: HWND, frame: Rect, popups: &[Rect]) -> Result<Screenshot, Failure> {
-    let failed = |m: &str| fail(ErrorCode::ActionFailed, format!("screenshot failed: {m}"));
-    let area = popups.iter().fold(frame, |a, p| union(a, *p));
-    let (width, height) = (area.w.max(0.0) as usize, area.h.max(0.0) as usize);
-    if width == 0 || height == 0 || width * height > 100_000_000 {
-        return Err(failed("the window has no drawable area"));
-    }
-    let mut canvas = Canvas { area, width, height, pixels: vec![0; width * height * 4] };
+fn print(canvas: &mut Canvas, hwnd: HWND, frame: Rect) -> Result<(), String> {
     let mut outer = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(|e| failed(&e.message()))?;
+    unsafe { GetWindowRect(hwnd, &mut outer) }.map_err(|e| e.message())?;
     let (ow, oh) = (outer.right - outer.left, outer.bottom - outer.top);
-    let printed = grab(ow, oh, |dc| unsafe { PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool() });
+    let pixels = grab(ow, oh, |dc| unsafe { PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool() })
+        .ok_or_else(|| format!("Windows could not draw \"{}\" on its own", tree::clip(&apps::title(hwnd), 80)))?;
     let source = Rect { x: frame.x - outer.left as f64, y: frame.y - outer.top as f64, w: frame.w, h: frame.h };
-    match printed {
-        Some(pixels) => canvas.paste(&pixels, ow as usize, source, frame),
-        None => {
-            let pixels = screen(frame).ok_or_else(|| failed("the window could not be drawn"))?;
-            canvas.paste(&pixels, frame.w as usize, Rect { x: 0.0, y: 0.0, ..frame }, frame);
-        }
-    }
-    for popup in popups {
-        if let Some(pixels) = screen(*popup) {
-            canvas.paste(&pixels, popup.w as usize, Rect { x: 0.0, y: 0.0, ..*popup }, *popup);
-        }
+    canvas.paste(&pixels, ow as usize, source, frame);
+    Ok(())
+}
+
+pub(super) fn window(hwnd: HWND, frame: Rect, popups: &[HWND]) -> Result<Screenshot, Failure> {
+    let failed = |m: &str| fail(ErrorCode::ActionFailed, format!("screenshot failed: {m}"));
+    let panels: Vec<(HWND, Rect)> = popups.iter().filter_map(|p| apps::frame(*p).map(|f| (*p, f))).collect();
+    let area = panels.iter().fold(frame, |a, (_, p)| union(a, *p));
+    let (width, height) = crate::geometry::size(area).map_err(|m| failed(&m))?;
+    let mut canvas = Canvas { area, width, height, pixels: vec![0; width * height * 4] };
+    for (window, at) in std::iter::once((hwnd, frame)).chain(panels) {
+        print(&mut canvas, window, at).map_err(|m| failed(&m))?;
     }
     let mut png = vec![];
     {

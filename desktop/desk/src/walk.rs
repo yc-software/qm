@@ -1,10 +1,8 @@
 use crate::cancellation;
-use crate::protocol::{Amount, Direction, ErrorCode, Failure, Point, Rect};
+use crate::protocol::{ErrorCode, Failure, Rect};
 use crate::text;
 use crate::tree::{self, Item, Key, Locator, Props};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, Instant};
 
 pub const MAX_TREE_CHARS: usize = 60_000;
 pub const MAX_VISITS: usize = 6_000;
@@ -13,18 +11,8 @@ pub const MAX_DEPTH: usize = 200;
 pub const CLIPS: &[&str] = &["AXScrollArea", "AXWebArea"];
 const SPARSE: &[&str] = &["AXWebArea", "AXGroup", "AXScrollArea", "AXLayoutArea", "AXUnknown"];
 const BUSY: &[&str] = &["AXBusyIndicator", "AXProgressIndicator"];
-pub const SETTLE: Duration = Duration::from_millis(1000);
-pub const SETTLE_MIN: Duration = Duration::from_millis(200);
-pub const SETTLE_QUIET: Duration = Duration::from_millis(300);
-pub const SETTLE_MAX: Duration = Duration::from_millis(2000);
 pub const MARKER_SELECTION: &str = "This element exposes text markers without a numeric text value; selection by text is unavailable";
 pub const EVERYWHERE: Rect = Rect { x: -1e9, y: -1e9, w: 2e9, h: 2e9 };
-static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-
-pub fn now_ms() -> i64 {
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as i64
-}
-
 pub struct Node<E> {
     pub props: Props,
     pub has_value: bool,
@@ -466,6 +454,30 @@ pub fn web_ready<T>(root: T, required: bool, mut read: impl FnMut(&T) -> Option<
     Some(found || !required)
 }
 
+pub fn await_web_ready(required: bool, mut probe: impl FnMut() -> Option<bool>) -> Result<(), Failure> {
+    let cancelled = || Failure::new(ErrorCode::ActionFailed, "Accessibility enablement cancelled");
+    for attempt in 0..=10 {
+        if cancellation::cancelled() {
+            return Err(cancelled());
+        }
+        let ready = probe();
+        if cancellation::cancelled() {
+            return Err(cancelled());
+        }
+        if ready == Some(true) || (!required && ready.is_none()) {
+            return Ok(());
+        }
+        if attempt < 10 {
+            cancellation::wait(std::time::Duration::from_millis(100));
+        }
+    }
+    if required {
+        Err(Failure::new(ErrorCode::ActionFailed, "Electron accessibility content is not ready; observe again"))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn narrow(clip: Rect, role: &str, f: Option<Rect>) -> Rect {
     match f {
         Some(f) if CLIPS.contains(&role) => tree::intersect(f, clip).unwrap_or(Rect { w: 0.0, h: 0.0, ..clip }),
@@ -483,84 +495,6 @@ pub fn busy<E>(e: &E, depth: usize, seen: &mut usize, read: &mut impl FnMut(&E) 
         return true;
     }
     children.iter().any(|c| busy(c, depth + 1, seen, read))
-}
-
-pub fn quiet(
-    since: Instant,
-    last: &AtomicI64,
-    mut pump: impl FnMut(),
-    interrupted: impl Fn() -> bool,
-    minimum: Duration,
-    silence: Duration,
-    maximum: Duration,
-) {
-    let start = now_ms() - since.elapsed().as_millis() as i64;
-    loop {
-        pump();
-        let elapsed = since.elapsed();
-        let last = last.load(Ordering::Relaxed).max(start);
-        if interrupted() || elapsed >= maximum {
-            return;
-        }
-        if elapsed >= minimum && now_ms() - last >= silence.as_millis() as i64 {
-            return;
-        }
-    }
-}
-
-pub fn settle(
-    since: Instant,
-    last: Option<&AtomicI64>,
-    pump: impl FnMut(),
-    interrupted: impl Fn() -> bool,
-    mut busy: impl FnMut() -> bool,
-) {
-    if let Some(last) = last {
-        quiet(since, last, pump, interrupted, SETTLE_MIN, SETTLE_QUIET, SETTLE_MAX);
-    } else {
-        cancellation::wait(SETTLE.saturating_sub(since.elapsed()));
-    }
-    for _ in 0..16 {
-        if cancellation::cancelled() || !busy() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-}
-
-pub fn clickable_point<T>(
-    visible: Rect,
-    index: u32,
-    mut hit: impl FnMut(Point) -> Option<T>,
-    mut is_target: impl FnMut(&T) -> bool,
-    describe: impl FnOnce(&T) -> String,
-) -> Result<Point, Failure> {
-    let mut obstruction = None;
-    for (fx, fy) in [(0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75)] {
-        let p = Point { x: visible.x + visible.w * fx, y: visible.y + visible.h * fy };
-        if let Some(element) = hit(p) {
-            if is_target(&element) {
-                return Ok(p);
-            }
-            obstruction.get_or_insert(element);
-        }
-    }
-    let detail = obstruction.map(|element| format!("; hit testing found {} instead", describe(&element))).unwrap_or_default();
-    Err(Failure::new(
-        ErrorCode::ActionFailed,
-        format!("Cannot verify a clickable point for element {index}{detail}; reveal it and observe again"),
-    ))
-}
-
-pub fn scroll_pixels(amount: Amount, direction: Direction, viewport: Option<Rect>, fallback: Rect) -> i32 {
-    let view = viewport.unwrap_or(fallback);
-    match amount {
-        Amount::Pixels(n) => n as i32,
-        Amount::Pages(n) => {
-            let extent = if matches!(direction, Direction::Up | Direction::Down) { view.h } else { view.w };
-            (n.clamp(0.0, 20.0) * 0.85 * extent) as i32
-        }
-    }
 }
 
 #[cfg(test)]
@@ -701,39 +635,5 @@ mod tests {
         let child = Rect { x: 5.0, y: 5.0, w: 10.0, h: 10.0 };
         assert!(tree::visible(child, inner).is_none());
         assert!(tree::visible(child, narrow(inner, "AXScrollArea", Some(window))).is_none());
-    }
-
-    #[test]
-    fn index_click_requires_a_positive_target_hit() {
-        let rect = Rect { x: 10.0, y: 20.0, w: 100.0, h: 80.0 };
-        for hits in [vec![None; 5], vec![Some("ancestor"); 5], vec![None, Some("cover"), Some("ancestor"), None, Some("cover")]] {
-            let mut hits = hits.into_iter();
-            assert!(clickable_point(
-                rect,
-                1,
-                |_| hits.next().flatten(),
-                |hit| *hit == "target" || *hit == "descendant",
-                |hit| hit.to_string()
-            )
-            .is_err());
-        }
-        let mut hits = [Some("cover"), None, Some("descendant")].into_iter();
-        let descendant =
-            clickable_point(rect, 1, |_| hits.next().flatten(), |hit| *hit == "target" || *hit == "descendant", |hit| hit.to_string())
-                .unwrap();
-        assert_eq!((descendant.x, descendant.y), (85.0, 60.0));
-        let target = clickable_point(rect, 1, |_| Some("target"), |hit| *hit == "target", |hit| hit.to_string()).unwrap();
-        assert_eq!((target.x, target.y), (60.0, 60.0));
-    }
-
-    #[test]
-    fn page_wheel_fallback_uses_the_scroll_pane_viewport() {
-        let pane = Rect { x: 0.0, y: 0.0, w: 200.0, h: 400.0 };
-        let row = Rect { x: 0.0, y: 0.0, w: 150.0, h: 20.0 };
-        let window = Rect { x: 0.0, y: 0.0, w: 800.0, h: 1000.0 };
-        assert_eq!(scroll_pixels(Amount::Pages(1.0), Direction::Down, Some(pane), row), 340);
-        assert_eq!(scroll_pixels(Amount::Pages(0.5), Direction::Right, Some(pane), window), 85);
-        assert_eq!(scroll_pixels(Amount::Pages(0.5), Direction::Up, None, window), 425);
-        assert_eq!(scroll_pixels(Amount::Pixels(17), Direction::Down, Some(pane), row), 17);
     }
 }
