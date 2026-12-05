@@ -5,7 +5,13 @@ import type { EntrySearchHit, SessionSearchRoom, SessionStore } from "./session-
 import { tsPrefixQuery } from "./entry-search.ts";
 import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./items.ts";
 import { participantSessionsSql, preferredParticipant } from "./session-participants.ts";
-import { BOT_VISIBLE, OWN_CHAT, rowToParticipantSession, SHARED_ROOM_SESSION_SQL } from "./session-rows.ts";
+import {
+  BOT_VISIBLE,
+  NOT_SUBAGENT_THREAD_SQL,
+  OWN_CHAT,
+  rowToParticipantSession,
+  SHARED_ROOM_SESSION_SQL,
+} from "./session-rows.ts";
 import { rosterIds } from "../directory/person.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
@@ -22,7 +28,11 @@ type Row = Record<string, unknown>;
 function roomFilter(room?: SessionSearchRoom) {
   if (!room) return { sql: "", args: [] };
   const base = " AND s.scope_id = $4";
-  if (room.otherSessions === "all") return { sql: base, args: [room.scopeId] };
+  if (room.otherSessions === "all")
+    return {
+      sql: base + ` AND (s.id = $5 OR ${NOT_SUBAGENT_THREAD_SQL("s")})`,
+      args: [room.scopeId, room.sessionId ?? null],
+    };
   const shared = room.otherSessions === "surface" ? ` OR (${SHARED_ROOM_SESSION_SQL("s")})` : "";
   return { sql: base + ` AND (s.id = $5${shared})`, args: [room.scopeId, room.sessionId ?? null] };
 }

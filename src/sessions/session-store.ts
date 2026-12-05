@@ -473,7 +473,9 @@ export interface SessionStore {
   purgeLlmCaptures?(cutoff: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
 
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
+  addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   listByParticipant(
     principalId: string,
     opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId },
