@@ -150,7 +150,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
                 type="button"
                 class="mv-btn"
                 aria-label=${reading.copied ? "Copied" : "Copy text"}
-                ?disabled=${reading.text === null}
+                aria-disabled=${reading.text === null ? "true" : "false"}
                 ${tip(reading.copied ? "Copied" : "Copy text")}
                 @click=${view.copy}
               >
@@ -264,8 +264,9 @@ export function openFileViewer(files: readonly ViewerFile[], start = 0, options:
 
   const copy = async (): Promise<void> => {
     const live = request.signal;
+    if (reading.text === null) return;
     try {
-      await navigator.clipboard.writeText(reading.text ?? "");
+      await navigator.clipboard.writeText(reading.text);
       reading.copied = true;
     } catch {
       reading.error = "Couldn't copy. Select the text to copy it manually.";
@@ -291,6 +292,7 @@ export function openFileViewer(files: readonly ViewerFile[], start = 0, options:
       }),
       dialog,
     );
+    if (dialog.open && !dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
   };
 
   const load = async (): Promise<void> => {

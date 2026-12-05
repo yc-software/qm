@@ -236,6 +236,15 @@ a.file-tile:hover .file-tile-view {
 a.file-tile:hover :is(.file-tile-picture, .file-tile-view > video) {
   transform: scale(1.04);
 }
+.file-tile-picture.tall {
+  object-position: top;
+}
+.file-tile-picture.whole {
+  box-sizing: border-box;
+  padding: 12px;
+  object-fit: contain;
+  object-position: center;
+}
 
 .file-tile {
   --look: #64748b;
@@ -313,13 +322,21 @@ a.file-tile:hover .file-sheet {
   flex: none;
 }
 .file-sheet-page.brief {
-  font-size: 17px;
+  padding-right: 22px;
+  font-size: 19px;
+  line-height: 1.35;
+  mask-image: none;
 }
 .file-sheet-page.brief .file-peek-code {
-  font-size: 15px;
+  font-size: 19px;
+  line-height: 1.35;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.file-sheet-page.brief .file-peek-title {
+.file-sheet-page.brief .file-peek-line {
+  white-space: normal;
+}
+.file-peek-title {
   font-size: 22px;
 }
 .file-peek-title {

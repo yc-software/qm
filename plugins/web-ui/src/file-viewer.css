@@ -3,6 +3,7 @@
   display: flex;
   flex-direction: column;
   width: min(960px, 100%);
+  min-width: 0;
   height: 100%;
   margin: 0 auto;
   overflow: hidden;
@@ -32,6 +33,20 @@
   padding-top: 4px;
   padding-bottom: 24px;
 }
+dialog.file-viewer[open] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.file-viewer .mv-title strong {
+  flex: 0 1 auto;
+  min-width: 3ch;
+}
+.file-viewer .mv-title small {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .file-viewer.fading .file-viewer-sheet {
   opacity: 0;
   transform: translateY(8px);
@@ -42,8 +57,12 @@
 .file-viewer-content {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+.file-viewer .mv-btn[aria-disabled="true"] {
+  opacity: 0.45;
 }
 .file-viewer-content.kind-audio {
   overflow: visible;
@@ -70,7 +89,9 @@
 }
 .file-viewer-prose {
   box-sizing: border-box;
+  min-width: 0;
   max-width: 760px;
+  overflow-wrap: anywhere;
   margin: 0 auto;
   padding: 44px 40px 80px;
   font-size: var(--font-15);

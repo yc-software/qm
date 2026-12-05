@@ -343,7 +343,7 @@ function openFile(event: MouseEvent, file: FileRow): void {
 function onFilesKey(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
   const target = event.target as HTMLElement;
-  if (!filesHost?.isConnected || (target !== document.body && !filesHost.contains(target))) return;
+  if (!filesHost?.isConnected || !(filesHost.contains(target) || target.contains(filesHost))) return;
   const search = filesHost.querySelector<HTMLInputElement>(".list-search input");
   if (target === search) {
     if (event.key === "Escape" && filesFilters.query) setFilters({ query: "" });

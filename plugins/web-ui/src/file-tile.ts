@@ -147,12 +147,18 @@ function tileView(file: FileRow, look: FileLook): TemplateResult {
   const src = fileContentUrl(file.id, file.name);
   if (file.openable && look === "image" && !blankPictures.has(file.id))
     return html`<img
-      class="file-tile-picture"
+      class="file-tile-picture ${/\.svg$/i.test(file.name) ? "whole" : ""}"
       src=${src}
       alt=""
       loading="lazy"
       decoding="async"
       draggable="false"
+      @load=${(event: Event) => {
+        const picture = event.currentTarget as HTMLImageElement;
+        const shape = picture.naturalWidth / picture.naturalHeight;
+        if (shape > 2.4) picture.classList.add("whole");
+        if (shape < 1.2) picture.classList.add("tall");
+      }}
       @error=${() => {
         blankPictures.add(file.id);
         drawPeeks();
