@@ -550,16 +550,17 @@ export function createSessionMethods(
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       let fireScope: "accessible" | ScopeId | undefined;
-      if ("scopeId" in viewer) {
-        if (audience.inOwnPrivate) fireScope = "accessible";
-        else if (sessionId === audience.room?.sessionId) fireScope = audience.roomScope;
-      }
+      if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
       const participantSession = await sessionForViewer(sessionId, principalId);
       const found =
         participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
-      if (!(await filterRoomAudienceSessions([found], audience)).length) return null;
+      if (
+        !(found.origin && fireOrigins.has(found.origin)) &&
+        !(await filterRoomAudienceSessions([found], audience)).length
+      )
+        return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
@@ -1254,7 +1255,11 @@ export function createSessionMethods(
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (!audience.inOwnPrivate && session.scopeId !== audience.roomScope) return null;
-      if (!(await filterRoomAudienceSessions([session], audience)).length) return null;
+      if (
+        !(session.origin && fireOrigins.has(session.origin)) &&
+        !(await filterRoomAudienceSessions([session], audience)).length
+      )
+        return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
       const updated = await sessionForViewer(sessionId, principalId);
       return (

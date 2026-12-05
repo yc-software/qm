@@ -329,6 +329,7 @@ import { createMemoryStrategy } from "./memory/strategy.ts";
 import { createOrchestrator, egressClaimAllowingControlPlane, type OrchestratorDeps } from "./core/orchestrator.ts";
 import {
   mintCapabilityToken,
+  hydrateCapabilityMembers,
   CAPABILITY_TTL_MS,
   CREDENTIAL_BROKER_AUD,
   APP_CREDENTIAL_TTL_MS,
@@ -1653,7 +1654,8 @@ export function buildApp(
           lock: advisoryLock,
           signals: runSignals,
           ...(processes ? { sweepProcesses: () => processReaper!.sweepNow() } : {}),
-          authorize: async (claims) => {
+          authorize: async (rawClaims) => {
+            const claims = await hydrateCapabilityMembers(rawClaims, runs);
             await identity.refresh();
             return (
               identity.isInternal(identity.classify(claims.actorId)) &&

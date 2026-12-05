@@ -120,13 +120,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   const request: OrchestratorInput = {
     surface: "slack",
     actor: bot,
-    conversation: {
-      kind: "channel",
-      channelRef: "C1",
-      threadRef,
-      audience: [bot, alice],
-      publishMembers: [bot, alice],
-    },
+    conversation: { kind: "channel", channelRef: "C1", threadRef, audience: [bot, alice] },
     origin: { kind: "human", messageTs: "1700000000.000100" },
     botActor: true,
     text: "summarize the deploy log",
@@ -146,7 +140,6 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   assert.equal(childRuns.length, 2, "the bot's second turn messaged its idle subagent");
   await execute(childRuns[0]!);
   assert.equal(childRuns[0]!.request.botActor, true);
-  const botParentRuntime = runtimes.get(threadRef)!;
   const fromAlice = { ...next, actor: alice, botActor: undefined, text: "and the warnings?" };
   await execute((await runs.enqueue({ sessionId: threadRef, request: fromAlice, maxAttempts: 1 })).run);
   await execute((await runs.list({ threadRef: child.threadRef, limit: 1 }))[0]!);
@@ -168,8 +161,8 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   );
   assert.deepEqual(actAsActor, [false, false, false, false, true, false, false, false], "every turn doing bot work");
   assert.deepEqual(apps, ["B1", "B1"], "a person's turn in the bot's subagent never marks the person as an app");
-  for (const runtime of [botParentRuntime, runtimes.get(child.threadRef)!])
-    assert.deepEqual(await runtime(active, { action: "set", model: "Astra", lifetime: "task" }), {
+  for (const ref of [threadRef, child.threadRef])
+    assert.deepEqual(await runtimes.get(ref)!(active, { action: "set", model: "Astra", lifetime: "task" }), {
       ok: false,
       error: "authority_required",
     });

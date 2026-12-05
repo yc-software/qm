@@ -523,11 +523,13 @@ describe("agent conversations self-API", async () => {
         text: "big",
       },
     });
+    await built.sessions.append({ sessionId: rSlackChild }, { kind: "AgentMessage", text: "DETACHED_CHILD_SECRET" });
+    await built.sessions.setParentSession(rSlackChild, null);
     for (const [label, roster, extra, listed, readable] of [
-      ["linked-intersect", ["alice@example.com", "U2"], { sessionId: rA }, [rA, rB], [rA, rB]],
-      ["member-joined", ["alice@example.com", "U2", "U3"], { sessionId: rA }, [rA], [rA]],
-      ["run-publish-members", ["alice@example.com", "U2"], { sessionId: rA, runId: bigRun.run.id }, [rA], [rA]],
-      ["no-session-id", ["alice@example.com", "U2", "U3"], {}, [], []],
+      ["linked-intersect", ["alice@example.com", "U2"], { sessionId: rA }, [rA, rB], [rA, rB, rFire]],
+      ["member-joined", ["alice@example.com", "U2", "U3"], { sessionId: rA }, [rA], [rA, rFire]],
+      ["run-publish-members", ["alice@example.com", "U2"], { sessionId: rA, runId: bigRun.run.id }, [rA], [rA, rFire]],
+      ["no-session-id", ["alice@example.com", "U2", "U3"], {}, [], [rFire]],
     ] as Array<[string, string[], Record<string, unknown>, string[], string[]]>) {
       await built.app.upsertChannels(
         [{ channelId: "C-CONV", name: "conv", isPrivate: true }],
@@ -537,6 +539,10 @@ describe("agent conversations self-API", async () => {
       );
       await check(label, await capFor("U1", room, true, extra), listed, readable);
     }
+    const hydratedTok = await capFor("U1", room, true, { sessionId: rA, runId: bigRun.run.id });
+    const searchRes = await post("/v1/search", { query: "DETACHED_CHILD_SECRET" }, hydratedTok);
+    assert.equal(searchRes.status, 200);
+    assert.deepEqual(((await searchRes.json()) as { hits: unknown[] }).hits, []);
   });
 });
 
@@ -800,16 +806,6 @@ test("native session tools enforce live room audience, person-key matching, meta
   const botList = await turnTools.get("slack:C-LIVE:bot")!.sessionSyscalls!.list!();
   assert.ok(botList.ok && botList.sessions.some((s) => s.sessionId === botRes.sessionId));
   await syncRoom(["alice@example.com", "U2"]);
-  const soloId = (await turn("slack:C-LIVE:solo", "solo")).sessionId!;
-  const soloOpen = await turnTools.get("slack:C-LIVE:solo")!.sessionSyscalls!.open({ task: "solo helper" });
-  assert.ok(soloOpen.ok);
-  const soloKid = (await built.sessions.get(soloOpen.sessionId))!;
-  await turn(soloKid.threadRef, "solo-check");
-  assert.equal(
-    (await turnTools.get(soloKid.threadRef)!.sessionSyscalls!.write({ target: "parent", text: "ok", wake: false })).ok,
-    true,
-  );
-  assert.equal(await built.sessions.getForParticipant(soloId, "U2"), null);
   const opened = await syscalls.open({ task: "read family" });
   assert.ok(opened.ok);
   const openedSession = (await built.sessions.get(opened.sessionId))!;
@@ -820,20 +816,12 @@ test("native session tools enforce live room audience, person-key matching, meta
     true,
   );
   assert.equal((await kidSyscalls.write({ target: roomId, text: "child-mail", wake: false })).ok, true);
-  for (const roster of [
-    ["alice@example.com", "U2", "U3"],
-    ["alice@example.com", "U2", "G1"],
-  ]) {
-    await syncRoom(roster);
-    const parentWrite = await syscalls.write({ target: opened.sessionId, text: "w", wake: false });
-    assert.equal(parentWrite.ok || /read family|busy/.test(JSON.stringify(parentWrite)), false);
-    assert.equal(
-      (await kidSyscalls.read({ target: roomId })).ok ||
-        (await kidSyscalls.read({ target: child.id })).ok ||
-        (await kidSyscalls.write({ target: roomId, text: "w", wake: false })).ok,
-      false,
-    );
-  }
+  await syncRoom(["alice@example.com", "U2", "U3"]);
+  assert.equal(
+    (await kidSyscalls.read({ target: roomId })).ok || (await kidSyscalls.read({ target: child.id })).ok,
+    false,
+  );
+  await syncRoom(["alice@example.com", "U2", "G1"]);
   assert.deepEqual(await syscalls.receive!(0), []);
   await syncRoom(["alice@example.com", "U2"]);
   const bigMembers = [

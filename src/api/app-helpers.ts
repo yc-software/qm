@@ -36,6 +36,7 @@ import type {
 import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import type { Skill } from "../skills/skill-store.ts";
 import {
+  hydrateCapabilityMembers,
   scopeAuthorizationClaims,
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
@@ -428,7 +429,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
-  async function authorizesInternalRoom(claims: ScopeAuthorizationClaims): Promise<boolean> {
+  async function authorizesInternalRoom(rawClaims: ScopeAuthorizationClaims): Promise<boolean> {
+    const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
     const { kind, ref } = parseScopeId(claims.scopeId);
     if (
       (kind !== "channel" && kind !== "group") ||
@@ -461,18 +463,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
-  async function roomAudience(capability: CapabilityClaims) {
+  async function roomAudience(rawCapability: CapabilityClaims) {
+    const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
     const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
     const denied = { internalRoom: false, members: [], audienceSets: async () => [] };
     if (!inOwnPrivate && !internalRoom) return denied;
     try {
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
       if (liveMembers === null) return denied;
-      let signedMembers = capability.members;
-      if (roomScope && !signedMembers?.length && capability.runId) {
-        const conv = (await deps.runs.get(capability.runId))?.request.conversation;
-        if (conv?.publishMembers?.length) signedMembers = [...conv.audience, ...conv.publishMembers];
-      }
+      const signedMembers = capability.members;
       const signedAndLive = new Map<string, Principal>();
       for (const member of [...(signedMembers ?? []), ...liveMembers]) signedAndLive.set(personKey(member.id), member);
       const actor = { id: capability.actorId, type: "internal" } as const;
@@ -905,7 +904,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
   const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
 
-  async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
+  async function authorizesCapabilityScope(rawClaims: ScopeAuthorizationClaims): Promise<boolean> {
+    const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);

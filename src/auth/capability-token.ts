@@ -3,7 +3,7 @@ import { deflateRaw, inflateRaw } from "node:zlib";
 import { orgId as configOrgId } from "../config.ts";
 import { boundTenant, isTenantId } from "../tenants/context.ts";
 import type { CandidateDestination, Destination, EgressPolicy, Principal, ScopeId } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import { isSystemActor, parseScopeId } from "../types.ts";
 import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
@@ -68,7 +68,7 @@ export type ActingClaims = Pick<CapabilityClaims, "actorId" | "botActor" | "pers
 
 export type ScopeAuthorizationClaims = Pick<
   CapabilityClaims,
-  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members"
+  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members" | "runId"
 >;
 
 export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuthorizationClaims {
@@ -80,7 +80,23 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
     ...(c.internalAudience ? { internalAudience: true } : {}),
     ...(c.personAuthority ? { personAuthority: true } : {}),
     ...(c.members ? { members: c.members } : {}),
+    ...(c.runId ? { runId: c.runId } : {}),
   };
+}
+
+export async function hydrateCapabilityMembers<T extends Pick<CapabilityClaims, "scopeId" | "members" | "runId">>(
+  claims: T,
+  runs?: {
+    get(
+      runId: string,
+    ): Promise<{ request?: { conversation?: { audience: Principal[]; publishMembers?: Principal[] } } } | null>;
+  },
+): Promise<T> {
+  const { kind } = parseScopeId(claims.scopeId);
+  if ((kind !== "channel" && kind !== "group") || claims.members?.length || !claims.runId || !runs) return claims;
+  const conv = (await runs.get(claims.runId))?.request?.conversation;
+  if (!conv?.publishMembers?.length) return claims;
+  return { ...claims, members: [...conv.audience, ...conv.publishMembers] };
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
