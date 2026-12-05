@@ -932,18 +932,18 @@ test("every message says which app and which Mac it was sent from", async () => 
     return { system, environment: reply.slice(system.length) };
   };
   const desktop = await turn("desktop");
-  assert.match(desktop.environment, /^Sent from the QM desktop app\.$/m);
-  assert.doesNotMatch(desktop.system, /Sent from the QM desktop app\.|web app|Web DM/);
+  assert.match(desktop.environment, /^Client: desktop app\.$/m);
+  assert.doesNotMatch(desktop.system, /Client: desktop app\.|web app|Web DM/);
   const laptop = await turn("desktop", "Ada's MacBook Pro");
   assert.equal(laptop.system, desktop.system);
-  assert.match(laptop.environment, /^Sent from the QM desktop app on Ada's MacBook Pro\.$/m);
+  assert.match(laptop.environment, /^Client: desktop app on Ada's MacBook Pro\.$/m);
   const laptopAgain = await turn("desktop", "Ada's MacBook Pro");
-  assert.match(laptopAgain.environment, /^Sent from the QM desktop app on Ada's MacBook Pro\.$/m);
+  assert.match(laptopAgain.environment, /^Client: desktop app on Ada's MacBook Pro\.$/m);
   const studio = await turn("desktop", "Ada's Mac Studio");
-  assert.match(studio.environment, /^Sent from the QM desktop app on Ada's Mac Studio\.$/m);
+  assert.match(studio.environment, /^Client: desktop app on Ada's Mac Studio\.$/m);
   const browser = await turn("browser");
   assert.equal(browser.system, desktop.system);
-  assert.match(browser.environment, /^Sent from a web browser\.$/m);
+  assert.match(browser.environment, /^Client: browser\.$/m);
   assert.doesNotMatch(browser.environment, /Changed since the system prompt|desktop app/);
   const session = await sessions.getByThread(threadRef);
   const stored = (await sessions.getItems(session!.id))
@@ -1101,8 +1101,8 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
   await turn("!sysprompt", "browser");
   assert.deepEqual(continuationSystems, [s1, s1]);
   assert.match(continuationEnvs[0] ?? "", /EVICT_SURVIVED_RULE/);
-  assert.match(continuationEnvs[0] ?? "", /Sent from a web browser/);
-  assert.doesNotMatch(continuationEnvs[1] ?? "", /EVICT_SURVIVED_RULE|Sent from a web browser/);
+  assert.match(continuationEnvs[0] ?? "", /Client: browser/);
+  assert.doesNotMatch(continuationEnvs[1] ?? "", /EVICT_SURVIVED_RULE|Client: browser/);
   for (let i = 0; i < 6; i++) await turn(`filler-${i}-${"x".repeat(2500)}`);
   const sAfter = await turn("!sysprompt");
   assert.match(sAfter, /EVICT_SURVIVED_RULE/);

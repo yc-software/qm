@@ -152,8 +152,8 @@ test("a mid-turn message says which app and which Mac it was sent from", async (
   assert.deepEqual(
     prepared.map((text) => text.split("\n").slice(-2)),
     [
-      ["Sent from the QM desktop app on Ada's Mac Studio.", "and this"],
-      ["Sent from a web browser.", "and this"],
+      ["Client: desktop app on Ada's Mac Studio.", "and this"],
+      ["Client: browser.", "and this"],
     ],
   );
 });

@@ -189,10 +189,10 @@ export function shownPlace(surface: string | undefined, ctx: GatewayContext | un
   };
 }
 
-const CLIENT_LINES: Record<ClientSurface, (botName: string) => string> = {
-  desktop: (botName) => `Sent from the ${botName} desktop app`,
-  browser: () => "Sent from a web browser",
-  ios: (botName) => `Sent from the ${botName} iOS app`,
+const CLIENT_LINES: Record<ClientSurface, string> = {
+  desktop: "Client: desktop app",
+  browser: "Client: browser",
+  ios: "Client: iOS app",
 };
 
 interface ClientSurfaceSnapshot {
@@ -202,16 +202,16 @@ interface ClientSurfaceSnapshot {
   desktopName?: string;
 }
 
-export function clientLine(snapshot: Pick<ClientSurfaceSnapshot, "client" | "desktopName">, botName: string): string {
+export function clientLine(snapshot: Pick<ClientSurfaceSnapshot, "client" | "desktopName">): string {
   const machine = snapshot.client === "desktop" && snapshot.desktopName ? ` on ${snapshot.desktopName}` : "";
-  return `${CLIENT_LINES[snapshot.client](botName)}${machine}.`;
+  return `${CLIENT_LINES[snapshot.client]}${machine}.`;
 }
 
 export function clientSurfaceEvent(
   client: ClientSurface | undefined,
   history: readonly Item[],
   sessionId: string,
-  turn: { botName: string; desktopClientId?: string; desktopName?: string; resumed?: boolean },
+  turn: { desktopClientId?: string; desktopName?: string; resumed?: boolean },
 ): { text: string; record?: ClientSurfaceSnapshot } {
   if (!client) return { text: "" };
   const desktop = client === "desktop";
@@ -221,10 +221,10 @@ export function clientSurfaceEvent(
     ...(desktop && turn.desktopClientId ? { desktopClientId: turn.desktopClientId } : {}),
     ...(desktop && turn.desktopName ? { desktopName: turn.desktopName } : {}),
   };
-  const text = clientLine(record, turn.botName);
+  const text = clientLine(record);
   if (turn.resumed) {
     const { previous } = retainedSnapshot(history, clientSurfaceOf);
-    if (previous && clientLine(previous, turn.botName) === text) return { text: "" };
+    if (previous && clientLine(previous) === text) return { text: "" };
   }
   return { text, record };
 }

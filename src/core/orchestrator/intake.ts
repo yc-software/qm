@@ -131,7 +131,6 @@ export interface SteerTurn {
   securityPolicy: InboundScreenTurn["resolution"]["securityPolicy"];
   nameOf: (id: string) => string | undefined;
   speakerLine: (speaker: Speaker, said: string) => string;
-  botName: string;
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   takeIn: (message: IncomingMessage, registration: ArtifactRegistration) => Promise<ReturnType<typeof intakeOf>>;
@@ -157,7 +156,6 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
     securityPolicy,
     nameOf,
     speakerLine,
-    botName,
     classifyAs,
     recordScreenRequest,
     takeIn,
@@ -194,7 +192,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
         : [
             speakerLine(speaker, text),
             request?.clientSurface
-              ? clientLine({ client: request.clientSurface, desktopName: request.desktopName }, botName)
+              ? clientLine({ client: request.clientSurface, desktopName: request.desktopName })
               : "",
             text,
           ]

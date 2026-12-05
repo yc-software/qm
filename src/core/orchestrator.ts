@@ -2462,7 +2462,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id, {
             desktopClientId: input.desktopClientId,
             desktopName: input.desktopName,
-            botName,
             resumed: continueTurn || !!continuation,
           });
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
@@ -2651,7 +2650,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               securityPolicy,
               nameOf,
               speakerLine,
-              botName,
               classifyAs,
               recordScreenRequest,
               takeIn,
