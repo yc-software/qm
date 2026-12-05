@@ -81,9 +81,21 @@ impl Events {
             let module = GetModuleHandleW(None).ok().map(|m| m.into());
             let hooks =
                 (SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0), SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0));
-            let (Ok(mouse), Ok(keys)) = hooks else {
-                let _ = tx.send(Err("Input monitoring hooks could not be installed".to_string()));
-                return;
+            let (mouse, keys) = match hooks {
+                (Ok(mouse), Ok(keys)) => (mouse, keys),
+                (mouse, keys) => {
+                    let mut causes = Vec::new();
+                    for (name, hook) in [("mouse", mouse), ("keyboard", keys)] {
+                        match hook {
+                            Ok(hook) => {
+                                let _ = UnhookWindowsHookEx(hook);
+                            }
+                            Err(e) => causes.push(format!("{name}: {}", e.message())),
+                        }
+                    }
+                    let _ = tx.send(Err(format!("Input monitoring hooks could not be installed ({})", causes.join("; "))));
+                    return;
+                }
             };
             let _ = tx.send(Ok(GetCurrentThreadId()));
             let mut message = MSG::default();

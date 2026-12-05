@@ -108,14 +108,12 @@ function showSetup() {
 
 function handleComputerReply(reply) {
   if ([reply, reply.failure, reply.observation_failure].some((failure) => failure?.code === "permission_missing")) {
-    const retry = "Actions may already have completed; inspect the completion count and observe before retrying.";
-    if (process.platform === "win32")
-      return {
-        ...reply,
-        message: `QM cannot see or control apps running as administrator unless QM also runs as administrator. Ask the person to do this step or reopen that app without administrator rights. ${retry}`,
-      };
     void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
-    return { ...reply, message: `Enable computer access in the desktop setup window. ${retry}` };
+    return {
+      ...reply,
+      message:
+        "Enable computer access in the desktop setup window. Actions may already have completed; inspect the completion count and observe before retrying.",
+    };
   }
   return reply;
 }

@@ -155,9 +155,7 @@
   }
 
   const MODIFIERS = {
-    cmd: "command",
-    command: "command",
-    win: "command",
+    ...(windows ? { win: "command" } : { cmd: "command", command: "command" }),
     shift: "shift",
     opt: "option",
     option: "option",
@@ -429,7 +427,7 @@
     ? {
         machine: "PC",
         modifier: "ctrl",
-        modifiers: " Modifiers are ctrl, shift, alt and cmd, which is the Windows key.",
+        modifiers: " Modifiers are ctrl, shift, alt and win (the Windows key); cmd is refused, so shortcuts use ctrl.",
         apps: `computer.getApp(nameOrExeNameOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
 bundle_id is the app's executable file name, such as "chrome.exe"; a name matches the app's name or its executable,
   with or without .exe. All apps are available except ones running as administrator: Windows keeps them from apps

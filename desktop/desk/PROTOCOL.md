@@ -41,7 +41,7 @@ Amount   = { "pages": f64 } | { "pixels": u32 }
 Point    = { x: f64, y: f64 }
 ```
 
-`app` matches a running app's name or bundle id, case-insensitive, or its full application path (resolved through symlinks). Ambiguous matches return the candidate PIDs, bundle IDs and paths without sending input. An installed app that is not running is opened in the background (`open -g`) first. A `press_key` chord is modifiers (`cmd`, `shift`, `opt`/`alt`, `ctrl`) joined by `+` and ending in a key, which is a letter, digit, punctuation, `return`, `tab`, `space`, `delete`, `escape`, `forwarddelete`, `home`, `end`, `pageup`, `pagedown`, arrows (`left` …), or `f1`–`f20`. Keypad names such as `KP_Enter`, `KP_0` and `KP_Add`, X11 punctuation names such as `exclam`, and side-specific modifier names such as `Control_R` are also accepted.
+`app` matches a running app's name or bundle id, case-insensitive, or its full application path (resolved through symlinks). Ambiguous matches return the candidate PIDs, bundle IDs and paths without sending input. An installed app that is not running is opened in the background (`open -g`) first. A `press_key` chord is modifiers (`cmd`, or `win` on Windows, where `cmd` is refused; `shift`, `opt`/`alt`, `ctrl`) joined by `+` and ending in a key, which is a letter, digit, punctuation, `return`, `tab`, `space`, `delete`, `escape`, `forwarddelete`, `home`, `end`, `pageup`, `pagedown`, arrows (`left` …), or `f1`–`f20`. Keypad names such as `KP_Enter`, `KP_0` and `KP_Add`, X11 punctuation names such as `exclam`, and side-specific modifier names such as `Control_R` are also accepted.
 
 Example:
 

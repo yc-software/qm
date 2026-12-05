@@ -133,8 +133,9 @@ fn synthesized(format: u32, present: &[u32]) -> bool {
 fn html(fragment: &str) -> Vec<u8> {
     let head = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n";
     let start_html = head.len();
-    let body = format!("<html><body><!--StartFragment-->{fragment}<!--EndFragment--></body></html>");
-    let start_fragment = start_html + body.find(fragment).unwrap_or(0);
+    let open = "<html><body><!--StartFragment-->";
+    let body = format!("{open}{fragment}<!--EndFragment--></body></html>");
+    let start_fragment = start_html + open.len();
     let end_fragment = start_fragment + fragment.len();
     let end_html = start_html + body.len();
     let head = format!(
