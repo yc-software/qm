@@ -1,3 +1,5 @@
+import { searchTerms } from "./text-search";
+
 export type Range = readonly [number, number];
 
 export interface TextMatch {
@@ -11,14 +13,6 @@ function isWordChar(ch: string): boolean {
 
 function atWordStart(text: string, at: number): boolean {
   return at === 0 || !isWordChar(text[at - 1]!);
-}
-
-function queryTerms(query: string): string[] {
-  return query
-    .toLowerCase()
-    .split(" ")
-    .map((term) => term.trim())
-    .filter(Boolean);
 }
 
 function mergeRanges(ranges: Range[]): Range[] {
@@ -52,7 +46,7 @@ function initials(lower: string, term: string): Range[] | null {
 }
 
 export function matchText(text: string, query: string): TextMatch | null {
-  const terms = queryTerms(query);
+  const terms = searchTerms(query);
   const lower = text.toLowerCase();
   const ranges: Range[] = [];
   let score = 0;
@@ -71,7 +65,7 @@ export function matchText(text: string, query: string): TextMatch | null {
 export function termRanges(text: string, query: string): Range[] {
   const lower = text.toLowerCase();
   const ranges: Range[] = [];
-  for (const term of queryTerms(query)) {
+  for (const term of searchTerms(query)) {
     for (let at = lower.indexOf(term); at !== -1; at = lower.indexOf(term, at + term.length)) {
       ranges.push([at, at + term.length]);
     }
