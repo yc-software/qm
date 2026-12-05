@@ -67,6 +67,7 @@ const searchState = {
   failed: false,
   loading: false,
   selKey: "",
+  selChat: "",
   selectionMoved: false,
   previewKey: "",
   unfolded: new Set<string>(),
@@ -98,6 +99,7 @@ function clearResults(): void {
   searchState.loading = false;
   searchState.failed = false;
   searchState.selKey = "";
+  searchState.selChat = "";
   searchState.selectionMoved = false;
   searchState.unfolded.clear();
 }
@@ -241,14 +243,18 @@ function selIndex(): number {
   if (!searchState.selectionMoved) return 0;
   const exact = rows.findIndex((row) => row.key === searchState.selKey);
   if (exact >= 0) return exact;
-  const chatId = searchState.selKey.split(":")[1];
-  const sameChat = rows.findIndex((row) => "chat" in row && row.chat.id === chatId);
-  return Math.max(0, sameChat);
+  return Math.max(0, chatIndex(searchState.selChat));
+}
+
+function chatIndex(id: string): number {
+  return rows.findIndex((row) => "chat" in row && row.chat.id === id);
 }
 
 function select(index: number): void {
+  const row = rows[index];
   searchState.selectionMoved = true;
-  searchState.selKey = rows[index]?.key ?? "";
+  searchState.selKey = row?.key ?? "";
+  searchState.selChat = row && "chat" in row ? row.chat.id : "";
   settlePreview();
 }
 
@@ -368,11 +374,10 @@ function activate(row: Row): void {
   if (row.kind === "ask") return askQm();
   if (row.kind === "more") {
     searchState.unfolded.add(row.chat.id);
-    searchState.selectionMoved = true;
-    searchState.selKey = `chat:${row.chat.id}`;
+    rows = buildRows();
+    select(chatIndex(row.chat.id) + HITS_PER_CHAT + 1);
     draw();
-    select(selIndex() + HITS_PER_CHAT + 1);
-    return draw();
+    return host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus();
   }
   closeChatSearch();
   if (row.kind === "resource") return location.assign(row.hit.href);
