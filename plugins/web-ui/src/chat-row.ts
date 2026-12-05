@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { lexer, type Token, type Tokens } from "marked";
-import { termRanges } from "./search-match";
+import { markTerms, searchTerms, termRanges } from "./text-search";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -63,24 +63,11 @@ export function plainText(text: string): string {
   return flatten(lexer(text), "\n");
 }
 
-export function marked(text: string, ranges: readonly (readonly [number, number])[]): TemplateResult {
-  if (!ranges.length) return html`${text}`;
-  const parts: (string | TemplateResult)[] = [];
-  let at = 0;
-  for (const [from, to] of ranges) {
-    if (from > at) parts.push(text.slice(at, from));
-    parts.push(html`<mark>${text.slice(from, to)}</mark>`);
-    at = to;
-  }
-  if (at < text.length) parts.push(text.slice(at));
-  return html`${parts}`;
-}
-
 export function markedNear(text: string, query: string, lead: number, chars = text.length): TemplateResult {
-  const first = termRanges(text, query)[0]?.[0] ?? 0;
+  const terms = searchTerms(query);
+  const first = termRanges(text, terms)[0]?.[0] ?? 0;
   const from = first > lead * 2 ? first - lead : 0;
-  const shown = `${from ? "…" : ""}${text.slice(from, from + chars)}`;
-  return marked(shown, termRanges(shown, query));
+  return markTerms(`${from ? "…" : ""}${text.slice(from, from + chars)}`, terms);
 }
 
 const reducedMotion = (): boolean => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;

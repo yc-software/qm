@@ -1,6 +1,4 @@
-import { searchTerms } from "./text-search";
-
-export type Range = readonly [number, number];
+import { mergeRanges, sameLengthLower, searchTerms, type Range } from "./text-search";
 
 export interface TextMatch {
   score: number;
@@ -13,16 +11,6 @@ function isWordChar(ch: string): boolean {
 
 function atWordStart(text: string, at: number): boolean {
   return at === 0 || !isWordChar(text[at - 1]!);
-}
-
-function mergeRanges(ranges: Range[]): Range[] {
-  const merged: [number, number][] = [];
-  for (const [from, to] of [...ranges].sort((a, b) => a[0] - b[0])) {
-    const last = merged.at(-1);
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else merged.push([from, to]);
-  }
-  return merged;
 }
 
 function bestOccurrence(lower: string, term: string): Range | null {
@@ -47,7 +35,7 @@ function initials(lower: string, term: string): Range[] | null {
 
 export function matchText(text: string, query: string): TextMatch | null {
   const terms = searchTerms(query);
-  const lower = text.toLowerCase();
+  const lower = sameLengthLower(text);
   const ranges: Range[] = [];
   let score = 0;
   for (const term of terms) {
@@ -60,15 +48,4 @@ export function matchText(text: string, query: string): TextMatch | null {
     ranges.push(range);
   }
   return { score, ranges: mergeRanges(ranges) };
-}
-
-export function termRanges(text: string, query: string): Range[] {
-  const lower = text.toLowerCase();
-  const ranges: Range[] = [];
-  for (const term of searchTerms(query)) {
-    for (let at = lower.indexOf(term); at !== -1; at = lower.indexOf(term, at + term.length)) {
-      ranges.push([at, at + term.length]);
-    }
-  }
-  return mergeRanges(ranges);
 }

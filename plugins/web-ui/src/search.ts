@@ -12,8 +12,9 @@ import { resourceResults, matchResources, type ResourceHit, type ResourceSearchR
 import { icon } from "./icons";
 import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
-import { marked, markedNear, plainText, whenLabel } from "./chat-row";
-import { matchText, termRanges, type Range } from "./search-match";
+import { markedNear, plainText, whenLabel } from "./chat-row";
+import { matchText } from "./search-match";
+import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
 import { peekTpl, stopPeekLoad, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
 
@@ -203,12 +204,13 @@ function chatEntries(): ChatEntry[] {
     if (!chat) {
       const session = sessionsState.list.find((s) => s.id === hit.sessionId) ?? null;
       const title = session ? sessionTitle(session) : hit.title?.trim() || hit.channelName || "Untitled chat";
+      const ranges = termRanges(title, searchTerms(q));
       chat = session
-        ? entryFor(session, termRanges(title, q))
+        ? entryFor(session, ranges)
         : {
             id: hit.sessionId,
             title,
-            ranges: termRanges(title, q),
+            ranges,
             at: hit.createdAt,
             archived: Boolean(hit.archived),
             session: null,
@@ -442,7 +444,7 @@ function rowTpl(row: Row, i: number): TemplateResult {
       i,
       chat.archived ? "chat archived" : "chat",
       html`<span class="row-lead">${chatLead(chat)}</span>
-        <span class="chat-search-title" dir="auto">${marked(chat.title, chat.ranges)}</span>
+        <span class="chat-search-title" dir="auto">${markRanges(chat.title, chat.ranges)}</span>
         ${chat.archived ? html`<em class="chat-search-tag">Archived</em>` : nothing}
         ${chat.context ? html`<span class="row-context">${chat.context}</span>` : nothing}
         <span class="row-when">${whenLabel(chat.at)}</span>`,
@@ -471,7 +473,7 @@ function rowTpl(row: Row, i: number): TemplateResult {
       i,
       "resource",
       html`<span class="row-lead">${icon(hit.glyph, 14)}</span>
-        <span class="chat-search-title">${marked(hit.title, termRanges(hit.title, searchState.query))}</span>
+        <span class="chat-search-title">${markTerms(hit.title, searchTerms(searchState.query))}</span>
         <span class="chat-search-desc">${hit.description}</span>`,
     );
   }
@@ -542,7 +544,7 @@ function previewTpl(): TemplateResult | typeof nothing {
     query: searchState.query,
     fallback: html`<div class="peek-line match">
       <div class="peek-who"><bdi>${hitWho(row.hit)}</bdi> · ${whenLabel(row.hit.createdAt)}</div>
-      <div class="peek-text" dir="auto">${marked(snippet, termRanges(snippet, searchState.query))}</div>
+      <div class="peek-text" dir="auto">${markTerms(snippet, searchTerms(searchState.query))}</div>
     </div>`,
   });
 }
