@@ -118,6 +118,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "roomAudience"
+  | "canReadRoomSession"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -151,6 +152,7 @@ export function createSessionMethods(
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
+    canReadRoomSession,
     grantsReachRoom,
     sessionAudienceFor,
     sessionsForViewer,
@@ -289,7 +291,7 @@ export function createSessionMethods(
   const storedItemsAt = (sessionId: string, seqs: number[]) => deps.sessions.getItems(sessionId, { seqs });
 
   const viewerStoredItemsAt = async (sessionId: string, principalId: string, seqs: number[]) => {
-    if (!(await deps.sessions.participantsOf(sessionId)).includes(principalId)) return [];
+    if (!(await deps.sessions.participantsOf(sessionId)).some((id) => samePerson(id, principalId))) return [];
     return storedItemsAt(sessionId, seqs);
   };
 
@@ -1051,31 +1053,37 @@ export function createSessionMethods(
         if (await deps.sessions.scopeHasSessions(channelScope)) return { status: "channel_in_use" };
         link = { channelId: match.channelId, channelName: match.name };
       }
-      const prevDerived = existing.channelMemberIds ?? [];
-      const manual = new Set([existing.ownerId, ...existing.memberIds]);
-      const result = await deps.projects.setSlackChannel(id, principalId, link, async ({ project, changed }) => {
-        if (changed)
-          h.recordAudit({
-            at: Date.now(),
-            principalId,
-            action: link ? "project.slack_channel.link" : "project.slack_channel.unlink",
-            resource: link?.channelId ?? existing.slackChannel?.channelId ?? "",
-            scopeLabel: projectScopeId(project.id),
-          });
-        if (!link) {
-          for (const m of prevDerived) {
-            if (manual.has(m)) continue;
+      const result = await deps.projects.setSlackChannel(
+        id,
+        principalId,
+        link,
+        async ({ project, changed }, previous) => {
+          if (changed)
             h.recordAudit({
               at: Date.now(),
               principalId,
-              action: "project.member.remove",
-              resource: m,
+              action: link ? "project.slack_channel.link" : "project.slack_channel.unlink",
+              resource: link?.channelId ?? previous?.slackChannel?.channelId ?? existing.slackChannel?.channelId ?? "",
               scopeLabel: projectScopeId(project.id),
             });
-            await reconcileProjectMember(project, m, false);
+          const droppedChannel =
+            !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
+          if (changed && droppedChannel) {
+            const manual = new Set([project.ownerId, ...project.memberIds]);
+            for (const m of previous?.channelMemberIds ?? []) {
+              if (manual.has(m)) continue;
+              h.recordAudit({
+                at: Date.now(),
+                principalId,
+                action: "project.member.remove",
+                resource: m,
+                scopeLabel: projectScopeId(project.id),
+              });
+              await reconcileProjectMember(project, m, false);
+            }
           }
-        }
-      });
+        },
+      );
       if (result.status !== "ok") return result;
       if (link) await syncProjectChannelRoster(result.project, principalId);
       const fresh = (await deps.projects.get(id)) ?? result.project;
@@ -1203,6 +1211,7 @@ export function createSessionMethods(
     },
 
     roomAudience,
+    canReadRoomSession,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },
@@ -1346,7 +1355,7 @@ export function createSessionMethods(
       return projects.withRosterLock(projectId, async (project) => {
         if (project.orgId !== orgIdOf()) return null;
         const members = await projects.members(parsed.ref);
-        if (!members?.includes(principalId)) return null;
+        if (!members?.some((id) => samePerson(id, principalId))) return null;
         return fork(members);
       });
     },
@@ -1375,7 +1384,7 @@ export function createSessionMethods(
         return { session: { ...stored, canContinue: await canContinueOnWeb(principalId, stored) } };
       };
       if (parsed.kind === "personal") {
-        return parsed.ref === principalId ? create() : null;
+        return samePerson(parsed.ref, principalId) ? create() : null;
       }
       const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
       if (projectId) {
@@ -1384,7 +1393,7 @@ export function createSessionMethods(
         return projects.withRosterLock(projectId, async (project) => {
           if (project.orgId !== orgIdOf()) return null;
           const members = await projects.members(parsed.ref);
-          if (!members?.includes(principalId)) return null;
+          if (!members?.some((id) => samePerson(id, principalId))) return null;
           return create(members, project.name);
         });
       }

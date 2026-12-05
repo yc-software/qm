@@ -257,6 +257,21 @@ test("an email in two tenants picks one on the chooser and signs in under it", a
   assert.deepEqual(admissions, [beta]);
 });
 
+const navBody = (path: string, headers: Record<string, string>, method = "GET", body?: string) =>
+  new Promise<string>((resolve, reject) =>
+    request(
+      `${base}${path}`,
+      { method, headers: { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", ...headers } },
+      (res) => {
+        let out = "";
+        res.on("data", (c: Buffer) => (out += c));
+        res.on("end", () => resolve(out));
+      },
+    )
+      .on("error", reject)
+      .end(body),
+  );
+
 test("only a sign-in the identity provider just performed opens the app without the confirmation card", async () => {
   tenants = [{ id: alpha }];
   const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}`;
@@ -264,7 +279,7 @@ test("only a sign-in the identity provider just performed opens the app without 
     assert.equal(signedIn.status, 302);
     assert.equal(signedIn.headers.get("location"), desktop);
     const cookie = ["portal_session", "portal_fresh_sign_in"].map((name) => cookieFrom(signedIn, name)).filter(Boolean);
-    return (await fetch(`${base}${desktop}`, { headers: { cookie: cookie.join("; ") } })).text();
+    return navBody(desktop, { cookie: cookie.join("; ") });
   };
   assert.match(
     await follow(await callback(desktop, 0)),
@@ -305,13 +320,15 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   const verifier = "v".repeat(43);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = "s".repeat(43);
-  const page = await fetch(`${base}/auth/desktop?challenge=${challenge}&state=${state}`, {
-    method: "POST",
-    headers: { cookie, origin },
-  });
-  const code = new URL(/href="([^"]+)"/.exec(await page.text())![1]!.replaceAll("&amp;", "&")).searchParams.get(
-    "code",
-  )!;
+  const desk = `/auth/desktop?challenge=${challenge}&state=${state}`;
+  const confirm = /name="confirm" value="([^"]+)"/.exec(await navBody(desk, { cookie }))![1]!;
+  const html = await navBody(
+    desk,
+    { cookie, origin, "sec-fetch-site": "same-origin" },
+    "POST",
+    `confirm=${encodeURIComponent(confirm)}`,
+  );
+  const code = new URL(/href="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&")).searchParams.get("code")!;
   const redeemed = await fetch(`${base}/auth/desktop/redeem`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },

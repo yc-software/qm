@@ -3,7 +3,9 @@ import {
   DESKTOP_LAUNCH_SCRIPT_HASH,
   desktopChallenge,
   freshSignInFor,
+  mintDesktopConfirm,
   mintDesktopLogin,
+  openDesktopConfirm,
   openDesktopLogin,
   sealFreshSignIn,
 } from "./desktop-login.ts";
@@ -398,11 +400,16 @@ function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_
     {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": csp,
+      "cross-origin-opener-policy": "same-origin",
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
     },
     html,
   );
+}
+
+function isTopLevelNavigation(req: IncomingMessage): boolean {
+  return req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
 }
 
 const sameOriginRequest = (req: IncomingMessage) => sameOriginFor(req, ORIGIN);
@@ -594,10 +601,12 @@ async function handleSecretDrop(
   const bodyText = await r.text();
   const ct = r.headers.get("content-type") ?? (isPost ? "application/json" : "text/html; charset=utf-8");
   const csp = r.headers.get("content-security-policy");
+  const coop = r.headers.get("cross-origin-opener-policy");
   res.writeHead(r.status, {
     "content-type": ct,
     "cache-control": "no-store",
     ...(csp ? { "content-security-policy": csp } : {}),
+    ...(coop ? { "cross-origin-opener-policy": coop } : {}),
   });
   return void res.end(bodyText);
 }
@@ -834,8 +843,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return proxyToAppHost(req, res, CORE, clientIpOf(req));
   }
 
-  if (req.headers["service-worker"] !== undefined)
-    return json(res, 403, { error: "forbidden", message: "this site registers no service workers" });
+  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker") {
+    return json(res, 403, { error: "forbidden" });
+  }
 
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
   if (crossOrigin && method === "OPTIONS") return answerPreflight(res);
@@ -1263,24 +1273,61 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     ]);
     return json(res, 200, { ok: true });
   }
+  res.setHeader("cross-origin-opener-policy", "same-origin");
   if (req.method !== "GET" && req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
+  if (
+    !isTopLevelNavigation(req) ||
+    (req.method === "POST" && (req.headers["sec-fetch-site"] !== "same-origin" || !sameOriginRequest(req)))
+  )
+    return json(res, 403, { error: "forbidden" });
   const challenge = url.searchParams.get("challenge") ?? "";
   const state = url.searchParams.get("state") ?? "";
   if (!desktopChallenge(challenge) || !desktopChallenge(state))
     return json(res, 400, { error: "invalid_desktop_request" });
-  if (req.method === "POST" && !sameOriginRequest(req)) return json(res, 403, { error: "forbidden" });
-  const session = renewSessionCookie(req, res) ?? currentSession(req);
-  if (!session) {
+  const existing = currentSession(req);
+  if (!existing) {
     res.writeHead(303, {
       location: `/auth/login?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
+  if (req.method === "POST") {
+    let confirm: string;
+    try {
+      confirm = new URLSearchParams(await readBody(req, 8192)).get("confirm") ?? "";
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
+      throw error;
+    }
+    const confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
+    if (confirmStatus === "expired")
+      return sendHtml(
+        res,
+        410,
+        cardPage({
+          title: "Sign-in expired",
+          heading: "Sign-in request expired",
+          icon: LOCK_ICON,
+          warn: true,
+          msg: "This sign-in request has expired. Start sign-in again from the QM app.",
+          actions: "",
+          help: "",
+        }),
+      );
+    if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
+  }
+  const session = renewSessionCookie(req, res) ?? existing;
   if (
     req.method === "GET" &&
-    !freshSignInFor(readCookie(req.headers.cookie, "portal_fresh_sign_in"), tmpKey, `${url.pathname}${url.search}`)
+    !freshSignInFor(
+      readCookie(req.headers.cookie, "portal_fresh_sign_in"),
+      session,
+      tmpKey,
+      `${url.pathname}${url.search}`,
+    )
   ) {
+    const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state, TMP_TTL_S);
     return sendHtml(
       res,
       200,
@@ -1289,7 +1336,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
         heading: "Sign in to the QM app",
         icon: LOCK_ICON,
         msg: `Continue as ${session.sub}.`,
-        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><button class="btn primary" type="submit">Open QM</button></form>`,
+        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open QM</button></form>`,
         help: "Only continue if you just started sign-in in the QM app on this device.",
       }),
     );
@@ -1686,11 +1733,15 @@ async function finishSignIn(
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
   if (freshAuth && !principal.appOnly)
     setSession(res, [
-      setCookie("portal_fresh_sign_in", sealFreshSignIn(location, tmpKey, TMP_TTL_S), {
-        path: "/auth/desktop",
-        maxAge: TMP_TTL_S,
-        secure: SECURE_COOKIES,
-      }),
+      setCookie(
+        "portal_fresh_sign_in",
+        sealFreshSignIn(location, { sub: principal.sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
+        {
+          path: "/auth/desktop",
+          maxAge: TMP_TTL_S,
+          secure: SECURE_COOKIES,
+        },
+      ),
     ]);
   res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
