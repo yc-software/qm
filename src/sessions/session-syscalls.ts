@@ -822,19 +822,32 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return sessions.filter((session) => hasAllPeople(bySession.get(session.id) ?? [], memberIds));
       }
 
-      async function sameTree(current: Session, target: Session): Promise<boolean> {
+      async function sameTree(
+        current: Session,
+        target: Session,
+        sessions: Pick<SessionStore, "get"> = deps.sessions,
+        callerRoot?: () => Promise<Session>,
+      ): Promise<boolean> {
         if (target.id === current.id || target.parentSessionId === current.id || current.parentSessionId === target.id)
           return true;
-        const [callerRoot, targetRoot] = await Promise.all([
-          sessionTreeRoot(deps.sessions, current),
-          sessionTreeRoot(deps.sessions, target),
+        const [a, b] = await Promise.all([
+          callerRoot ? callerRoot() : sessionTreeRoot(sessions, current),
+          sessionTreeRoot(sessions, target),
         ]);
-        return callerRoot.id === targetRoot.id;
+        return a.id === b.id;
       }
 
-      async function canReadCrossTree(target: Session, members: readonly Principal[]): Promise<boolean> {
+      async function canAccessCrossTree(
+        target: Session,
+        audience: { members: Principal[]; inOwnPrivate: boolean } | null,
+        participantsMatch: boolean | (() => Promise<boolean>),
+      ): Promise<boolean> {
+        if (!audience) return false;
+        const matched = typeof participantsMatch === "boolean" ? participantsMatch : await participantsMatch();
+        if (!matched) return false;
+        if (audience.inOwnPrivate) return true;
         if (!isSidebarSession(target) || !deps.conversations) return false;
-        return deps.conversations.canReadRoomSession(target, binding.capability, members);
+        return deps.conversations.canReadRoomSession(target, binding.capability, audience.members);
       }
 
       async function canReadTarget(
@@ -842,10 +855,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         target: Session,
         audience: { members: Principal[]; inOwnPrivate: boolean },
       ): Promise<boolean> {
-        if (!(await allParticipantsPresent(target.id, audience.members))) return false;
-        if (audience.inOwnPrivate) return true;
-        if (await sameTree(current, target)) return true;
-        return canReadCrossTree(target, audience.members);
+        if (audience.inOwnPrivate || (await sameTree(current, target)))
+          return allParticipantsPresent(target.id, audience.members);
+        return canAccessCrossTree(target, audience, () => allParticipantsPresent(target.id, audience.members));
       }
 
       function isUnsolicitedAmbient(): boolean {
@@ -914,26 +926,66 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             if (!messages.length && !timeoutMs) return [];
             const { request: caller, current } = await resolveCaller();
             const audience = await liveAudience();
-            const bySender = audience
-              ? await deps.sessions.participantsOfMany(messages.map((message) => message.senderId))
-              : undefined;
-            const memberIds = audience?.members.map((person) => person.id) ?? [];
+            const unsolicited = isUnsolicitedAmbient();
             const visible: SessionMessage[] = [];
-            for (const message of messages) {
-              const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
-              if (!sender || sender.scopeId !== binding.scopeId) continue;
-              if (deps.authorize && !(await deps.authorize(sender, caller))) continue;
-              if (!(await unsolicitedAmbientOwnTree(current, sender))) {
-                if (!audience) continue;
-                if (
-                  !(await sameTree(current, sender)) &&
-                  (!hasAllPeople(bySender?.get(sender.id) ?? [], memberIds) ||
-                    (!audience.inOwnPrivate && !(await canReadCrossTree(sender, audience.members))))
-                )
-                  continue;
+            if (audience || unsolicited) {
+              const senderIds = [...new Set(messages.map((message) => message.senderId))];
+              const bySender = audience ? await deps.sessions.participantsOfMany(senderIds) : undefined;
+              const memberIds = audience?.members.map((person) => person.id) ?? [];
+              const senderAllowed = new Map<string, boolean>();
+              const fetched = new Map<string, Promise<Session | null>>();
+              const cachedSessions = {
+                get(id: string) {
+                  let pending = fetched.get(id);
+                  if (!pending) {
+                    pending = deps.sessions.get(id);
+                    fetched.set(id, pending);
+                  }
+                  return pending;
+                },
+              };
+              let callerRoot: Promise<Session> | undefined;
+              const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
+              for (const message of messages) {
+                let ok = senderAllowed.get(message.senderId);
+                if (ok === undefined) {
+                  ok = false;
+                  const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
+                  if (
+                    sender &&
+                    sender.scopeId === binding.scopeId &&
+                    (!deps.authorize || (await deps.authorize(sender, caller)))
+                  ) {
+                    if (audience?.inOwnPrivate) {
+                      ok = await canAccessCrossTree(
+                        sender,
+                        audience,
+                        hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                      );
+                    } else {
+                      const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
+                      if (
+                        unsolicited &&
+                        inSameTree &&
+                        (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
+                      )
+                        ok = true;
+                      else if (audience)
+                        ok =
+                          inSameTree ||
+                          (await canAccessCrossTree(
+                            sender,
+                            audience,
+                            hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                          ));
+                    }
+                  }
+                  senderAllowed.set(message.senderId, ok);
+                }
+                if (!ok) continue;
+                visible.push(message);
+                if (visible.length >= 4) break;
               }
-              visible.push(message);
-              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
@@ -1062,9 +1114,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               if (!(await sameTree(current, target))) {
                 const audience = await liveAudience();
                 if (
-                  !audience ||
-                  !(await allParticipantsPresent(target.id, audience.members)) ||
-                  (!audience.inOwnPrivate && !(await canReadCrossTree(target, audience.members)))
+                  !(await canAccessCrossTree(target, audience, () =>
+                    allParticipantsPresent(target.id, audience!.members),
+                  ))
                 )
                   return { ok: false, message: missingTarget(input.target) };
               }
