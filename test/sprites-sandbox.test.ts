@@ -571,6 +571,7 @@ test("a computer's memory size is its sprite resources policy and a restart resi
   assert.equal(sandbox.profile.spec?.memoryMb, undefined);
   const h = await sandbox.provision(scope, { size: { memoryGb: 4 } });
   assert.deepEqual(fake.resources(h.id), { limitMB: 4096 });
+  assert.deepEqual(fake.restarts(), [h.id]);
   await sandbox.restartComputer!(scope, { memoryGb: 6 });
   assert.deepEqual(fake.resources(h.id), { limitMB: 6144 });
   const unsized = await sandbox.provision(personalScope("unsized"));

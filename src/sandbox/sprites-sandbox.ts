@@ -307,13 +307,14 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     egressPolicyByName.set(name, want);
   }
 
-  async function applyResources(name: string): Promise<void> {
+  async function applyResources(name: string): Promise<boolean> {
     const memoryGb = sizeByName.get(name);
-    if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return;
+    if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return false;
     await attempt(`resources policy ${name}`, () =>
       sprite(name).updateResourcesPolicy({ memory: { limitMB: memoryGb * 1024 } }),
     );
     appliedSize.set(name, memoryGb);
+    return true;
   }
 
   async function spriteExists(name: string): Promise<boolean> {
@@ -445,7 +446,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const scope = base.scopeFor(name);
         try {
           if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
-          await applyResources(name);
+          if (await applyResources(name)) await attempt(`restart ${name}`, () => sprite(name).restart());
           const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
