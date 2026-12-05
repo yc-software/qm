@@ -182,6 +182,13 @@ async function updatePersona(ctx: ApiCtx): Promise<void> {
   respond(ctx, result, "persona");
 }
 
+async function setPersonaReport(ctx: ApiCtx): Promise<void> {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, "body");
+  if (!personas || !principalId) return;
+  respond(ctx, await personas.report(tenantOf(ctx), principalId, ctx.params.id!, ctx.body), "report");
+}
+
 function auditPersona(ctx: ApiCtx, principalId: string, personaId: string, action: string, resource: string): void {
   audit(ctx, { principalId, action, resource, scopeLabel: scopeId("persona", personaId) });
 }
@@ -457,6 +464,7 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
       handle: restorePersonaVersion,
     },
     { method: "PUT", path: "/v1/personas/:id/access", browser: true, auth: "either", handle: setPersonaAccess },
+    { method: "PUT", path: "/v1/personas/:id/report", browser: true, auth: "either", handle: setPersonaReport },
     { method: "POST", path: "/v1/personas/:id/credentials", browser: "self", auth: "either", handle: attachCredential },
     {
       method: "DELETE",

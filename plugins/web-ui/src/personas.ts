@@ -18,16 +18,18 @@ import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
-import { cronTitle, openCronById } from "./crons";
+import { openCronById } from "./crons";
 import {
+  BOT_MOOD_LABELS,
   BOT_STATE_LABELS,
   botAvatarTpl,
+  botReportTpl,
   botTintStyle,
   botStatus,
   botStatusText,
   botStatusTpl,
   compareBotStatus,
-  type BotState,
+  type BotMood,
   type BotStatus,
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
@@ -154,13 +156,13 @@ function backToList(): void {
   });
 }
 
-function statusOf(persona: Pick<PersonaView, "id" | "crons">): BotStatus {
-  return botStatus(persona.id, sessionsState.list, persona.crons);
+function statusOf(persona: Pick<PersonaView, "id" | "crons" | "report">): BotStatus {
+  return botStatus(persona.id, sessionsState.list, persona.crons, persona.report ?? null);
 }
 
-const statusTextOf = (status: BotStatus) => botStatusText(status, sessionTitle, cronTitle);
+const statusTextOf = (status: BotStatus) => botStatusText(status, sessionTitle);
 
-function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons">[]): string {
+function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons" | "report">[]): string {
   return personas
     .map((persona) => {
       const status = statusOf(persona);
@@ -168,11 +170,11 @@ function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons">[]): 
       return [
         persona.id,
         status.state,
-        text.lead,
-        text.subject,
-        text.time,
+        text?.lead ?? "",
+        text?.subject ?? "",
+        text?.time ?? "",
         status.recent.map((s) => s.id).join(","),
-        status.note?.at ?? "",
+        status.report?.at ?? "",
       ].join("|");
     })
     .join("\n");
@@ -267,17 +269,27 @@ function rosterRank(): Map<string, number> {
 }
 
 function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
-  const states: BotState[] = ["working", "waiting", "scheduled", "resting"];
-  const counts = states
-    .map((state) => ({ state, count: statuses.filter((status) => status.state === state).length }))
-    .filter((entry) => entry.count);
+  const moods: BotMood[] = ["blocked", "worsening", "healthy"];
+  const counts = [
+    ...moods.map((mood) => ({
+      mood,
+      state: null,
+      label: BOT_MOOD_LABELS[mood],
+      count: statuses.filter((status) => status.report?.mood === mood).length,
+    })),
+    ...(["working", "waiting"] as const).map((state) => ({
+      mood: null,
+      state,
+      label: BOT_STATE_LABELS[state],
+      count: statuses.filter((status) => status.state === state).length,
+    })),
+  ].filter((entry) => entry.count);
   if (!counts.length) return html``;
   return html`<div class="bot-roster" aria-label="Bots by status">
     ${counts.map(
-      ({ state, count }) =>
-        html`<span class="bot-roster-item" data-state=${state}
-          ><span class="bot-roster-dot" aria-hidden="true"></span
-          ><b>${count}</b> ${BOT_STATE_LABELS[state].toLowerCase()}</span
+      ({ mood, state, label, count }) =>
+        html`<span class="bot-roster-item" data-mood=${mood ?? nothing} data-state=${state ?? nothing}
+          ><span class="bot-roster-dot" aria-hidden="true"></span><b>${count}</b> ${label.toLowerCase()}</span
         >`,
     )}
   </div>`;
@@ -317,12 +329,6 @@ function sharePersona(persona: PersonaView): Promise<void> {
   );
 }
 
-function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
-  return html`<blockquote class="bot-note" dir="auto">
-    <span class="bot-note-text">${note.text}</span>
-  </blockquote>`;
-}
-
 function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
   const drop = botDropHandlers(persona.id);
   return html`
@@ -349,14 +355,17 @@ function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
         </div>
         <p class="bot-row-description" dir="auto">${persona.description}</p>
       </div>
-      <div class="bot-row-side">
-        ${botStatusTpl(statusTextOf(status), status.state)} ${status.note ? noteTpl(status.note) : nothing}
-      </div>
+      <div class="bot-row-side">${status.report ? botReportTpl(status.report) : nothing} ${botStatusLine(status)}</div>
       <button class="btn bot-row-chat" type="button" @click=${() => void chatWithPersona(persona)}>
         ${icon(MessageSquare, 14)}<span>Chat</span>
       </button>
     </article>
   `;
+}
+
+function botStatusLine(status: BotStatus): TemplateResult | typeof nothing {
+  const text = statusTextOf(status);
+  return text ? botStatusTpl(text, status.state) : nothing;
 }
 
 async function busy(persona: PersonaView, work: () => Promise<void>, fallback: string): Promise<void> {
@@ -520,11 +529,9 @@ async function openPersona(
           void openPersona(personaId, "", { push: true, manage: true }).then(() => {
             if (field) focusManageField(field);
           }),
-        onOpenCron: openPersonaCron,
         statusOf,
         statusTextOf,
         presenceKeyOf,
-        noteTpl,
         fetchPersona,
         setRedraw: (draw) => {
           redrawDetail = draw;

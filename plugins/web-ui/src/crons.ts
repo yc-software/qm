@@ -178,7 +178,7 @@ function clipWords(text: string, max = 64): string {
   return `${(wordCut.length >= max * 0.55 ? wordCut : cut).trim()}…`;
 }
 
-export function cronTitle(c: Pick<CronView, "title" | "action" | "message">): string {
+function cronTitle(c: Pick<CronView, "title" | "action" | "message">): string {
   return c.title?.trim() || clipWords(cronText(c), 58) || "(untitled cron)";
 }
 

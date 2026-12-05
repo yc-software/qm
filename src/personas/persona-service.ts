@@ -15,7 +15,10 @@ import {
   type PersonaAccessEntry,
   type Persona,
   type PersonaAccess,
+  PERSONA_MOODS,
   type PersonaFields,
+  type PersonaMood,
+  type PersonaReport,
   type PersonaStore,
   type PersonaSummary,
   type PersonaVersionPage,
@@ -62,6 +65,7 @@ export interface PersonaService {
   route(tenant: Tenant, principalId: string, draft: unknown): Promise<PersonaResult<{ personaId: string | null }>>;
   fillMissingIcons(tenant: Tenant): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
+  report(tenant: Tenant, principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaReport>>;
   remove(principalId: string, id: string, onRevoked: (grantId: string) => void): Promise<PersonaResult<true>>;
   versions(
     principalId: string,
@@ -125,6 +129,20 @@ function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | strin
     fields.icon = body.icon;
   }
   return fields;
+}
+
+const REPORT_MAX_CHARS = 400;
+
+function reportFrom(input: unknown): PersonaReport | string {
+  const body = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (!PERSONA_MOODS.includes(body.mood as PersonaMood)) return `mood must be one of ${PERSONA_MOODS.join(", ")}`;
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  const ask = typeof body.ask === "string" ? body.ask.trim() : "";
+  if (!text) return "text required";
+  if (body.ask !== undefined && body.ask !== null && typeof body.ask !== "string") return "ask must be a string";
+  if (text.length > REPORT_MAX_CHARS || ask.length > REPORT_MAX_CHARS)
+    return `text and ask must each be at most ${REPORT_MAX_CHARS} characters`;
+  return { mood: body.mood as PersonaMood, text, ...(ask ? { ask } : {}), at: Date.now() };
 }
 
 export function createPersonaService(deps: {
@@ -283,6 +301,13 @@ export function createPersonaService(deps: {
         if (typeof fields === "string") return { status: "invalid", message: fields };
         const updated = await store.update(id, fields, principalId);
         return updated ? { status: "ok", value: { ...updated, role: held } } : { status: "not_found" };
+      });
+    },
+    report(tenant, principalId, id, input) {
+      return guarded<PersonaReport>(principalId, id, "write", async () => {
+        const report = reportFrom(input);
+        if (typeof report === "string") return { status: "invalid", message: report };
+        return (await store.setReport(tenant, id, report)) ? { status: "ok", value: report } : { status: "not_found" };
       });
     },
     versions(principalId, id, page) {
@@ -444,8 +469,16 @@ export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, shares
       `Memory is the exception to where writes land: what you save here goes to ${persona.name}'s notebook, which every conversation using ${persona.name} reads.`,
     );
   if (persona.description.trim()) lines.push(`Purpose: ${persona.description.trim()}`);
+  lines.push(reportPrompt(persona));
   if (persona.instructions.trim()) lines.push("", persona.instructions.trim());
   return lines.join("\n");
+}
+
+function reportPrompt({ id, name, report }: Persona): string {
+  const current = report
+    ? `It reads (${new Date(report.at).toISOString().slice(0, 16)}Z): ${report.mood}. ${report.text}${report.ask ? ` Needs from owner: ${report.ask}` : ""}`
+    : "There is none yet.";
+  return `${name}'s report heads its row on the Bots page, like a game advisor briefing the owner. ${current} When the state of ${name}'s domain changes, rewrite it with PUT /v1/personas/${id}/report {mood: ${PERSONA_MOODS.join("|")}, text, ask?}: text is one or two sentences in ${name}'s voice on how its domain stands and the one thing it is doing about it; ask is what it needs from its owner, if anything. Write about the domain, never plumbing such as sandbox IDs, exit codes or job names.`;
 }
 
 export function threadPersona(

@@ -1,6 +1,6 @@
 import { html, nothing, svg, type TemplateResult } from "lit";
 import type { CoreSession, ProjectIcon } from "./core-bridge";
-import { cronNextFire, formatCronDateTime } from "./cron-format";
+import { cronNextFire } from "./cron-format";
 import type { CronView } from "./crons";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
@@ -8,19 +8,27 @@ import { hashOf, relTime, sheenLabel, workingWave } from "./ui";
 
 export type BotCron = Pick<
   CronView,
-  | "id"
-  | "title"
-  | "action"
-  | "message"
-  | "schedule"
-  | "enabled"
-  | "createdAt"
-  | "nextFireAt"
-  | "lastFiredAt"
-  | "lastFireNote"
+  "id" | "title" | "action" | "message" | "schedule" | "enabled" | "createdAt" | "nextFireAt" | "lastFiredAt"
 >;
 
 export type BotState = "working" | "waiting" | "scheduled" | "resting";
+
+export type BotMood = "healthy" | "worsening" | "blocked";
+
+export interface BotReport {
+  mood: BotMood;
+  text: string;
+  ask?: string;
+  at: number;
+}
+
+export const BOT_MOOD_LABELS: Record<BotMood, string> = {
+  blocked: "Blocked",
+  worsening: "Worsening",
+  healthy: "Healthy",
+};
+
+const MOOD_RANK: Record<BotMood, number> = { blocked: 0, worsening: 1, healthy: 2 };
 
 export interface BotStatus {
   state: BotState;
@@ -28,7 +36,7 @@ export interface BotStatus {
   waiting: CoreSession[];
   recent: CoreSession[];
   upcoming: Array<{ cron: BotCron; at: number }>;
-  note: { text: string; at: number; cron: BotCron } | null;
+  report: BotReport | null;
   lastActiveAt: number | null;
 }
 
@@ -45,6 +53,7 @@ export function botStatus(
   personaId: string,
   sessions: readonly CoreSession[],
   crons: readonly BotCron[] = [],
+  report: BotReport | null = null,
 ): BotStatus {
   const mine = sessions.filter((s) => s.personaId === personaId && !s.archived && !s.parentSessionId);
   const working = mine.filter((s) => s.working);
@@ -56,20 +65,22 @@ export function botStatus(
       return at === null ? [] : [{ cron, at }];
     })
     .sort((a, b) => a.at - b.at);
-  const note =
-    crons
-      .flatMap((cron) => (cron.lastFireNote?.text.trim() ? [{ ...cron.lastFireNote, cron }] : []))
-      .sort((a, b) => b.at - a.at)[0] ?? null;
   const last = Math.max(0, ...mine.map(activityOf), ...crons.map((cron) => cron.lastFiredAt ?? 0));
   let state: BotState = "resting";
   if (working.length) state = "working";
   else if (waiting.length) state = "waiting";
   else if (upcoming.length) state = "scheduled";
-  return { state, working, waiting, recent, upcoming, note, lastActiveAt: last || null };
+  return { state, working, waiting, recent, upcoming, report, lastActiveAt: last || null };
 }
 
+const moodRank = (status: BotStatus): number => (status.report ? MOOD_RANK[status.report.mood] : 3);
+
 export function compareBotStatus(a: BotStatus, b: BotStatus): number {
-  return STATE_RANK[a.state] - STATE_RANK[b.state] || (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0);
+  return (
+    moodRank(a) - moodRank(b) ||
+    STATE_RANK[a.state] - STATE_RANK[b.state] ||
+    (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)
+  );
 }
 
 export function elapsedLabel(since: number, now = Date.now()): string {
@@ -78,10 +89,6 @@ export function elapsedLabel(since: number, now = Date.now()): string {
   if (minutes < 1) return `${seconds}s`;
   if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-function nextRunLabel(at: number, cron: BotCron, now = Date.now()): string {
-  return at <= now ? "due now" : formatCronDateTime(at, now, cron.schedule.timezone);
 }
 
 export interface BotStatusText {
@@ -93,9 +100,8 @@ export interface BotStatusText {
 export function botStatusText(
   status: BotStatus,
   titleOf: (session: CoreSession) => string,
-  cronTitleOf: (cron: BotCron) => string,
   now = Date.now(),
-): BotStatusText {
+): BotStatusText | null {
   if (status.state === "working") {
     const jobs = status.working.map((session) => ({
       title: titleOf(session),
@@ -116,13 +122,18 @@ export function botStatusText(
       time: "",
     };
   }
-  if (status.state === "scheduled") {
-    const next = status.upcoming[0]!;
-    const lead = `Next run ${nextRunLabel(next.at, next.cron, now)}`;
-    return { lead, subject: cronTitleOf(next.cron), time: "" };
-  }
-  const lead = status.lastActiveAt ? `Last active ${relTime(status.lastActiveAt)}` : "Not used yet";
-  return { lead, subject: status.recent[0] ? titleOf(status.recent[0]) : "", time: "" };
+  return status.report ? null : { lead: "No report yet", subject: "", time: "" };
+}
+
+export function botReportTpl(report: BotReport): TemplateResult {
+  return html`<figure class="bot-report" data-mood=${report.mood}>
+    <figcaption class="bot-report-head">
+      <span class="bot-report-mood"><span class="bot-report-dot"></span>${BOT_MOOD_LABELS[report.mood]}</span>
+      <span class="bot-report-age">${relTime(report.at)}</span>
+    </figcaption>
+    <p class="bot-report-text" dir="auto">${report.text}</p>
+    ${report.ask ? html`<p class="bot-report-ask" dir="auto"><b>Needs you</b> ${report.ask}</p>` : nothing}
+  </figure>`;
 }
 
 export function botStatusTpl(text: BotStatusText, state: BotState, open: (() => void) | null = null): TemplateResult {

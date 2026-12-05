@@ -8,12 +8,23 @@ import type { ProjectIcon } from "../projects/project-store.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
 
+export const PERSONA_MOODS = ["healthy", "worsening", "blocked"] as const;
+export type PersonaMood = (typeof PERSONA_MOODS)[number];
+
+export interface PersonaReport {
+  mood: PersonaMood;
+  text: string;
+  ask?: string;
+  at: number;
+}
+
 export interface Persona {
   id: string;
   name: string;
   description: string;
   instructions: string;
   icon?: ProjectIcon;
+  report?: PersonaReport;
   version: number;
   createdBy: string;
   createdAt: number;
@@ -73,6 +84,7 @@ export interface PersonaStore {
   create(input: PersonaFields & { name: string }, owner: ScopeId, by: string): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
+  setReport(tenant: Tenant, id: string, report: PersonaReport): Promise<boolean>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
   version(id: string, version: number): Promise<PersonaVersion | null>;
   remove(id: string): Promise<boolean>;
@@ -116,6 +128,7 @@ function toPersona(r: Rows[number]): Persona {
     description: r.description as string,
     instructions: r.instructions as string,
     ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.report ? { report: r.report as PersonaReport } : {}),
     version: Number(r.version),
     createdBy: r.created_by_alias as string,
     createdAt: ms(r.created_at),
@@ -203,6 +216,16 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         const rows = (await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows;
         return rows[0] ? toPersona(rows[0]) : null;
       });
+    },
+    async setReport(tenant, id, report) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q("UPDATE personas SET report = $3::jsonb WHERE tenant_id = $1 AND id = $2 RETURNING id", [
+          tenant.id,
+          id,
+          JSON.stringify(report),
+        ]);
+      return rows.length > 0;
     },
     async versions(id, page) {
       const rows = await q(

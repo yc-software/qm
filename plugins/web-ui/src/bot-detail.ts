@@ -4,6 +4,7 @@ import { composeKey, sendToNewChat } from "./bot-chat";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
+  botReportTpl,
   botStatusText,
   botStatusTpl,
   botTintStyle,
@@ -24,13 +25,9 @@ import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
 import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
 
-function statusTarget(status: BotStatus, openCron: (cronId: string) => void): (() => void) | null {
+function statusTarget(status: BotStatus): (() => void) | null {
   const session = status.working[0] ?? status.waiting[0];
-  if (session) return () => void openSession(session);
-  const next = status.upcoming[0];
-  if (next) return () => openCron(next.cron.id);
-  const last = status.recent[0];
-  return last ? () => void openSession(last) : null;
+  return session ? () => void openSession(session) : null;
 }
 
 type BotRowState = "working" | "waiting" | "unread" | "idle";
@@ -81,11 +78,9 @@ export interface PersonaDetailDeps {
   syncUrl: (personaId: string, push: boolean) => void;
   onBack: () => void;
   onManage: (personaId: string, field?: ManageField) => void;
-  onOpenCron: (cronId: string) => void;
-  statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
+  statusOf: (persona: Pick<PersonaView, "id" | "crons" | "report">) => BotStatus;
   statusTextOf: (status: BotStatus) => ReturnType<typeof botStatusText>;
-  presenceKeyOf: (personas: readonly Pick<PersonaView, "id" | "crons">[]) => string;
-  noteTpl: (note: NonNullable<BotStatus["note"]>) => TemplateResult;
+  presenceKeyOf: (personas: readonly Pick<PersonaView, "id" | "crons" | "report">[]) => string;
   fetchPersona: (id: string) => Promise<PersonaDetail>;
   setRedraw: (draw: () => void) => void;
 }
@@ -143,6 +138,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   const drop = botDropHandlers(persona.id);
   const draw = (): void => {
     const status = deps.statusOf(persona);
+    const statusText = deps.statusTextOf(status);
     render(
       html`<div
         class="bot-page persona-detail bot-detail"
@@ -162,11 +158,14 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
                 ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
               </button>
             </div>
-            ${description()}
-            <div class="bot-head-status">
-              ${botStatusTpl(deps.statusTextOf(status), status.state, statusTarget(status, deps.onOpenCron))}
-            </div>
-            ${status.note ? deps.noteTpl(status.note) : nothing}
+            ${description()} ${status.report ? botReportTpl(status.report) : nothing}
+            ${
+              statusText
+                ? html`<div class="bot-head-status">
+                    ${botStatusTpl(statusText, status.state, statusTarget(status))}
+                  </div>`
+                : nothing
+            }
           </div>
         </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
@@ -182,7 +181,9 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     () => `${deps.presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(deps.statusOf(persona)))}`,
     draw,
     async () => {
-      persona.crons = (await deps.fetchPersona(persona.id)).crons;
+      const fresh = await deps.fetchPersona(persona.id);
+      persona.crons = fresh.crons;
+      persona.report = fresh.report;
     },
     () => persona.crons ?? [],
   );

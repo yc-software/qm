@@ -476,6 +476,27 @@ test("every edit that changes a persona is a version anyone with a role can read
   assert.equal(ok(await personas.detail(CAROL, ada.id)).instructions, "Answer in haiku.");
 });
 
+test("a writer's advisor report shows on the persona and in the turns that wear it, without a new version", async () => {
+  const { built, personas, enable, sysprompt } = setup();
+  for (const who of [ALICE, BOB]) await enable(who);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  ok(
+    await personas.setAccess(ALICE, ada.id, [
+      { scopeId: scopeId("personal", ALICE), role: "owner" },
+      { scopeId: scopeId("personal", BOB), role: "read" },
+    ]),
+  );
+  const report = { mood: "worsening", text: "Signups stall at Gmail.", ask: "Approve the new copy." };
+  assert.equal((await personas.report(ambientTenant(), BOB, ada.id, report)).status, "forbidden");
+  assert.equal((await personas.report(ambientTenant(), ALICE, ada.id, { ...report, mood: "fine" })).status, "invalid");
+  ok(await personas.report(ambientTenant(), ALICE, ada.id, report));
+  const shown = ok(await personas.detail(BOB, ada.id));
+  assert.deepEqual([shown.version, shown.report?.mood, shown.report?.ask], [1, "worsening", "Approve the new copy."]);
+  const dm = { kind: "dm" as const, threadRef: "dm:U_ALICE:report" };
+  ok(await personas.assign(ALICE, (await built.sessions.get((await sysprompt(ALICE, dm)).sessionId))!, ada.id));
+  assert.ok((await sysprompt(ALICE, dm)).reply.includes("Signups stall at Gmail."));
+});
+
 test("the versions API pages who and when, with content on request", async () => {
   const { built, personas, enable } = setup();
   await enable(ALICE);
