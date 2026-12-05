@@ -120,7 +120,7 @@ function facetsTpl(): TemplateResult | typeof nothing {
   const showKinds = kinds.length > 1 || filesFilters.facet;
   const showOrigins = origins.length > 1 || filesFilters.source;
   if (!showKinds && !showOrigins) return nothing;
-  return html`<div class="files-facets" role="group" aria-label="Filter files">
+  return html`<div class="cron-list-controls files-facets" role="group" aria-label="Filter files">
     ${showKinds ? kinds.map(([facet, label]) => facetChip(facet, label, filesFilters.facet, (v) => setFilters({ facet: v }))) : nothing}
     ${showKinds && showOrigins ? html`<span class="files-facets-rule" role="presentation"></span>` : nothing}
     ${
@@ -229,7 +229,7 @@ function drawFiles(): void {
       ${facetsTpl()}
       ${
         filesNotice
-          ? html`<div class="files-notice" role="alert">
+          ? html`<div class="action-notice files-notice" role="alert">
               ${icon(CircleAlert, 15)}<span>${filesNotice}</span
               ><button
                 class="icon-btn compact"

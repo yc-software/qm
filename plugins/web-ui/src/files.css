@@ -15,12 +15,9 @@
 }
 
 .files-facets {
-  display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
   max-width: 960px;
-  margin: 12px auto 0;
+  margin: 0 auto;
 }
 .files-facets-rule {
   width: 1px;
@@ -36,11 +33,6 @@
   max-width: 960px;
   box-sizing: border-box;
   margin: 12px auto 0;
-  padding: 6px 6px 6px 12px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--destructive) 9%, transparent);
-  color: var(--destructive);
-  font-size: var(--font-13);
 }
 .files-notice > span {
   flex: 1;
@@ -48,9 +40,10 @@
 }
 .files-notice > svg {
   flex: none;
+  color: var(--destructive);
 }
-.files-notice .icon-btn {
-  color: inherit;
+.files-page .list-group h2 {
+  padding-inline: 0;
 }
 
 .files-grid {
@@ -424,7 +417,7 @@ a.file-tile:hover .file-sheet {
   overflow: hidden;
   margin-top: 1px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--font-12-5);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
