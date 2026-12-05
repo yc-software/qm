@@ -75,7 +75,7 @@ function friendly(e: unknown): string {
   const code = e instanceof ApiError ? (e.body as { error?: unknown } | null)?.error : undefined;
   const copy = typeof code === "string" ? API_ERROR_COPY[code] : undefined;
   if (!copy) return errMessage(e);
-  reportHandledError("model-connect", e);
+  if ((e as ApiError).status >= 500) reportHandledError("model-connect", e);
   return copy;
 }
 
@@ -212,7 +212,7 @@ class ModelConnect extends LitElement {
   }
 
   private pick(id: Source): void {
-    if (this.working) return;
+    if (this.working || this.entering) return;
     if (id !== "company" && !this.kindOf(id)) {
       if (this.open === id) this.close();
       else void this.connectWith(id, "subscription");
@@ -515,7 +515,10 @@ class ModelConnect extends LitElement {
         ${this.field({
           placeholder: `${p.keyPrefix}…`,
           secret: true,
-          complete: (text) => PROVIDERS.find((o) => text.startsWith(o.keyPrefix)) === p && !text.includes(" "),
+          complete: (text) =>
+            text.startsWith(p.keyPrefix) &&
+            !text.includes(" ") &&
+            !PROVIDERS.some((o) => o.keyPrefix.length > p.keyPrefix.length && text.startsWith(o.keyPrefix)),
         })}`;
     else if (p.id === "anthropic") body = this.claudeSteps(flow.kind === "claude" ? flow : null);
     else body = this.chatgptSteps(flow.kind === "chatgpt" ? flow : null);
