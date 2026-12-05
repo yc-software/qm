@@ -323,10 +323,13 @@ export function createSandboxResources(opts: {
   const wholeSize = ({ profile }: Sandbox, size: ComputerSize | undefined): ComputerSize | undefined => {
     if (!size || !profile.sizing?.cpus) return size;
     const memoryMb = profile.spec?.memoryMb;
-    return sizeOf({
-      cpus: size.cpus ?? profile.spec?.cpus,
-      memoryGb: size.memoryGb ?? (memoryMb ? Math.ceil(memoryMb / 1024) : undefined),
-    });
+    const cpus = size.cpus ?? profile.spec?.cpus;
+    const memoryGb = size.memoryGb ?? (memoryMb ? Math.ceil(memoryMb / 1024) : undefined);
+    if (!cpus || !memoryGb)
+      throw new Error(
+        `${profile.backend} sizes a computer as a whole and its default shape is not known yet: give both memory_gib and cpus`,
+      );
+    return { cpus, memoryGb };
   };
   const imageRef = ({ backend, image }: Pick<SandboxResource, "backend" | "image">): string | undefined => {
     if (image === undefined) return undefined;

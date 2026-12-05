@@ -117,11 +117,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
   const scopeByName = new Map<string, string>();
   const shapeFor = (scope: string): { cpus: number; memoryMb: number } | undefined => {
     const size = sizeByScope.get(scope);
-    if (!size) return undefined;
-    if (!size.cpus || !size.memoryGb)
-      throw new Error(
-        "e2b sizes a computer as a whole and has not seen its default shape yet: give both memory_gib and cpus",
-      );
+    if (!size?.cpus || !size.memoryGb) return undefined;
     return { cpus: size.cpus, memoryMb: size.memoryGb * 1024 };
   };
   const scratchKeyByName = new Map<string, string>();

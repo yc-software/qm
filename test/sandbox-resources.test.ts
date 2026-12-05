@@ -276,6 +276,7 @@ test("a person's use of a computer outlasts a failed first boot and a retry it r
 
 const sizedBackend = (sizes: Array<ComputerSize | undefined>) => (backend: Sandbox) => {
   backend.profile.sizing = { cpus: true, restartKeeps: "disk" };
+  backend.profile.spec = { cpus: 2 };
   const provision = backend.provision.bind(backend);
   backend.provision = async (id, opts) => {
     sizes.push(opts?.size);
@@ -298,8 +299,8 @@ test("a computer's memory size is stored and reaches every later provision and r
   await resources.restart("alice", computer.id, { cpus: 4 });
   await router.provision("personal:alice");
   await resources.restart("alice", computer.id);
-  const six = { memoryGb: 6 };
-  const bigger = { memoryGb: 6, cpus: 4 };
+  const six = { cpus: 2, memoryGb: 6 };
+  const bigger = { cpus: 4, memoryGb: 6 };
   assert.deepEqual(sizes, [six, six, six, bigger, bigger, bigger]);
 });
 
@@ -379,6 +380,10 @@ test("a size is refused where the backend cannot honor it, naming the providers 
   );
   const fixed = await resources.create("alice", "personal:alice", "e2b", "fixed", undefined, undefined, { cpus: 4 });
   assert.deepEqual([fixed.cpus, fixed.memoryGb], [4, 8]);
+  await assert.rejects(
+    resources.create("alice", "personal:alice", "e2b", "big", undefined, undefined, { memoryGb: 4 }),
+    /^Error: e2b sizes a computer as a whole and its default shape is not known yet: give both memory_gib and cpus$/,
+  );
   await assert.rejects(
     resources.restart("alice", fixed.id, { memoryGb: 8 }),
     /size only when it is created: .*; providers that resize on restart: sprites$/,
