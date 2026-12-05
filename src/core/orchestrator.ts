@@ -128,6 +128,7 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  approvalDecisionSource,
   approvalView,
   createApprovalDecisions,
   createApprovalLedger,
@@ -2683,7 +2684,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     approved ? { approved, scope: "once" } : { approved },
                     deps.identity.resolve(request.actor).id,
                     call,
-                    messageSource(request.surface, request.clientSurface),
+                    approvalDecisionSource(request),
                   ),
                 grantOnce,
               }),

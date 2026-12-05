@@ -578,6 +578,46 @@ for (const approved of [true, false]) {
   });
 }
 
+test("a Slack-origin approval decided live from embedded chat is attributed to web + embedded", async () => {
+  const { app, sessions, signals } = freshApp();
+  const args = { to: "a@example.com", body: "hi" };
+  const raised = await app.turn(dm(`!declared-noted ${JSON.stringify(args)}`, { surface: "slack" }));
+  const { requestId } = raised.pendingApprovals![0]!;
+  const hold = "live-slack-embedded";
+  const holding = app.turn(dm(`!hold ${hold}`, { surface: "slack" }));
+  let live = mockHeldTurns.get(hold);
+  for (let i = 0; !live && i < 200; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    live = mockHeldTurns.get(hold);
+  }
+  assert.ok(live?.resolveSteeredApproval, "the live run exposes the approval hook");
+  try {
+    const routed = await app.turn(
+      dm(`!declared-noted ${JSON.stringify(args)}`, {
+        async: true,
+        surface: "slack",
+        clientSurface: "embedded",
+        approval: { requestId, approved: true, scope: "once", source: { surface: "web", client: "embedded" } },
+      }),
+    );
+    assert.equal(routed.steered, true, "the click still joins the Slack-routed live run");
+    assert.equal(routed.runId, live.runId);
+    const delivered = (await signals.pending(live.runId!)).find(({ signal }) => signal.request?.approval);
+    assert.ok(delivered);
+    assert.equal(delivered.signal.request!.surface, "slack", "routing is unchanged");
+    assert.equal((await live.resolveSteeredApproval(delivered.signal.request!)).kind, "run");
+    await signals.acknowledge(live.runId!, delivered.id);
+  } finally {
+    mockHeldTurns.release(hold);
+    await holding;
+  }
+  const session = (await sessions.get(raised.sessionId!))!;
+  assert.equal(session.surface, "slack");
+  const items = await sessions.getItems(session.id);
+  const decision = items.find((item) => item.kind === "ElicitationResponse" && item.elicitId === requestId);
+  assert.deepEqual(decision?.body.source, { surface: "web", client: "embedded" });
+});
+
 test("a tool that declares approval runs once for the exact approved arguments", async () => {
   const { app, sessions } = freshApp();
   const call = '!declared {"to":"a@example.com","body":"hi"}';
