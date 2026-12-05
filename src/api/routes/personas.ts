@@ -10,6 +10,7 @@ import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { parseScopeId, scopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
+import { scopePeople } from "./directory.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
@@ -61,8 +62,21 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.detail(principalId, ctx.params.id!);
   if (result.status !== "ok") return respond(ctx, result, "persona");
+  const people = await scopePeople(
+    ctx,
+    result.value.access.map((grant) => grant.scopeId),
+  );
   const access = await Promise.all(
-    result.value.access.map(async (grant) => ({ ...grant, ...(await granteeIdentity(ctx, grant.scopeId)) })),
+    result.value.access.map(async (grant) => {
+      const person = people[grant.scopeId];
+      if (person) return { ...grant, label: person.name, ...(person.avatarUrl ? { avatarUrl: person.avatarUrl } : {}) };
+      const { kind, ref } = parseScopeId(grant.scopeId);
+      if (kind !== "channel") return grant;
+      const label = await ctx.app
+        .channelName(ref)
+        .catch(swallowAs(`persona grantee label ${grant.scopeId}`, undefined));
+      return label ? { ...grant, label } : grant;
+    }),
   );
   const home = `persona:${result.value.id}`;
   const skills = (await ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)))
@@ -114,19 +128,6 @@ type PersonaCron = Pick<
   | "lastFiredAt"
   | "lastFireNote"
 >;
-
-async function granteeIdentity(ctx: ApiCtx, scopeId: string): Promise<{ label?: string; avatarUrl?: string }> {
-  const [kind, ...rest] = scopeId.split(":");
-  const ref = rest.join(":");
-  if (kind === "channel") {
-    const label = await ctx.app.channelName(ref).catch(swallowAs(`persona grantee label ${scopeId}`, undefined));
-    return label ? { label } : {};
-  }
-  if (kind !== "personal") return {};
-  const member = await ctx.app.directoryMember(ref).catch(swallowAs(`persona grantee label ${scopeId}`, null));
-  const avatarUrl = member?.avatarUrl?.startsWith("https://") ? member.avatarUrl : undefined;
-  return { ...(member?.displayName ? { label: member.displayName } : {}), ...(avatarUrl ? { avatarUrl } : {}) };
-}
 
 async function createPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);

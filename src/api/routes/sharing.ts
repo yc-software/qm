@@ -1,12 +1,11 @@
 import { externalAppSharingAllowed } from "../../feature-flags.ts";
 import { DeployAccessError, type DeployAccessErrorCode } from "../../deploy/deploy-service.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { isObj, requirePersonAuthority } from "./shared.ts";
-import { parseScopeId, scopeId } from "../../types.ts";
-import { viewerScopeLabels } from "./directory.ts";
+import { scopeId } from "../../types.ts";
+import { scopePeople, viewerScopeLabels } from "./directory.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
-import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { isArtifactType, type ArtifactType } from "../artifact-share.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -49,33 +48,12 @@ function claimsOf(ctx: ApiCtx): CapabilityClaims | null {
     : null;
 }
 
-async function sharePeople(
-  ctx: ApiCtx,
-  scopes: string[],
-): Promise<Record<string, { name: string; avatarUrl?: string }>> {
-  const people = scopes.filter((scope) => parseScopeId(scope).kind === "personal");
-  const members = await ctx.app
-    .directoryMembersFor(people.map((scope) => parseScopeId(scope).ref))
-    .catch(swallowAs("share view: grantee names", new Map<string, DirectoryMember>()));
-  return Object.fromEntries(
-    people.flatMap((scope) => {
-      const member = members.get(parseScopeId(scope).ref);
-      if (!member) return [];
-      const avatarUrl = member.avatarUrl?.startsWith("https://") ? member.avatarUrl : undefined;
-      return [[scope, { name: member.displayName, ...(avatarUrl ? { avatarUrl } : {}) }]];
-    }),
-  );
-}
-
 async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: CapabilityClaims) {
   const r = await ctx.deps.control.shareAccess(type, id, claims, tenantOf(ctx));
   if (!r.ok) return r;
   const scopes = [r.owner, ...r.access.map((g) => g.scope)];
-  const [labels, people] = await Promise.all([
-    viewerScopeLabels(ctx, claims.actorId, scopes),
-    sharePeople(ctx, scopes),
-  ]);
-  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels, people };
+  const labels = await viewerScopeLabels(ctx, claims.actorId, scopes);
+  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
   if (type !== "deploy") return view;
   const [externalSharing, published] = await Promise.all([
     externalAppSharingAllowed(ctx.deps.featureFlags, r.owner),
@@ -96,7 +74,9 @@ export async function readShares(ctx: ApiCtx): Promise<void> {
   const claims = claimsOf(ctx);
   if (!claims) return sendJson(res, 403, { error: "forbidden" });
   if (!isArtifactType(params.type!)) return sendJson(res, 404, { error: "not_found" });
-  return sendView(ctx, await shareView(ctx, params.type, params.id!, claims));
+  const view = await shareView(ctx, params.type, params.id!, claims);
+  if (!view.ok) return sendView(ctx, view);
+  return sendView(ctx, view, { people: await scopePeople(ctx, [view.owner, ...view.grantees.map((g) => g.scope)]) });
 }
 
 export async function changeShares(ctx: ApiCtx): Promise<void> {

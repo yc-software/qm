@@ -193,7 +193,7 @@ export async function openShare(
     dialog.close();
     dialog.remove();
     if (opener?.isConnected) opener.focus();
-    hooks.onClose?.();
+    void work.finally(() => hooks.onClose?.());
   };
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -255,26 +255,30 @@ export async function openShare(
     for (const [scope, known] of Object.entries(view.people ?? {})) people.set(scope, known);
     if (view.url) link = view.url;
   };
-  const load = async (): Promise<void> => {
+  const load = async (): Promise<() => void> => {
     if (type === "bot") {
       const response = await api<{ persona: { access?: PersonaAccessEntry[] } }>(
         `/api/personas/${encodeURIComponent(id)}`,
       );
-      botAccess = response.persona.access ?? [];
-      for (const { scopeId, label, avatarUrl } of botAccess) {
-        if (!label) continue;
-        if (scopeId.startsWith("personal:")) people.set(scopeId, { name: label, ...(avatarUrl ? { avatarUrl } : {}) });
-        else rememberScopeLabels({ [scopeId]: label });
-      }
-      externalSharing = false;
-      offers = { org: true, manage: true, email: false, public: false };
-      grantees = personaGrantsOf(botAccess, owner);
-      return;
+      return () => {
+        botAccess = response.persona.access ?? [];
+        for (const { scopeId, label, avatarUrl } of botAccess) {
+          if (!label) continue;
+          if (scopeId.startsWith("personal:"))
+            people.set(scopeId, { name: label, ...(avatarUrl ? { avatarUrl } : {}) });
+          else rememberScopeLabels({ [scopeId]: label });
+        }
+        externalSharing = false;
+        offers = { org: true, manage: true, email: false, public: false };
+        grantees = personaGrantsOf(botAccess, owner);
+      };
     }
     const view = await api<ShareView & { offers: Offers }>(endpoint);
-    externalSharing = view.externalSharing !== false;
-    offers = view.offers;
-    adopt(view);
+    return () => {
+      externalSharing = view.externalSharing !== false;
+      offers = view.offers;
+      adopt(view);
+    };
   };
   const send = async (body: {
     scope?: string;
@@ -313,10 +317,10 @@ export async function openShare(
         hooks.onChange?.();
       } catch (e) {
         error = errMessage(e, failure);
-        if (saving === 1)
-          await load().catch((reloadError: unknown) => {
-            error = `${error} ${errMessage(reloadError, "Could not reload permissions.")}`;
-          });
+        const restore = await load().catch((reloadError: unknown) => {
+          error = `${error} ${errMessage(reloadError, "Could not reload permissions.")}`;
+        });
+        if (saving === 1) restore?.();
       } finally {
         saving--;
         if (!saving) leaving.clear();
@@ -336,7 +340,7 @@ export async function openShare(
     if (value === "none") dialog.querySelector<HTMLInputElement>("#app-people-query")?.focus();
   };
   const add = (candidate: Candidate): void => {
-    if (hasAccess(candidate.scope)) return;
+    if (loading || hasAccess(candidate.scope)) return;
     const access = candidate.email ? "view" : role;
     people.set(candidate.scope, {
       name: candidate.name,
@@ -408,13 +412,14 @@ export async function openShare(
     } catch (e) {
       if (sequence !== searchSequence || !dialog.isConnected) return;
       matches = [];
+      eager = false;
       error = errMessage(e, "Could not find people.");
     }
     stale = false;
     active = 0;
     const sole = eager ? choosable() : [];
     eager = false;
-    if (sole.length === 1) add(sole[0]!);
+    if (sole.length === 1 && !sole[0]!.email) add(sole[0]!);
     else draw();
   };
   const emailCandidate = (): string | null => {
@@ -531,6 +536,7 @@ export async function openShare(
     html`<div
       class="permission-row share-row ${fresh.has(scope) ? "is-fresh" : ""} ${leaving.has(scope) ? "is-leaving" : ""}"
       data-scope=${scope}
+      ?inert=${leaving.has(scope)}
     >
       ${identity(
         markOf(scope),
@@ -706,7 +712,7 @@ export async function openShare(
     const current = searching ? chosen() : undefined;
     const before = dialog.querySelector<HTMLElement>(".share-pane")?.offsetHeight ?? 0;
     if (searching && !shownSearching) dialog.style.setProperty("--share-pane-height", `${before}px`);
-    dialog.setAttribute("aria-busy", saving ? "true" : "false");
+    dialog.classList.toggle("is-saving", saving > 0);
     render(
       html`
         <div class="project-dialog-head">
@@ -722,7 +728,7 @@ export async function openShare(
             role="combobox"
             aria-label="Add people or channels"
             aria-autocomplete="list"
-            aria-controls="share-results"
+            aria-controls=${searching ? "share-results" : nothing}
             aria-expanded=${searching ? "true" : "false"}
             aria-activedescendant=${current ? `share-option-${options().findIndex((option) => option.scope === current.scope)}` : nothing}
             placeholder=${offers.email ? "Add people, channels or emails" : "Add people or channels"}
@@ -737,7 +743,7 @@ export async function openShare(
             @input=${typed}
             @keydown=${steer}
           />${
-            offers.manage
+            !loading && offers.manage
               ? roleMenu(role, "Access for people you add", (value) => {
                   role = value;
                   draw();
@@ -757,7 +763,12 @@ export async function openShare(
         }
         ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
         <div class="project-dialog-actions actions">
-          <button class="btn share-copy ${copied ? "is-copied" : ""}" type="button" @click=${() => void copy()}>
+          <button
+            class="btn share-copy ${copied ? "is-copied" : ""}"
+            type="button"
+            ?disabled=${loading}
+            @click=${() => void copy()}
+          >
             ${icon(copied ? Check : Link, 14)}<span>${copied ? "Copied" : "Copy link"}</span>
           </button>
           <button class="btn primary" type="button" @click=${close}>Done</button>
@@ -772,7 +783,8 @@ export async function openShare(
   dialog.showModal();
   work = Promise.all([load(), ensureContexts()])
     .then(
-      ([, list]) => {
+      ([apply, list]) => {
+        apply();
         contexts = list;
       },
       (e: unknown) => {

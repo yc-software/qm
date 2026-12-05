@@ -11857,7 +11857,7 @@ body.app-edit-embed .main {
   opacity: 0;
   transition: opacity 0.2s ease;
 }
-.share-dialog[aria-busy="true"]::before {
+.share-dialog.is-saving::before {
   opacity: 1;
   transition-delay: 0.18s;
   animation: share-saving 0.9s linear infinite;
@@ -12340,7 +12340,7 @@ body.app-edit-embed .main {
 @media (prefers-reduced-motion: reduce) {
   .share-dialog[open],
   .share-dialog[open]::backdrop,
-  .share-dialog[aria-busy="true"]::before,
+  .share-dialog.is-saving::before,
   .share-pane,
   .share-row.is-fresh,
   .share-skeleton .project-member-avatar,
