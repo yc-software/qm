@@ -1159,9 +1159,14 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
       assert.equal((await call("GET", p)).status, 200);
     const dmTo = async (id: string) => {
-      const audienceScopeId = personalScope(id);
-      const destination = { type: "principal" as const, target: id, audienceScopeId };
-      const cap = await capChannel("U1", { members, personAuthority: true, audienceScopeId, destination });
+      const destination = { type: "principal" as const, target: id, audienceScopeId: personalScope(id) };
+      const cap = await capChannel("U1", {
+        members,
+        personAuthority: true,
+        origin: "cron",
+        audienceScopeId: undefined,
+        destination,
+      });
       return (await call("GET", "/v1/projects", cap)).status;
     };
     assert.deepEqual([await dmTo("U2"), await dmTo("U5")], [200, 403]);

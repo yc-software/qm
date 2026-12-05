@@ -260,7 +260,7 @@ describe("agent files self-API", async () => {
     const dest = { type: "slack", target: "C-AUD", audienceScopeId: room };
     const roomCronTo = (audienceScopeId: string, destination: Record<string, unknown>) => ({
       ...rb,
-      audienceScopeId,
+      audienceScopeId: undefined,
       members: roster2,
       origin: "cron",
       destination: { ...destination, audienceScopeId },

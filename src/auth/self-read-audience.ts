@@ -8,9 +8,11 @@ export interface SelfReadAudience {
   internalRoom: boolean;
 }
 
-export function deliveredToRoomMember(capability: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "members">) {
+export function deliveredToRoomMember(
+  capability: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "destination" | "members">,
+) {
   const home = parseScopeId(capability.scopeId).kind;
-  const { kind, ref } = parseScopeId(capability.audienceScopeId ?? "");
+  const { kind, ref } = parseScopeId(capability.audienceScopeId ?? capability.destination?.audienceScopeId ?? "");
   return (
     (home === "channel" || home === "group") &&
     kind === "personal" &&
