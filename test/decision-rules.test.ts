@@ -95,7 +95,7 @@ test("parseDecisionRule validates hooks, options, actions, onError, provider and
   );
   const scopes = ["channel:C1", personalScope("a"), "channel:C1"];
   assert.deepEqual(parse({ ...route(), scopes }), { rule: { ...route(), scopes: ["channel:C1", personalScope("a")] } });
-  for (const bad of [[], ["org:o1"], ["persona:p1"], ["C1"], [7], "channel:C1"])
+  for (const bad of [[], ["org:o1"], ["team:t1"], ["persona:p1"], ["C1"], [7], "channel:C1"])
     assert.match(err(parse({ ...route(), scopes: bad })), /scope/);
 });
 

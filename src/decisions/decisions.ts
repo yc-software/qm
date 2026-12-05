@@ -88,7 +88,7 @@ const MAX_OPTIONS = 8;
 const MAX_TEXT_CHARS = 500;
 const MAX_STATE_CHARS = 8_000;
 const MAX_RULE_TEXT_CHARS = 16_000;
-const RULE_SCOPE_KINDS: readonly string[] = ["personal", "channel", "group", "team"];
+const RULE_SCOPE_KINDS: readonly string[] = ["personal", "channel", "group"];
 const WILDCARD_PERSONA = "*";
 
 function parseRuleScopes(id: string, raw: unknown): { scopes?: string[] } | { error: string } {
@@ -99,7 +99,7 @@ function parseRuleScopes(id: string, raw: unknown): { scopes?: string[] } | { er
   for (const s of raw) {
     const { kind, ref } = typeof s === "string" ? parseScopeId(s.trim()) : { kind: null, ref: "" };
     if (!kind || !ref || !RULE_SCOPE_KINDS.includes(kind))
-      return { error: `${id}: scope ${String(s)} must be a personal, channel, group or team scope id` };
+      return { error: `${id}: scope ${String(s)} must be a personal, channel or group scope id` };
     scopes.add(canonicalScopeId(`${kind}:${ref}`));
   }
   return { scopes: [...scopes].sort() };
