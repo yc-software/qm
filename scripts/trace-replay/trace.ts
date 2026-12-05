@@ -52,11 +52,11 @@ export function splitTurn(trace: Trace): TurnSplit {
 }
 
 function withoutImages(message: PiReplayMessage): Message {
-  if (message.role === "assistant" || typeof message.content === "string") return message;
+  if (message.role !== "user") return message;
   const content = message.content.map((block) =>
     block.type === "image" ? { type: "text" as const, text: OMITTED_IMAGE_TEXT } : block,
   );
-  return { ...message, content } as Message;
+  return { ...message, content };
 }
 
 export function recordedCalls(items: readonly Item[]): RecordedCall[] {
