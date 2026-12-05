@@ -153,7 +153,14 @@ import {
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
-import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import {
+  contextsState,
+  ensureContexts,
+  renderContexts,
+  resetContextsState,
+  resolveProjectScope,
+  routeContextsHistory,
+} from "./contexts";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import {
   getStartedKey,
@@ -1271,6 +1278,7 @@ window.addEventListener("popstate", () => {
   const routed = ["crons", "webhooks", "inbox", "skills", "personas", "keychain"];
   const { view: linkedView, session, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
   const view = isView(linkedView) ? linkedView : "chats";
+  if (view === "contexts") routeContextsHistory(item);
   if (view === appState.currentView && routed.includes(view)) {
     if (view === "crons") routeCronsHistory(item);
     else if (view === "webhooks") routeWebhooksHistory(item);

@@ -25,6 +25,8 @@ import { relTime } from "./ui";
 
 const STARTER_EMOJI = [..."🚀🧭📚🎯🧪🪴🧩🎨📦🔭⚓🧵🎒🪁🍋🦉🐙🌋🪐🎻🧱🔬🪄⛵🌱💡🔥🍀🎲🧲"];
 
+let starterBag: string[] = [];
+
 const indexState = {
   query: "",
   quietShown: false,
@@ -40,9 +42,9 @@ const indexState = {
 let createOpener: HTMLElement | null = null;
 let createSeq = 0;
 
-function starterIcon(not?: ProjectIcon): ProjectIcon {
-  const pool = STARTER_EMOJI.filter((value) => !(not?.kind === "emoji" && not.value === value));
-  return { kind: "emoji", value: pool[Math.floor(Math.random() * pool.length)]! };
+function starterIcon(): ProjectIcon {
+  if (!starterBag.length) starterBag = STARTER_EMOJI.toSorted(() => Math.random() - 0.5);
+  return { kind: "emoji", value: starterBag.pop()! };
 }
 
 export function resetProjectIndex(): void {
@@ -73,7 +75,7 @@ function openCreate(): void {
   if (!indexState.creating) {
     createOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     indexState.creating = true;
-    indexState.createIcon = starterIcon(indexState.createIcon);
+    indexState.createIcon = starterIcon();
     indexState.createRolls = 0;
     drawContexts();
   }
@@ -92,7 +94,7 @@ function closeCreate(): void {
 }
 
 function rollIcon(): void {
-  indexState.createIcon = starterIcon(indexState.createIcon);
+  indexState.createIcon = starterIcon();
   indexState.createRolls++;
   drawContexts();
 }

@@ -215,6 +215,7 @@ async function commitRename(c: CoreContext): Promise<void> {
     roomState.notice = "Couldn't rename this project. Try again.";
   renderList();
   drawContexts();
+  document.querySelector<HTMLElement>(".project-hero-name-edit")?.focus();
 }
 
 function heroName(c: CoreContext, title: string): TemplateResult {
@@ -287,6 +288,7 @@ function heroLive(sessions: CoreSession[]): TemplateResult | typeof nothing {
 function heroCharter(scopeId: string): TemplateResult | typeof nothing {
   const orders = standingOrders(scopeId);
   if (orders === null) return nothing;
+  if (orders === undefined) return html`<span class="bot-note project-charter loading" aria-hidden="true"></span>`;
   return html`<button
     class="bot-note project-charter ${orders ? "" : "empty"}"
     type="button"
@@ -465,7 +467,7 @@ interface ShelfSection {
   key: string;
   label: string;
   rows: TemplateResult[];
-  href?: string;
+  link?: { href: string; label: string };
 }
 
 function shelfSection(section: ShelfSection): TemplateResult {
@@ -475,7 +477,7 @@ function shelfSection(section: ShelfSection): TemplateResult {
   return html`<section class="list-group project-shelf" aria-label=${section.label}>
     <div class="project-shelf-head">
       <h2>${section.label}<span class="project-shelf-count">${section.rows.length}</span></h2>
-      ${section.href ? html`<a href=${section.href}>Open in ${section.label}</a>` : nothing}
+      ${section.link ? html`<a href=${section.link.href}>${section.link.label}</a>` : nothing}
     </div>
     ${listRowsTpl(rows)}
     ${
@@ -501,13 +503,18 @@ function shelfSection(section: ShelfSection): TemplateResult {
 function resourceSections(scopeId: string): ShelfSection[] {
   const r = contextsState.resourcesScope === scopeId ? contextsState.resources : null;
   if (!r) return [];
-  const scoped = (view: string): string => `${UI_BASE}/${view}?scope=${encodeURIComponent(scopeId)}`;
+  const scoped = (view: string, label: string): ShelfSection["link"] => ({
+    href: `${UI_BASE}/${view}?scope=${encodeURIComponent(scopeId)}`,
+    label: `Open in ${label}`,
+  });
+  const all = (view: string): ShelfSection["link"] => ({ href: `${UI_BASE}/${view}`, label: `All ${view}` });
+  const skills = r.skills.filter((skill) => skill.status !== "archived");
   return [
-    { key: "files", label: "Files", rows: r.files.map(fileRow), href: scoped("files") },
-    { key: "skills", label: "Skills", rows: r.skills.map((s) => skillRow(s, r.manageable)), href: `${UI_BASE}/skills` },
-    { key: "crons", label: "Crons", rows: r.crons.map((c) => cronRow(c, r.manageable)), href: `${UI_BASE}/crons` },
-    { key: "webhooks", label: "Webhooks", rows: r.webhooks.map(webhookRow), href: `${UI_BASE}/webhooks` },
-    { key: "apps", label: "Apps", rows: r.apps.map(appRow), href: scoped("apps") },
+    { key: "files", label: "Files", rows: r.files.map(fileRow), link: scoped("files", "Files") },
+    { key: "skills", label: "Skills", rows: skills.map((s) => skillRow(s, r.manageable)), link: all("skills") },
+    { key: "crons", label: "Crons", rows: r.crons.map((c) => cronRow(c, r.manageable)), link: all("crons") },
+    { key: "webhooks", label: "Webhooks", rows: r.webhooks.map(webhookRow), link: all("webhooks") },
+    { key: "apps", label: "Apps", rows: r.apps.map(appRow), link: scoped("apps", "Apps") },
   ].filter((section) => section.rows.length);
 }
 

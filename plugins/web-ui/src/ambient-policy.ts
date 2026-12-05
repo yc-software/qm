@@ -39,8 +39,14 @@ const ambientPolicyState = {
 let loadSeq = 0;
 let redraw: () => void = () => {};
 
-export function standingOrders(scopeId: string): string | null {
-  return ambientPolicyState.scope === scopeId ? ambientPolicyState.savedOrders : null;
+export function standingOrders(scopeId: string): string | null | undefined {
+  if (!isSharedScopeId(scopeId)) return null;
+  if (ambientPolicyState.scope !== scopeId || ambientPolicyState.loading) return undefined;
+  return ambientPolicyState.savedOrders;
+}
+
+function locked(): boolean {
+  return ambientPolicyState.saving || ambientPolicyState.loading;
 }
 
 export function editStandingOrders(): void {
@@ -165,7 +171,7 @@ function botRow(b: BotView, i: number): TemplateResult {
       <input
         type="checkbox"
         .checked=${b.on}
-        ?disabled=${ambientPolicyState.saving}
+        ?disabled=${locked()}
         aria-label=${`Let ${label}'s posts wake the agent`}
         @change=${(e: Event) => {
           const on = (e.currentTarget as HTMLInputElement).checked;
@@ -190,7 +196,7 @@ function ordersGroup(): TemplateResult {
       aria-describedby="ambient-orders-hint"
       placeholder="For example: Flag anything that could delay the launch."
       .value=${ambientPolicyState.orders}
-      ?disabled=${ambientPolicyState.saving}
+      ?disabled=${locked()}
       @input=${(e: InputEvent) => {
         ambientPolicyState.orders = (e.currentTarget as HTMLTextAreaElement).value;
         markDirty();
@@ -210,7 +216,7 @@ function ambientGroup(): TemplateResult {
       className: "ambient-enabled-select",
       focusKey: "ambient-enabled",
       describedBy: "ambient-enabled-hint",
-      disabled: ambientPolicyState.saving,
+      disabled: locked(),
       value: ambientValue(ambientPolicyState.ambientEnabled),
       onChange: (v) => {
         ambientPolicyState.ambientEnabled = v === "default" ? null : v === "on";
@@ -251,19 +257,19 @@ function botsGroup(): TemplateResult {
         required
         placeholder="Slack bot ID, e.g. B0123456789"
         .value=${ambientPolicyState.newBotId}
-        ?disabled=${ambientPolicyState.saving}
+        ?disabled=${locked()}
         @input=${(e: InputEvent) => {
           ambientPolicyState.newBotId = (e.currentTarget as HTMLInputElement).value;
           redraw();
         }}
       />
-      <button class="btn" type="submit" ?disabled=${ambientPolicyState.saving}>Add bot by ID</button>
+      <button class="btn" type="submit" ?disabled=${locked()}>Add bot by ID</button>
     </form>
   </div>`;
 }
 
 export function ambientPolicySection(scopeId: string): TemplateResult | typeof nothing {
-  if (!isSharedScopeId(scopeId) || ambientPolicyState.scope !== scopeId || ambientPolicyState.loading) return nothing;
+  if (!isSharedScopeId(scopeId) || ambientPolicyState.scope !== scopeId) return nothing;
   return html`
     <section class="context-panel ambient-policy" aria-label="Agent behavior">
       <details class="ambient-advanced">

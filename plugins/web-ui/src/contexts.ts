@@ -262,13 +262,7 @@ function morph(update: () => void): void {
   void transition.finished.finally(() => root.classList.remove("project-morph"));
 }
 
-export function selectContext(scopeId: string | null, animate = true): void {
-  const from = contextsState.selected;
-  const showing = Boolean(paneHost?.isConnected);
-  if (scopeId && !from && showing) {
-    setIndexMorph(scopeId);
-    drawContexts();
-  } else if (from) setIndexMorph(from);
+function enterContext(scopeId: string | null): void {
   resetProjectSetup();
   resetProjectRoom();
   contextsState.selected = scopeId;
@@ -276,22 +270,44 @@ export function selectContext(scopeId: string | null, animate = true): void {
   resetAmbientPolicy();
   resetContextModel();
   resetChannelHeader();
-  syncUrlFromState();
-  const show = (): void => {
-    drawContexts();
-    if (paneHost) paneHost.scrollTop = 0;
-  };
-  if (animate && showing) morph(show);
-  else show();
-  if (!scopeId) return;
+}
+
+function loadContext(scopeId: string): void {
   void loadScopeSessions(scopeId).then(drawContexts).catch(swallowAs("web-ui: load context chats", undefined));
   loadRoom(scopeId);
 }
 
+export function selectContext(scopeId: string | null, historyMode: "push" | "replace" = "push"): void {
+  const from = contextsState.selected;
+  const showing = Boolean(paneHost?.isConnected);
+  if (scopeId && !from && showing) {
+    setIndexMorph(scopeId);
+    drawContexts();
+  } else if (from) setIndexMorph(from);
+  enterContext(scopeId);
+  syncUrlFromState(undefined, historyMode);
+  const show = (): void => {
+    drawContexts();
+    if (paneHost) paneHost.scrollTop = 0;
+  };
+  if (showing) morph(show);
+  else show();
+  if (scopeId) loadContext(scopeId);
+}
+
 export function openProjectDetail(scopeId: string): void {
-  const entering = appState.currentView !== "contexts";
+  if (appState.currentView === "contexts") return selectContext(scopeId);
+  enterContext(scopeId);
   switchView("contexts");
-  selectContext(scopeId, !entering);
+  loadContext(scopeId);
+}
+
+export function routeContextsHistory(item: string | null): void {
+  const scope =
+    new URLSearchParams(location.search).get("scope") ?? (item ? resolveProjectScope(contextsState.list, item) : null);
+  if (scope === contextsState.selected) return;
+  if (appState.currentView === "contexts") selectContext(scope, "replace");
+  else enterContext(scope);
 }
 
 export async function reloadScopeResources(): Promise<void> {

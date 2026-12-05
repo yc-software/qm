@@ -139,6 +139,12 @@ button.project-hero-tile {
 .project-charter:hover {
   background: var(--background);
 }
+.project-charter.loading {
+  width: 220px;
+  min-height: 34px;
+  box-shadow: none;
+  cursor: default;
+}
 .project-charter.empty {
   background: transparent;
   color: var(--muted-foreground);
@@ -446,6 +452,9 @@ button.project-hero-tile {
   margin: -4px 0 0;
 }
 .project-rail .context-panel-loading {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
   padding: 0;
   font-size: var(--font-12-5);
 }
