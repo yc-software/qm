@@ -112,15 +112,14 @@ const stashCode = (md: string, keep: (s: string) => string): string =>
   stashFencedBlocks(md.replaceAll("\r\n", "\n"), keep).replace(/`[^`\n]+`/g, keep);
 
 const BEFORE_TYPED_AT = " \t\n([{\"'*_~>";
-const AFTER_TYPED_NAME = " \t\n,;:!?)]}\"'*_~";
+const AFTER_TYPED_NAME = " \t\n,;:!?)]}\"'’”—–…";
+const CLOSING_MARKS = "._*~";
 
 export function typedMentions<T extends { name: string }>(text: string, people: readonly T[]): T[] {
   const prose = stashCode(text, () => " ").toLowerCase();
   const names = people.map((p) => p.name.toLowerCase());
   const ends = (i: number): boolean =>
-    i >= prose.length ||
-    AFTER_TYPED_NAME.includes(prose[i]!) ||
-    (prose[i] === "." && (i + 1 >= prose.length || " \t\n".includes(prose[i + 1]!)));
+    i >= prose.length || AFTER_TYPED_NAME.includes(prose[i]!) || (CLOSING_MARKS.includes(prose[i]!) && ends(i + 1));
   const found = new Set<T>();
   for (let at = prose.indexOf("@"); at >= 0; at = prose.indexOf("@", at + 1)) {
     if (at > 0 && !BEFORE_TYPED_AT.includes(prose[at - 1]!)) continue;
