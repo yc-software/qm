@@ -595,6 +595,8 @@ export type AssistantWork = AssistantMessage & {
   viaId?: string;
   personaId?: string;
   supersedes?: number[];
+  edits?: AssistantWork[];
+  editedAt?: number;
   runId?: string;
 };
 
@@ -2181,6 +2183,20 @@ function goalCancelledNote(item: Item): GoalCancelledNote | null {
   return { role: "system-note", note: "goal_cancelled", content: item.body.objective };
 }
 
+function applyMessageEdit(out: AgentMessage[], edit: Item): void {
+  const text = typeof edit.body.text === "string" ? edit.body.text : "";
+  const target = out.findLast(
+    (message) =>
+      (message as AssistantWork).role === "assistant" &&
+      (message as { entrySeqs?: number[] }).entrySeqs?.includes(edit.targetSeq!),
+  ) as AssistantWork | undefined;
+  if (!target || edit.body.action !== "edited" || !text) return;
+  const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
+  target.edits = [...(target.edits ?? []), replaced];
+  target.content = [{ type: "text", text }];
+  target.editedAt = edit.createdAt;
+}
+
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
   if (item.kind !== "Retraction") return null;
   const { action, ts, text, name, sourceRole } = item.body;
@@ -2493,6 +2509,8 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
+      applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {
       const revision = messageRevisionNote(e)!;
       spillHeldPosts();

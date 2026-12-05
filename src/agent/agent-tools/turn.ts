@@ -183,5 +183,29 @@ export function turnTools(kit: ToolKit) {
     },
   });
 
-  return { attach, finishSilently, context, runtime, withdrawApproval };
+  const editSideChatSource = defineTool({
+    name: "edit_source_message",
+    label: "edit_source_message",
+    description:
+      "Edit the reply this side chat was opened on, in the parent conversation, by replacing one exact passage. Everyone in the parent sees the edited reply in place, with earlier versions kept. Only when the person asks for the change.",
+    parameters: Type.Object({
+      old_text: Type.String({ description: "Exact text from the reply; must appear exactly once." }),
+      new_text: Type.String({ description: "Replacement text; empty removes old_text." }),
+    }),
+    async execute(callId, params) {
+      await recordCall(callId, { tool: "edit_source_message", old_text: params.old_text, new_text: params.new_text });
+      const edit = ref.current?.editSideChatSource;
+      const result = edit
+        ? await edit(params.old_text, params.new_text)
+        : { ok: false, message: "Only a side chat can edit the message it was opened on." };
+      return recordResult(
+        callId,
+        { tool: "edit_source_message", ok: result.ok },
+        text(result.ok ? `[edited] ${result.message}` : `[not edited] ${result.message}`),
+        !result.ok,
+      );
+    },
+  });
+
+  return { attach, finishSilently, context, runtime, withdrawApproval, editSideChatSource };
 }

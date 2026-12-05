@@ -640,7 +640,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.match(JSON.stringify(forked.items), /after joining/);
   assert.equal((await built.sessions.get(forked.session.id))?.title ?? null, null);
 
-  const appendForFork = built.sessions.appendMany.bind(built.sessions);
+  const appendForFork = built.sessions.appendCopies.bind(built.sessions);
   let releaseForkCopy!: () => void;
   const forkCopyReleased = new Promise<void>((resolve) => {
     releaseForkCopy = resolve;
@@ -650,7 +650,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
     forkCopyStarted = resolve;
   });
   let copyingSessionId: string | undefined;
-  built.sessions.appendMany = async (writer, items) => {
+  built.sessions.appendCopies = async (writer, items) => {
     if (!copyingSessionId && writer.sessionId !== first.id && writer.sessionId !== forked.session.id) {
       copyingSessionId = writer.sessionId;
       forkCopyStarted();
@@ -668,7 +668,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.equal(addSettled, false);
   releaseForkCopy();
   const [racingFork, addedDuringFork] = await Promise.all([racingForkPromise, addDuringFork]);
-  built.sessions.appendMany = appendForFork;
+  built.sessions.appendCopies = appendForFork;
   assert.ok(racingFork);
   assert.equal(addedDuringFork.status, "ok");
   assert.equal(racingFork.session.id, copyingSessionId);

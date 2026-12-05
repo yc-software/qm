@@ -852,7 +852,7 @@ export function createSessionMethods(
     async expandSideChat(principalId, sessionId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session?.sideChat || !(await mayWriteSession(principalId, session))) return null;
-      await deps.sessions.expandSideChat(sessionId);
+      await deps.sessions.updateSideChat(sessionId, { expanded: true });
       const expanded = await sessionForViewer(sessionId, principalId);
       return expanded && withoutStoredFacts(expanded);
     },
@@ -1348,10 +1348,7 @@ export function createSessionMethods(
           source.channelName,
           "web",
         );
-        const copiedItems = await deps.sessions.appendMany(
-          { sessionId: forked.id },
-          copied.map(({ sessionId: _sessionId, seq: _seq, createdAt: _createdAt, ...item }) => item),
-        );
+        const copiedItems = await deps.sessions.appendCopies({ sessionId: forked.id }, copied);
         const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
         if (forkBoundarySeq !== null) {
           await deps.sessions.updateForkProvenance(forked.id, {

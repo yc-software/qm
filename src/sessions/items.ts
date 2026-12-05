@@ -20,6 +20,7 @@ interface ItemColumns {
   hidden: boolean | null;
   externalId: string | null;
   throughSeq: number | null;
+  targetSeq: number | null;
   approved: boolean | null;
   blobSha: string | null;
   body: Record<string, unknown>;
@@ -60,6 +61,7 @@ export const ITEM_COLUMNS = [
   ["hidden", "hidden", "boolean"],
   ["external_id", "externalId", "text"],
   ["through_seq", "throughSeq", "bigint"],
+  ["target_seq", "targetSeq", "bigint"],
   ["approved", "approved", "boolean"],
   ["blob_sha", "blobSha", "text"],
   ["body", "body", "jsonb"],
@@ -96,6 +98,7 @@ export function storedItem<K extends ItemKind>(
     hidden: item.hidden ?? null,
     externalId: str(item.externalId),
     throughSeq: item.throughSeq ?? null,
+    targetSeq: item.targetSeq ?? null,
     approved: item.approved ?? null,
     blobSha: str(item.blobSha),
     body: item.body ?? {},
