@@ -37,22 +37,24 @@ export function isSharedChat(session: Pick<Session, "type" | "scopeId" | "thread
 
 export { isSharedChatScope };
 
+function sharedConversation<C extends { isPrivate?: boolean; isMpim?: boolean; teamIds?: string[] }, A>(
+  conversation: C,
+  ref: string,
+  audience: A[],
+) {
+  const { isPrivate: _isPrivate, isMpim: _isMpim, teamIds: _teamIds, ...rest } = conversation;
+  return { ...rest, kind: "group" as const, channelRef: ref, audience, publishMembers: audience };
+}
+
 export function sharedChatRequest(
   ref: string,
   threadRef: string,
   roster: Roster,
   audience: Principal[],
-  conversation?: Partial<SpawnMeta["conversation"]>,
+  conversation: Partial<SpawnMeta["conversation"]> = {},
 ) {
   return {
-    conversation: {
-      ...conversation,
-      kind: "group" as const,
-      channelRef: ref,
-      threadRef,
-      audience,
-      publishMembers: audience,
-    },
+    conversation: { ...sharedConversation(conversation, ref, audience), threadRef },
     sessionParticipantIds: roster.members,
     scopeVersion: roster.version,
   };
@@ -78,11 +80,10 @@ export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups 
 }
 
 function sharedSpawnMeta(meta: SpawnMeta, ref: string, audience: Principal[], version: string): SpawnMeta {
-  const { isPrivate: _isPrivate, isMpim: _isMpim, teamIds: _teamIds, ...conversation } = meta.conversation;
   const { isolation: _isolation, ...rest } = meta;
   return {
     ...rest,
-    conversation: { ...conversation, kind: "group", channelRef: ref, audience, publishMembers: audience },
+    conversation: sharedConversation(meta.conversation, ref, audience),
     sessionParticipantIds: audience.map((member) => member.id),
     scopeVersion: version,
   };
@@ -215,21 +216,8 @@ export function createSharedChats(deps: SharedChatDeps) {
             id,
             apply: (record) => {
               if (!record?.request) return record;
-              const { isPrivate: _isPrivate, isMpim: _isMpim, ...conversation } = record.request.conversation;
-              return {
-                ...record,
-                request: {
-                  ...record.request,
-                  conversation: {
-                    ...conversation,
-                    kind: "group",
-                    channelRef: ref,
-                    audience: members,
-                    publishMembers: members,
-                  },
-                  scopeVersion: next.version,
-                },
-              };
+              const conversation = sharedConversation(record.request.conversation, ref, members);
+              return { ...record, request: { ...record.request, conversation, scopeVersion: next.version } };
             },
           })),
         );
