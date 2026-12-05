@@ -362,9 +362,17 @@
     font-size: 16px;
   }
   :where(html:not(.desktop-embed)) .chat-search-inputrow .chat-search-kbd,
-  :where(html:not(.desktop-embed)) .chat-search-foot,
+  :where(html:not(.desktop-embed)) .chat-search-foot > span,
+  :where(html:not(.desktop-embed)) .chat-search-foot:not(:has(.chat-search-ask)),
   :where(html:not(.desktop-embed)) .chat-search-ask .chat-search-kbd {
     display: none;
+  }
+  :where(html:not(.desktop-embed)) .chat-search-foot {
+    padding: 8px 10px;
+  }
+  :where(html:not(.desktop-embed)) .chat-search-row.chat-search-ask {
+    flex: 1;
+    margin-left: 0;
   }
   :where(html:not(.desktop-embed)) .chat-search-cancel {
     display: inline-flex;
