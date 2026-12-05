@@ -104,7 +104,7 @@ function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: bo
     ${
       grant.scopeId.startsWith("org:")
         ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`
-        : avatarTpl({ key: grant.scopeId, name: avatarName })
+        : avatarTpl({ key: grant.scopeId, name: avatarName, avatarUrl: grant.avatarUrl })
     }
     <span class="permission-person-label" dir="auto">${label}</span>
     ${

@@ -43,6 +43,7 @@ interface PersonaAccessEntry {
   role: "owner" | "write" | "read";
   pinned?: boolean;
   label?: string;
+  avatarUrl?: string;
 }
 
 interface Known {
@@ -118,6 +119,7 @@ export async function openShare(
   let active = 0;
   let stale = false;
   let eager = false;
+  let shownSearching = false;
   let searchSequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let loading = true;
@@ -168,7 +170,6 @@ export async function openShare(
     stale = false;
     eager = false;
     active = 0;
-    dialog.style.removeProperty("--share-pane-height");
   };
   const close = (): void => {
     clearTimeout(timer);
@@ -246,9 +247,9 @@ export async function openShare(
         `/api/personas/${encodeURIComponent(id)}`,
       );
       botAccess = response.persona.access ?? [];
-      for (const { scopeId, label } of botAccess) {
+      for (const { scopeId, label, avatarUrl } of botAccess) {
         if (!label) continue;
-        if (scopeId.startsWith("personal:")) people.set(scopeId, { name: label });
+        if (scopeId.startsWith("personal:")) people.set(scopeId, { name: label, ...(avatarUrl ? { avatarUrl } : {}) });
         else rememberScopeLabels({ [scopeId]: label });
       }
       externalSharing = false;
@@ -309,7 +310,7 @@ export async function openShare(
       }
     });
   };
-  const setAccess = (scope: string, value: string): void =>
+  const setAccess = (scope: string, value: string): void => {
     mutate(
       () => {
         if (value === "none") leaving.add(scope);
@@ -318,6 +319,8 @@ export async function openShare(
       () => send({ scope, access: value }),
       "Could not update permissions.",
     );
+    if (value === "none") dialog.querySelector<HTMLInputElement>("#app-people-query")?.focus();
+  };
   const add = (candidate: Candidate): void => {
     if (hasAccess(candidate.scope)) return;
     const access = candidate.email ? "view" : role;
@@ -387,7 +390,7 @@ export async function openShare(
           glyph: scopeGlyph(context.scopeId, context.name),
         }))
         .filter((place) => place.name.toLowerCase().includes(needle));
-      matches = [...found, ...places].filter((candidate) => candidate.scope !== owner).slice(0, 8);
+      matches = [...found, ...places].filter((candidate) => candidate.scope !== owner).slice(0, 5);
     } catch (e) {
       if (sequence !== searchSequence || !dialog.isConnected) return;
       matches = [];
@@ -429,10 +432,7 @@ export async function openShare(
     return list[Math.min(active, list.length - 1)];
   };
   const typed = (event: Event): void => {
-    const pane = query.trim() ? null : dialog.querySelector<HTMLElement>(".share-pane");
-    if (pane) dialog.style.setProperty("--share-pane-height", `${pane.offsetHeight}px`);
     query = (event.currentTarget as HTMLInputElement).value;
-    if (!query.trim()) dialog.style.removeProperty("--share-pane-height");
     clearTimeout(timer);
     searchSequence++;
     fresh.clear();
@@ -449,6 +449,12 @@ export async function openShare(
   };
   const steer = (event: KeyboardEvent): void => {
     if (event.isComposing) return;
+    if (event.key === "Escape" && query) {
+      event.preventDefault();
+      resetSearch();
+      draw();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       if (stale) {
@@ -672,9 +678,19 @@ export async function openShare(
       ${current ? keys : nothing}
     </div>`;
   };
+  const morph = (from: number): void => {
+    const pane = dialog.querySelector<HTMLElement>(".share-pane");
+    if (!pane || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    pane.animate(
+      [from, pane.offsetHeight].map((height) => ({ height: `${height}px`, overflow: "hidden" })),
+      { duration: 200, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  };
   const draw = (): void => {
     const searching = query.trim() !== "";
     const current = searching ? chosen() : undefined;
+    const before = dialog.querySelector<HTMLElement>(".share-pane")?.offsetHeight ?? 0;
+    if (searching && !shownSearching) dialog.style.setProperty("--share-pane-height", `${before}px`);
     dialog.setAttribute("aria-busy", saving ? "true" : "false");
     render(
       html`
@@ -701,7 +717,7 @@ export async function openShare(
             spellcheck="false"
             enterkeyhint="search"
             maxlength="254"
-            autofocus
+            ?autofocus=${window.matchMedia("(hover: hover)").matches}
             .value=${live(query)}
             @input=${typed}
             @keydown=${steer}
@@ -710,6 +726,7 @@ export async function openShare(
               ? roleMenu(role, "Access for people you add", (value) => {
                   role = value;
                   draw();
+                  dialog.querySelector<HTMLInputElement>("#app-people-query")?.focus();
                 })
               : nothing
           }
@@ -733,6 +750,8 @@ export async function openShare(
       `,
       dialog,
     );
+    if (before && searching !== shownSearching) morph(before);
+    shownSearching = searching;
   };
   draw();
   dialog.showModal();

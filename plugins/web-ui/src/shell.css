@@ -11933,13 +11933,13 @@ body.app-edit-embed .main {
   border-left: 1px solid var(--border);
 }
 .share-pane {
-  min-height: var(--share-pane-height, 0);
   margin-top: 20px;
   animation: share-fade-in 0.12s ease-out;
 }
 .share-results {
   display: flex;
   flex-direction: column;
+  min-height: max(var(--share-pane-height, 0px), 272px);
 }
 .share-results > .project-member-list {
   transition: opacity 0.15s ease;
@@ -12104,10 +12104,8 @@ body.app-edit-embed .main {
 }
 @keyframes share-row-in {
   from {
-    max-height: 0;
-    min-height: 0;
-    padding-block: 0;
     opacity: 0;
+    transform: translateY(-4px);
   }
 }
 @keyframes share-row-glow {
