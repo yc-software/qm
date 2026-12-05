@@ -7,6 +7,7 @@ import { fileArtifactId, type FileArtifactStore } from "../src/files/file-artifa
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { entitledScopes as entitledScopesFor } from "../src/resolution/context-filter.ts";
 import { scopeId, type Principal } from "../src/types.ts";
+import { filesHomeScope } from "../src/auth/self-read-audience.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createAttachStaging } from "../src/core/orchestrator/attach-tool.ts";
 import { createMemoryBlobTransferStore, collectBlob } from "../src/persistence/blob-transfer.ts";
@@ -78,22 +79,18 @@ for (const carried of [false, true]) {
       authorizeCommand: () => false,
       grantedHandles: handles,
       files,
+      filesScopeId: grantee,
       deploy: {} as never,
       acl,
       createdBy: "U2",
     });
-    const textHandle = handles.find((handle) => handle.fileId === text.id)!;
-    assert.deepEqual(await ctx.read(textHandle.handlePath), {
-      content: "the plan",
-      sourceScopeId: owner,
-      shared: true,
-    });
-    const imageHandle = handles.find((handle) => handle.fileId === image.id)!;
-    assert.deepEqual(await ctx.read(imageHandle.handlePath), {
-      content: `[binary file orange.jpg, Files ID ${image.id}; send it by ID]`,
-      sourceScopeId: owner,
-      shared: true,
-    });
+    assert.deepEqual(await ctx.readFile(text.id), { content: "the plan", sourceScopeId: owner, shared: true });
+    assert.match((await ctx.readFile(image.id)).content!, /^\[binary file orange\.jpg, Files ID /);
+    const saved = await ctx.saveFile({ name: "summary.md", data: "# Summary" });
+    const listed = new Map((await ctx.listFiles()).files.map((file) => [file.id, file.shared]));
+    assert.deepEqual([listed.get(saved.id), listed.get(text.id), listed.get(image.id)], [false, true, true]);
+    assert.equal((await ctx.listFiles({ query: "summary" })).files[0]?.id, saved.id);
+    assert.deepEqual(await ctx.readFile(saved.id), { content: "# Summary", sourceScopeId: grantee });
     const transfer = createMemoryBlobTransferStore();
     const staging = createAttachStaging({
       sandbox: {} as Sandbox,
@@ -112,6 +109,45 @@ for (const carried of [false, true]) {
     assert.deepEqual(await collectBlob(sent!.stream), Buffer.from(JPEG));
   });
 }
+
+test("a cron fire reads back the checkpoint it saved; bot work in a person's scope saves but cannot read the library", async () => {
+  const { files, acl } = fixture();
+  const channel = scopeId("channel", "C1");
+  const fires = [
+    { audienceScopeId: owner, internalAudience: true },
+    { destination: { type: "slack", target: "C1", audienceScopeId: channel } },
+    { audienceScopeId: owner, internalAudience: true, botActor: true },
+  ];
+  const seen = [];
+  for (const fire of fires) {
+    const home = filesHomeScope({ actorId: "U1", scopeId: owner, exp: 0, ...fire }, "U1");
+    const ctx = createToolContext({
+      tenant,
+      sandbox: {} as Sandbox,
+      provision: async () => assert.fail("no computer"),
+      writableScopeId: owner,
+      readOnlyScopeIds: [],
+      commandPolicy: () => ({}) as never,
+      authorizeCommand: () => false,
+      grantedHandles: [],
+      files,
+      filesScopeId: home,
+      openStoredFile: async () => null,
+      deploy: {} as never,
+      acl,
+      createdBy: "U1",
+      ...(fire.botActor ? { botActor: true } : {}),
+    });
+    const { id } = await ctx.saveFile({ name: "checkpoint.json", data: `{"home":"${home}"}` });
+    const listed = (await ctx.listFiles()).files.map((file) => file.id);
+    seen.push([home, (await ctx.readFile(id)).content, listed.includes(id)]);
+  }
+  assert.deepEqual(seen, [
+    [owner, `{"home":"${owner}"}`, true],
+    [channel, `{"home":"${channel}"}`, true],
+    [owner, null, false],
+  ]);
+});
 
 test("workspace paths cannot be granted even when a Files record has that path", async () => {
   const { files, acl } = fixture();
@@ -135,7 +171,7 @@ test("workspace paths cannot be granted even when a Files record has that path",
     grantedBy: "U1",
   });
   assert.deepEqual(await acl.handlesFor(tenant, [grantee]), [
-    { handlePath: "shared/notes.txt", ownerScopeId: owner, fileId: file.id, permission: "read" },
+    { ownerScopeId: owner, fileId: file.id, permission: "read" },
   ]);
 });
 
@@ -156,8 +192,8 @@ test("a person-grant resolves in a shared room of {owner, grantee} — but never
 
   const inRoom = await acl.handlesForAudience(tenant, [person("U1"), person("U2")], channel, org, entitledScopes);
   assert.deepEqual(
-    inRoom.map((h) => h.handlePath),
-    ["shared/orange.jpg"],
+    inRoom.map((h) => h.fileId),
+    [image.id],
   );
   assert.equal(inRoom[0]!.ownerScopeId, alice);
 
@@ -203,7 +239,10 @@ test("an org grant surfaces for the whole audience; a team grant only when every
     org,
     entitledScopes,
   );
-  assert.deepEqual(mixed.map((h) => h.handlePath).sort(), ["shared/poster.png"]);
+  assert.deepEqual(
+    mixed.map((h) => h.fileId),
+    [poster.id],
+  );
 
   const allInTeam = await acl.handlesForAudience(
     tenant,
@@ -212,5 +251,5 @@ test("an org grant surfaces for the whole audience; a team grant only when every
     org,
     entitledScopes,
   );
-  assert.deepEqual(allInTeam.map((h) => h.handlePath).sort(), ["shared/playbook.md", "shared/poster.png"]);
+  assert.deepEqual(allInTeam.map((h) => h.fileId).sort(), [playbook.id, poster.id].sort());
 });

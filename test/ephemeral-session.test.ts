@@ -43,7 +43,7 @@ test("ephemeral tools expose read-only memory/files/skills, scratch-only execute
     properties: { action: { const?: string; anyOf?: Array<{ const: string }> } };
   };
   const fileActions = fileSchema.properties.action.anyOf?.map((v) => v.const) ?? [fileSchema.properties.action.const];
-  assert.deepEqual(fileActions, ["read"]);
+  assert.deepEqual(fileActions, ["list", "read"]);
   const execTool = byName.get("execute");
   assert.ok(execTool);
   const execProps = (execTool.parameters as { properties: Record<string, unknown> }).properties;

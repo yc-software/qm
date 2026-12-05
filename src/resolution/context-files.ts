@@ -1,36 +1,30 @@
+import type { Readable } from "node:stream";
+import { fileContentRequest } from "../core/documents.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
-import type { GrantedHandle, ScopeId } from "../types.ts";
+import type { GrantedHandle } from "../types.ts";
 
-const MAX_SHARED_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const MAX_READ_BYTES = 10 * 1024 * 1024;
 
-async function readGrantedArtifactBytes(
-  files: FileArtifactStore | undefined,
-  ownerScopeId: ScopeId,
-  fileId: string,
-): Promise<Buffer | null> {
-  if (!files) return null;
-  const opened = await files.open(fileId);
-  if (!opened) return null;
-  if (opened.artifact.ownerScopeId !== ownerScopeId) {
-    opened.stream.destroy();
-    return null;
-  }
-  if (opened.sizeBytes > MAX_SHARED_ARTIFACT_BYTES) {
-    opened.stream.destroy();
-    throw new Error(
-      `shared file ${opened.artifact.name} is ${opened.sizeBytes} bytes — larger than the ${MAX_SHARED_ARTIFACT_BYTES}-byte shared-read limit`,
+export async function storedFileBytes(
+  id: string,
+  file: { name: string; sizeBytes: number; stream: Readable },
+): Promise<Buffer> {
+  const tooLarge = (sizeBytes: number) =>
+    new Error(
+      `${file.name} is ${sizeBytes} bytes, over the ${MAX_READ_BYTES}-byte read limit; download it onto a computer with ${fileContentRequest(id)}`,
     );
+  if (file.sizeBytes > MAX_READ_BYTES) {
+    file.stream.destroy();
+    throw tooLarge(file.sizeBytes);
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of opened.stream) {
+  for await (const chunk of file.stream) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     total += buf.length;
-    if (total > MAX_SHARED_ARTIFACT_BYTES) {
-      opened.stream.destroy();
-      throw new Error(
-        `shared file ${opened.artifact.name} exceeds the ${MAX_SHARED_ARTIFACT_BYTES}-byte shared-read limit`,
-      );
+    if (total > MAX_READ_BYTES) {
+      file.stream.destroy();
+      throw tooLarge(total);
     }
     chunks.push(buf);
   }
@@ -38,18 +32,20 @@ async function readGrantedArtifactBytes(
 }
 
 export async function readContextFile(
-  path: string,
+  id: string,
   handles: readonly GrantedHandle[],
   files?: FileArtifactStore,
   onRead?: (grant: GrantedHandle) => void,
-): Promise<{ grant: GrantedHandle; bytes: Uint8Array | null } | { error: string } | null> {
-  const matches = handles.filter((grant) => grant.handlePath === path);
-  if (!matches.length) return null;
-  const distinct = new Set(matches.map((grant) => `${grant.ownerScopeId}\0${grant.fileId}`));
-  if (distinct.size > 1)
-    return { error: `ERROR: ambiguous shared handle "${path}" maps to ${distinct.size} different files` };
-  const grant = matches[0]!;
-  const bytes = await readGrantedArtifactBytes(files, grant.ownerScopeId, grant.fileId);
-  if (bytes !== null) onRead?.(grant);
-  return { grant, bytes };
+): Promise<{ grant: GrantedHandle; name: string; bytes: Uint8Array | null } | null> {
+  const grant = handles.find((candidate) => candidate.fileId === id);
+  if (!grant) return null;
+  const opened = await files?.open(id);
+  if (!opened || opened.artifact.ownerScopeId !== grant.ownerScopeId) {
+    opened?.stream.destroy();
+    return { grant, name: id, bytes: null };
+  }
+  const { name } = opened.artifact;
+  const bytes = await storedFileBytes(id, { name, sizeBytes: opened.sizeBytes, stream: opened.stream });
+  onRead?.(grant);
+  return { grant, name, bytes };
 }

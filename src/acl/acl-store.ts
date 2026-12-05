@@ -151,7 +151,7 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
     const file = (await resolveGrantedFiles([g])).get(g.ref);
     if (!file || file.ownerScopeId !== g.ownerScopeId) {
       throw new Error(
-        "file grants require an enabled Files record ID owned by the granting scope; put the file in Files first with the helper from GET /v1/files/upload-client, then share its ID",
+        "file grants require an enabled Files record ID owned by the granting scope; save the file with files action write first, then share its ID",
       );
     }
   }
@@ -163,7 +163,6 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
       const file = files.get(grant.ref);
       if (file && file.ownerScopeId === grant.ownerScopeId) {
         result.push({
-          handlePath: `shared/${file.name}`,
           ownerScopeId: file.ownerScopeId,
           fileId: file.id,
           permission: grant.permission,

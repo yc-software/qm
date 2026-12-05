@@ -35,3 +35,8 @@ export function selfReadAudience(
     internalRoom: internal && isRoom,
   };
 }
+
+export function filesHomeScope(capability: CapabilityClaims, principalId: string): ScopeId | null {
+  const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+  return inOwnPrivate ? capability.scopeId : (roomScope ?? null);
+}

@@ -259,7 +259,6 @@ export interface Grant {
 
 export interface GrantedHandle {
   carried?: true;
-  handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;
   permission: Permission;

@@ -432,10 +432,7 @@ test("file grants name one Files record, not its path or another generation", as
     grantedBy: "U1",
   };
   for (const ref of [input.path, "artifacts/original/report.txt", "nonexistent"])
-    await assert.rejects(
-      app.grant(tenant, { ...grant, ref }),
-      /put the file in Files first with the helper from GET \/v1\/files\/upload-client/,
-    );
+    await assert.rejects(app.grant(tenant, { ...grant, ref }), /save the file with files action write first/);
   assert.deepEqual(await acl.find(tenant, { ownerScopeId }), []);
   await app.grant(tenant, { ...grant, ref: original.id });
   const metadata = await app.getArtifactHome("file", original.id);

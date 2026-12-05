@@ -35,7 +35,6 @@ test("prompt inventories keep identical bytes across permutations, including cap
   );
   checkOrder<GrantedHandle>(
     ids.map((id) => ({
-      handlePath: `shared/${id}`,
       ownerScopeId: personalScope("U1"),
       fileId: id,
       permission: "read",

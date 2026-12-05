@@ -71,7 +71,7 @@ test("cancel during a shared artifact read settles without touching a sandbox", 
   const started = Promise.withResolvers<void>();
   const ownerScopeId = scopeId("personal", "U2");
   const { tc, reads } = setup({
-    grantedHandles: [{ handlePath: "shared/file.bin", fileId: "file-id", ownerScopeId, permission: "read" }],
+    grantedHandles: [{ fileId: "file-id", ownerScopeId, permission: "read" }],
     files: {
       get: async () => ({ id: "file-id", name: "file.bin", ownerScopeId }),
       open: async () => ({
@@ -90,7 +90,7 @@ test("cancel during a shared artifact read settles without touching a sandbox", 
     },
   });
   const controller = new AbortController();
-  const result = tc.read("shared/file.bin", controller.signal);
+  const result = tc.readFile("file-id", controller.signal);
   await started.promise;
   controller.abort();
   await assert.rejects(result, { name: "AbortError" });

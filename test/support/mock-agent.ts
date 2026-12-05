@@ -32,6 +32,8 @@ const READ_ONLY_BLOCKED_PREFIXES = [
   "!screened-run ",
   "!double-exec ",
   "!read ",
+  "!readid ",
+  "!files",
   "!skill ",
   "!skill-run ",
   "!write ",
@@ -534,6 +536,15 @@ export function createMockAgent(): Agent {
           pausedOnApproval = !noted;
           reply = noted ? "waiting on the approval card" : "";
         }
+      } else if (command0.startsWith("!readid ")) {
+        const id = command0.slice("!readid ".length).trim();
+        const { content } = await turn.tools.readFile(id);
+        usedTool = true;
+        reply = content ?? `(no file: ${id})`;
+      } else if (command0.startsWith("!files")) {
+        const { files } = await turn.tools.listFiles();
+        usedTool = true;
+        reply = files.map((file) => file.name).join("\n");
       } else if (command0.startsWith("!read ") && gateTool("read")) {
         usedTool = true;
         reply = "";
@@ -614,7 +625,10 @@ export function createMockAgent(): Agent {
           usedTool = true;
           reply = "";
         } else {
-          await turn.tools.write(path, data);
+          const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+          await turn.tools.execute(
+            `mkdir -p ${JSON.stringify(dir)} && printf %s ${JSON.stringify(data)} > ${JSON.stringify(path)}`,
+          );
           usedTool = true;
           reply = `wrote ${path}`;
         }

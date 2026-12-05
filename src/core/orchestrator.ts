@@ -115,6 +115,7 @@ import { configuredConnectorProviders } from "../credentials/connector-status.ts
 import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
 import { CAPABILITY_TTL_MS, isValidCapabilityTimezone, type CapabilityClaims } from "../auth/capability-token.ts";
+import { filesHomeScope } from "../auth/self-read-audience.ts";
 import type {
   DetectResult,
   TurnLlmRequestRecord,
@@ -1893,6 +1894,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           authorizeCommand,
           restoreCommand,
           grantedHandles: resolution.grantedHandles,
+          filesScopeId: filesHomeScope(runtimeClaims, actor.id),
+          openStoredFile: openStoredOutbound,
           context,
           deploy: deps.deploy,
           ...(editingApp ? { editingApp } : {}),
