@@ -49,7 +49,7 @@ test("Slack messages copied into a session keep the person who wrote them, even 
   assert.deepEqual(
     items.map((item) => [item.text, item.body?.name, item.body?.speakerId, item.body?.sourceRole]),
     [
-      ["@qm (<@UBOT>) why didn't you respond here", "Alice", "alice@example.com", undefined],
+      ["@qm why didn't you respond here", "Alice", "alice@example.com", undefined],
       ["On it.", undefined, undefined, "agent"],
       ["Morning.", "Ada", undefined, "agent"],
       ["sent from the web", "Alice", "alice@example.com", "bot"],

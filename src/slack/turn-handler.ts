@@ -410,7 +410,7 @@ export function createTurnHandler(deps: {
           const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
           return candidates ? { deliveryCandidates: candidates } : {};
         })(),
-        text: resolveMentions(rawText, nameById ?? botNames),
+        text: resolveMentions(rawText, nameById ?? botNames, { includeIds: true, omitId: ids.botUserId }),
         gatewayContext,
         ...(deps.personaId ? { personaId: deps.personaId } : {}),
         ...(actor.isBot ? { botActor: true } : {}),

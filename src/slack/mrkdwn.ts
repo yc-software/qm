@@ -22,12 +22,31 @@ export function mentionedUserIds(text: string): string[] {
   return [...text.matchAll(SLACK_MENTION)].map((m) => m[1]!);
 }
 
-export function resolveMentions(text: string, nameById: ReadonlyMap<string, string> | undefined): string {
+export function resolveMentions(
+  text: string,
+  nameById: ReadonlyMap<string, string> | undefined,
+  opts?: { includeIds?: boolean; omitId?: string },
+): string {
   if (!nameById || !text.includes("<@")) return text;
   return text.replace(SLACK_MENTION, (m, id) => {
     const name = nameById.get(id);
-    return name ? `@${name} (<@${id}>)` : m;
+    if (!name) return m;
+    return opts?.includeIds && id !== opts.omitId ? `@${name} (<@${id}>)` : `@${name}`;
   });
+}
+
+export function stripMentionIds(text: string): string {
+  if (!text.includes(" (<@")) return text;
+  let out = "";
+  let pos = 0;
+  for (const m of text.matchAll(SLACK_MENTION)) {
+    const i = m.index!;
+    if (i >= 2 && text[i - 2] === " " && text[i - 1] === "(" && text[i + m[0].length] === ")") {
+      out += text.slice(pos, i - 2);
+      pos = i + m[0].length + 1;
+    }
+  }
+  return pos === 0 ? text : out + text.slice(pos);
 }
 
 const BOLD_SENTINEL = String.fromCharCode(1);

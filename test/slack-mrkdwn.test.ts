@@ -264,10 +264,7 @@ test("pathological inline markdown and mention floods stay linear-time", () => {
     resolveMentionsInText("<@U1|".repeat(12_000), () => undefined),
     `${"@U1".repeat(11_999)}<@U1|`,
   );
-  assert.equal(
-    resolveMentions("<@U1|".repeat(12_000), new Map([["U1", "ann"]])),
-    `${"@ann (<@U1>)".repeat(11_999)}<@U1|`,
-  );
+  assert.equal(resolveMentions("<@U1|".repeat(12_000), new Map([["U1", "ann"]])), `${"@ann".repeat(11_999)}<@U1|`);
   const elapsed = performance.now() - started;
   assert.ok(elapsed < 1_000, `pathological inline markdown took ${Math.round(elapsed)}ms`);
 });
