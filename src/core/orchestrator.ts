@@ -2651,6 +2651,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               securityPolicy,
               nameOf,
               speakerLine,
+              botName,
               classifyAs,
               recordScreenRequest,
               takeIn,

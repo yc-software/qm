@@ -202,7 +202,7 @@ interface ClientSurfaceSnapshot {
   desktopName?: string;
 }
 
-function clientLine(snapshot: ClientSurfaceSnapshot, botName: string): string {
+export function clientLine(snapshot: Pick<ClientSurfaceSnapshot, "client" | "desktopName">, botName: string): string {
   const machine = snapshot.client === "desktop" && snapshot.desktopName ? ` on ${snapshot.desktopName}` : "";
   return `${CLIENT_LINES[snapshot.client](botName)}${machine}.`;
 }
