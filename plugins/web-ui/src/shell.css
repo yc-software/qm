@@ -5744,7 +5744,6 @@ a.connector-widget:focus-visible {
   align-items: center;
   gap: 8px;
 }
-.project-create-button,
 .project-dialog-actions .btn {
   display: inline-flex;
   align-items: center;
@@ -6848,17 +6847,6 @@ a.file-card:hover {
     grid-template-columns: 1fr;
   }
 }
-@media (max-width: 430px) {
-  .project-create-button span {
-    display: none;
-  }
-  .project-create-button {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-  }
-}
-
 .list-page-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

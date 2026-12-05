@@ -323,12 +323,7 @@ export function projectIndexTpl(): TemplateResult {
     <div class="list-page-head">
       <h1 class="pane-title">Projects</h1>
       <div class="list-page-actions">
-        <button
-          class="btn primary list-page-action project-create-button"
-          type="button"
-          aria-label="New project"
-          @click=${openCreate}
-        >
+        <button class="btn primary list-page-action project-create-button" type="button" @click=${openCreate}>
           ${icon(Plus, 15)}<span>New project</span>
         </button>
       </div>

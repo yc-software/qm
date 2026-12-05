@@ -352,20 +352,23 @@
 .project-room::before {
   content: "";
   position: absolute;
-  top: -28px;
+  top: -140px;
   left: 50%;
   z-index: -1;
   width: 300vw;
-  height: 340px;
+  height: 452px;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--project-tint) 13%, transparent),
-    color-mix(in srgb, var(--project-tint) 8%, transparent) 30%,
-    color-mix(in srgb, var(--project-tint) 3%, transparent) 62%,
+    color-mix(in srgb, var(--project-tint) 13%, transparent) 25%,
+    color-mix(in srgb, var(--project-tint) 8%, transparent) 48%,
+    color-mix(in srgb, var(--project-tint) 3%, transparent) 72%,
     transparent
   );
   pointer-events: none;
   transform: translateX(-50%);
+}
+.dark .project-room::before {
+  opacity: 0.55;
 }
 .project-hero {
   display: grid;

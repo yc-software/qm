@@ -57,6 +57,7 @@ import { actionSnippet, relTime, renameField } from "./ui";
 import { openWebhookById, type WebhookView } from "./webhooks";
 
 const SECTION_PREVIEW_ROWS = 6;
+const COMPOSE_MIN_HEIGHT = 36;
 
 const STARTERS = [
   {
@@ -140,7 +141,6 @@ function fillStarter(c: CoreContext, prompt: string): void {
   drawContexts();
   const input = composeInput();
   if (!input) return;
-  resizeComposerInput(input);
   input.focus();
   input.setSelectionRange(prompt.length, prompt.length);
 }
@@ -149,6 +149,10 @@ function composeTpl(c: CoreContext, title: string): TemplateResult {
   const key = draftKey(c.scopeId);
   const draft = storedDraft(key);
   const submit = (): void => void startChatWith(c, storedDraft(key).trim());
+  queueMicrotask(() => {
+    const input = composeInput();
+    if (input) resizeComposerInput(input, COMPOSE_MIN_HEIGHT);
+  });
   return html`<form
     class="composer-wrap project-compose ${roomState.dropping ? "dropping" : ""}"
     @submit=${(event: SubmitEvent) => {
@@ -167,7 +171,6 @@ function composeTpl(c: CoreContext, title: string): TemplateResult {
       onInput: (event) => {
         const input = event.currentTarget as HTMLTextAreaElement;
         saveDraft(key, input.value);
-        resizeComposerInput(input);
         drawContexts();
       },
       onKeydown: (event) => {
