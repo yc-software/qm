@@ -82,7 +82,7 @@ const namesAnotherSource = (value: unknown, sourceId: string): boolean =>
           : namesAnotherSource(entry, sourceId),
       );
 
-function confirmScopeRead(result: CallToolResult, sourceId?: string): void {
+function confirmScopeRead(result: CallToolResult, sourceId?: string): CallToolResult {
   const access = result._meta?.access;
   if (!isObj(access))
     throw new McpCallError("Scope read is missing its applied access record", { code: "invalid_scope_read" });
@@ -98,10 +98,16 @@ function confirmScopeRead(result: CallToolResult, sourceId?: string): void {
       "Scope read reported a member, group, audience, attested identity or relaxed access; check the client's --attest-read scope setting",
       { code: "invalid_scope_read" },
     );
-  if (sourceId && namesAnotherSource(result.structuredContent, sourceId))
+  if (!sourceId) return result;
+  if (!isObj(result.structuredContent))
+    throw new McpCallError("Scope read answered without a structured result to check against its source", {
+      code: "invalid_scope_read",
+    });
+  if (namesAnotherSource(result.structuredContent, sourceId))
     throw new McpCallError("Scope read answered with a row from a source other than the one it was asked for", {
       code: "invalid_scope_read",
     });
+  return { ...result, content: [] };
 }
 const UNPUBLISHED_STATES = new Set(["conflict", "failed", "cancelled"]);
 
@@ -402,8 +408,7 @@ export function createMcpMemoryProvider(
               context?.signal,
             );
             refuseDenied(result, tool, { quote: !opts.scopeRead });
-            if (opts.scopeRead) confirmScopeRead(result, context?.sourceId);
-            return result;
+            return opts.scopeRead ? confirmScopeRead(result, context?.sourceId) : result;
           },
         }
       : {}),

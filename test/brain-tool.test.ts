@@ -584,6 +584,7 @@ test("an internal room reads its own and the company's sources as scope reads th
   assert.equal(atlas.prompt.split("the same tools as [brain.beta.atlas]").length, 2);
   const found = JSON.parse(atlas.texts[0]!.split("\n\n")[0]!) as { parameters: { properties: Row } };
   assert.deepEqual(Object.keys(found.parameters.properties), ["query", "types"]);
+  assert.match(atlas.texts[0]!.split("\n\n")[1]!, /"sameAs":"brain.beta.atlas"/);
   assert.deepEqual(sent().slice(0, 2).toSorted(), [
     ["volunteer_context", ["atlas"], "U1"],
     ["volunteer_context", ["company"], "U1"],
@@ -617,7 +618,11 @@ test("an internal room reads its own and the company's sources as scope reads th
   );
   assert.equal(acme.calls.length, dmCalls);
 
+  const rosterReads: string[] = [];
+  const roster = built.directory.conversationMembers!.bind(built.directory);
+  built.directory.conversationMembers = (kind, ref) => (rosterReads.push(ref), roster(kind, ref));
   const next = (await turn([], room("C1", "atlas-room")))!;
+  assert.deepEqual(rosterReads, ["C1"]);
   assert.equal(next.history.match(/room brain lookup result not retained/g)?.length, 3);
   assert.match(next.history, /room brain lookup failed; its answer was not retained/);
   assert.doesNotMatch(next.history, /Priya Raman\W+type|widget-co|handbook.{0,2}travel|borealis/);
@@ -658,6 +663,12 @@ test("an internal room reads its own and the company's sources as scope reads th
         const foreign = gbrainAnswer({ results: [{ ...PRIYA, source_id: "foreign" }] });
         beta.failures.set("get_page", { ...foreign, _meta: { access: beta.access } });
         refused.push(await lookup("channel:C1"));
+        const own = { results: [{ slug: "people/ok", source_id: "atlas" }] };
+        const mixed = { content: [{ type: "text" as const, text: "projects/borealis" }], _meta: foreign._meta };
+        beta.failures.set("get_page", { ...mixed, _meta: { access: beta.access } });
+        refused.push(await lookup("channel:C1"));
+        beta.failures.set("get_page", { ...mixed, structuredContent: own, _meta: { access: beta.access } });
+        refused.push(await lookup("channel:C1"));
         beta.failures.clear();
       },
     ],
@@ -666,10 +677,10 @@ test("an internal room reads its own and the company's sources as scope reads th
   assert.match(refused[0]!, /No brain is connected/);
   for (const moved of refused.slice(1, 3)) assert.match(moved, /isn't a tool of a brain connected/);
   assert.match(refused[3]!, /A room's brain answers only a member/);
-  for (const unconfirmed of refused.slice(4)) assert.match(unconfirmed, /invalid_scope_read/);
-  assert.equal(refused.length, 6);
+  for (const unconfirmed of refused.slice(4, 7)) assert.match(unconfirmed, /invalid_scope_read/);
+  assert.equal(refused[7], JSON.stringify({ results: [{ slug: "people/ok", source_id: "atlas" }] }));
   assert.doesNotMatch(refused.join("\n"), /priya-raman/);
-  assert.deepEqual(sent().slice(before + 2), Array(2).fill(["get_page", "atlas", "U1"]));
+  assert.deepEqual(sent().slice(before + 2), Array(4).fill(["get_page", "atlas", "U1"]));
   assert.deepEqual(
     [...new Set(beta.calls.map(({ tool }) => tool))].filter((tool) => !SCOPE_READ_LOOKUPS.has(tool)),
     ["memory_recall"],

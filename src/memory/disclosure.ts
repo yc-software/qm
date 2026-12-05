@@ -123,8 +123,11 @@ interface BoundSourceEvidence {
 
 const readEvidence = new AsyncLocalStorage<Map<MemoryDisclosure, BoundSourceEvidence>>();
 
-export function withBoundSourceEvidence<T>(read: () => Promise<T>): Promise<T> {
-  const evidence = new Map<MemoryDisclosure, BoundSourceEvidence>();
+export const boundSourceEvidence = () => new Map<MemoryDisclosure, BoundSourceEvidence>();
+
+export function withBoundSourceEvidence<T>(read: () => Promise<T>, shared = readEvidence.getStore()): Promise<T> {
+  if (shared) return readEvidence.run(shared, read);
+  const evidence = boundSourceEvidence();
   return readEvidence.run(evidence, read).finally(() => evidence.clear());
 }
 

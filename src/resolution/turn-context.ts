@@ -5,7 +5,12 @@ import { samePerson } from "../directory/person.ts";
 import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
 import type { ProjectStore } from "../projects/project-store.ts";
-import { disclosedMemory, withBoundSourceEvidence, type MemoryDisclosure } from "../memory/disclosure.ts";
+import {
+  boundSourceEvidence,
+  disclosedMemory,
+  withBoundSourceEvidence,
+  type MemoryDisclosure,
+} from "../memory/disclosure.ts";
 import {
   notebookSearchLimit,
   readNotebook,
@@ -188,10 +193,10 @@ export async function resolveTurnContext(input: ContextInput) {
       ? { by, scopes: read }
       : undefined;
   };
+  const turnStartEvidence = boundSourceEvidence();
+  const atTurnStart = <T>(read: () => Promise<T>) => withBoundSourceEvidence(read, turnStartEvidence);
   const listBrains = (scopes: readonly ScopeId[]) =>
-    withBoundSourceEvidence(
-      async () => (await memory.brains?.(scopes, reader).catch(swallowAs("turn context: brains", []))) ?? [],
-    );
+    atTurnStart(async () => (await memory.brains?.(scopes, reader).catch(swallowAs("turn context: brains", []))) ?? []);
   let listedBrains: Promise<BoundBrain[]> | undefined;
   const boundBrains = (scopes: readonly ScopeId[]) => (listedBrains ??= listBrains(scopes));
   let heldPersonas: Promise<ScopeId[]> | undefined;
@@ -271,15 +276,17 @@ export async function resolveTurnContext(input: ContextInput) {
             heldMessages,
             limit: RECALL_LIMIT,
           });
-          return recallAcrossScopes(
-            turnMemory,
-            read,
-            context,
-            memoryLabels,
-            roomRows.then((rows) => {
-              for (const { scope } of rows) memoryLabels.set(scope, rooms.get(scope)!.label);
-              return rows;
-            }),
+          return atTurnStart(() =>
+            recallAcrossScopes(
+              turnMemory,
+              read,
+              context,
+              memoryLabels,
+              roomRows.then((rows) => {
+                for (const { scope } of rows) memoryLabels.set(scope, rooms.get(scope)!.label);
+                return rows;
+              }),
+            ),
           );
         },
         { attributes: (recalled) => ({ "qm.recalled": recalled.length }) },
@@ -293,7 +300,7 @@ export async function resolveTurnContext(input: ContextInput) {
       const access = brainAuthority(personAuthority);
       if (!access || !text || memoryPolicy.card === "off") return [];
       const brains = await boundBrains(access.scopes);
-      return withBoundSourceEvidence(() =>
+      return atTurnStart(() =>
         brainCards({
           memory,
           brains,

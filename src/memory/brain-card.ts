@@ -52,7 +52,8 @@ export async function brainCards(input: {
           {
             ...context,
             allowStale: true,
-            ...(brain.sourceId ? { sourceId: brain.sourceId, endpoint: brain.endpoint } : {}),
+            endpoint: brain.endpoint,
+            ...(brain.sourceId ? { sourceId: brain.sourceId } : {}),
           },
         )
       ).structuredContent ?? {};
