@@ -1021,7 +1021,12 @@ export function createSessionMethods(
             resource: memberId,
             scopeLabel: projectScopeId(project.id),
           });
-        await reconcileProjectMembers(project, { added: [memberId] });
+        const member = changed
+          ? memberId
+          : [project.ownerId, ...project.memberIds, ...(project.channelMemberIds ?? [])].find((m) =>
+              samePerson(m, memberId),
+            );
+        if (member) await reconcileProjectMembers(project, { added: [member] });
       });
       if (result.status === "ok") {
         return { ...result, project: await projectView(result.project) };

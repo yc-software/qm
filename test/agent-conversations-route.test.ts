@@ -516,7 +516,7 @@ describe("agent conversations self-API", async () => {
           kind: "channel",
           channelRef: "C-CONV",
           threadRef: "ch:C-CONV:1",
-          audience: people.slice(0, 2),
+          audience: [...people.slice(0, 2), { id: "B-AUD", type: "internal" }],
           publishMembers: people,
         },
         origin: { kind: "human" },
@@ -529,6 +529,7 @@ describe("agent conversations self-API", async () => {
       ["linked-intersect", ["alice@example.com", "U2"], { sessionId: rA }, [rA, rB], [rA, rB, rFire]],
       ["member-joined", ["alice@example.com", "U2", "U3"], { sessionId: rA }, [rA], [rA, rFire]],
       ["run-publish-members", ["alice@example.com", "U2"], { sessionId: rA, runId: bigRun.run.id }, [rA], [rA, rFire]],
+      ["purged-run", ["alice@example.com", "U2"], { sessionId: rA, runId: "missing-run" }, [rA], [rA]],
       ["no-session-id", ["alice@example.com", "U2", "U3"], {}, [], [rFire]],
     ] as Array<[string, string[], Record<string, unknown>, string[], string[]]>) {
       await built.app.upsertChannels(
@@ -543,6 +544,23 @@ describe("agent conversations self-API", async () => {
     const searchRes = await post("/v1/search", { query: "DETACHED_CHILD_SECRET" }, hydratedTok);
     assert.equal(searchRes.status, 200);
     assert.deepEqual(((await searchRes.json()) as { hits: unknown[] }).hits, []);
+    const purgedSearch = await post(
+      "/v1/search",
+      { query: "DETACHED_CHILD_SECRET" },
+      await capFor("U1", room, true, { sessionId: rA, runId: "missing-run" }),
+    );
+    assert.equal(purgedSearch.status, 409);
+    await built.users.markApps(["B-AUD"]);
+    assert.equal(
+      await built.app.authorizesCapabilityScope({
+        actorId: "B-AUD",
+        scopeId: room,
+        botActor: true,
+        internalAudience: true,
+        runId: bigRun.run.id,
+      }),
+      false,
+    );
   });
 });
 

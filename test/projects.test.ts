@@ -1367,4 +1367,22 @@ test("Slack-linked project turns use the inherited channel roster", async () => 
   const afterRelink = new Set(await built.sessions.participantsOf(sess.id));
   assert.equal(afterRelink.has("chan-old"), false);
   assert.equal(afterRelink.has("chan-new"), true);
+  await built.app.upsertDirectory([
+    { principalId: "owner", displayName: "Owner", type: "internal" },
+    { principalId: "chan-pal", displayName: "Channel Pal", type: "internal" },
+    { principalId: "chan-pal-alias", displayName: "Channel Pal Alias", type: "internal" },
+  ]);
+  await built.principalLinks.link({
+    principalId: "chan-pal-alias",
+    canonicalId: "chan-pal",
+    evidence: "t",
+    linkedBy: "a",
+  });
+  await built.identity.refresh(true);
+  assert.equal((await built.app.addProjectMember(project.id, "owner", "chan-pal")).status, "ok");
+  const aliasAdd = await built.app.addProjectMember(project.id, "owner", "chan-pal-alias");
+  assert.ok(aliasAdd.status === "ok" && !aliasAdd.changed);
+  const afterAliasAdd = new Set(await built.sessions.participantsOf(sess.id));
+  assert.equal(afterAliasAdd.has("chan-pal"), true);
+  assert.equal(afterAliasAdd.has("chan-pal-alias"), false);
 });

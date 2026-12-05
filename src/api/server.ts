@@ -22,12 +22,7 @@ import {
   SOURCE_AUTH_REPLAY_WINDOW_MS,
   type SourceAuth,
 } from "../auth/source-auth.ts";
-import {
-  CONTROL_PLANE_AUD,
-  hydrateCapabilityMembers,
-  scopeAuthorizationClaims,
-  type CapabilityClaims,
-} from "../auth/capability-token.ts";
+import { CONTROL_PLANE_AUD, scopeAuthorizationClaims, type CapabilityClaims } from "../auth/capability-token.ts";
 import { bootTenant } from "../tenants/boot.ts";
 import { capabilityToken, identityTenant, requestCapability, withRequestTenant } from "./request-tenant.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -140,16 +135,15 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: `${requiredAud} capability token required` });
     return null;
   }
-  const verified = await requestCapability(req, capToken, deps.capabilitySecret ?? secret);
-  if (!verified) {
+  const capability = await requestCapability(req, capToken, deps.capabilitySecret ?? secret);
+  if (!capability) {
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
   }
-  if (!tenant || verified.tenant !== tenant.id) {
+  if (!tenant || capability.tenant !== tenant.id) {
     sendJson(res, 401, { error: "unauthorized", message: "capability token does not belong to this tenant" });
     return null;
   }
-  const capability = await hydrateCapabilityMembers(verified, deps.runs);
   if (
     capability.externalSlack &&
     !(

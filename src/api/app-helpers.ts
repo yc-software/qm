@@ -374,7 +374,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
     if (!roomScope) return null;
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
-    const { internalRoom, members } = await roomAudience(viewer);
+    const hydrated = await hydrateCapabilityMembers(viewer, deps.runs);
+    const snapshotMissing = Boolean(hydrated.runId && !hydrated.members?.length);
+    const { internalRoom, members } = snapshotMissing
+      ? { internalRoom: false, members: [] as Principal[] }
+      : await roomAudience(hydrated);
     if (internalRoom && (!members.length || !(await allMembersInManagedProject(roomScope, members)))) return null;
     if (!internalRoom && !viewer.sessionId) return null;
     return {

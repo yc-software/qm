@@ -98,9 +98,7 @@ export async function hydrateCapabilityMembers<
 >(
   claims: T,
   runs?: {
-    get(
-      runId: string,
-    ): Promise<{ request?: { conversation?: { audience: Principal[]; publishMembers?: Principal[] } } } | null>;
+    get(runId: string): Promise<{ request?: { conversation?: { publishMembers?: Principal[] } } } | null>;
   },
 ): Promise<T> {
   const { kind } = parseScopeId(claims.scopeId);
@@ -114,7 +112,7 @@ export async function hydrateCapabilityMembers<
   )
     return claims;
   const conv = (await runs.get(claims.runId))?.request?.conversation;
-  return { ...claims, members: conv?.publishMembers?.length ? [...conv.audience, ...conv.publishMembers] : [] };
+  return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
