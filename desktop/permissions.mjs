@@ -24,6 +24,7 @@ async function status(prompt = false) {
   const { stdout } = await execute(binary, ["permissions", ...(prompt ? ["--prompt"] : [])], {
     timeout: 10_000,
     maxBuffer: 64 * 1024,
+    windowsHide: true,
   });
   const result = JSON.parse(stdout);
   if (result.type !== "permissions") throw new Error(result.message ?? "Could not check computer permissions");

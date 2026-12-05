@@ -185,8 +185,8 @@ fn file(path: &Path) -> Option<String> {
     path.file_name().map(|n| n.to_string_lossy().to_lowercase())
 }
 
-pub(crate) fn executable(pid: i32) -> Option<String> {
-    process(pid, image).flatten().as_deref().and_then(file)
+pub(crate) fn created(pid: i32) -> Option<f64> {
+    process(pid, started).flatten()
 }
 
 fn elevated(app: &App) -> Result<(), Failure> {

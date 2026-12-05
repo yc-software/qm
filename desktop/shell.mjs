@@ -11,8 +11,7 @@ const running = new Set();
 
 function kill(child) {
   if (process.platform === "win32") {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    else for (const stream of [child.stdout, child.stderr]) stream.destroy();
+    child.kill("SIGKILL");
     return;
   }
   try {

@@ -228,8 +228,10 @@ fn released(inputs: &[INPUT]) -> Vec<INPUT> {
 
 pub(super) fn type_text(pid: i32, s: &str) -> Result<(), Failure> {
     let since = activity::now_ms();
-    let caps = unsafe { GetKeyState(0x14) } & 1 != 0;
-    for key in text::plan(s, &keyboard(caps)) {
+    let locked = keyboard(true);
+    let mut strokes = keyboard(false);
+    strokes.retain(|c, stroke| locked.get(c) == Some(stroke));
+    for key in text::plan(s, &strokes) {
         let inputs = match key {
             text::Key::Return => chord_inputs(0x0D, false, false),
             text::Key::Tab => chord_inputs(0x09, false, false),
@@ -313,7 +315,7 @@ pub(super) fn click(p: Point, button: Button, count: u8, mods: &[Modifier], hold
     move_to(p)?;
     cancellation::wait(Duration::from_millis(30));
     send(&held.iter().map(|m| key_input(*m, false, false)).collect::<Vec<_>>())?;
-    let hold = if hold == 0 { crate::geometry::PRESS_MS } else { hold.min(10_000) as u64 };
+    let hold = crate::geometry::press_ms(hold);
     let clicked = (|| {
         for _ in 0..count.max(1) {
             send(&[mouse_input(down, 0, Some(p))])?;
@@ -419,7 +421,7 @@ impl Foreground {
 
     pub(super) fn finish(self) {
         let owns = self.target.get().is_some_and(front);
-        if self.brought.get() && !self.raised.get() && !self.previous.is_invalid() && owns {
+        if self.brought.get() && !self.raised.get() && !self.previous.is_invalid() && owns && !events::human_since(self.since) {
             activate(self.previous);
         }
         if let Some(p) = self.cursor.filter(|_| self.pointed.get() && !events::pointer_since(self.since)) {

@@ -522,7 +522,7 @@ fn click_at(pid: i32, press: Press, p: CGPoint, button: Button, count: u8, mods:
 }
 
 fn click_at_inner(pid: i32, mut press: Press, p: CGPoint, button: Button, count: u8, mods: &[Modifier], hold: u32) -> Result<(), Failure> {
-    let hold = if hold == 0 { crate::geometry::PRESS_MS } else { hold.min(10_000) as u64 };
+    let hold = crate::geometry::press_ms(hold);
     let (down, up, b) = match button {
         Button::Left => (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGMouseButton::Left),
         Button::Right => (CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGMouseButton::Right),

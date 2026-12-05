@@ -1,10 +1,7 @@
-use crate::cancellation;
-use crate::protocol::{InputApp, MicrophoneLine};
+use crate::protocol::InputApp;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{channel, Sender};
 use windows::core::{implement, Interface, Owned, Ref, Result as WinResult, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
@@ -17,6 +14,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFre
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+
+const WEBVIEW: &str = "msedgewebview2.exe";
 
 #[implement(IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents)]
 struct Wake(Sender<()>);
@@ -105,30 +104,51 @@ fn take(text: PWSTR) -> String {
     owned
 }
 
-fn parents() -> WinResult<HashMap<u32, u32>> {
+struct Process {
+    parent: u32,
+    exe: String,
+}
+
+fn processes() -> WinResult<HashMap<u32, Process>> {
     let snapshot = unsafe { Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?) };
     let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-    let mut parents = HashMap::new();
+    let mut table = HashMap::new();
     let mut next = unsafe { Process32FirstW(*snapshot, &mut entry) };
     loop {
         match next {
-            Ok(()) => parents.insert(entry.th32ProcessID, entry.th32ParentProcessID),
-            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(parents),
+            Ok(()) => {
+                let name = &entry.szExeFile[..entry.szExeFile.iter().position(|u| *u == 0).unwrap_or(entry.szExeFile.len())];
+                table.insert(
+                    entry.th32ProcessID,
+                    Process { parent: entry.th32ParentProcessID, exe: String::from_utf16_lossy(name).to_lowercase() },
+                )
+            }
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(table),
             Err(e) => return Err(e),
         };
         next = unsafe { Process32NextW(*snapshot, &mut entry) };
     }
 }
 
-fn lineage(pid: u32, parents: &HashMap<u32, u32>) -> Vec<u32> {
+fn older(parent: u32, child: u32) -> bool {
+    matches!((crate::win::created(parent as i32), crate::win::created(child as i32)), (Some(p), Some(c)) if p < c)
+}
+
+fn attribute(pid: u32, table: &HashMap<u32, Process>, ours: &[u32]) -> Option<InputApp> {
+    let exe = |pid: u32| table.get(&pid).map(|p| p.exe.as_str());
     let mut chain = vec![pid];
-    while let Some(&parent) = chain.last().and_then(|p| parents.get(p)) {
-        if parent == 0 || chain.contains(&parent) || !parents.contains_key(&parent) {
+    while let Some(child) = chain.last().copied().filter(|c| exe(*c) == Some(WEBVIEW)) {
+        let parent = table[&child].parent;
+        if !older(parent, child) {
             break;
         }
         chain.push(parent);
     }
-    chain
+    if chain.iter().any(|p| ours.contains(p)) {
+        return None;
+    }
+    let reported = *chain.last()?;
+    Some(InputApp { bundle_id: exe(reported).map(str::to_string), pid: reported as i32 })
 }
 
 fn session(
@@ -174,14 +194,10 @@ impl Watcher {
         }
         let gone: Vec<String> = self.endpoints.keys().filter(|id| !present.contains(*id)).cloned().collect();
         gone.iter().for_each(|id| self.drop_endpoint(id));
+        let table = if pids.is_empty() { HashMap::new() } else { processes()? };
         let own = std::process::id();
-        let parents = if pids.is_empty() { HashMap::new() } else { parents()? };
-        let mut apps: Vec<InputApp> = pids
-            .into_iter()
-            .flat_map(|pid| lineage(pid, &parents))
-            .filter(|pid| *pid != 0 && *pid != own)
-            .map(|pid| InputApp { bundle_id: crate::win::executable(pid as i32), pid: pid as i32 })
-            .collect();
+        let ours = [own, table.get(&own).map_or(0, |p| p.parent)];
+        let mut apps: Vec<InputApp> = pids.into_iter().filter(|pid| *pid != 0).filter_map(|pid| attribute(pid, &table, &ours)).collect();
         apps.sort();
         apps.dedup();
         Ok(apps)
@@ -240,23 +256,5 @@ pub fn watch() -> Result<(), String> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().map_err(wasapi)?;
     let (tx, rx) = channel();
     let mut watcher = Watcher::new(tx).map_err(wasapi)?;
-    let mut last = None;
-    let mut out = std::io::stdout().lock();
-    while !cancellation::cancelled() {
-        let apps = watcher.scan().map_err(wasapi)?;
-        if last.as_ref() != Some(&apps) {
-            let line = serde_json::to_string(&MicrophoneLine { apps: &apps }).map_err(|e| e.to_string())?;
-            writeln!(out, "{line}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
-            last = Some(apps);
-        }
-        loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(()) => break,
-                Err(RecvTimeoutError::Timeout) if !cancellation::cancelled() => {}
-                Err(_) => return Ok(()),
-            }
-        }
-        rx.try_iter().for_each(drop);
-    }
-    Ok(())
+    crate::report(|| watcher.scan().map_err(wasapi), rx)
 }

@@ -86,7 +86,7 @@ const SELECTABLE: &[UIA_CONTROLTYPE_ID] = &[
 const PICKED: &[UIA_CONTROLTYPE_ID] = &[UIA_RadioButtonControlTypeId, UIA_TabItemControlTypeId];
 const OFFSCREEN: Rect = Rect { x: -1e9, y: -1e9, w: 0.0, h: 0.0 };
 const ES_MULTILINE: isize = 4;
-const STYLES: &[UIA_TEXTATTRIBUTE_ID] = &[
+const STYLES: [UIA_TEXTATTRIBUTE_ID; 5] = [
     UIA_FontWeightAttributeId,
     UIA_IsItalicAttributeId,
     UIA_UnderlineStyleAttributeId,
@@ -725,29 +725,28 @@ fn visible(pattern: &IUIAutomationTextPattern) -> Option<[isize; 2]> {
     }
 }
 
-fn mixed(range: &IUIAutomationTextRange) -> bool {
-    let Ok(sentinel) = (unsafe { UiaGetReservedMixedAttributeValue() }) else { return true };
-    STYLES.iter().any(|id| unsafe { range.GetAttributeValue(*id) }.ok().map(Var).and_then(|v| v.unknown()).as_ref() == Some(&sentinel))
-}
-
-fn style(range: &IUIAutomationTextRange) -> text::TextStyle {
-    let read = |id| unsafe { range.GetAttributeValue(id) }.ok().map(Var);
-    let marked = |id| read(id).and_then(|v| v.int()).is_some_and(|style| style != 0);
-    text::TextStyle {
-        bold: read(UIA_FontWeightAttributeId).and_then(|v| v.int()).is_some_and(|weight| weight >= 600),
-        italic: read(UIA_IsItalicAttributeId).and_then(|v| v.flag()).unwrap_or(false),
-        underline: marked(UIA_UnderlineStyleAttributeId),
-        strike: marked(UIA_StrikethroughStyleAttributeId),
-        list_prefix: marked(UIA_BulletStyleAttributeId).then(|| "•".to_string()),
+fn style(range: &IUIAutomationTextRange) -> (text::TextStyle, bool) {
+    let values = STYLES.map(|id| unsafe { range.GetAttributeValue(id) }.ok().map(Var));
+    let sentinel = unsafe { UiaGetReservedMixedAttributeValue() }.ok();
+    let mixed = sentinel.is_none() || values.iter().flatten().any(|v| v.unknown() == sentinel);
+    let [weight, italic, underline, strike, bullet] = values;
+    let marked = |v: Option<Var>| v.and_then(|v| v.int()).is_some_and(|style| style != 0);
+    let style = text::TextStyle {
+        bold: weight.and_then(|v| v.int()).is_some_and(|weight| weight >= 600),
+        italic: italic.and_then(|v| v.flag()).unwrap_or(false),
+        underline: marked(underline),
+        strike: marked(strike),
+        list_prefix: marked(bullet).then(|| "•".to_string()),
         ..Default::default()
-    }
+    };
+    (style, mixed)
 }
 
 fn runs(pattern: &IUIAutomationTextPattern, range: [isize; 2], expected: &str) -> Option<Vec<(String, text::TextStyle)>> {
     let whole = span(pattern, range)?;
-    if !mixed(&whole) {
+    if let (style, false) = style(&whole) {
         let text = unsafe { whole.GetText(-1) }.ok()?.to_string();
-        return (text == expected).then(|| vec![(text, style(&whole))]);
+        return (text == expected).then(|| vec![(text, style)]);
     }
     let total = expected.encode_utf16().count();
     let mut written = 0;
@@ -770,7 +769,7 @@ fn runs(pattern: &IUIAutomationTextPattern, range: [isize; 2], expected: &str) -
                 return None;
             }
             written += length;
-            out.push((text, style(&cursor)));
+            out.push((text, style(&cursor).0));
             cursor.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &cursor, TextPatternRangeEndpoint_End).ok()?;
         }
     }

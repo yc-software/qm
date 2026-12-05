@@ -1,9 +1,8 @@
 use super::*;
+use crate::activity::SETTLE;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Accessibility::{UIA_AcceleratorKeyPropertyId, UIA_IsEnabledPropertyId, UIA_ToggleToggleStatePropertyId};
 use windows::Win32::UI::WindowsAndMessaging::*;
-
-const SETTLE: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 enum Entry {
@@ -60,8 +59,14 @@ fn expanded_children(e: &El, pid: i32, main: HWND) -> Result<Vec<El>, Failure> {
         active()?;
         cancellation::wait(Duration::from_millis(50));
         let now = listed(e, pid, main);
-        if (!now.is_empty() && now == last) || start.elapsed() >= SETTLE {
+        if !now.is_empty() && (now == last || start.elapsed() >= SETTLE) {
             return Ok(now);
+        }
+        if start.elapsed() >= SETTLE {
+            return Err(fail(
+                ErrorCode::ActionFailed,
+                format!("the menu {:?} showed no items within {} ms of being opened", e.label().unwrap_or_default(), SETTLE.as_millis()),
+            ));
         }
         last = now;
     }

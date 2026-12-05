@@ -41,7 +41,7 @@ function stop(message = "Desktop computer access ended") {
 
 function start() {
   if (child) return child;
-  const proc = spawn(binary, ["serve"], { stdio: ["pipe", "pipe", "inherit"] });
+  const proc = spawn(binary, ["serve"], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   child = proc;
   const fail = (error) => {
     if (child === proc) stop(`desk stopped: ${error.message}`);
@@ -114,7 +114,7 @@ function request(cmd, owner, deadline = Date.now() + 45_000) {
 }
 
 export function watchMicrophone(onApps, onFailure) {
-  const proc = spawn(binary, ["microphone"], { stdio: ["ignore", "pipe", "pipe"] });
+  const proc = spawn(binary, ["microphone"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let stopped = false;
   let lastStderr = "";
   proc.stderr.on("data", (chunk) => (lastStderr = String(chunk)));
@@ -136,7 +136,7 @@ export function watchMicrophone(onApps, onFailure) {
 }
 
 export function startWhisper(models) {
-  const proc = spawn(binary, ["whisper", ...models], { stdio: ["pipe", "pipe", "pipe"] });
+  const proc = spawn(binary, ["whisper", ...models], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const waiting = [];
   let lastStderr = "";
   let failure;
