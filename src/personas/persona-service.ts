@@ -521,9 +521,10 @@ export async function routedPersonaTurn(
   current: PersonaForTurn | string | null,
   actorId: string,
   contextScope: ScopeId,
+  standing = false,
 ): Promise<{ turn: PersonaForTurn | string | null; note?: string }> {
   const currentId = current && typeof current === "object" ? current.persona.id : personaId;
-  if (!routed?.persona || routed.persona === currentId) return { turn: current };
+  if (standing || !routed?.persona || routed.persona === currentId) return { turn: current };
   if (current && typeof current === "object" && (current.pinned || actsAsScope(actorId, current.scope)))
     return {
       turn: current,

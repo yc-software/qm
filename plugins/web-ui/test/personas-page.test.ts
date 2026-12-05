@@ -486,6 +486,8 @@ test("an owner attaches one of their credentials and detaches one", async () => 
 
 test("New cron and Ask QM open the bot's chat with the request started", async () => {
   const { main } = await openPersonaPage("Ada");
+  const { saveDraft, storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
+  saveDraft("web:tester:new", "half a thought");
   calls = [];
   button(main, "New cron").click();
   await settle();
@@ -496,8 +498,7 @@ test("New cron and Ask QM open the bot's chat with the request started", async (
       .map((c) => [c.method, c.path, c.body]),
     [["POST", "/api/personas/p-ada/session", {}]],
   );
-  const { storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
-  assert.equal(storedDraft("web:tester:new"), "Let's add a new cron to the Bot Ada");
+  assert.equal(storedDraft("web:tester:new"), "half a thought\n\nLet's add a new cron to the Bot Ada");
 });
 
 test("an editor saves name, description and instructions inline with PATCH", async () => {

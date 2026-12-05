@@ -97,11 +97,13 @@ export function openDriveFile(chatId: string, file: DriveFile | null, done: () =
     } catch (e) {
       busy = false;
       const newer = newerVersion(e);
-      if (!newer) return failed(e, "Couldn't save. Try again.");
-      if (file) base = newer.etag;
-      error = file
-        ? `Version ${newer.seq} was saved while you had this file open. Your text is still here: save again to make it the newest version.`
-        : `${path} already exists. Give this file another name.`;
+      const deleted = file && !newer && e instanceof ApiError && e.status === 409;
+      if (!newer && !deleted) return failed(e, "Couldn't save. Try again.");
+      if (file) base = newer?.etag ?? null;
+      if (!file) error = `${path} already exists. Give this file another name.`;
+      else if (newer)
+        error = `Version ${newer.seq} was saved while you had this file open. Your text is still here: save again to make it the newest version.`;
+      else error = "This file was deleted while you had it open. Your text is still here: save again to bring it back.";
       draw();
       if (file) await showVersions();
     }

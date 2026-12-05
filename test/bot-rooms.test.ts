@@ -15,6 +15,7 @@ import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../sr
 import { scopeId, type ScopeId } from "../src/types.ts";
 import type { DriveCommit } from "../src/drive/drive-store.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
+import { routedPersonaTurn } from "../src/personas/persona-service.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
@@ -62,12 +63,27 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   assert.equal((await built.app.personas!.assign(ALICE, root, null)).status, "invalid");
   assert.equal(await built.sessions.setPersona(root.id, null), false, "the store refuses to re-point a Bot's own chat");
   assert.equal((await built.sessions.get(root.id))!.personaId, botId);
+  const other = (await app.personas!.create(ALICE, { name: "Other Bot" })) as { value: { id: string } };
+  const wears = await app.personas!.forTurn(botId, ALICE, team);
+  const ruled = { persona: other.value.id, ruleId: "rule" };
+  const answering = await routedPersonaTurn(app.personas!, ruled, botId, wears, ALICE, team, true);
+  assert.equal(answering.turn, wears, "a decision rule cannot make another Bot answer in a Bot's own chat");
   await built.sessions.addParticipant(personal.id, BOB);
   const guest = (await app.botDrive(ambientTenant(), BOB, personal.id))!;
   assert.deepEqual(await guest.commit({ opId: "guest", path: "a.md", content: Buffer.from("x") }), {
     ok: false,
     reason: "read_only",
   });
+  await app.turn({
+    surface: "web",
+    actor: { externalId: ALICE },
+    conversation: { kind: "dm", threadRef: personal.threadRef },
+    text: "hello",
+  });
+  const copy = (await app.forkSession(personal.id, ALICE, {}))!.session;
+  assert.equal((await built.sessions.get(copy.id))!.botRootId, personal.id);
+  assert.equal(await app.deleteSession(ambientTenant(), personal.id, ALICE, async () => true), "deleted");
+  assert.equal(await built.sessions.get(copy.id), null, "deleting a Bot's chat deletes the copies made from it");
 
   const worker = await built.sessions.getOrCreateByThread("subagent:w1", "group", team);
   await built.sessions.setParentSession(worker.id, root.id);

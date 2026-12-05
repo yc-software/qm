@@ -54,7 +54,7 @@ async function driveHistory(ctx: ApiCtx): Promise<void> {
   if (!bound) return;
   const before = Number(ctx.url.searchParams.get("before") ?? "");
   const revisions = await bound.drive.history(ctx.url.searchParams.get("path") ?? "", {
-    ...(Number.isInteger(before) && before > 0 ? { before } : {}),
+    ...(Number.isSafeInteger(before) && before > 0 ? { before } : {}),
     limit: PAGE + 1,
   });
   const page = revisions.slice(0, PAGE);
@@ -69,7 +69,7 @@ async function driveContent(ctx: ApiCtx): Promise<void> {
   if (!bound) return;
   const path = ctx.url.searchParams.get("path") ?? "";
   const seq = Number(ctx.url.searchParams.get("seq") ?? "");
-  const opened = await bound.drive.open(path, Number.isInteger(seq) && seq > 0 ? seq : undefined);
+  const opened = await bound.drive.open(path, Number.isSafeInteger(seq) && seq > 0 ? seq : undefined);
   if (!opened) return sendJson(ctx.res, 404, { error: "not_found" });
   ctx.res.writeHead(200, {
     "content-type": contentTypeWithUtf8Charset(mimeFromName(path)),
@@ -93,7 +93,7 @@ function changeOf(raw: unknown): DriveChange | null {
   };
   if (typeof raw.text === "string") return { ...base, content: Buffer.from(raw.text, "utf8") };
   if (raw.delete === true) return { ...base, delete: true };
-  if (Number.isInteger(raw.restoreSeq)) return { ...base, restoreSeq: raw.restoreSeq as number };
+  if (Number.isSafeInteger(raw.restoreSeq)) return { ...base, restoreSeq: raw.restoreSeq as number };
   return null;
 }
 

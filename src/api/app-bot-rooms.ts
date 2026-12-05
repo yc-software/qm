@@ -16,16 +16,11 @@ export function createBotRoomMethods(
   deps: AppDeps,
   app: App,
   helpers: AppHelpers,
-): Pick<
-  App,
-  "botReadable" | "botReaders" | "botRoomOpenTo" | "sessionUnavailable" | "standingBotSession" | "botDrive"
-> {
+): Pick<App, "botReadable" | "botReaders" | "sessionUnavailable" | "standingBotSession" | "botDrive"> {
   return {
     botReadable: helpers.botAccess.readable,
     botReaders: async (sessionId, principalIds) =>
       helpers.botAccess.readers(principalIds, await deps.sessions.get(sessionId)),
-    botRoomOpenTo: async (principalId, threadRef) =>
-      helpers.botAccess.opens(principalId, await deps.sessions.getByThread(threadRef)),
 
     async sessionUnavailable(sessionId, principalId) {
       const unavailable = { reason: "unavailable" as const, message: CONVERSATION_UNAVAILABLE };

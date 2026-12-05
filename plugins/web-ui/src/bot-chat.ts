@@ -2,7 +2,7 @@ import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
 import { allConversations } from "./conversations";
 import { api, type CoreSession } from "./core-bridge";
-import { saveDraft } from "./drafts";
+import { saveDraft, storedDraft } from "./drafts";
 import { openSession, replacePendingSession } from "./sessions";
 import { appState } from "./shell-state";
 
@@ -34,7 +34,8 @@ export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">
 
 export async function openBotChat(personaId: string, draft = "", scopeId?: string): Promise<CoreSession> {
   const session = await botChat(personaId, scopeId);
-  if (draft) saveDraft(session.threadRef, draft);
+  const unsent = storedDraft(session.threadRef);
+  if (draft && draft !== unsent) saveDraft(session.threadRef, [unsent, draft].filter(Boolean).join("\n\n"));
   await openSession(session);
   return session;
 }

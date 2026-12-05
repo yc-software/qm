@@ -185,10 +185,6 @@ async function verifyCapability(
     });
     return null;
   }
-  if (capability.threadRef && !(await app.botRoomOpenTo(capability.actorId, capability.threadRef))) {
-    sendJson(res, 403, { error: "forbidden", message: "the acting user no longer has access to this Bot" });
-    return null;
-  }
   if (requiredAud && capability.aud !== requiredAud) {
     sendJson(res, 403, {
       error: "forbidden",

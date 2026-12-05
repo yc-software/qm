@@ -341,6 +341,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
              UNION ALL
              SELECT s.id, s.thread_ref FROM sessions s
               WHERE s.tenant_id = $1 AND s.forked_from_session_id = t.id AND NOT ${LISTED_SIDE_CHAT}
+             UNION ALL
+             SELECT id, thread_ref FROM sessions WHERE tenant_id = $1 AND bot_root_id = t.id AND id <> t.id
            ) c
          )
          SELECT id, thread_ref FROM tree WHERE thread_ref IS NOT NULL`,

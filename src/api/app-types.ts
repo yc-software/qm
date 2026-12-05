@@ -473,7 +473,6 @@ export interface App {
     sessions: readonly S[],
   ): Promise<S[]>;
   botReaders(sessionId: string, principalIds: readonly string[]): Promise<string[]>;
-  botRoomOpenTo(principalId: string, threadRef: string): Promise<boolean>;
   sessionUnavailable(
     sessionId: string,
     principalId: string,

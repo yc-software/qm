@@ -809,6 +809,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   });
 
   async function authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean> {
+    if (!(await scopeAuthorizes(claims))) return false;
+    return !claims.threadRef || botAccess.opens(claims.actorId, await deps.sessions.getByThread(claims.threadRef));
+  }
+
+  async function scopeAuthorizes(claims: ScopeAuthorizationClaims): Promise<boolean> {
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);

@@ -68,7 +68,7 @@ export type ActingClaims = Pick<CapabilityClaims, "actorId" | "botActor" | "pers
 
 export type ScopeAuthorizationClaims = Pick<
   CapabilityClaims,
-  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members"
+  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members" | "threadRef"
 >;
 
 export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuthorizationClaims {
@@ -80,6 +80,7 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
     ...(c.internalAudience ? { internalAudience: true } : {}),
     ...(c.personAuthority ? { personAuthority: true } : {}),
     ...(c.members ? { members: c.members } : {}),
+    ...(c.threadRef ? { threadRef: c.threadRef } : {}),
   };
 }
 
