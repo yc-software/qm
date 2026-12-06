@@ -1,3 +1,4 @@
+import { Box, Clock, Folder, Rocket, Webhook, type IconNode } from "lucide";
 import { deepLinkPath } from "./deep-link.ts";
 import { matchesTerms, searchTerms } from "./text-search.ts";
 
@@ -5,6 +6,7 @@ export interface ResourceHit {
   title: string;
   description: string;
   group: string;
+  glyph: IconNode;
   href: string;
 }
 export interface ResourceSearchResponse {
@@ -17,12 +19,12 @@ export interface ResourceSearchResponse {
   failed: string[];
   limited?: string[];
 }
-const labels: Record<string, string> = {
-  skills: "Skills",
-  crons: "Crons",
-  apps: "Apps",
-  webhooks: "Webhooks",
-  contexts: "Projects",
+const kinds: Record<string, { group: string; glyph: IconNode }> = {
+  skills: { group: "Skills", glyph: Box },
+  crons: { group: "Crons", glyph: Clock },
+  apps: { group: "Apps", glyph: Rocket },
+  webhooks: { group: "Webhooks", glyph: Webhook },
+  contexts: { group: "Projects", glyph: Folder },
 };
 
 export function resourceResults(
@@ -33,7 +35,7 @@ export function resourceResults(
     hits: result.hits.map((hit) => ({
       title: hit.title,
       description: hit.snippet,
-      group: labels[hit.kind]!,
+      ...kinds[hit.kind]!,
       href: deepLinkPath(
         base,
         hit.kind,
@@ -42,7 +44,7 @@ export function resourceResults(
         hit.kind === "contexts" ? null : hit.id,
       ),
     })),
-    failed: result.failed.map((kind) => labels[kind] ?? kind),
+    failed: result.failed.map((kind) => kinds[kind]?.group ?? kind),
   };
 }
 
