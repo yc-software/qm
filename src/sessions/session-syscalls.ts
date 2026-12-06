@@ -1,4 +1,5 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
+import { foldEdits } from "./message-revisions.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -1342,7 +1343,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               LAST_SAID_SCAN,
             );
             const summaries: SessionChildSummary[] = activities.map(({ session: child, activity }) => {
-              const said = lastAssistantText(recentByChild.get(child.id) ?? []);
+              const said = lastAssistantText(foldEdits(recentByChild.get(child.id) ?? []));
               return {
                 sessionId: child.id,
                 title: visibleTitle(child),
@@ -1372,7 +1373,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           }
           const refusal = input.peer ? peerRefusal(target) : null;
           if (refusal) return { ok: false, message: refusal };
-          const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
+          const items = foldEdits(await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit }));
           const lines: string[] = [];
           for (const item of items) {
             const text = itemText(item);

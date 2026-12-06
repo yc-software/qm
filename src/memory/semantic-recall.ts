@@ -1,4 +1,5 @@
 import { isAgentReply, isUserItem, type Item } from "../sessions/items.ts";
+import { withCurrentText } from "../sessions/message-revisions.ts";
 import type { MemoryService, MemoryRecallContext, RoomNoteRow, RoomNotesInput } from "./memory-service.ts";
 import { factCandidate, fromOtherSession, recentCandidates, type MemoryCandidate, type MemoryFact } from "./facts.ts";
 import { unitVector, type MemoryEmbedder } from "../model/embeddings.ts";
@@ -12,7 +13,7 @@ export const RECALL_LIMIT = Math.ceil((2 * RECALL_MAX_CHARS) / TYPICAL_FACT_CHAR
 export const RECALL_MESSAGE_CHARS = 2000;
 
 export function memoryRecallQuery(message: string, visibleItems: readonly Item[], labelled = true): string {
-  const recent = visibleItems
+  const recent = withCurrentText(visibleItems)
     .filter((item) => isUserItem(item) || isAgentReply(item))
     .slice(-4)
     .map((item) => {

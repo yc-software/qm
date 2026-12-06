@@ -9,6 +9,7 @@ import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
+import { readCurrentText } from "../sessions/message-revisions.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
@@ -292,7 +293,8 @@ export function createSessionMethods(
     return pins.map((p) => pinView(p, p.entrySeq !== undefined ? bySeq.get(p.entrySeq) : undefined));
   };
 
-  const storedItemsAt = (sessionId: string, seqs: number[]) => deps.sessions.getItems(sessionId, { seqs });
+  const storedItemsAt = async (sessionId: string, seqs: number[]) =>
+    readCurrentText(deps.sessions, sessionId, await deps.sessions.getItems(sessionId, { seqs }));
 
   const viewerStoredItemsAt = async (sessionId: string, principalId: string, seqs: number[]) => {
     if (!(await deps.sessions.participantsOf(sessionId)).some((id) => samePerson(id, principalId))) return [];
@@ -1332,7 +1334,7 @@ export function createSessionMethods(
       if (!source || source.ephemeral) return null;
       const parsed = parseScopeId(source.scopeId);
       const fork = async (projectMembers?: readonly string[]) => {
-        const visible = (await transcripts.forViewer(sessionId, principalId)).items;
+        const visible = (await transcripts.forViewer(sessionId, principalId, { asStored: true })).items;
         const upToSeq = opts?.upToSeq;
         const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
         if (

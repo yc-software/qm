@@ -16,11 +16,16 @@ import { rosterIds } from "../directory/person.ts";
 
 const SEARCH_TIMEOUT_MS = 10_000;
 const RECENT_SESSIONS = 300;
-const HIT_COLUMNS = `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
+const hitColumns = (text: string) => `i.session_id, i.seq, ${searchTypeExpr("i")} AS type,
   CASE WHEN i.kind IN ${USER_KINDS} AND jsonb_typeof(i.body -> 'name') = 'string' THEN i.body ->> 'name' END AS author,
-  i.text, ${msOf("i.created_at")} AS created_at`;
-const MATCHING_ITEM = `i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}`;
-const NEWEST_FIRST = "ORDER BY i.created_at DESC, i.session_id, i.seq DESC LIMIT $3";
+  ${text} AS text, ${msOf("i.created_at")} AS created_at`;
+const EDIT_OF = (e: string, target: string) =>
+  `${e}.tenant_id = ${TENANT} AND ${e}.session_id = ${target}.session_id AND ${e}.target_seq = ${target}.seq AND ${e}.body ->> 'action' = 'edited' AND ${e}.body ->> 'text' <> ''`;
+const UNEDITED_MATCH = `i.tenant_id = ${TENANT} AND i.search @@ to_tsquery('simple', $2) AND ${SEARCHABLE_ITEM("i")}
+  AND NOT EXISTS (SELECT 1 FROM items e WHERE ${EDIT_OF("e", "i")})`;
+const LATEST_EDIT_MATCH = `${EDIT_OF("e", "i")} AND to_tsvector('simple', e.body ->> 'text') @@ to_tsquery('simple', $2)
+  AND ${SEARCHABLE_ITEM("i")} AND NOT EXISTS (SELECT 1 FROM items l WHERE ${EDIT_OF("l", "i")} AND l.seq > e.seq)`;
+const NEWEST_FIRST = "ORDER BY created_at DESC, session_id, seq DESC LIMIT $3";
 const sessionTitleExpr = (sharedTitle: boolean): string => (sharedTitle ? "s.title" : "COALESCE(p.title, s.title)");
 const sessionColumns = (sharedTitle: boolean): string =>
   `s.scope_id, ${sessionTitleExpr(sharedTitle)} AS title, s.channel_name, s.surface, p.archived`;
@@ -79,10 +84,16 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
            JOIN sessions s ON s.id = p.session_id AND ${OWN_CHAT("s")}${BOT_VISIBLE(botActor)}
           WHERE p.principal_id = ANY($1::text[]) AND ${preferredParticipant("p", "$1")}${filter.sql}
           ${window ? `ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT ${window}` : ""})
-       SELECT ${HIT_COLUMNS}, c.*, ${window ? "(SELECT count(*) FROM chats)" : "0"} AS chats
+       SELECT ${hitColumns("i.text")}, c.*, ${window ? "(SELECT count(*) FROM chats)" : "0"} AS chats
          FROM chats c
          JOIN items i ON i.session_id = c.id
-        WHERE ${MATCHING_ITEM}
+        WHERE ${UNEDITED_MATCH}
+       UNION ALL
+       SELECT ${hitColumns("e.body ->> 'text'")}, c.*, ${window ? "(SELECT count(*) FROM chats)" : "0"} AS chats
+         FROM chats c
+         JOIN items e ON e.session_id = c.id AND e.target_seq IS NOT NULL
+         JOIN items i ON i.tenant_id = e.tenant_id AND i.session_id = e.session_id AND i.seq = e.target_seq
+        WHERE ${LATEST_EDIT_MATCH}
         ${NEWEST_FIRST}`,
       [roster, ts, limit, ...filter.args],
       { timeoutMs: SEARCH_TIMEOUT_MS },

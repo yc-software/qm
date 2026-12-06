@@ -2309,7 +2309,8 @@ export function messageText(message: AgentMessage): string {
   return "";
 }
 
-export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage[] {
+export function itemsToMessages(read: Item[], model?: Model<Api>): AgentMessage[] {
+  const items = read.map((item) => (item.originalText === undefined ? item : { ...item, text: item.originalText }));
   const out: AgentMessage[] = [];
   const userByTs = new Map<string, HistoryUserMessage>();
   let pending: Item[] = [];
