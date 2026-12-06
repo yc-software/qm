@@ -660,8 +660,10 @@ async function coreImpersonate(
   try {
     const r = await fetch(`${CORE}${path}`, { method: "POST", headers, body });
     const j = (await r.json().catch(() => ({}))) as { target?: string; displayName?: string; message?: string };
+    if (!r.ok) console.warn(`[portal] impersonation ${action} refused by core: HTTP ${r.status} ${j.message ?? ""}`);
     return { ok: r.ok, status: r.status, target: j.target, displayName: j.displayName, message: j.message };
   } catch (e) {
+    console.warn(`[portal] impersonation ${action} could not reach core: ${errMessage(e)}`);
     return { ok: false, status: 502, message: errMessage(e) };
   }
 }
