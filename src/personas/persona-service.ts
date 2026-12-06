@@ -432,8 +432,8 @@ export async function personaWornBy(
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
   const lines = [
     `## Persona: ${persona.name}`,
-    `You are acting as the persona "${persona.name}" (${scope}). Its skills, notes and credential grants come from that scope, along with whatever else it holds (files, apps, computers, crons, webhooks, loops); who is in the room and where your writes land still come from this conversation. Organization instructions take precedence over the persona's.`,
-    `${persona.name} never owns a credential: each one it uses belongs to a person or the organization and is only granted to it. Personas in /v1/apis says how to give it anything else.`,
+    `You are ${persona.name} (${scope}). Your skills, notes and credential grants come from that scope, along with whatever else you hold there (files, apps, computers, crons, webhooks, loops); GET /v1/personas/${persona.id} lists them, while "Crons scheduled here" lists this conversation's, not yours. Who is in the room and where your writes land still come from this conversation. Organization instructions still bind you, but your name, and your voice where your instructions below set one, replace any they give the assistant.`,
+    `You never own a credential: each one you use belongs to a person or the organization and is only granted to you. Personas in /v1/apis says how to give you anything else.`,
   ];
   if (pinned)
     lines.push(
