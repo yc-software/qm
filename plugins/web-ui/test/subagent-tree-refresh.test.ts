@@ -93,3 +93,30 @@ test("an open chat refetches its subagent tree only for events inside that tree,
     await h.close();
   }
 });
+
+test("Needs you follows the server when a chat's state changes, in both directions", async () => {
+  const asked = row("asked", undefined, { awaitingInput: true, needsYou: true });
+  const quiet = row("quiet");
+  const sessions = [asked, quiet];
+  const h = await harness({ path: "/", listSessions: sessions });
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, writable: true, value: FakeEventSource });
+  const needsYou = (id: string): boolean =>
+    Boolean((h.sessionsState.list as CoreSession[]).find((r) => r.id === id)?.needsYou);
+  const until = async (check: () => boolean, label: string): Promise<void> => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.ok(check(), label);
+  };
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    await until(() => FakeEventSource.last !== null && needsYou("asked"), "stream open and first list drawn");
+    sessions.splice(0, 2, row("asked", undefined, { working: true }), row("quiet", undefined, { needsYou: true }));
+    FakeEventSource.last!.state(asked.threadRef, "working");
+    await until(() => !needsYou("asked"), "the answered chat stops needing you");
+    FakeEventSource.last!.state(quiet.threadRef, "awaiting_approval");
+    await until(() => needsYou("quiet"), "the chat that now asks needs you");
+  } finally {
+    await h.close();
+  }
+});

@@ -211,10 +211,11 @@ export function ensureDeliveryStream(): void {
       refreshCachedThread(event.threadRef);
       const { list, matched } = applySessionState(sessionsState.list, { ...event, state: event.state });
       if (matched) {
+        const row = sessionsState.list.find((session) => session.threadRef === event.threadRef);
         sessionsState.list = list;
         renderList();
-        const parentId = list.find((session) => session.threadRef === event.threadRef)?.parentSessionId;
-        if (event.state === "idle" || parentId) scheduleSessionsRefresh();
+        const parentId = row?.parentSessionId;
+        if (event.state !== "working" || parentId || row?.needsYou) scheduleSessionsRefresh();
         if (parentId) for (const conv of live) if (conv.state.sessionId === parentId) conv.redraw();
         refreshTreesFor(event.threadRef);
       } else {
