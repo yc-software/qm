@@ -4,7 +4,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { Meeting, NewMeeting } from "./session-meetings.ts";
-import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
@@ -66,6 +66,7 @@ export const isWebThread = (threadRef: string): boolean => threadRef.startsWith(
 
 export interface GetItemsOptions {
   seqs?: readonly number[];
+  targetSeqs?: readonly number[];
   messagesOnly?: boolean;
   transcript?: boolean;
   turnId?: string;
@@ -370,10 +371,7 @@ export function windowedTranscript(
   items: Item[],
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
 ): { items: TranscriptItem[]; earlier: number } {
-  if (window?.beforeSeq !== undefined) {
-    const at = items.findIndex((e) => e.seq >= window.beforeSeq!);
-    items = items.slice(0, at < 0 ? items.length : at);
-  }
+  if (window?.beforeSeq !== undefined) items = items.filter((e) => placedSeq(e) < window.beforeSeq!);
   let cut = 0;
   if (window?.sinceSeq !== undefined) {
     const at = items.findIndex((e) => e.seq >= window.sinceSeq!);
@@ -443,7 +441,7 @@ export interface SessionStore {
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
   forkOrigin(tenant: Tenant, sessionId: string): Promise<Session | null>;
-  expandSideChat(sessionId: string): Promise<void>;
+  updateSideChat(sessionId: string, patch: Partial<NonNullable<Session["sideChat"]>>): Promise<void>;
   updateForkProvenance(
     sessionId: string,
     provenance: {
@@ -455,6 +453,8 @@ export interface SessionStore {
 
   append(writer: SessionWriter, item: NewItem): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
+  appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
+  appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
   getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;

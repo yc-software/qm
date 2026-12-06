@@ -62,7 +62,7 @@ test("side-chat context excludes copied history, tools, footers, private memory,
   assert.equal(await sideChatContext(store, parent, ["outsider"], 10000), "");
   await store.removeParticipant(child.id, "bob");
   assert.equal(await sideChatContext(store, parent, ["alice", "bob"], 10000), "");
-  await store.expandSideChat(child.id);
+  await store.updateSideChat(child.id, { expanded: true });
   assert.equal(await sideChatContext(store, parent, ["alice"], 10000), "");
 });
 

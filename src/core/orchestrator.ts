@@ -273,6 +273,7 @@ import {
 } from "./orchestrator/credential-catalog.ts";
 import { createSurfaceToolDeps, type SpineState } from "../surfaces/surface-tools.ts";
 import { createAttachStaging } from "./orchestrator/attach-tool.ts";
+import { editSideChatSource } from "./side-chat-edit.ts";
 import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-revisions.ts";
 import { type ProviderKeys } from "../model/model-runtime.ts";
 import { surfaceToolPrompt, turnCapabilities } from "../surfaces/registry.ts";
@@ -1991,6 +1992,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
         baseTools.withdrawApproval = (card: string) =>
           withdrawCallApprovals(pending, session.id, actor.id, card, audit);
+        if (focusedSideChat && storedSession && deps.runs && !external && !strictReadOnly) {
+          const sideChatDeps = { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus };
+          baseTools.editSideChatSource = (oldText, newText) =>
+            editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
+        }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
         const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
         const script = input.surface === "cron" && !input.sessionSenderId && !isRetry ? input.cronScript : undefined;
