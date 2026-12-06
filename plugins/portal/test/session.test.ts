@@ -125,6 +125,7 @@ test("openImpersonation enforces kind, actor, target, and expiry; key is domain-
     {
       k: "impersonate",
       actor: "U-admin",
+      sid: "s1",
       target: "alice@acme",
       org: "acme",
       iat: now,
@@ -140,6 +141,7 @@ test("openImpersonation enforces kind, actor, target, and expiry; key is domain-
     {
       k: "impersonate",
       actor: "U-admin",
+      sid: "s1",
       target: "alice@acme",
       org: "acme",
       iat: now - 7200,

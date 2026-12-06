@@ -62,12 +62,20 @@ const actorOf = () => seen[0]?.actor as PortalIdentity | undefined;
 const nowS = (): number => Math.floor(Date.now() / 1000);
 
 function sessionCookie(claims: Record<string, unknown> = {}): string {
-  const session = { k: "session", sub: "alice", org: "default-org", iat: nowS(), exp: nowS() + 3600, ...claims };
+  const session = {
+    k: "session",
+    sub: "alice",
+    org: "default-org",
+    sid: "s1",
+    iat: nowS(),
+    exp: nowS() + 3600,
+    ...claims,
+  };
   return `portal_session=${encodeURIComponent(seal(session, deriveKey(SESSION, "portal.session.v1")))}`;
 }
 
 function impersonationCookie(actor: string, target: string, org = "default-org"): string {
-  const imp = { k: "impersonate", actor, target, org, iat: nowS(), exp: nowS() + 600 };
+  const imp = { k: "impersonate", actor, sid: "s1", target, org, iat: nowS(), exp: nowS() + 600 };
   return `portal_impersonate=${encodeURIComponent(seal(imp, deriveKey(SESSION, "portal.impersonate.v1")))}`;
 }
 
@@ -264,6 +272,14 @@ test("impersonation is honoured only for an admin's own impersonation cookie", a
     });
     assert.equal(otherOrg.status, 200);
     assert.equal(seen[0]?.principalId, "admin-alice");
+
+    seen.length = 0;
+    await fetch(`${base}/v1/test/browser-read`, {
+      headers: {
+        cookie: `${sessionCookie({ sub: "admin-alice", sid: "s2" })}; ${impersonationCookie("admin-alice", "carol")}`,
+      },
+    });
+    assert.equal(seen[0]?.principalId, "admin-alice", "the claim is honoured only in the session that started it");
 
     const borrowed = await fetch(`${base}/v1/test/browser-read?principalId=carol`, {
       headers: { cookie: `${sessionCookie({ sub: "admin-bob" })}; ${impersonationCookie("admin-alice", "carol")}` },

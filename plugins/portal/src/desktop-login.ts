@@ -180,6 +180,7 @@ export function openDesktopLogin(
     k: "session",
     sub: p.sub,
     org,
+    sid: randomToken(16),
     auth: p.auth,
     iat: now,
     exp: p.sessionExp,

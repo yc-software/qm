@@ -468,14 +468,16 @@ export async function getUserDetail(ctx: ApiCtx): Promise<void> {
 }
 
 export async function startImpersonation(ctx: ApiCtx): Promise<void> {
-  const { res, app, deps, body } = ctx;
+  const { res, deps, body } = ctx;
   const org = orgScope(deps);
   const actor = await authorizeAdmin(ctx, org);
   if (!actor) return;
-  const target = String((body as { target?: string } | undefined)?.target ?? "").trim();
-  if (!target) return sendJson(res, 400, { error: "bad_request", message: "target principal required" });
+  const requested = String((body as { target?: string } | undefined)?.target ?? "").trim();
+  if (!requested) return sendJson(res, 400, { error: "bad_request", message: "target principal required" });
+  const { member, user, principalId: target } = await resolveAdminUser(deps, requested);
+  if (!member && !user)
+    return sendJson(res, 404, { error: "not_found", message: "no such person in this organization" });
   if (target === actor.id) return sendJson(res, 400, { error: "bad_request", message: "cannot impersonate yourself" });
-  const member = await app.directoryMember(target);
   audit(ctx, { principalId: actor.id, action: "impersonate.start", resource: target, scopeLabel: org });
   return sendJson(res, 200, { ok: true, target, displayName: member?.displayName ?? target });
 }
