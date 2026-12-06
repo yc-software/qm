@@ -73,7 +73,8 @@ paths and streaming are refused for these with a 400 that says so, and provider 
 billed to the organization are charged to the actor's QM budget, since no gateway meters them.
 
 For gateway models, core exposes only `GET /v1/models` and `POST` to `/v1/chat/completions`, `/v1/messages`,
-`/v1/responses`, and `/v1/embeddings`, with no query parameters. It accepts the token as `Authorization: Bearer`,
+`/v1/responses`, and `/v1/embeddings`, with no query parameters except the Anthropic SDK's `?beta=true` on
+`/v1/messages`, which is not forwarded. It accepts the token as `Authorization: Bearer`,
 `x-api-key`, or `x-agent-capability`, only on these routes, and passes on `accept`, `content-type`,
 `anthropic-version` and `anthropic-beta`. Every `POST` body must be a JSON object naming a listed string `model`;
 core rewrites it to the gateway's upstream ID and replaces the end user (`user`, or `metadata.user_id` for
