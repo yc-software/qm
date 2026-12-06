@@ -45,6 +45,7 @@ import { createLoopIngress, type LoopIngressService, type LoopIngress, type Ingr
 import { createGmailPushClient } from "./loops/gmail-push.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
+import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "./memory/tidy.ts";
 import { createRuntimeService } from "./agent/runtime-control.ts";
 import {
@@ -474,6 +475,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
   suggestedActivities?: ReturnType<typeof createSuggestedActivityService>;
+  todos?: ReturnType<typeof createTodoService>;
   app: App;
   brokeredTools: readonly BrokeredLayerTool[];
   deploymentLayerStore: DeploymentLayerStore;
@@ -2832,7 +2834,8 @@ export function buildApp(
   });
   const scheduler = createScheduler({
     admittedWork,
-    skipFire: async (cron) => (await memoryTidy.skipFire(cron)) ?? suggestedActivities.skipFire(cron),
+    skipFire: async (cron) =>
+      (await memoryTidy.skipFire(cron)) ?? (await suggestedActivities.skipFire(cron)) ?? todos.skipFire(cron),
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime, "cron"),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
@@ -2863,6 +2866,7 @@ export function buildApp(
     enabled: config.suggestedActivitiesEnabled === true,
     ...(config.suggestedActivitiesContext ? { context: config.suggestedActivitiesContext } : {}),
   });
+  const todos = createTodoService({ store: artifactMap<TodoProfile>("todo_profiles"), sessions, crons, scheduler });
   cronChanged.notify = (id) => scheduler.notifyChanged(id);
   orchestratorDeps.control = createControlService(app, scheduler);
   orchestratorDeps.validateScheduledRuntime = (scope, choice, purpose) =>
@@ -3276,6 +3280,7 @@ export function buildApp(
     appPageViews,
     browserSessionStore,
     ...(config.suggestedActivitiesEnabled && config.backgroundWorkEnabled ? { suggestedActivities } : {}),
+    ...(config.backgroundWorkEnabled ? { todos } : {}),
     drain,
     uiState,
     ...(apns ? { apns } : {}),

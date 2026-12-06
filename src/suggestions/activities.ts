@@ -1,10 +1,9 @@
 import { parseSuggestedActivities, type SuggestedActivity } from "../../plugins/chassis/src/suggested-activities.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { isAgentReply } from "../sessions/items.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { claimManagedCron, latestManagedReply, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
 import { scopeId } from "../types.ts";
 import { personIds } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -78,25 +77,15 @@ export function createSuggestedActivityService(deps: {
   };
 
   const latestResult = async (cron: Cron, principalId: string) => {
-    const { runs } = await deps.crons.listFires(cron.id, { limit: 10 });
-    for (const run of runs.toReversed()) {
-      if (run.status !== "ok" || !run.sessionId) continue;
-      const session = await deps.sessions.get(run.sessionId);
-      if (!session || session.scopeId !== scopeId("personal", principalId) || session.threadRef !== run.threadRef)
-        continue;
-      const seq = await deps.sessions.latestItemSeq(session.id);
-      const items = await deps.sessions.getItems(session.id, { sinceSeq: Math.max(0, seq - 20), limit: 20 });
-      const text = items.findLast(isAgentReply)?.text;
-      if (typeof text !== "string") continue;
+    const { runs, result, firedAt } = await latestManagedReply(deps, cron, principalId, (text) => {
       try {
         const activities = parseSuggestedActivities(text);
-        if (activities.length < VISIBLE_COUNT || activities.length > GENERATED_COUNT) continue;
-        return { runs, activities, firedAt: run.firedAt };
+        return activities.length < VISIBLE_COUNT || activities.length > GENERATED_COUNT ? undefined : activities;
       } catch {
-        continue;
+        return undefined;
       }
-    }
-    return { runs, activities: undefined, firedAt: 0 };
+    });
+    return { runs, activities: result, firedAt };
   };
 
   const undismissed = (activities: SuggestedActivity[], profile: SuggestedActivityProfile) => {

@@ -1,5 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { AppWindow, CalendarDays, Pin, PinOff } from "lucide";
+import { AppWindow, CalendarDays, ListTodo, Pin, PinOff } from "lucide";
 import { api, ApiError, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
@@ -166,8 +166,13 @@ function drawReplaceDialog(): void {
   );
 }
 
+const SEED_GLYPHS = new Map([
+  ["calendar", CalendarDays],
+  ["todos", ListTodo],
+]);
+
 export function appGlyph(chosen: ProjectIcon | undefined, seed: string | null | undefined): TemplateResult {
-  return projectIconTpl(chosen, 17) ?? icon(seed === "calendar" ? CalendarDays : AppWindow, 17);
+  return projectIconTpl(chosen, 17) ?? icon(SEED_GLYPHS.get(seed ?? "") ?? AppWindow, 17);
 }
 
 function pinGlyph(pin: AppPinRow): TemplateResult {

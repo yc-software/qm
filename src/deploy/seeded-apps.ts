@@ -16,6 +16,7 @@ interface SeedSpec {
 }
 
 const SEEDS: Readonly<Record<string, SeedSpec>> = {
+  todos: { displayName: "To-dos", entrypoint: "node server.mjs", connectors: [] },
   calendar: { displayName: "Calendar", entrypoint: "node server.mjs", connectors: ["www.googleapis.com"] },
 };
 

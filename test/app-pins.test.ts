@@ -40,8 +40,8 @@ function fixture(defaultSeeds: string[] = []) {
     seeded: async (seed) => [...apps.values()].find((a) => a.seed === seed && a.createdBy === person) ?? null,
     allowEmbedding: async (app, embedAncestors) => void Object.assign(app, { embedAncestors }),
   });
-  const pins = createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds });
-  return { pins, apps, readers, add, access };
+  const withSeeds = (seeds: string[]) => createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds: seeds });
+  return { pins: withSeeds(defaultSeeds), withSeeds, apps, readers, add, access };
 }
 
 test("Calendar is pinned once by default, resolves to the seeded app, and unpinning sticks", async () => {
@@ -56,6 +56,22 @@ test("Calendar is pinned once by default, resolves to the seeded app, and unpinn
   assert.deepEqual([cal!.id, cal!.seed, cal!.state, cal!.embeddable], ["cal-1", "calendar", "ok", true]);
   assert.deepEqual(await pins.unpin("ada@example.com", "cal-1", ada), []);
   assert.deepEqual(await pins.list("ada@example.com", ada), []);
+});
+
+test("a newly offered default seed lands above pins the person already has", async () => {
+  const { pins, withSeeds, add, access } = fixture(["calendar"]);
+  const ada = access("ada@example.com");
+  add("mine", "ada@example.com");
+  await pins.list("ada@example.com", ada);
+  await pins.pin("ada@example.com", "mine", ada);
+  assert.deepEqual(
+    (await withSeeds(["todos", "calendar"]).list("ada@example.com", ada)).map((p) => [p.id, p.title]),
+    [
+      ["seed:todos", "To-dos"],
+      ["seed:calendar", "Calendar"],
+      ["mine", "MINE"],
+    ],
+  );
 });
 
 test("pins are personal, capped at four, and idempotent; archived and unreadable apps are refused", async () => {

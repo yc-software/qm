@@ -15,7 +15,6 @@ import {
   Files,
   Folder,
   Ghost,
-  Inbox as InboxGlyph,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -73,9 +72,7 @@ import {
 } from "./deep-link";
 import {
   adoptRemoteSplit,
-  beginPaneKindDrag,
   drawCanvas,
-  endPaneDrag,
   exitSplitIfActive,
   focusedPaneConversation,
   fetchRemoteSplit,
@@ -141,14 +138,7 @@ import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
-import {
-  inboxOpenCount,
-  refreshInbox,
-  renderInbox,
-  resetActiveInboxItem,
-  resetInboxState,
-  routeInboxHistory,
-} from "./inbox";
+import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -340,7 +330,6 @@ function resetSidebarWidth(): void {
 
 const ICON = {
   newChat: Plus,
-  inbox: InboxGlyph,
   chats: MessageSquare,
   contexts: Folder,
   files: Files,
@@ -700,24 +689,6 @@ function getStartedRow(): TemplateResult | typeof nothing {
   </div>`;
 }
 
-function inboxNavRow(): TemplateResult {
-  const count = inboxOpenCount();
-  return html`<a
-    class="navrow ${appState.currentView === "inbox" ? "active" : ""}"
-    href=${deepLinkPath(UI_BASE, "inbox", null)}
-    data-view="inbox"
-    draggable="true"
-    @dragstart=${(e: DragEvent) => {
-      e.dataTransfer?.setData("application/x-webui-inbox", "all");
-      if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
-      beginPaneKindDrag("inboxView", "all");
-    }}
-    @dragend=${() => endPaneDrag()}
-  >
-    ${icon(ICON.inbox, 17)}<span>Inbox</span>${count > 0 ? html`<span class="nav-badge" aria-label=${`${count} waiting on you`}>${count > 99 ? "99+" : count}</span>` : nothing}
-  </a>`;
-}
-
 function renderSidebarFooter(): void {
   if (!footerEl) return;
   render(
@@ -783,7 +754,7 @@ export function renderSidebarTop(): void {
         @dragleave=${pinDrop.dragleave}
         @drop=${pinDrop.drop}
       >
-        ${getStartedRow()} ${can("inbox") ? inboxNavRow() : nothing}
+        ${getStartedRow()}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
           collapsed: !sidebarOpen,
@@ -1442,7 +1413,6 @@ export async function boot(): Promise<void> {
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();
-  void refreshInbox({ silent: true });
   const connectedProvider = params.get("status") === "connected" ? params.get("connector") : null;
   if (connectedProvider) markConnectorConnected(connectedProvider);
   const viewIntent = isView(wanted) && canView(wanted) && wanted !== "chats";

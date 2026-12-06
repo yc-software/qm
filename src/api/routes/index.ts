@@ -15,6 +15,7 @@ import { appRawRoutes, appRoutes } from "./apps.ts";
 import { appSharingRoutes } from "./app-sharing.ts";
 import { seededAppRoutes } from "./seeded-apps.ts";
 import { appPinRoutes } from "./app-pins.ts";
+import { todoRoutes } from "./todos.ts";
 import { sharingRoutes } from "./sharing.ts";
 import { blobRoutes, browserUploadRoutes } from "./blobs.ts";
 import { webhookRawRoutes, webhookRoutes } from "./webhooks.ts";
@@ -173,6 +174,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...appSharingRoutes,
   ...seededAppRoutes,
   ...appPinRoutes,
+  ...todoRoutes,
   ...sharingRoutes,
   ...egressAuditRoutes,
   ...authBrokerRoutes,
