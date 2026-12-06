@@ -1031,14 +1031,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const toolSurface = destinationSurface ?? effectiveSurface ?? deps.surfaces.get(surfaceName || "slack");
       const effectiveGatewayContext = input.gatewayContext ?? inheritedContext?.gatewayContext;
       const branding = await resolveBranding(deps.config, resolution.orgScopeId, deps.brandingDefault);
-      const botName = branding.selfLabel ?? "QM";
+      const productName = branding.selfLabel ?? "QM";
+      const botName = cleanBrandingLabel(persona?.persona.name, Infinity) ?? productName;
       const orgName = branding.orgName ?? "this organization";
       const rawHandle = cleanBrandingLabel(effectiveGatewayContext?.botHandle?.replace(/^@/, ""), 40);
       const botHandle = rawHandle && rawHandle.toLowerCase() !== botName.toLowerCase() ? rawHandle : undefined;
       let frameMd = MODE_FALLBACK_MD;
       if (modeName === "mode-autonomous") frameMd = MODE_AUTONOMOUS_MD;
       else if (modeName === "mode-conversation") frameMd = appEdit?.frameMd ?? MODE_CONVERSATION_MD;
-      const appLabel = `${botName} app`;
+      const appLabel = `${productName} app`;
       const frameVars: PromptVars = {
         botName,
         orgName,
