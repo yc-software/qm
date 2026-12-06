@@ -18,7 +18,10 @@ export interface CronFireStore {
   listRunning(firedAfter: number): Promise<CronFireRecord[]>;
 
   pruneEnded(opts: { endedBefore: number; keepPerCron: number }): Promise<number>;
-  listByCron(cronId: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
+  listByCron(
+    cronId: string,
+    opts?: { limit?: number; status?: CronFireLogEntry["status"] },
+  ): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   listByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestForThread(cronId: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
 }
@@ -117,16 +120,20 @@ export function createPostgresCronFireStore(connectionString: string): CronFireS
     },
     async listByCron(cronId, opts) {
       const limit = opts?.limit ?? FIRE_RETENTION_KEEP_PER_CRON;
+      const status = opts?.status ?? null;
       if (limit <= 0) {
-        const counted = await q(`SELECT COUNT(*)::int AS total FROM cron_fires WHERE cron_id = $1`, [cronId]);
+        const counted = await q(
+          `SELECT COUNT(*)::int AS total FROM cron_fires WHERE cron_id = $1 AND ($2::text IS NULL OR status = $2)`,
+          [cronId, status],
+        );
         return { runs: [], total: Number(counted[0]?.total ?? 0) };
       }
       const rows = await q(
         `SELECT ${FIRE_COLUMNS}, COUNT(*) OVER ()::int AS total FROM cron_fires
-          WHERE cron_id = $1
+          WHERE cron_id = $1 AND ($2::text IS NULL OR status = $2)
           ORDER BY fired_at DESC, fire_key DESC
-          LIMIT $2`,
-        [cronId, limit],
+          LIMIT $3`,
+        [cronId, status, limit],
       );
       const total = rows.length ? Number(rows[0]!.total) : 0;
       return { runs: rows.reverse().map(rowToEntry), total };

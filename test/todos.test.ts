@@ -86,7 +86,13 @@ test("opening To-dos sets up one nightly job, serves its list, and refreshes onc
   assert.deepEqual(await f.service.get("alice"), { todos, pending: true });
   await f.settle();
   assert.equal((await f.crons.list()).length, 1);
+  f.advance(60_000);
+  const fire = (k: string, status: "silent" | "failed", d: number) =>
+    f.crons.recordFire(cron!.id, { fireKey: k, threadRef: `cron:${k}`, firedAt: f.deps.now() + d, status });
+  for (let i = 0; i < 10; i++) await fire(`s${i}`, "silent", i - 10);
   assert.deepEqual((await f.service.get("alice")).todos, todos);
+  await fire("fail", "failed", 1);
+  assert.equal(await f.service.skipFire(cron!), undefined);
 });
 
 test("done and dismissed to-dos stay hidden and reach the next run's task, only for their owner", async () => {
