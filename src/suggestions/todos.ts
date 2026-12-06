@@ -99,9 +99,9 @@ export function createTodoService(deps: {
   };
 
   const latest = async (cron: Cron, principalId: string) => {
-    const { runs } = await deps.crons.listFires(cron.id, { limit: 10 });
+    const { runs } = await deps.crons.listFires(cron.id, { limit: 10, status: "ok" });
     for (const run of runs.toReversed()) {
-      if (run.status !== "ok" || !run.sessionId) continue;
+      if (!run.sessionId) continue;
       const session = await deps.sessions.get(run.sessionId);
       if (!session || session.scopeId !== scopeId("personal", principalId) || session.threadRef !== run.threadRef)
         continue;
@@ -109,9 +109,9 @@ export function createTodoService(deps: {
       const items = await deps.sessions.getItems(session.id, { sinceSeq: Math.max(0, seq - 20), limit: 20 });
       const text = items.findLast(isAgentReply)?.text;
       const result = typeof text === "string" ? parseTodos(text, session.id) : undefined;
-      if (result) return { runs, result, firedAt: run.firedAt };
+      if (result) return { result, firedAt: run.firedAt };
     }
-    return { runs, result: undefined, firedAt: 0 };
+    return { result: undefined, firedAt: 0 };
   };
 
   const open = (todos: Todo[], profile: TodoProfile) => {
@@ -140,7 +140,10 @@ export function createTodoService(deps: {
       }
       const cron = await deps.crons.get(profile.cronId!);
       if (!owned(cron, principalId) || cron.archived) return { todos: [], pending: false };
-      const { runs, result, firedAt } = await latest(cron, principalId);
+      const [{ result, firedAt }, { runs }] = await Promise.all([
+        latest(cron, principalId),
+        deps.crons.listFires(cron.id, { limit: 10 }),
+      ]);
       const lastFire = runs.at(-1)?.firedAt;
       if (lastFire !== undefined && profile.lastSeenAt <= lastFire)
         await deps.store.merge(principalId, { lastSeenAt: now() });
@@ -182,7 +185,7 @@ export function createTodoService(deps: {
       if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
       const profile = await deps.store.get(cron.owner);
       if (profile?.cronId !== cron.id) return undefined;
-      const last = (await deps.crons.listFires(cron.id, { limit: 1 })).runs.at(-1);
+      const last = (await deps.crons.listFires(cron.id, { limit: 1, status: "ok" })).runs.at(-1);
       return last && profile.lastSeenAt <= last.firedAt ? "to-dos not opened since the last refresh" : undefined;
     },
   };
