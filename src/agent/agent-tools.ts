@@ -196,7 +196,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const { attach, finishSilently, context, runtime, withdrawApproval, editSideChatSource } = turnTools(kit);
 
   const tools = [
-    ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
+    { ...execute, handlesAbort: true },
     resourceTool("skills", {
       list: discoverSkills(false),
       search: discoverSkills(true),
