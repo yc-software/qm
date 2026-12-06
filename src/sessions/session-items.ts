@@ -88,6 +88,8 @@ export function createSessionItems(deps: {
   SessionStore,
   | "append"
   | "appendMany"
+  | "appendEdit"
+  | "appendCopies"
   | "countItemsBefore"
   | "latestToolSteps"
   | "latestItemSeq"
@@ -119,6 +121,11 @@ export function createSessionItems(deps: {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
       sql += ` AND i.seq = ANY($${params.length}::bigint[])`;
+    }
+    if (opts?.targetSeqs) {
+      if (!opts.targetSeqs.length) return [];
+      params.push(opts.targetSeqs);
+      sql += ` AND i.target_seq = ANY($${params.length}::bigint[])`;
     }
     if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
@@ -152,6 +159,16 @@ export function createSessionItems(deps: {
       return fn(client);
     });
 
+  const nextSeq = async (client: PoolClient, sessionId: string): Promise<number> => {
+    const max = await client.query(
+      `SELECT GREATEST(
+         COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1), -1) + 1,
+         COALESCE((SELECT messages FROM sessions WHERE id = $1), 0)) AS n`,
+      [sessionId],
+    );
+    return Number(max.rows[0]!.n);
+  };
+
   const insertItems = async (
     client: PoolClient,
     sessionId: string,
@@ -159,13 +176,7 @@ export function createSessionItems(deps: {
     turnId?: string,
   ): Promise<Item[]> => {
     if (!entries.length) return [];
-    const max = await client.query(
-      `SELECT GREATEST(
-         COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1), -1) + 1,
-         COALESCE((SELECT messages FROM sessions WHERE id = $1), 0)) AS n`,
-      [sessionId],
-    );
-    const startSeq = Number(max.rows[0]!.n);
+    const startSeq = await nextSeq(client, sessionId);
     const createdAt = now();
     const items = entries.map((entry, index) =>
       storedItem(JSON.parse(jsonbStringify(entry)) as NewItem, { sessionId, seq: startSeq + index, createdAt, turnId }),
@@ -225,6 +236,32 @@ export function createSessionItems(deps: {
 
     async appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]> {
       return withSessionLock(writer, (client) => insertItems(client, writer.sessionId, items, writer.turnId));
+    },
+
+    async appendCopies(writer, items) {
+      return withSessionLock(writer, async (client) => {
+        const sources = new Set(items.map((item) => item.seq));
+        const kept = items.filter((item) => item.targetSeq === null || sources.has(item.targetSeq));
+        const start = await nextSeq(client, writer.sessionId);
+        const seqs = new Map(kept.map((item, index) => [item.seq, start + index]));
+        const copies = kept.map(({ sessionId: _sessionId, seq: _seq, createdAt: _createdAt, ...item }) => ({
+          ...item,
+          targetSeq: item.targetSeq === null ? null : seqs.get(item.targetSeq)!,
+        }));
+        return insertItems(client, writer.sessionId, copies, writer.turnId);
+      });
+    },
+
+    async appendEdit(writer, edit, replaces) {
+      return withSessionLock(writer, async (client) => {
+        const { rows } = await client.query(
+          `SELECT COALESCE(MAX(seq), $2) AS latest FROM items
+            WHERE tenant_id = ${TENANT} AND session_id = $1 AND target_seq = $2`,
+          [writer.sessionId, edit.targetSeq],
+        );
+        if (Number(rows[0]!.latest) !== replaces) return null;
+        return (await insertItems(client, writer.sessionId, [edit], writer.turnId))[0]!;
+      });
     },
 
     async countItemsBefore(sessionId, beforeSeq, principalId) {

@@ -1370,31 +1370,26 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function listApps(ctx: ApiCtx): Promise<void> {
-  const { res, app, url, secret, capability, actor } = ctx;
-  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const viewer = capability ?? { actorId: principalId };
-  const visible = await app.listAppsForViewer(
-    tenantOf(ctx),
-    viewer,
-    secret ? { secret, baseUrl: gitUrlBase(ctx) } : undefined,
-  );
+async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string }>(
+  ctx: ApiCtx,
+  apps: readonly T[],
+  principalId: string,
+) {
   const ownerOf = (d: { ownerScopeId?: string }) => {
     const { kind, ref } = parseScopeId(d.ownerScopeId ?? "");
     return kind === "personal" ? ref : undefined;
   };
   const names = await createPersonNames({ users: ctx.deps.users, directory: ctx.deps.directory }).labels(
-    visible.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
+    apps.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
   );
   const managed = new Map<string, Promise<boolean>>();
   const canShareFor = (ownerScopeId: string, createdBy: string) => {
     const key = `${ownerScopeId}\n${createdBy}`;
-    if (!managed.has(key)) managed.set(key, app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
+    if (!managed.has(key)) managed.set(key, ctx.app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
     return managed.get(key)!;
   };
-  const publishedApps = await Promise.all(
-    visible.map(async (d) => {
+  return Promise.all(
+    apps.map(async (d) => {
       const owner = ownerOf(d);
       const canShare = !!d.ownerScopeId && (await canShareFor(d.ownerScopeId, d.createdBy));
       return {
@@ -1406,7 +1401,19 @@ async function listApps(ctx: ApiCtx): Promise<void> {
       };
     }),
   );
-  return sendJson(res, 200, { apps: publishedApps });
+}
+
+async function listApps(ctx: ApiCtx): Promise<void> {
+  const { res, app, url, secret, capability, actor } = ctx;
+  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
+  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const viewer = capability ?? { actorId: principalId };
+  const visible = await app.listAppsForViewer(
+    tenantOf(ctx),
+    viewer,
+    secret ? { secret, baseUrl: gitUrlBase(ctx) } : undefined,
+  );
+  return sendJson(res, 200, { apps: await withViewerContext(ctx, visible, principalId) });
 }
 
 function textContentType(contentType: string): boolean {
@@ -1493,11 +1500,14 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const viewer = capability ?? { actorId: principalId };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
-  const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
+  const [manage, [view]] = await Promise.all([
+    app.canManageApp(stored.id, viewer, capability?.scopeId),
+    withViewerContext(ctx, [appView(stored)], principalId),
+  ]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
   const publishedApp = {
-    ...appView(stored),
+    ...view!,
     permission,
     manage,
     ...(webUrl ? { webUrl } : {}),

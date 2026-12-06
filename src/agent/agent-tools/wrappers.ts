@@ -81,7 +81,6 @@ const RESOURCE_TOOL_NAMES = new Set([
   "files",
   "apps",
   "app_files",
-  "drive",
   "skills",
   "goal",
   "cron",

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
-import { calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts";
+import { calendarAgenda, calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts";
 import { recorderLive } from "../src/api/routes/meetings.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
@@ -528,4 +528,32 @@ test("the note stops saying Recording when the Mac stops checking in, and an end
   await post(`/api/meetings/${id}/stop`, { endedAt: Date.now() });
   const again = await post(`/api/meetings/${id}/alive`, {});
   assert.deepEqual([again.status, ((await again.json()) as { error: string }).error], [409, "meeting_ended"]);
+});
+
+test("the agenda lists meetings that have not ended, with the link to join them", async () => {
+  const google = (status: number, items: unknown[]) =>
+    (async () => Response.json({ items }, { status })) as unknown as typeof fetch;
+  const now = Date.parse(at(18, 2));
+  const zoom = {
+    id: "z",
+    summary: "Intro",
+    description: '<a href="https://acme.zoom.us/j/123">Join</a>',
+    start: { dateTime: at(19, 0) },
+    end: { dateTime: at(19, 30) },
+  };
+  const meet = {
+    id: "m",
+    summary: "Pairing",
+    hangoutLink: "https://meet.google.com/abc",
+    start: zoom.start,
+    end: zoom.end,
+  };
+  const items = [...calendarItems.map((item, i) => ({ ...item, id: `c${i}` })), zoom, meet];
+  assert.deepEqual(await calendarAgenda(null, now, now + 1, google(200, items)), { calendar: "not_connected" });
+  const agenda = await calendarAgenda("t", now, now + 1, google(200, items));
+  assert.deepEqual(agenda.calendar === "connected" && agenda.events.map((e) => [e.title, e.join ?? null]), [
+    ["Weekly sync", null],
+    ["Intro", "https://acme.zoom.us/j/123"],
+    ["Pairing", "https://meet.google.com/abc"],
+  ]);
 });

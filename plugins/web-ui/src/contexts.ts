@@ -1,5 +1,7 @@
+import { reportHandledError } from "./browser-errors";
+import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
 import { previewFile } from "./file-open.ts";
-import { peopleResults, type DirectoryMatch } from "./people-results";
+import { memberRowTpl, peopleResults, searchInternalPeople, type DirectoryMatch } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   ArrowLeft,
@@ -28,7 +30,7 @@ import {
 } from "./core-bridge";
 import { UI_BASE } from "./deep-link";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
-import { actionSnippet, avatarTpl, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
+import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, renderSidebarTop, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
@@ -226,14 +228,21 @@ function contextMeta(c: CoreContext): { title: string; sub: string; glyph: IconN
   };
 }
 
-export async function ensureContexts(force = false): Promise<CoreContext[]> {
-  if (contextsState.loaded && !force) return contextsState.list;
-  try {
-    await fetchContexts();
-  } catch {
-    void 0;
-  }
-  return contextsState.list;
+let contextsInFlight: Promise<CoreContext[]> | null = null;
+
+export function ensureContexts(force = false): Promise<CoreContext[]> {
+  if (contextsState.loaded && !force) return Promise.resolve(contextsState.list);
+  if (contextsInFlight && !force) return contextsInFlight;
+  const settle = (): CoreContext[] => {
+    if (contextsInFlight === pending) contextsInFlight = null;
+    return contextsState.list;
+  };
+  const pending: Promise<CoreContext[]> = fetchContexts().then(settle, (error: unknown) => {
+    reportHandledError("web:contexts", error);
+    return settle();
+  });
+  contextsInFlight = pending;
+  return pending;
 }
 
 export function personalScopeId(): string | null {
@@ -266,6 +275,15 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
 
 export function scopeTitle(scopeId: string | null, fallbackName?: string | null): string {
   return metaForScope(scopeId, fallbackName).title;
+}
+
+export function contextScope(session: Pick<CoreSession, "scopeId">): string | null {
+  return isSharedChatScope(session.scopeId) ? null : session.scopeId;
+}
+
+export function scopeCrumb(scopeId: string | null, fallbackName?: string | null): string | null {
+  if (!scopeId || scopeId.startsWith("personal:")) return null;
+  return scopeTitle(scopeId, fallbackName);
 }
 
 export function scopeGlyph(scopeId: string | null, fallbackName?: string | null): IconNode {
@@ -722,37 +740,30 @@ function projectMembersSection(context: CoreContext): TemplateResult {
       </div>
       <div class="project-member-list">
         ${projectPeople(context).map((principalId) => {
-          const label = memberLabel(context, principalId);
           const member = project.members.find((m) => m.principalId === principalId);
+          const displayName = member?.displayName || principalId;
           const viaChannel = Boolean(member?.viaChannel);
-          return html`
-            <div class="project-member-row">
-              ${avatarTpl({ key: principalId, name: label, avatarUrl: member?.avatarUrl })}
-              <span class="project-member-name" dir="auto">${label}</span>
-              ${principalId === project.ownerId ? html`<span class="badge">Owner</span>` : nothing}
-              ${
-                viaChannel && project.slackChannel
-                  ? html`<span class="badge" ${tip("Joined via the linked Slack channel")}
-                      ><bdi>#${project.slackChannel.channelName}</bdi></span
-                    >`
-                  : nothing
-              }
-              ${
-                isProjectOwner(context) && principalId !== project.ownerId && !viaChannel
-                  ? html`<button
-                      class="project-icon-button danger"
-                      type="button"
-                      aria-label=${`Remove ${label}`}
-                      ${tip(`Remove ${label}`)}
-                      ?disabled=${contextsState.memberSearching || contextsState.memberBusy}
-                      @click=${() => void removeProjectMember(context, principalId)}
-                    >
-                      ${icon(X, 15)}
-                    </button>`
-                  : nothing
-              }
-            </div>
-          `;
+          return memberRowTpl({
+            principalId,
+            displayName,
+            avatarUrl: member?.avatarUrl,
+            self: principalId === appState.me?.user,
+            owner: principalId === project.ownerId,
+            badge:
+              viaChannel && project.slackChannel
+                ? html`<span class="badge" ${tip("Joined via the linked Slack channel")}
+                    ><bdi>#${project.slackChannel.channelName}</bdi></span
+                  >`
+                : nothing,
+            remove:
+              isProjectOwner(context) && principalId !== project.ownerId && !viaChannel
+                ? {
+                    label: `Remove ${displayName}`,
+                    disabled: contextsState.memberSearching || contextsState.memberBusy,
+                    run: () => void removeProjectMember(context, principalId),
+                  }
+                : undefined,
+          });
         })}
       </div>
       ${pickerOpen ? memberPicker(context) : nothing}
@@ -1334,9 +1345,9 @@ async function runMemberSearch(context: CoreContext, query: string): Promise<voi
   contextsState.memberSearching = true;
   drawContexts();
   try {
-    const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
+    const matches = await searchInternalPeople(query);
     if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;
-    contextsState.memberMatches = (response.matches ?? []).filter((match) => match.type === "internal");
+    contextsState.memberMatches = matches;
     contextsState.memberSearchedQuery = query;
   } catch (error) {
     if (searchSeq !== memberSearchSeq || contextsState.memberProjectId !== projectId) return;

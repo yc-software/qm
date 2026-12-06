@@ -78,6 +78,7 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
     deploy,
     acl,
     projects,
+    managedGroups: projects,
     personas,
     sessions,
     ...shared,

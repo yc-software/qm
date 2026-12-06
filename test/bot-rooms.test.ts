@@ -14,10 +14,7 @@ import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId, type ScopeId, type Session } from "../src/types.ts";
 import { testCapability } from "./support/session-syscalls.ts";
-import type { DriveCommit } from "../src/drive/drive-store.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
-import { createAgentTools } from "../src/agent/agent-tools.ts";
-import type { ToolContext } from "../src/tools/primitives.ts";
 import { cardsShownInSession } from "../src/api/session-approval-cards.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
@@ -66,6 +63,11 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   assert.equal(await standing(CAROL), null, "someone outside the Team gets no chat");
   const personal = (await app.standingBotSession(ambientTenant(), ALICE, { personaId: botId }))!;
   assert.equal(personal.scopeId, scopeId("personal", ALICE), "with no Team named, the chat is the personal one");
+  assert.equal(
+    (await app.addSessionParticipants(ambientTenant(), personal.id, ALICE, [BOB], [BOB])).status,
+    "forbidden",
+    "a Bot's own chat is not turned into a shared chat",
+  );
   assert.equal((await built.app.personas!.assign(ALICE, root, null)).status, "invalid");
   assert.equal(await built.sessions.setPersona(root.id, null), false, "the store refuses to re-point a Bot's own chat");
   assert.equal((await built.sessions.get(root.id))!.personaId, botId);
@@ -74,12 +76,6 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   const ruled = { persona: other.value.id, ruleId: "rule" };
   const answering = await routedPersonaTurn(app.personas!, ruled, botId, wears, ALICE, team, true);
   assert.equal(answering.turn, wears, "a decision rule cannot make another Bot answer in a Bot's own chat");
-  await built.sessions.addParticipant(personal.id, BOB);
-  const guest = (await app.botDrive(ambientTenant(), BOB, personal.id))!;
-  assert.deepEqual(await guest.commit({ opId: "guest", path: "a.md", content: Buffer.from("x") }), {
-    ok: false,
-    reason: "read_only",
-  });
   const blank = (await app.forkSession(personal.id, ALICE, {}))!.session;
   assert.equal((await built.sessions.get(blank.id))!.botRootId, personal.id, "a fork of an empty chat joins the room");
   await app.turn({
@@ -166,7 +162,6 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     titled: (await app.searchSessions({ actorId: who }, "Release", { titlesOnly: true })).length > 0,
     children: !!(await app.sessionChildren(who, root.id)),
     forked: !!(await app.forkSession(root.id, who, {})),
-    drive: !!(await app.botDrive(ambientTenant(), who, worker.id)),
   });
   const roomAgent = {
     actorId: ALICE,
@@ -231,7 +226,7 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   assert.equal(await unavailable(root.id, ALICE), "Conversation unavailable");
 });
 
-test("an agent's token cannot use the Drive routes, and loses pins when its person loses the Bot", async () => {
+test("an agent's token loses pins when its person loses the Bot", async () => {
   const secret = "bot-rooms-secret-value!".repeat(2);
   const { built, share, standing } = await room({ signingSecret: secret });
   const root = (await standing(BOB))!;
@@ -262,8 +257,6 @@ test("an agent's token cannot use the Drive routes, and loses pins when its pers
       })
     ).status;
   try {
-    assert.equal(await status("GET", `/v1/sessions/${root.id}/drive`), 403);
-    assert.equal(await status("POST", `/v1/sessions/${root.id}/drive`, { opId: "a", path: "a.md", text: "x" }), 403);
     assert.equal(await status("POST", "/v1/pins", { text: "note" }), 200);
     await share([]);
     assert.equal(await status("POST", "/v1/pins", { text: "note" }), 403);
@@ -272,7 +265,7 @@ test("an agent's token cannot use the Drive routes, and loses pins when its pers
   }
 });
 
-test("a canvas closes when its person loses the Bot, and Drive reads refuse an impossible path", async () => {
+test("a canvas closes when its person loses the Bot", async () => {
   const { built, share, standing } = await room();
   const own = scopeId("personal", BOB);
   await built.featureFlags.setEnabled("ui_canvas", own, true, "admin");
@@ -288,13 +281,7 @@ test("a canvas closes when its person loses the Bot, and Drive reads refuse an i
         body: JSON.stringify({ principalId: BOB, dismiss: true }),
       })
     ).status;
-  const driveRead = async (route: string, path: string) =>
-    (await fetch(`${base()}/v1/sessions/${chat.id}/drive/${route}?principalId=${BOB}&path=${path}`)).status;
   try {
-    assert.deepEqual(
-      [await driveRead("history", "a%00b"), await driveRead("content", "a%C2%85b"), await driveRead("history", "a.md")],
-      [400, 400, 200],
-    );
     assert.equal(await dismiss(), 200);
     await share([]);
     assert.equal(await dismiss(), 404);
@@ -303,99 +290,62 @@ test("a canvas closes when its person loses the Bot, and Drive reads refuse an i
   }
 });
 
-test("Drive keeps every saved version, and a Worker's brief reaches its Bot", async () => {
+test("Bot access costs the same queries for one person, approval or queued run as for several", async () => {
   const { built, app, team, standing } = await room();
   const root = (await standing(ALICE))!;
-  const worker = await built.sessions.getOrCreateByThread("subagent:w3", "group", team);
-  await built.sessions.addParticipant(worker.id, BOB);
-  await built.sessions.setParentSession(worker.id, root.id);
-  const workerDrive = (await app.botDrive(ambientTenant(), BOB, worker.id))!;
-  const botDrive = (await app.botDrive(ambientTenant(), ALICE, root.id))!;
-  const text = async (path: string, seq?: number) => {
-    const opened = await botDrive.open(path, seq);
-    return opened ? Buffer.concat(await opened.stream.toArray()).toString("utf8") : null;
+  await standing(BOB);
+  const scopeVersion = await built.projects.version(team.slice("group:".length));
+  const ask = (id: string, who: string) =>
+    built.approvals.put(id, {
+      sessionId: root.id,
+      command: "deploy",
+      request: { actor: { externalId: who }, scopeVersion },
+    } as PendingApprovalRecord);
+  const queue = (who: string, text: string) =>
+    built.runs.enqueue({
+      sessionId: root.threadRef,
+      request: {
+        surface: "web",
+        actor: { id: who, type: "internal" },
+        conversation: { kind: "group", channelRef: team.slice("group:".length), threadRef: root.threadRef },
+        text,
+        scopeVersion,
+        origin: { kind: "human" },
+      } as Parameters<typeof built.runs.enqueue>[0]["request"],
+    });
+  const pg = (await import("pg")).default;
+  const query = pg.Client.prototype.query;
+  let queries = 0;
+  pg.Client.prototype.query = function counted(this: unknown, ...args: unknown[]) {
+    queries++;
+    return Reflect.apply(query, this, args);
+  } as typeof query;
+  const cost = async (work: () => Promise<unknown>) => {
+    const runs: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      queries = 0;
+      await work();
+      runs.push(queries);
+    }
+    return Math.min(...runs);
   };
-  const revision = (commit: DriveCommit) => {
-    assert.equal(commit.ok, true, JSON.stringify(commit));
-    return (commit as Extract<DriveCommit, { ok: true }>).revision;
-  };
-  const refusal = (commit: DriveCommit) => (commit.ok ? "ok" : commit.reason);
-  const write = (opId: string, path: string, body: string, baseEtag?: string | null) =>
-    workerDrive.commit({ opId, path, content: Buffer.from(body), ...(baseEtag !== undefined ? { baseEtag } : {}) });
-
-  const first = revision(await write("op-1", "reports/brief.md", "draft one", null));
-  assert.equal(await text("reports/brief.md"), "draft one", "the Bot reads what its Worker saved");
-  assert.deepEqual([first.seq, first.actor, first.size], [1, BOB, 9]);
-
-  assert.deepEqual(revision(await write("op-1", "reports/brief.md", "draft one", null)), first, "a retry is a no-op");
-  assert.equal(refusal(await write("op-2", "reports/brief.md", "stale", "not-the-etag")), "conflict");
-  assert.equal(refusal(await write("op-3", "reports/brief.md", "clobber", null)), "conflict");
-  assert.equal(refusal(await write("op-4", "../escape", "x")), "invalid_path");
-  const second = revision(await write("op-5", "reports/brief.md", "draft two", first.etag));
-  assert.equal(second.seq, 2);
-
-  const gone = revision(await botDrive.commit({ opId: "op-6", path: "reports/brief.md", delete: true }));
-  assert.deepEqual([gone.deleted, gone.size, gone.sha256], [true, 0, undefined]);
-  assert.equal(await text("reports/brief.md"), null);
-  assert.deepEqual(await botDrive.list({ limit: 10 }), []);
-  assert.equal(refusal(await botDrive.commit({ opId: "op-7", path: "reports/brief.md", restoreSeq: 3 })), "not_found");
-
-  const restored = revision(await botDrive.commit({ opId: "op-8", path: "reports/brief.md", restoreSeq: 1 }));
-  assert.equal(restored.seq, 4);
-  assert.notEqual(restored.etag, first.etag, "a restore is a new version");
-  assert.deepEqual([await text("reports/brief.md"), await text("reports/brief.md", 2)], ["draft one", "draft two"]);
-  assert.deepEqual(
-    (await botDrive.history("reports/brief.md", { limit: 10 })).map((r) => [r.seq, r.deleted]),
-    [
-      [4, false],
-      [3, true],
-      [2, false],
-      [1, false],
-    ],
-  );
-  assert.deepEqual(
-    (await botDrive.history("reports/brief.md", { before: 3, limit: 1 })).map((r) => r.seq),
-    [2],
-  );
-
-  const approved = { list: true };
-  const tool = (drive: typeof botDrive | null) =>
-    createAgentTools({
-      current: { drive: async () => drive } as unknown as ToolContext,
-      pendingApprovals: [],
-      toolApprovalGate: (identity) => identity.slice("drive:".length) in approved,
-    }).find((t) => t.name === "drive")!;
-  const asked = async (drive: typeof botDrive | null, callId: string, params: Record<string, unknown>) =>
-    (
-      (await tool(drive).execute(callId, params, undefined, undefined, undefined as never)).content[0] as {
-        text: string;
-      }
-    ).text;
-  assert.match(
-    await asked(botDrive, "t-0", { action: "write", path: "notes.md", content: "unapproved" }),
-    /needs human approval/,
-    "approving a Drive listing does not approve a save",
-  );
-  Object.assign(approved, { write: true, read: true });
-  assert.match(
-    await asked(botDrive, "t-1", { action: "write", path: "notes.md", content: "from the Bot" }),
-    /^Saved notes\.md version 5 /,
-  );
-  assert.match(await asked(botDrive, "t-2", { action: "read", path: "notes.md" }), /from the Bot$/);
-  assert.match(await asked(botDrive, "t-3", { action: "list" }), /notes\.md \(12 bytes, version 5\)/);
-  assert.match(
-    await asked(botDrive, "t-4", { action: "write", path: "notes.md", content: "late", etag: "stale" }),
-    /^\[drive failed\] conflict on notes\.md\. Current: notes\.md version 5 /,
-  );
-  assert.match(await asked(null, "t-5", { action: "list" }), /access to its Bot has ended/);
-  assert.match(await asked(workerDrive, "t-6", { action: "write", path: "w.md", content: "worker" }), /^Saved w\.md/);
-  assert.match(
-    await asked(botDrive, "t-6", { action: "write", path: "b.md", content: "bot" }),
-    /^Saved b\.md/,
-    "two chats reusing a call id do not swallow each other's saves",
-  );
-  assert.equal(refusal(await write("op-9", "notes\n.md", "x")), "invalid_path");
-  assert.equal(refusal(await write("op-10", "n".repeat(513), "x")), "invalid_path");
-
-  assert.equal(await app.botDrive(ambientTenant(), CAROL, root.id), null);
+  try {
+    const page = () => app.listSessionPage(ALICE, { limit: 50, status: "active" });
+    const inFlight = () => app.activeRunForThread(root.threadRef, ALICE);
+    await ask("ask-a", ALICE);
+    await queue(ALICE, "first");
+    const one = [await cost(() => app.botReaders(root.id, [ALICE])), await cost(page), await cost(inFlight)];
+    await ask("ask-b", BOB);
+    await ask("ask-c", BOB);
+    await queue(BOB, "second");
+    await queue(ALICE, "third");
+    const several = [
+      await cost(() => app.botReaders(root.id, [ALICE, BOB, CAROL, BOB])),
+      await cost(page),
+      await cost(inFlight),
+    ];
+    assert.deepEqual(several, one);
+  } finally {
+    pg.Client.prototype.query = query;
+  }
 });

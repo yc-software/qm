@@ -1277,3 +1277,43 @@ test("leaving a private channel ends native cron access from that channel", asyn
   await built.app.upsertChannels(channel, []);
   assert.deepEqual(await control.listCrons(inChannel, testTenant), { crons: [], visible: [] });
 });
+
+test("deactivated actor loses own-fire cron notes and own-DM shares, and updateWebhook fetches once", async () => {
+  const { built, control } = setup();
+  const u1 = claims("U1", scopeId("personal", "U1"), { personAuthority: true });
+  const cron = await control.createCron({ schedule: { everyMs: 60_000 }, action: "poll" }, u1);
+  assert.ok(cron.ok);
+  const file = await built.files.put({
+    id: "deact-own-dm-file",
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    name: "a.txt",
+    path: "a.txt",
+    mimetype: "text/plain",
+    direction: "in",
+    data: Buffer.from("hi"),
+  });
+  const hook = await control.createWebhook(
+    { title: "Deploy", action: "triage", verification: { scheme: "github", secret: "shh-secret" } },
+    u1,
+    "https://portal.example",
+    async () => true,
+  );
+  assert.ok(hook.ok);
+  const origGet = built.app.getWebhook.bind(built.app);
+  let gets = 0;
+  built.app.getWebhook = async (id) => (gets++, origGet(id));
+  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1)).ok);
+  assert.equal(gets, 1);
+  await built.identity.deactivate("U1");
+  for (const r of [
+    await control.noteCron(
+      cron.cron.id,
+      "late",
+      claims("U1", personalScope("U1"), { threadRef: `cron:${cron.cron.id}:fire:x` }),
+    ),
+    await control.shareArtifact({ type: "file", id: file.artifact.id, scope: personalScope("U2") }, u1),
+    await control.shareAccess("file", file.artifact.id, u1, tenant),
+  ])
+    assert.deepEqual([r.ok, r.ok ? "" : r.code], [false, "not_found"]);
+});

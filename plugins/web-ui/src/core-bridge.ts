@@ -1,4 +1,4 @@
-import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { desktopTurnId, desktopTurnName, webClientSurface } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
@@ -464,13 +464,14 @@ export interface TranscriptPage {
 export async function fetchTranscript(
   id: string,
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
+  signal?: AbortSignal,
 ): Promise<TranscriptPage> {
   const qs = new URLSearchParams();
   if (window?.tailTurns !== undefined) qs.set("tailTurns", String(window.tailTurns));
   if (window?.sinceSeq !== undefined) qs.set("sinceSeq", String(window.sinceSeq));
   if (window?.beforeSeq !== undefined) qs.set("beforeSeq", String(window.beforeSeq));
   const suffix = qs.size ? `?${qs.toString()}` : "";
-  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`));
+  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`, { signal }));
 }
 
 function withItems<T extends { items: Item[] }>(page: T): T {
@@ -603,7 +604,7 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval";
+  sendBlocked?: "pending_approval" | "resend";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
   continuing?: string;
@@ -612,6 +613,8 @@ export type AssistantWork = AssistantMessage & {
   viaId?: string;
   personaId?: string;
   supersedes?: number[];
+  edits?: AssistantWork[];
+  editedAt?: number;
   runId?: string;
 };
 
@@ -1377,8 +1380,10 @@ function turnRequestBody(
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
+  const desktopName = desktopTurnName();
   return {
     desktopClientId: desktopTurnId(),
+    ...(desktopName ? { desktopName } : {}),
     text,
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
@@ -1736,6 +1741,7 @@ function applyRun(
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
+    if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }
@@ -1767,6 +1773,10 @@ export async function pollRun(
       consecutiveFailures = 0;
     } catch (e) {
       if (signal?.aborted) return abortStream(stream, partial);
+      if (e instanceof ApiError && e.status === 404) {
+        reportHandledError("web:run_poll_hidden", e);
+        return finish(stream, partial, st, "");
+      }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();
@@ -2196,6 +2206,20 @@ function goalCancelledNote(item: Item): GoalCancelledNote | null {
   return { role: "system-note", note: "goal_cancelled", content: item.body.objective };
 }
 
+function applyMessageEdit(out: AgentMessage[], edit: Item): void {
+  const text = typeof edit.body.text === "string" ? edit.body.text : "";
+  const target = out.findLast(
+    (message) =>
+      (message as AssistantWork).role === "assistant" &&
+      (message as { entrySeqs?: number[] }).entrySeqs?.includes(edit.targetSeq!),
+  ) as AssistantWork | undefined;
+  if (!target || edit.body.action !== "edited" || !text) return;
+  const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
+  target.edits = [...(target.edits ?? []), replaced];
+  target.content = [{ type: "text", text }];
+  target.editedAt = edit.createdAt;
+}
+
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
   if (item.kind !== "Retraction") return null;
   const { action, ts, text, name, sourceRole } = item.body;
@@ -2508,6 +2532,8 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
+      applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {
       const revision = messageRevisionNote(e)!;
       spillHeldPosts();

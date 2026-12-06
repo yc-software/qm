@@ -1230,6 +1230,16 @@ CREATE FUNCTION public.claim_terminal_runs(before bigint, after_finished bigint,
          AND (finished_at > $2 OR (finished_at = $2 AND id > $3))
        ORDER BY finished_at, id LIMIT $4 $_$;
 
+CREATE FUNCTION public.claim_todo_profiles() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM todo_profiles WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_todo_profiles_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'todo_profiles'::text FROM todo_profiles WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2486,22 +2496,6 @@ CREATE TABLE public.do_managed_agents_sandbox_bodies (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
-CREATE TABLE public.drive_revisions (
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    root_id text NOT NULL,
-    seq bigint NOT NULL,
-    path text NOT NULL,
-    etag text NOT NULL,
-    blob_key text,
-    sha256 text,
-    size bigint NOT NULL,
-    deleted boolean DEFAULT false NOT NULL,
-    actor text NOT NULL,
-    created_at bigint NOT NULL,
-    op_id text NOT NULL,
-    CONSTRAINT drive_revisions_tombstone CHECK (((deleted = (blob_key IS NULL)) AND (deleted = (sha256 IS NULL)) AND ((NOT deleted) OR (size = 0))))
-);
-
 CREATE TABLE public.durable_map_versions (
     tbl text NOT NULL,
     v bigint NOT NULL,
@@ -2703,6 +2697,7 @@ CREATE TABLE public.items (
     search tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(text, ''::text))) STORED,
     body jsonb NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    target_seq bigint,
     CONSTRAINT items_approved_kind CHECK (((approved IS NULL) OR (kind = 'ElicitationResponse'::public.item_kind))),
     CONSTRAINT items_author_check CHECK ((author <> ''::text)),
     CONSTRAINT items_author_kind CHECK (((author IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'ElicitationResponse'::public.item_kind, 'Stop'::public.item_kind, 'RuntimeChange'::public.item_kind])))),
@@ -2721,6 +2716,7 @@ CREATE TABLE public.items (
     CONSTRAINT items_seq_check CHECK ((seq >= 0)),
     CONSTRAINT items_step_check CHECK ((step >= 0)),
     CONSTRAINT items_step_kind CHECK (((step IS NULL) OR (kind = ANY (ARRAY['ToolCall'::public.item_kind, 'ToolResult'::public.item_kind, 'Reasoning'::public.item_kind, 'AgentMessage'::public.item_kind])))),
+    CONSTRAINT items_target_seq_kind CHECK (((target_seq IS NULL) OR (kind = 'Retraction'::public.item_kind))),
     CONSTRAINT items_text_check CHECK ((text <> ''::text)),
     CONSTRAINT items_text_kind CHECK (((text IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind, 'Reasoning'::public.item_kind, 'ToolResult'::public.item_kind, 'Error'::public.item_kind, 'ContextCompaction'::public.item_kind])))),
     CONSTRAINT items_through_seq_kind CHECK (((through_seq IS NULL) OR (kind = 'ContextCompaction'::public.item_kind))),
@@ -3416,6 +3412,12 @@ CREATE TABLE public.tenants (
     CONSTRAINT tenants_settings_check CHECK ((jsonb_typeof(settings) = 'object'::text))
 );
 
+CREATE TABLE public.todo_profiles (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.user_links (
     alias_id text NOT NULL,
     user_id uuid NOT NULL,
@@ -3681,12 +3683,6 @@ ALTER TABLE ONLY public.directory_sync
 
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_pkey PRIMARY KEY (tenant_id, id);
-
-ALTER TABLE ONLY public.drive_revisions
-    ADD CONSTRAINT drive_revisions_op_id_key UNIQUE (tenant_id, root_id, op_id);
-
-ALTER TABLE ONLY public.drive_revisions
-    ADD CONSTRAINT drive_revisions_pkey PRIMARY KEY (tenant_id, root_id, seq);
 
 ALTER TABLE ONLY public.durable_map_versions
     ADD CONSTRAINT durable_map_versions_pkey PRIMARY KEY (tenant_id, tbl);
@@ -4003,6 +3999,9 @@ ALTER TABLE ONLY public.tenant_external_orgs
 ALTER TABLE ONLY public.tenants
     ADD CONSTRAINT tenants_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.todo_profiles
+    ADD CONSTRAINT todo_profiles_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.user_links
     ADD CONSTRAINT user_links_pkey PRIMARY KEY (tenant_id, alias_id);
 
@@ -4140,8 +4139,6 @@ CREATE INDEX directory_members_name ON public.directory_members USING btree (org
 
 CREATE INDEX directory_members_slack_id ON public.directory_members USING btree (org_id, slack_id);
 
-CREATE INDEX drive_revisions_by_path ON public.drive_revisions USING btree (tenant_id, root_id, path, seq DESC);
-
 CREATE INDEX egress_events_by_scope_ts ON public.egress_events USING btree (scope_label, ts DESC);
 
 CREATE INDEX egress_events_by_ts ON public.egress_events USING btree (ts DESC);
@@ -4219,6 +4216,8 @@ CREATE INDEX idx_sessions_parent_session_id ON public.sessions USING btree (pare
 CREATE INDEX items_by_elicit ON public.items USING btree (tenant_id, session_id, elicit_id) WHERE (elicit_id IS NOT NULL);
 
 CREATE INDEX items_by_external_id ON public.items USING btree (tenant_id, session_id, external_id) WHERE (external_id IS NOT NULL);
+
+CREATE INDEX items_by_target_seq ON public.items USING btree (tenant_id, session_id, target_seq) WHERE (target_seq IS NOT NULL);
 
 CREATE INDEX items_by_turn ON public.items USING btree (tenant_id, turn_id, seq) WHERE (turn_id IS NOT NULL);
 
@@ -4588,12 +4587,6 @@ ALTER TABLE ONLY public.directory_sync
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.drive_revisions
-    ADD CONSTRAINT drive_revisions_root_id_fkey FOREIGN KEY (tenant_id, root_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.drive_revisions
-    ADD CONSTRAINT drive_revisions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.durable_map_versions
     ADD CONSTRAINT durable_map_versions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4912,6 +4905,9 @@ ALTER TABLE ONLY public.teams
 ALTER TABLE ONLY public.tenant_external_orgs
     ADD CONSTRAINT tenant_external_orgs_tenant_fkey FOREIGN KEY (tenant) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.todo_profiles
+    ADD CONSTRAINT todo_profiles_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.user_links
     ADD CONSTRAINT user_links_linked_by_fkey FOREIGN KEY (tenant_id, linked_by) REFERENCES public.users(tenant_id, id) ON DELETE SET NULL (linked_by);
 
@@ -5058,8 +5054,6 @@ ALTER TABLE public.directory_meta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.directory_sync ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.do_managed_agents_sandbox_bodies ENABLE ROW LEVEL SECURITY;
-
-ALTER TABLE public.drive_revisions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.durable_map_versions ENABLE ROW LEVEL SECURITY;
 
@@ -5359,8 +5353,6 @@ CREATE POLICY tenant_isolation ON public.directory_sync USING ((tenant_id = publ
 
 CREATE POLICY tenant_isolation ON public.do_managed_agents_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.drive_revisions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.durable_map_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.e2b_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5547,6 +5539,8 @@ CREATE POLICY tenant_isolation ON public.teams USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.tenants FOR SELECT USING ((id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.todo_profiles USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5562,6 +5556,8 @@ CREATE POLICY tenant_isolation ON public.webhooks USING ((tenant_id = public.qm_
 CREATE POLICY tenant_isolation ON public.webui_model_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.todo_profiles ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
@@ -5604,6 +5600,10 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-bot-rooms-and-drive', 'c5f3d823b38d55d8ce54fa40b669966139192765de0204ad3b00ab4a2edbfe49');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-message-edits', 'a5193514fa150f7420c54e7bc81595f15d94ff6ea252afd3ab585edb6e0d3233');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-bot-rooms', '98cb92144df8e950bca039a1ba2fd093cf236fdde89e70106375401f875ca9c0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');

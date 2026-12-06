@@ -1,5 +1,4 @@
 import type { PersonaService } from "../../personas/persona-service.ts";
-import type { BotDrive } from "../../api/app-bot-rooms.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
 import type { TraceCarrier } from "../../../plugins/chassis/src/error-reporting.ts";
@@ -123,7 +122,6 @@ export interface OrchestratorDeps {
   sessionSyscalls?: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
-  botDrive?: (tenant: Tenant, principalId: string, sessionId: string) => Promise<BotDrive | null>;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -190,7 +188,7 @@ export interface OrchestratorDeps {
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
   managedGroups?: Pick<
     ManagedGroupDirectory,
-    "recognizes" | "members" | "membership" | "version" | "withVersion" | "slackChannel"
+    "recognizes" | "members" | "membership" | "roster" | "withVersion" | "slackChannel"
   >;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;

@@ -1,6 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
+import type { SideChatSourceEdit } from "../core/side-chat-edit.ts";
 import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
 import { rankedSkills } from "../skills/materialize.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
@@ -59,7 +60,6 @@ import { appUrlOf } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
-import type { BotDrive } from "../api/app-bot-rooms.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { OutboundFile } from "../core/attachments.ts";
@@ -218,6 +218,7 @@ export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) =
 
 export interface ToolContext extends SurfaceToolDeps {
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
+  editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
   selfApi?: SelfApiCall;
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;
@@ -266,7 +267,6 @@ export interface ToolContext extends SurfaceToolDeps {
   write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
-  drive?: () => Promise<BotDrive | null>;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
   createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact>;
   memorySearch(
@@ -542,7 +542,6 @@ export interface ToolContextDeps {
   invalidateProvision?: () => void;
   deploy: DeployService;
   editingApp?: string;
-  drive?: () => Promise<BotDrive | null>;
   acl: AclStore;
   files?: FileArtifactStore;
   auditLog?: AuditLog;
@@ -808,7 +807,6 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
-    ...(deps.drive ? { drive: deps.drive } : {}),
     ...(deps.editingApp
       ? {
           appFiles: createAppFiles({
@@ -1071,7 +1069,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const { handle } = await machine(sandboxId);
           await withAbort(() => deps.sandbox.writeFile(handle, path, parked.text), signal);
           return {
-            content: `[copied the full output (${parked.text.length} chars) to ${path} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
+            content: `[copied the full output (${parked.text.length} chars) to ${posixJoin(handle.rootDir, path)} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
             sourceScopeId: writableScopeId,
           };
         }

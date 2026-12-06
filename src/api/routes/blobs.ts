@@ -1,5 +1,6 @@
 import { finished, PassThrough } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
+import { verifySurfaceAccessOrReject } from "./context.ts";
 import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
 import type { ScopeId } from "../../types.ts";
 import {
@@ -44,6 +45,22 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
         error: "forbidden",
         message: "the acting user is not currently authorized for this conversation",
       });
+      return null;
+    }
+    if (
+      dir === "read" &&
+      (claims.audienceScopeId !== undefined || claims.sourceChannelId !== undefined) &&
+      !(await verifySurfaceAccessOrReject(
+        ctx,
+        claims,
+        claims.audienceScopeId !== undefined,
+        claims.sourceChannelId,
+        claims.sourceChannelId,
+        "this download requires an all-internal conversation",
+        "blob-download: room audience directory lookup",
+      ))
+    ) {
+      req.resume();
       return null;
     }
     return { via: "capability" };

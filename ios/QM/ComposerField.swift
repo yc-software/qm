@@ -66,9 +66,8 @@ final class PastingTextView: UITextView {
   }
 
   override func paste(_ sender: Any?) {
-    let pasteboard = UIPasteboard.general
-    let images = pasteboard.itemProviders.filter { $0.canLoadObject(ofClass: UIImage.self) }
-    guard pasteboard.hasImages, !images.isEmpty else { return super.paste(sender) }
-    onPasteImages(images.map(AttachmentSource.image))
+    let images = AttachmentSource.pastedImages(UIPasteboard.general)
+    guard !images.isEmpty else { return super.paste(sender) }
+    onPasteImages(images)
   }
 }

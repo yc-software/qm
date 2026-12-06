@@ -5,26 +5,7 @@ export type AuditReport = { vulnerabilities?: Record<string, { severity?: string
 export type AuditException = { advisory: string; until: string; reason: string };
 type AuditRun = { status: number | null; signal?: string | null; stdout: string; stderr: string; error?: Error };
 
-export const AUDIT_EXCEPTIONS: AuditException[] = [
-  {
-    advisory: "GHSA-ghv9-86vm-4v8m",
-    until: "2026-12-05",
-    reason:
-      "cross-spawn's command injection needs a batch file spawned on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
-  },
-  {
-    advisory: "GHSA-m6qr-m48x-3xhh",
-    until: "2026-12-05",
-    reason:
-      "cross-spawn's argument injection needs backslashes before a double quote on Windows and core runs on Linux; the patched releases (7.1.0 and later) are younger than min-release-age allows until this date",
-  },
-  {
-    advisory: "GHSA-w3gc-668g-rf8f",
-    until: "2026-12-05",
-    reason:
-      "cross-spawn's command injection needs a command that is not a plain program name or path to reach cmd.exe on Windows and core runs on Linux; the patched releases (7.1.1 and later) are younger than min-release-age allows until this date",
-  },
-];
+export const AUDIT_EXCEPTIONS: AuditException[] = [];
 
 const BELOW_THE_GATE = new Set(["info", "low"]);
 const gated = (severity?: string) => !BELOW_THE_GATE.has(severity ?? "");

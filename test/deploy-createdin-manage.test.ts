@@ -487,6 +487,27 @@ test("authority follows the person: a creation-channel member manages the app fr
   }
 });
 
+test("app detail carries the same sharing and ownership fields as its list row", async () => {
+  const { f, d } = await setup();
+  try {
+    const read = async (actor: string) => {
+      const headers = { "x-agent-capability": await capFor(actor) };
+      const get = async (path: string) => (await (await fetch(`${f.base}${path}`, { headers })).json()) as any;
+      const row = (await get("/v1/apps")).apps.find((app: any) => app.id === d.id);
+      const { app } = await get(`/v1/apps/${d.id}`);
+      for (const field of ["canShare", "ownerName", "createdByName", "ownedByCreator"])
+        assert.equal(app[field], row[field], field);
+      return app;
+    };
+    const owner = await read("U1");
+    assert.deepEqual([owner.canShare, owner.ownedByCreator, owner.ownerName], [true, true, "U1"]);
+    const member = await read("U2");
+    assert.deepEqual([member.manage, member.canShare], [true, false]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("POST /v1/apps rejects another person's personal ownerScopeId and non-member createdInScope", async () => {
   const { f } = await setup();
   const pid = await mintPortalIdentity({ p: "U3", exp: Date.now() + 60_000 }, SECRET);

@@ -464,6 +464,16 @@ test("generic-chat conversation reads are answered from the mirror", async () =>
         ["Ada Lovelace", "second"],
       ],
     );
+    const live = await built.app.createContextRequest("partner-chat", {
+      conversationTarget: CONTAINER,
+      count: 10,
+      searchAll: "first",
+    });
+    await settle(async () => (await built.app.getContextRequest(live.id))?.status === "done");
+    assert.deepEqual((await built.app.getContextRequest(live.id))?.result, {
+      messages: [],
+      liveSearch: "unconfigured",
+    });
   } finally {
     await genericChat.close();
   }

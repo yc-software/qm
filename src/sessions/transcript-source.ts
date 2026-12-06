@@ -22,13 +22,19 @@ export function createTranscriptSource(sessions: TranscriptStore): TranscriptSou
     opts: GetItemsOptions | undefined,
     principalId?: string,
   ): Promise<TranscriptRead> => {
-    const items =
+    const load = (o: GetItemsOptions) =>
       principalId === undefined
-        ? await sessions.getItems(sessionId, { ...opts, transcript: true })
-        : await sessions.visibleItems(sessionId, principalId, { ...opts, transcript: true });
-    const windowed = opts?.sinceSeq !== undefined || (opts?.limit !== undefined && items.length >= opts.limit);
+        ? sessions.getItems(sessionId, { ...o, transcript: true })
+        : sessions.visibleItems(sessionId, principalId, { ...o, transcript: true });
+    const page = await load(opts ?? {});
+    const laterEdits =
+      opts?.beforeSeq === undefined
+        ? []
+        : await load({ sinceSeq: opts.beforeSeq, targetSeqs: page.map((item) => item.seq) });
+    const items = [...page, ...laterEdits];
+    const windowed = opts?.sinceSeq !== undefined || (opts?.limit !== undefined && page.length >= opts.limit);
     const earlier = windowed
-      ? await sessions.countItemsBefore(sessionId, items[0]?.seq ?? emptyWindowStart(opts), principalId)
+      ? await sessions.countItemsBefore(sessionId, page[0]?.seq ?? emptyWindowStart(opts), principalId)
       : 0;
     return { items, earlier };
   };

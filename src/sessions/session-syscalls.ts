@@ -967,6 +967,12 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               };
               let callerRoot: Promise<Session> | undefined;
               const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
+              const roomAllowed = new Map<string, Promise<boolean>>();
+              const roomAllows = (sender: Session): Promise<boolean> => {
+                const room = sender.botRootId ?? "";
+                if (!roomAllowed.has(room)) roomAllowed.set(room, botAllows(sender));
+                return roomAllowed.get(room)!;
+              };
               for (const message of messages) {
                 let ok = senderAllowed.get(message.senderId);
                 if (ok === undefined) {
@@ -976,7 +982,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                     sender &&
                     sender.scopeId === binding.scopeId &&
                     (!deps.authorize || (await deps.authorize(sender, caller))) &&
-                    (await botAllows(sender))
+                    (await roomAllows(sender))
                   ) {
                     if (audience?.inOwnPrivate) {
                       ok = await canAccessCrossTree(

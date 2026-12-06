@@ -8,10 +8,9 @@ import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
-import { openBotChat } from "./bot-chat";
-import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { openPersonaChat } from "./bot-chat";
+import { renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
-import { newChatDraftKey, saveDraft } from "./drafts";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { projectIconTpl } from "./project-icon";
@@ -376,24 +375,18 @@ async function busy(persona: PersonaView, work: () => Promise<void>, fallback: s
 function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
   return busy(
     persona,
-    async () => void (await openBotChat(persona.id, prompt)),
+    async () => void (await openPersonaChat(persona.id, prompt)),
     `Couldn't start a chat with ${persona.name}.`,
   );
 }
 
-function askQm(prompt: string): void {
-  saveDraft(newChatDraftKey(appState.me?.user), prompt);
-  switchView("chats");
-  startNewChat();
-}
-
 function forkPersona(persona: PersonaView): void {
-  askQm(`Fork the ${persona.name} bot for me.`);
+  startChatWithDraft(`Fork the ${persona.name} bot for me.`);
 }
 
 function iconNotice(done: string, persona: PersonaView, warning?: string): Flash {
   if (!warning) return done;
-  const ask = () => askQm(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
+  const ask = () => startChatWithDraft(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
   return html`${done} ${warning} ${rowAction("Ask QM", Sparkles, ask)}`;
 }
 
@@ -520,9 +513,6 @@ async function openPersona(
         actionError: () => actionError,
         clearActionError: () => {
           actionError = "";
-        },
-        reportError: (message) => {
-          actionError = message;
         },
         syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
         onBack: backToList,

@@ -144,7 +144,7 @@ export function createPersonaService(deps: {
   teams?: Pick<TeamStore, "forTurn">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
   isActive: (principalId: string) => boolean;
-  memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
+  memberOf: (principalIds: readonly string[], scopes: readonly ScopeId[]) => Promise<ScopeId[][]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
   suggestModel?: SuggestModel;
@@ -167,15 +167,14 @@ export function createPersonaService(deps: {
       deps.teams?.forTurn(tenant, "", principalIds) ?? [],
       store.sharedGrantees(tenant, ids),
     ]);
-    const scopes = await Promise.all(
-      principalIds.map(async (principalId) => [
-        ...personIds(principalId).map((person) => scopeId("personal", person)),
-        deps.orgScope,
-        ...teams.filter((team) => onTeam(team, principalId)).map((team) => scopeId("team", team.id)),
-        ...(await deps.memberOf(principalId, shared)),
-        ...(isSharedScope(contextScope) ? [contextScope!] : []),
-      ]),
-    );
+    const memberships = await deps.memberOf(principalIds, shared);
+    const scopes = principalIds.map((principalId, i) => [
+      ...personIds(principalId).map((person) => scopeId("personal", person)),
+      deps.orgScope,
+      ...teams.filter((team) => onTeam(team, principalId)).map((team) => scopeId("team", team.id)),
+      ...memberships[i]!,
+      ...(isSharedScope(contextScope) ? [contextScope!] : []),
+    ]);
     return { tenant, scopes };
   }
 

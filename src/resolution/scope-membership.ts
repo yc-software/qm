@@ -11,11 +11,14 @@ import type {
 import { swallowAs } from "../util/errors.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 
+type ManagedRoster = { members: string[]; version: string };
+
 export interface ManagedGroupDirectory {
   recognizes(groupId: string): boolean;
   membership(groupId: string, principalId: string): Promise<boolean | undefined>;
   members(groupId: string): Promise<string[] | undefined>;
   version(groupId: string): Promise<string | undefined>;
+  roster(groupId: string): Promise<{ members: string[]; version: string } | undefined>;
   withVersion<T>(groupId: string, version: string | undefined, fn: () => Promise<T>): Promise<T | undefined>;
   slackChannel?(groupId: string): Promise<{ channelId: string; channelName: string } | undefined>;
 }
@@ -131,13 +134,19 @@ async function memberOfSharedScope(
 
 export async function currentSharedScopesOf(
   sources: ScopeMembershipSources,
-  principalId: string,
+  principalIds: readonly string[],
   scopes: readonly ScopeId[],
-): Promise<ScopeId[]> {
-  if (!scopes.length) return [];
-  const isMember = createIsCurrentSharedScopeMember(await scopeMembershipSnapshot(sources, principalId, scopes));
-  const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
-  return scopes.filter((_, i) => held[i]);
+): Promise<ScopeId[][]> {
+  if (!scopes.length || !principalIds.length) return principalIds.map(() => []);
+  const isMember = createIsCurrentSharedScopeMember(
+    await scopeMembershipSnapshot(sources, principalIds[0]!, scopes, principalIds),
+  );
+  return Promise.all(
+    principalIds.map(async (principalId) => {
+      const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
+      return scopes.filter((_, i) => held[i]);
+    }),
+  );
 }
 
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
@@ -283,10 +292,24 @@ export function rosterAdmits(roster: readonly string[], principalId: string, sco
   return actsAsScope(principalId, scope) || roster.some((member) => samePerson(member, principalId));
 }
 
+export async function rosterAudience(
+  deps: { identity: { classify(principalId: string): Principal }; directory: Pick<DirectoryStore, "getMany"> },
+  memberIds: readonly string[],
+  actor: Principal,
+): Promise<Principal[]> {
+  const known = await deps.directory.getMany(memberIds.filter((memberId) => !samePerson(memberId, actor.id)));
+  return memberIds.map((memberId) => {
+    if (samePerson(memberId, actor.id)) return actor;
+    const principal = deps.identity.classify(memberId);
+    const displayName = known.get(memberId)?.displayName;
+    return displayName ? { ...principal, displayName } : principal;
+  });
+}
+
 type ScopeMembershipSources = Omit<ScopeMembershipDeps, "directory" | "managedGroups" | "personas" | "teams"> & {
   directory: Pick<DirectoryStore, "getMany" | "channelMemberships" | "groupMemberships">;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members"> & {
-    membersMany(groupIds: readonly string[]): Promise<Map<string, string[]>>;
+    rostersMany(groupIds: readonly string[]): Promise<Map<string, ManagedRoster>>;
   };
   personas?: { roles(principalId: string): Promise<Map<string, PersonaRole>> };
   teams?: { memberTeams(principalId: string, teamIds: readonly string[]): Promise<ReadonlySet<string>> };
@@ -313,9 +336,15 @@ export async function scopeMembershipSnapshot(
   const members = await directory
     .getMany([...new Set([principalId, ...people].flatMap((id) => [id, canonicalPerson(id)]))])
     .catch(swallowAs("scope membership: directory lookup", new Map<string, DirectoryMember>()));
-  const member = members.get(principalId);
-  const aliases = [...new Set([principalId, member?.principalId, member?.slackId].filter((id): id is string => !!id))];
-  const [channelFacts, groupFacts, projectMembers, roles, memberTeams] = await Promise.all([
+  const aliases = [
+    ...new Set(
+      [principalId, ...people]
+        .flatMap((id) => [id, members.get(id)?.principalId, members.get(id)?.slackId])
+        .filter((id): id is string => !!id),
+    ),
+  ];
+  const listedGroups = groups.filter((ref) => !managedGroups?.recognizes(ref));
+  const [channelFacts, groupFacts, rosters, roles, memberTeams] = await Promise.all([
     Promise.all(
       aliases.map(
         async (id) =>
@@ -333,14 +362,14 @@ export async function scopeMembershipSnapshot(
           [
             id,
             await directory
-              .groupMemberships(groups, id)
+              .groupMemberships(listedGroups, id)
               .catch(swallowAs("scope membership: group", new Map<string, ScopeMembershipFacts>())),
           ] as const,
       ),
     ),
     managedGroups
-      ?.membersMany(groups.filter((ref) => managedGroups.recognizes(ref)))
-      .catch(swallowAs("scope membership: managed group", new Map<string, string[]>())),
+      ?.rostersMany(groups.filter((ref) => managedGroups.recognizes(ref)))
+      .catch(swallowAs("scope membership: managed group", new Map<string, ManagedRoster>())),
     scopes.some((scope) => parseScopeId(scope).kind === "persona")
       ? personas?.roles(principalId).catch(swallowAs("scope membership: persona roles", new Map<string, PersonaRole>()))
       : undefined,
@@ -350,7 +379,7 @@ export async function scopeMembershipSnapshot(
   ]);
   const channelsBy = new Map(channelFacts);
   const groupsBy = new Map(groupFacts);
-  return {
+  const snapshot = {
     ...(sources.identity ? { identity: sources.identity } : {}),
     ...(teams
       ? {
@@ -372,10 +401,11 @@ export async function scopeMembershipSnapshot(
           managedGroups: {
             ...managedGroups,
             membership: async (ref: string, id: string) =>
-              projectMembers?.get(ref)?.some((member) => samePerson(member, id)),
+              rosters?.get(ref)?.members.some((member) => samePerson(member, id)),
           },
         }
       : {}),
     ...(personas ? { personas: { role: async (_id: string, persona: string) => roles?.get(persona) ?? null } } : {}),
   } satisfies ScopeMembershipDeps;
+  return { ...snapshot, managedVersion: async (ref: string) => rosters?.get(ref)?.version };
 }

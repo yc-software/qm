@@ -4,7 +4,8 @@ import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { Meeting, NewMeeting } from "./session-meetings.ts";
-import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { plainMentions } from "./mention-text.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
@@ -66,6 +67,7 @@ export const isWebThread = (threadRef: string): boolean => threadRef.startsWith(
 
 export interface GetItemsOptions {
   seqs?: readonly number[];
+  targetSeqs?: readonly number[];
   messagesOnly?: boolean;
   transcript?: boolean;
   turnId?: string;
@@ -265,12 +267,13 @@ export interface SessionSummary {
 }
 
 export function userMessagePreview(text: string, maxLen = 160): string {
+  const plain = plainMentions(text);
   const kept =
-    text
+    plain
       .split("\n\n")
       .filter((p) => !/^\s*\[/.test(p))
       .join("\n\n")
-      .trim() || text.trim();
+      .trim() || plain.trim();
   const oneLine = kept.replace(/\s+/g, " ").trim();
   return oneLine.length > maxLen ? oneLine.slice(0, maxLen - 1) + "…" : oneLine;
 }
@@ -373,10 +376,7 @@ export function windowedTranscript(
   items: Item[],
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
 ): { items: TranscriptItem[]; earlier: number } {
-  if (window?.beforeSeq !== undefined) {
-    const at = items.findIndex((e) => e.seq >= window.beforeSeq!);
-    items = items.slice(0, at < 0 ? items.length : at);
-  }
+  if (window?.beforeSeq !== undefined) items = items.filter((e) => placedSeq(e) < window.beforeSeq!);
   let cut = 0;
   if (window?.sinceSeq !== undefined) {
     const at = items.findIndex((e) => e.seq >= window.sinceSeq!);
@@ -449,7 +449,7 @@ export interface SessionStore {
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
   forkOrigin(tenant: Tenant, sessionId: string): Promise<Session | null>;
-  expandSideChat(sessionId: string): Promise<void>;
+  updateSideChat(sessionId: string, patch: Partial<NonNullable<Session["sideChat"]>>): Promise<void>;
   updateForkProvenance(
     sessionId: string,
     provenance: {
@@ -461,6 +461,8 @@ export interface SessionStore {
 
   append(writer: SessionWriter, item: NewItem): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
+  appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
+  appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
   getItems(sessionId: string, opts?: GetItemsOptions): Promise<Item[]>;
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
@@ -484,14 +486,14 @@ export interface SessionStore {
   removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   listByParticipant(
     principalId: string,
-    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId },
+    opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
   ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
-  getForParticipant(sessionId: string, principalId: string): Promise<Session | null>;
+  getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
@@ -526,6 +528,7 @@ export interface SessionStore {
     limit?: number,
     botActor?: boolean,
     room?: SessionSearchRoom,
+    shared?: boolean,
   ): Promise<EntrySearchHit[]>;
 
   searchSessionTitles(
@@ -534,6 +537,7 @@ export interface SessionStore {
     limit?: number,
     botActor?: boolean,
     room?: SessionSearchRoom,
+    shared?: boolean,
   ): Promise<Session[]>;
 
   countSessions(): Promise<number>;
@@ -568,6 +572,19 @@ export interface SessionStore {
 
   participantsOf(sessionId: string): Promise<string[]>;
   participantsOfMany(sessionIds: readonly string[]): Promise<Map<string, string[]>>;
+
+  companionsOf(tenant: Tenant, principalId: string, now: number, limit: number): Promise<string[]>;
+
+  shareChat(
+    tenant: Tenant,
+    rosterFrom: string | null,
+    sessionIds: readonly string[],
+    memberIds: readonly string[],
+    scopeId: ScopeId,
+    spawnMeta: ReadonlyMap<string, SpawnMeta>,
+  ): Promise<void>;
+
+  unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
 
   claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
 }

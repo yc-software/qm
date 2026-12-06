@@ -36,6 +36,19 @@ export function createBotAccess(deps: BotAccessDeps) {
     );
   }
 
+  async function opensMany(
+    pairs: ReadonlyArray<{ principalId: string; row: BotRoomMember | null }>,
+  ): Promise<boolean[]> {
+    const people = [...new Set(pairs.map((pair) => pair.principalId))];
+    const closed = await closedRooms(
+      people,
+      pairs.flatMap((pair) => (pair.row ? [pair.row] : [])),
+    );
+    return pairs.map(
+      ({ principalId, row }) => !row?.botRootId || !closed[people.indexOf(principalId)]!.has(row.botRootId),
+    );
+  }
+
   return {
     async verdicts(principalId: string, rows: readonly BotRoomMember[]): Promise<BotAccess[]> {
       const [closed] = await closedRooms([principalId], rows);
@@ -45,8 +58,9 @@ export function createBotAccess(deps: BotAccessDeps) {
       });
     },
     async opens(principalId: string, row: BotRoomMember | null): Promise<boolean> {
-      return !row?.botRootId || !(await closedRooms([principalId], [row]))[0]!.has(row.botRootId);
+      return (await opensMany([{ principalId, row }]))[0]!;
     },
+    opensMany,
     async readers(principalIds: readonly string[], row: BotRoomMember | null): Promise<string[]> {
       const closed = row?.botRootId ? await closedRooms(principalIds, [row]) : [];
       return principalIds.filter((_, i) => !closed[i]?.has(row!.botRootId!));

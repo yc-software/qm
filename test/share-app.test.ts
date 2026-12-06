@@ -976,6 +976,7 @@ companyTest("new email grants send an app-specific invitation once; re-adds and 
     advisoryLock: testAdvisoryLock(),
     deploy,
     acl,
+    sessions: { getByThread: async () => null },
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     deployAppsDomain: "apps.example.com",
     inviteMailer: {
@@ -1031,6 +1032,7 @@ companyTest("failed invitation delivery leaves the grant and reports the failure
       advisoryLock: testAdvisoryLock(),
       deploy,
       acl,
+      sessions: { getByThread: async () => null },
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       deployAppsDomain: "apps.example.com",
       inviteMailer: mailer,
@@ -1060,6 +1062,7 @@ test("a company without an app handle gets no app link in the invitation and no 
     advisoryLock: testAdvisoryLock(),
     deploy,
     acl,
+    sessions: { getByThread: async () => null },
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     deployAppsDomain: "apps.example.com",
     inviteMailer: {

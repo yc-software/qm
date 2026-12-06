@@ -1,18 +1,16 @@
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
-import { allConversations } from "./conversations";
 import { api, type CoreSession } from "./core-bridge";
 import { saveDraft, storedDraft } from "./drafts";
-import { openSession, replacePendingSession } from "./sessions";
+import { openStartedChat } from "./new-chat";
 import { appState } from "./shell-state";
 
-export async function botChat(personaId: string, scopeId?: string): Promise<CoreSession> {
+async function botChat(personaId: string, scopeId?: string): Promise<CoreSession> {
   const { session } = await api<{ session: CoreSession & { runtime?: { modelId?: string } } }>(
     `/api/personas/${encodeURIComponent(personaId)}/session`,
     { method: "POST", body: JSON.stringify(scopeId ? { scopeId } : {}) },
   );
   if (session.runtime?.modelId) rememberThreadPick(session.threadRef, session.runtime.modelId);
-  replacePendingSession(session.threadRef, session);
   return session;
 }
 
@@ -32,11 +30,11 @@ export async function wearPersona(session: Pick<CoreSession, "id" | "threadRef">
   return persona;
 }
 
-export async function openBotChat(personaId: string, draft = "", scopeId?: string): Promise<CoreSession> {
+export async function openPersonaChat(personaId: string, draft = "", scopeId?: string): Promise<CoreSession> {
   const session = await botChat(personaId, scopeId);
   const unsent = storedDraft(session.threadRef);
   if (draft && draft !== unsent) saveDraft(session.threadRef, [unsent, draft].filter(Boolean).join("\n\n"));
-  await openSession(session);
+  await openStartedChat(session);
   return session;
 }
 
@@ -50,25 +48,13 @@ export async function sendToBotChat(
   scopeId?: string,
 ): Promise<void> {
   const session = await botChat(personaId, scopeId);
-  const stored = storedDraft(session.threadRef);
-  saveDraft(session.threadRef, text);
-  await openSession(session);
-  const conversation = allConversations().find((conv) => conv.state.threadRef === session.threadRef);
+  const conversation = await openStartedChat(session);
   const agent = conversation?.state.agent;
   if (conversation && agent) await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-  const composer = agent && conversation?.state.threadRef === session.threadRef ? conversation.composer : undefined;
-  const typed = composer?.state.draft && composer.state.draft !== text ? composer.state.draft : stored;
-  const unsent = { draft: typed === text ? "" : typed, attachments: composer?.state.attachments ?? [] };
-  if (composer) {
-    composer.state.draft = text;
-    composer.state.attachments = attachments;
-    void composer.submit();
-  }
-  if (!unsent.draft && !unsent.attachments.length) return;
-  const kept = [unsent.draft, storedDraft(session.threadRef)].filter(Boolean).join("\n\n");
-  saveDraft(session.threadRef, kept);
-  if (!conversation || !composer) return;
-  composer.state.draft = kept;
-  composer.restageAttachments(unsent.attachments, "");
-  conversation.drawActiveChat(agent);
+  const sent =
+    !!conversation &&
+    !!agent &&
+    conversation.state.threadRef === session.threadRef &&
+    (await conversation.composer.sendText(text, agent, attachments));
+  if (!sent) throw new Error(conversation?.composer.state.error || "That chat could not take the message. Try again.");
 }
