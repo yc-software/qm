@@ -74,7 +74,7 @@ test("a restored tab finishes loading after becoming hidden while session metada
     select(tabs[0]!);
     for (let i = 0; i < 100 && !pane()?.textContent?.includes("Restored target transcript"); i++)
       await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.ok(h.requests.includes(`/api/sessions/${SESSION.id}?tailTurns=25`));
+    assert.ok(h.requests.includes(`/api/sessions/${SESSION.id}?tailTurns=25&asStored=1`));
     assert.equal(pane()?.querySelector(".chat-loading"), null, "the returning tab must replace its loading spinner");
     assert.match(pane()?.textContent ?? "", /Restored target transcript/);
   } finally {

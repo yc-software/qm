@@ -52,7 +52,7 @@ export function withCurrentText<T extends Item>(items: readonly T[], edits: read
   return items.map((item) => {
     if (item.kind === "Retraction" || !targets.has(item.seq)) return item;
     const current = messageVersions(item, edits).at(-1)!;
-    return current.seq === item.seq ? item : ({ ...item, text: current.text, originalText: item.text } as T);
+    return current.seq === item.seq ? item : { ...item, text: current.text };
   });
 }
 

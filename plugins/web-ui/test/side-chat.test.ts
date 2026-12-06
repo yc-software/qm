@@ -87,7 +87,7 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
           return Response.json({ session: fork, items });
         });
       }
-      if (path === "/api/sessions/side?tailTurns=1") return Response.json({ session: fork, items });
+      if (path === "/api/sessions/side?tailTurns=1&asStored=1") return Response.json({ session: fork, items });
       if (path.startsWith("/api/sessions/side?") || path === "/api/sessions/side") {
         if (failOpen) {
           failOpen = false;

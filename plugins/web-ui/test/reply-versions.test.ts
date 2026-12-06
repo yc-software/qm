@@ -61,10 +61,7 @@ test("a superseded chain folds into one work row and its newest reply, with earl
 test("an edit of an earlier reply replaces its text in place, with the original behind the footer", async () => {
   const edit = (seq: number, text: string) =>
     item("Retraction", { seq, createdAt: at + seq * 1000, targetSeq: 1, body: { action: "edited", text } });
-  const served = transcript().map((row) =>
-    row.seq === 1 ? { ...row, text: "First, final", originalText: "First report" } : row,
-  );
-  const { h, replies, texts } = await rendered([...served, edit(10, "First, revised"), edit(11, "First, final")]);
+  const { h, replies, texts } = await rendered([...transcript(), edit(10, "First, revised"), edit(11, "First, final")]);
   try {
     assert.deepEqual(replies(), ["First, final", "Second report", "Third report"]);
     const toggle = document.querySelector<HTMLButtonElement>(

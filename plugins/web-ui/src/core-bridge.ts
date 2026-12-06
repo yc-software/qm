@@ -453,8 +453,8 @@ export async function fetchTranscript(
   if (window?.tailTurns !== undefined) qs.set("tailTurns", String(window.tailTurns));
   if (window?.sinceSeq !== undefined) qs.set("sinceSeq", String(window.sinceSeq));
   if (window?.beforeSeq !== undefined) qs.set("beforeSeq", String(window.beforeSeq));
-  const suffix = qs.size ? `?${qs.toString()}` : "";
-  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`, { signal }));
+  qs.set("asStored", "1");
+  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}?${qs.toString()}`, { signal }));
 }
 
 function withItems<T extends { items: Item[] }>(page: T): T {
@@ -2309,8 +2309,7 @@ export function messageText(message: AgentMessage): string {
   return "";
 }
 
-export function itemsToMessages(read: Item[], model?: Model<Api>): AgentMessage[] {
-  const items = read.map((item) => (item.originalText === undefined ? item : { ...item, text: item.originalText }));
+export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage[] {
   const out: AgentMessage[] = [];
   const userByTs = new Map<string, HistoryUserMessage>();
   let pending: Item[] = [];

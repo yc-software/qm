@@ -9,7 +9,7 @@ import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
-import { readCurrentText } from "../sessions/message-revisions.ts";
+import { readCurrentText, withCurrentText } from "../sessions/message-revisions.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
@@ -62,6 +62,7 @@ interface TranscriptWindow {
   tailTurns?: number;
   sinceSeq?: number;
   beforeSeq?: number;
+  asStored?: boolean;
 }
 
 function tailWindowLimit(window?: TranscriptWindow): number | undefined {
@@ -285,7 +286,7 @@ export function createSessionMethods(
     resolveMissing: (seqs: number[]) => Promise<Item[]>,
   ): Promise<SessionPinView[]> => {
     if (!pins.length) return [];
-    const bySeq = new Map(visibleToReader.map((e) => [e.seq, e]));
+    const bySeq = new Map(withCurrentText(visibleToReader).map((e) => [e.seq, e]));
     const missing = [
       ...new Set(pins.flatMap((p) => (p.entrySeq !== undefined && !bySeq.has(p.entrySeq) ? [p.entrySeq] : []))),
     ];
@@ -528,14 +529,23 @@ export function createSessionMethods(
       if (!session) return null;
       let limit = tailWindowLimit(window);
       const [initialRead, pinRecords] = await Promise.all([
-        transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq }),
+        transcripts.forRender(sessionId, {
+          limit,
+          beforeSeq: window?.beforeSeq,
+          sinceSeq: window?.sinceSeq,
+          asStored: window?.asStored,
+        }),
         deps.sessions.listPins(sessionId),
       ]);
       let read = initialRead;
       let all = read.items;
       while (limit !== undefined && read.earlier > 0 && !coversTailWindow(all, window!.tailTurns!)) {
         limit *= 2;
-        read = await transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq });
+        read = await transcripts.forRender(sessionId, {
+          limit,
+          beforeSeq: window?.beforeSeq,
+          asStored: window?.asStored,
+        });
         all = read.items;
       }
       const w = windowedTranscript(all, window);
@@ -568,8 +578,8 @@ export function createSessionMethods(
       if (!(await allowedInRoomAudience(found, audience))) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
-          ? transcripts.forViewer(sessionId, principalId, opts)
-          : transcripts.forRender(sessionId, opts);
+          ? transcripts.forViewer(sessionId, principalId, { ...opts, asStored: window?.asStored })
+          : transcripts.forRender(sessionId, { ...opts, asStored: window?.asStored });
       let limit = tailWindowLimit(window);
       const [initialRead, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTranscript({
@@ -1374,7 +1384,7 @@ export function createSessionMethods(
         });
         const stored = (await deps.sessions.get(forked.id)) ?? forked;
         const session = { ...stored, canContinue: await canContinueOnWeb(principalId, stored) };
-        return { session, items: (await transcripts.forRender(forked.id)).items };
+        return { session, items: (await transcripts.forRender(forked.id, { asStored: true })).items };
       };
       const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
       if (!projectId) return fork();

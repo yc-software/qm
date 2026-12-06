@@ -401,7 +401,7 @@ test("imported agent posts receive attributed edits and deletions without creati
   );
 });
 
-test("transcript reads give an edited message its current text and keep what was said beside it", async () => {
+test("transcript reads give an edited message its current text unless asked for stored rows", async () => {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const session = await sessions.getOrCreateByThread("web:U7:edits", "dm", SCOPE);
   const writer = { sessionId: session.id };
@@ -415,10 +415,10 @@ test("transcript reads give an edited message its current text and keep what was
   const source = createTranscriptSource(sessions);
   const read = async (opts?: Parameters<typeof source.forRender>[1]) => {
     const found = (await source.forRender(session.id, opts)).items.find((e) => e.seq === reply.seq);
-    return found && [found.text, (found as { originalText?: string }).originalText];
+    return found?.text;
   };
-  assert.deepEqual(await read(), ["Ship Tuesday", "Ship Monday"]);
-  assert.deepEqual(await read({ messagesOnly: true }), ["Ship Tuesday", "Ship Monday"]);
-  assert.deepEqual(await read({ beforeSeq: reply.seq + 1 }), ["Ship Tuesday", "Ship Monday"]);
-  assert.deepEqual(await read({ asStored: true }), ["Ship Monday", undefined]);
+  assert.equal(await read(), "Ship Tuesday");
+  assert.equal(await read({ messagesOnly: true }), "Ship Tuesday");
+  assert.equal(await read({ beforeSeq: reply.seq + 1 }), "Ship Tuesday");
+  assert.equal(await read({ asStored: true }), "Ship Monday");
 });

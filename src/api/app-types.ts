@@ -294,6 +294,7 @@ interface TranscriptWindow {
   tailTurns?: number;
   sinceSeq?: number;
   beforeSeq?: number;
+  asStored?: boolean;
 }
 
 export interface SessionPinView {

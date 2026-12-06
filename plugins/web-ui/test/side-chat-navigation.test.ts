@@ -63,7 +63,7 @@ test("overlapping passages offer each chat and delayed expansion never overrides
       }
       if (path.startsWith("/api/sessions/other?")) return Response.json({ session: other, items });
       for (const side of sides) {
-        if (path === `/api/sessions/${side.id}?tailTurns=1`)
+        if (path === `/api/sessions/${side.id}?tailTurns=1&asStored=1`)
           return Response.json({
             session: side,
             items: [

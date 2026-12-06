@@ -63,7 +63,7 @@ test("side-chat previews show pending work and open loaded replies immediately",
               ]
             : [...items, item("AgentMessage", { seq: 1, createdAt: Date.now(), text: "The queue survives restarts." })],
         });
-      if (path === "/api/sessions/side?tailTurns=1") return response();
+      if (path === "/api/sessions/side?tailTurns=1&asStored=1") return response();
       refreshing = true;
       return refresh.then(response);
     },

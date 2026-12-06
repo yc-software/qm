@@ -275,7 +275,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 
 export const ENTRY_STRING_BUDGET = 2_000;
 
-export type TranscriptItem = Item & { truncated?: true; originalText?: string | null };
+export type TranscriptItem = Item & { truncated?: true };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
