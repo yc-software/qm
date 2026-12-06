@@ -10,7 +10,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { createAgent, stableCwd } from "../src/agent/agent-run.ts";
-import { omitFromModelContext } from "../src/agent/pi-context.ts";
+import { omitFromModelContext, seedRawMessagesIntoSession, toPiMessage } from "../src/agent/pi-context.ts";
 import { buildModelRuntime } from "../src/model/model-runtime.ts";
 import { getRequiredModel } from "../src/model/pi-models.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
@@ -118,7 +118,7 @@ test("a turn's Pi session exposes only QM tools and loads nothing from disk", as
   assert.ok(!JSON.stringify(requests[0]).includes(PLANTED));
 });
 
-test("messages omitted from model context are absent from the next full request", async (t) => {
+test("seeded history keeps the system prompt on top, and omitted messages are absent from the next full request", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pi-context-edits-"));
   const realFetch = globalThis.fetch;
   t.after(() => {
@@ -157,11 +157,16 @@ test("messages omitted from model context are absent from the next full request"
   });
   t.after(() => session.dispose());
 
+  seedRawMessagesIntoSession(session, [toPiMessage({ role: "user", text: "EARLIER-PROMPT" })]);
   await session.prompt("RETRACTED-PROMPT");
   omitFromModelContext(session, new Set(session.agent.state.messages.filter((m) => m.role !== "system")));
   await session.prompt("NEXT-PROMPT");
 
   assert.equal(bodies.length, 2);
+  const first = JSON.parse(bodies[0]!) as { system?: unknown; messages: unknown[] };
+  assert.match(JSON.stringify(first.system ?? null), /BASE/);
+  assert.match(JSON.stringify(first.messages[0]), /EARLIER-PROMPT/);
+  assert.doesNotMatch(JSON.stringify(first.messages), /BASE/);
   assert.match(bodies[1]!, /NEXT-PROMPT/);
   assert.doesNotMatch(bodies[1]!, /RETRACTED-PROMPT|DRAFT-REPLY-1/);
   for (const body of bodies) assert.ok(!("thread" in JSON.parse(body)), "no server-side message thread");
