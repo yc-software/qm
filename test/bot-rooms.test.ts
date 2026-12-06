@@ -85,7 +85,9 @@ test("a Bot has one standing chat per Team, however many people open it at once"
     text: "hello",
   });
   const copy = (await app.forkSession(personal.id, ALICE, {}))!.session;
-  assert.equal((await built.sessions.get(copy.id))!.botRootId, personal.id);
+  const copied = (await built.sessions.get(copy.id))!;
+  assert.equal(copied.botRootId, personal.id);
+  assert.equal((await built.app.personas!.assign(ALICE, copied, null)).status, "invalid", "a copy keeps its Bot");
   assert.equal(await app.deleteSession(ambientTenant(), personal.id, ALICE, async () => true), "deleted");
   assert.equal(await built.sessions.get(copy.id), null, "deleting a Bot's chat deletes the copies made from it");
 
@@ -94,6 +96,7 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   assert.equal((await built.sessions.get(worker.id))!.botRootId, root.id, "a Worker joins its Bot's room");
   await built.sessions.setParentSession(worker.id, null);
   assert.equal((await built.sessions.get(worker.id))!.botRootId, root.id, "and stays in it when detached");
+  assert.equal(await built.sessions.setPersona(worker.id, other.value.id), false, "a Worker keeps its Bot");
   await built.sessions.deleteSession(root.id);
   assert.equal(await built.sessions.get(worker.id), null, "the database removes a room's sessions with its chat");
 });
@@ -156,11 +159,13 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
     detached: !!(await app.getSessionForViewer(loose.id, { actorId: who })),
     run: !!(await app.getRun(run.id, who)),
     notified: (await app.botReaders(root.id, [who])).length === 1,
-    listed: (await app.listSessions({ actorId: who })).some((session) => session.id === root.id),
-    paged: (await app.listSessionPage(who, { limit: 50, status: "active" })).sessions.some((s) => s.id === root.id),
+    listed: (await app.listSessions(ambientTenant(), { actorId: who })).some((session) => session.id === root.id),
+    paged: (await app.listSessionPage(ambientTenant(), who, { limit: 50, status: "active" })).sessions.some(
+      (s) => s.id === root.id,
+    ),
     searched: (await app.searchSessions({ actorId: who }, "zanzibar")).some((hit) => hit.sessionId === root.id),
     titled: (await app.searchSessions({ actorId: who }, "Release", { titlesOnly: true })).length > 0,
-    children: !!(await app.sessionChildren(who, root.id)),
+    children: !!(await app.sessionChildren(ambientTenant(), who, root.id)),
     forked: !!(await app.forkSession(root.id, who, {})),
   });
   const roomAgent = {
@@ -330,7 +335,7 @@ test("Bot access costs the same queries for one person, approval or queued run a
     return Math.min(...runs);
   };
   try {
-    const page = () => app.listSessionPage(ALICE, { limit: 50, status: "active" });
+    const page = () => app.listSessionPage(ambientTenant(), ALICE, { limit: 50, status: "active" });
     const inFlight = () => app.activeRunForThread(root.threadRef, ALICE);
     await ask("ask-a", ALICE);
     await queue(ALICE, "first");

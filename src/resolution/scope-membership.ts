@@ -344,29 +344,13 @@ export async function scopeMembershipSnapshot(
     ),
   ];
   const listedGroups = groups.filter((ref) => !managedGroups?.recognizes(ref));
-  const [channelFacts, groupFacts, rosters, roles, memberTeams] = await Promise.all([
-    Promise.all(
-      aliases.map(
-        async (id) =>
-          [
-            id,
-            await directory
-              .channelMemberships(channels, id)
-              .catch(swallowAs("scope membership: channel", new Map<string, ChannelMembershipFacts>())),
-          ] as const,
-      ),
-    ),
-    Promise.all(
-      aliases.map(
-        async (id) =>
-          [
-            id,
-            await directory
-              .groupMemberships(listedGroups, id)
-              .catch(swallowAs("scope membership: group", new Map<string, ScopeMembershipFacts>())),
-          ] as const,
-      ),
-    ),
+  const [channelsBy, groupsBy, rosters, roles, memberTeams] = await Promise.all([
+    directory
+      .channelMemberships(channels, aliases)
+      .catch(swallowAs("scope membership: channel", new Map<string, Map<string, ChannelMembershipFacts>>())),
+    directory
+      .groupMemberships(listedGroups, aliases)
+      .catch(swallowAs("scope membership: group", new Map<string, Map<string, ScopeMembershipFacts>>())),
     managedGroups
       ?.rostersMany(groups.filter((ref) => managedGroups.recognizes(ref)))
       .catch(swallowAs("scope membership: managed group", new Map<string, ManagedRoster>())),
@@ -377,8 +361,6 @@ export async function scopeMembershipSnapshot(
       ?.memberTeams(principalId, teamIds)
       .catch(swallowAs("scope membership: teams", new Set<string>() as ReadonlySet<string>)),
   ]);
-  const channelsBy = new Map(channelFacts);
-  const groupsBy = new Map(groupFacts);
   const snapshot = {
     ...(sources.identity ? { identity: sources.identity } : {}),
     ...(teams

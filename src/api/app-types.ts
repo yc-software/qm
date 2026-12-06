@@ -431,12 +431,13 @@ export interface App {
   ): Promise<PinItemResult>;
   listConversationPins(threadRef: string, reader: string): Promise<SessionPinView[] | null>;
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
-  listSessions(viewer: SessionViewer): Promise<Session[]>;
-  listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
+  sessionsForViewer(viewer: SessionViewer): Promise<Session[]>;
+  listSessions(tenant: Tenant, viewer: SessionViewer): Promise<Session[]>;
+  listSessionPage(tenant: Tenant, principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
-  sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
-  sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
+  sessionChildren(tenant: Tenant, principalId: string, sessionId: string): Promise<Session[] | null>;
+  sessionRow(tenant: Tenant, principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
   searchResources(
     tenant: Tenant,
     principalId: string,

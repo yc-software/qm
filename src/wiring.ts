@@ -2149,7 +2149,7 @@ export function buildApp(
     roomAudience: (capability) => app.roomAudience(capability),
     conversations: {
       search: (input) => app.searchConversations(input),
-      list: (viewer) => app.listSessions(viewer),
+      list: (viewer) => app.sessionsForViewer(viewer),
       canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
     },

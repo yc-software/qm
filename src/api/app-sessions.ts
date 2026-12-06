@@ -95,6 +95,7 @@ export function createSessionMethods(
   | "fileForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
+  | "sessionsForViewer"
   | "listSessions"
   | "listSessionPage"
   | "sessionChildren"
@@ -383,7 +384,7 @@ export function createSessionMethods(
   const ownRunState = (run: Run | undefined) =>
     run ? { working: true as const, workingSince: run.startedAt ?? run.createdAt, workingRun: run.id } : {};
 
-  async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
+  async function decorateSessions(tenant: Tenant, principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
     const visibleById = new Map(all.map((session) => [session.id, session]));
     const roots = all.map((session) => session.id);
@@ -466,7 +467,10 @@ export function createSessionMethods(
       (s) => s.parentSessionId && !workingThreadRefs.has(s.threadRef) && !waiting.has(s.id),
     );
     const [failedChildren, sessionGoals, currentRuns] = await Promise.all([
-      deps.sessions.endedInFailure(idleChildren.map((s) => s.id)),
+      deps.sessions.endedInFailure(
+        tenant,
+        idleChildren.map((s) => s.id),
+      ),
       deps.sessions.goals(working.map((s) => s.id)),
       deps.runs.activeForThreads(working.map((s) => s.threadRef)),
     ]);
@@ -806,11 +810,13 @@ export function createSessionMethods(
       });
     },
 
-    async listSessions(viewer) {
-      return decorateSessions(viewer.actorId, await sessionsForViewer(viewer));
+    sessionsForViewer,
+
+    async listSessions(tenant, viewer) {
+      return decorateSessions(tenant, viewer.actorId, await sessionsForViewer(viewer));
     },
 
-    async listSessionPage(principalId, query) {
+    async listSessionPage(tenant, principalId, query) {
       const filter: ParticipantPageQuery = {
         limit: Math.max(1, Math.min(query.limit, 200)),
         archived: query.status === "archived",
@@ -833,7 +839,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
       const rows = await viewable(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
-      let decorated = await decorateSessions(principalId, rows);
+      let decorated = await decorateSessions(tenant, principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
       return {
@@ -867,20 +873,20 @@ export function createSessionMethods(
       return expanded && withoutStoredFacts(expanded);
     },
 
-    async sessionChildren(principalId, sessionId) {
+    async sessionChildren(tenant, principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
       const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId, MAX_LISTED_CHILDREN);
-      return decorateSessions(principalId, children);
+      return decorateSessions(tenant, principalId, children);
     },
 
-    async sessionRow(principalId, ref) {
+    async sessionRow(tenant, principalId, ref) {
       const id = ref.id ?? (ref.threadRef ? (await deps.sessions.getByThread(ref.threadRef))?.id : undefined);
       if (!id) return null;
       const session = await sessionForViewer(id, principalId);
       if (!session) return null;
       const row = withoutStoredFacts(session);
-      const [decorated] = await decorateSessions(principalId, [row]);
+      const [decorated] = await decorateSessions(tenant, principalId, [row]);
       return decorated ?? null;
     },
 

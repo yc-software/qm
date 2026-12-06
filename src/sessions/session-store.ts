@@ -445,7 +445,7 @@ export interface SessionStore {
   standingBotRoot(tenant: Tenant, scopeId: ScopeId, personaId: string): Promise<Session | null>;
   claimBotRoot(tenant: Tenant, sessionId: string, personaId: string): Promise<void>;
   personasOfThreads(threadRefs: readonly string[]): Promise<Map<string, Set<string>>>;
-  endedInFailure(sessionIds: readonly string[]): Promise<Set<string>>;
+  endedInFailure(tenant: Tenant, sessionIds: readonly string[]): Promise<Set<string>>;
   childrenOf(parentSessionId: string): Promise<Session[]>;
   sideChatsOf(sessionId: string, principalId?: string): Promise<Session[]>;
   forkOrigin(tenant: Tenant, sessionId: string): Promise<Session | null>;

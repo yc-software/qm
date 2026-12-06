@@ -39,18 +39,28 @@ function makeDeps() {
     groupRosters: async () => new Map(),
     getMany: async () => new Map(),
     groupMemberships: async () => new Map(),
-    channelMemberships: async (ids: readonly string[], principalId: string) =>
+    channelMemberships: async (ids: readonly string[], principalIds: readonly string[]) =>
       new Map(
         await Promise.all(
-          ids.map(
-            async (id) =>
+          principalIds.map(
+            async (principalId) =>
               [
-                id,
-                {
-                  member: await directory.channelMember(id, principalId),
-                  membership: undefined,
-                  isPrivate: await directory.channelPrivacy(id),
-                },
+                principalId,
+                new Map(
+                  await Promise.all(
+                    ids.map(
+                      async (id) =>
+                        [
+                          id,
+                          {
+                            member: await directory.channelMember(id, principalId),
+                            membership: undefined,
+                            isPrivate: await directory.channelPrivacy(id),
+                          },
+                        ] as const,
+                    ),
+                  ),
+                ),
               ] as const,
           ),
         ),

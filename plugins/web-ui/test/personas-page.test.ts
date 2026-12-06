@@ -251,6 +251,11 @@ test("a bot that needs you leads the list, and its page lists its chats and send
         .map((c) => [c.method, c.path, c.body]),
       [["POST", "/api/personas/p-cy/session", { scopeId: "personal:tester" }]],
     );
+    assert.equal(
+      calls.find((c) => c.path === "/api/turn")?.body?.declinePendingApprovals,
+      true,
+      "a message sent from the Bot's page answers what its chat was waiting on",
+    );
   } finally {
     sessionsState.list = [];
   }

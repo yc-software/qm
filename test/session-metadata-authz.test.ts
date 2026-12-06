@@ -10,6 +10,7 @@ import { projectGroupRef, projectScopeId } from "../src/projects/project-store.t
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const asMember = { actorId: "member" };
 
@@ -66,7 +67,7 @@ test("the single-session read applies the managed-project check the session list
     "and reads the pending approval while membership stands",
   );
   assert.ok(
-    (await built.app.listSessions(asMember)).some((session) => session.id === sessionId),
+    (await built.app.listSessions(ambientTenant(), asMember)).some((session) => session.id === sessionId),
     "the list agrees while membership stands",
   );
 
@@ -87,7 +88,7 @@ test("the single-session read applies the managed-project check the session list
   assert.equal(await built.app.sessionBackground(sessionId, "member"), null, "nor its background work");
   assert.equal(await built.app.updateSession(sessionId, asMember, { title: "stolen" }), null, "nor rename it");
   assert.ok(
-    !(await built.app.listSessions(asMember)).some((session) => session.id === sessionId),
+    !(await built.app.listSessions(ambientTenant(), asMember)).some((session) => session.id === sessionId),
     "the list rejects it too, so both paths agree",
   );
 });

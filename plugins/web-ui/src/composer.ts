@@ -1193,6 +1193,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     void decideEach(approvals, true, ctx.chat.resolveCommandApproval);
   }
 
+  function declineDocked(agent: Agent): void {
+    const declining = declinedByReply(dockedApprovals(agent));
+    if (declining.length) declineOnSend(agent, declining);
+  }
+
   function declineOnSend(agent: Agent, approvals: PendingApproval[]): void {
     const ids = new Set(approvals.map((a) => a.requestId));
     for (const message of agent.state.messages) {
@@ -1823,8 +1828,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (docked.length && (!fromKey || flipSteer)) approveDocked(docked);
       return;
     }
-    const declining = declinedByReply(docked);
-    if (declining.length) declineOnSend(agent, declining);
+    declineDocked(agent);
     if (fireArmed()) return fireAway(agent, draft);
     const bot = canRouteToBot() ? botRoute.target() : null;
     if (bot) return sendToBot(agent, bot, wired(draft));
@@ -2430,11 +2434,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (!readyToSend()) return false;
       pendingSubmissions++;
       try {
+        declineDocked(agent);
+        ctx.chat.state.declineApprovalsOnSend = true;
         const sentFromThread = beginSend();
         ctx.chat.drawActiveChat(agent);
         await deliver(agent, sentFromThread, text, text, attachments);
         return true;
       } finally {
+        ctx.chat.state.declineApprovalsOnSend = false;
         pendingSubmissions--;
         if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
       }

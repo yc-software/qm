@@ -440,7 +440,7 @@ async function listAgentConversations(ctx: ApiCtx): Promise<void> {
   if (!capability) {
     return sendJson(res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
   }
-  const sessions = await app.listSessions(capability);
+  const sessions = await app.listSessions(tenantOf(ctx), capability);
   return sendJson(res, 200, {
     conversations: sessions.map(agentConversation),
   });
@@ -509,7 +509,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
       error: "bad_request",
       message: "limit must be a positive integer, before a cursor, status active, archived or waiting",
     });
-  const page = await app.listSessionPage(principalId, {
+  const page = await app.listSessionPage(tenantOf(ctx), principalId, {
     limit: n,
     ...(before ? { before } : {}),
     status,
@@ -555,7 +555,7 @@ async function listSessionChildren(ctx: ApiCtx): Promise<void> {
   const { res, app, url, params } = ctx;
   const principalId = url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const children = await app.sessionChildren(principalId, params.id!);
+  const children = await app.sessionChildren(tenantOf(ctx), principalId, params.id!);
   if (!children) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, { sessions: children });
 }
@@ -567,7 +567,7 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
   const threadRef = url.searchParams.get("threadRef") ?? undefined;
   if (!principalId || (!id && !threadRef))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and id or threadRef required" });
-  const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
+  const session = await app.sessionRow(tenantOf(ctx), principalId, id ? { id } : { threadRef });
   if (!session)
     return sendJson(res, 404, { error: "not_found", ...(id ? await app.sessionUnavailable(id, principalId) : {}) });
   return sendJson(res, 200, { session });

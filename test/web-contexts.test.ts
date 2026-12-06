@@ -11,6 +11,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import type { ContextSummary } from "../src/api/app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 function start() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webctx-")) }));
@@ -102,7 +103,7 @@ test("web turns into a shared scope are membership-checked; sessions then count 
     const c2 = alice.find((c) => c.scopeId === "channel:C2")!;
     assert.equal(c2.sessionCount, 1);
     assert.ok((c2.lastActivityAt ?? 0) > 0);
-    const aliceSessions = await s.built.app.listSessions({ actorId: "alice" });
+    const aliceSessions = await s.built.app.listSessions(ambientTenant(), { actorId: "alice" });
     const expected = Math.max(
       ...aliceSessions.filter((x) => x.scopeId === "channel:C2").map((x) => x.lastActivityAt ?? x.createdAt),
     );

@@ -2,6 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { Pencil, Settings2 } from "lucide";
 import { composeKey, sendToBotChat, standingBotChat } from "./bot-chat";
 import { botWorkersTpl } from "./bot-workers";
+import { createSubagentStops } from "./subagent-row";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
 import { fetchSessionChildren, type CoreSession } from "./core-bridge";
@@ -146,7 +147,10 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   let workers: CoreSession[] | null = null;
   let loadFailed = false;
   let request = 0;
-  const openDetails = new Set<string>();
+  const workerStops = createSubagentStops(
+    () => draw(),
+    () => void load(),
+  );
   const rooms = (): Array<[string, string]> => botRooms(persona);
   const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : persona.homeScopeId);
   const load = async (): Promise<void> => {
@@ -212,14 +216,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         <button class="btn" type="button" @click=${() => show(tab)}>Retry</button>
       </div>`;
     if (tab === "workers" && chat === undefined) return html`<p class="hint" role="status">Loading…</p>`;
-    if (tab === "workers")
-      return botWorkersTpl(persona.name, chat ?? null, workers, openDetails, {
-        instruct: (worker) => void openSession(worker),
-        toggleDetails: (workerId) => {
-          if (!openDetails.delete(workerId)) openDetails.add(workerId);
-          draw();
-        },
-      });
+    if (tab === "workers") return botWorkersTpl(persona.name, chat ?? null, workers, workerStops);
     const chats = chatRowsOf(status);
     return chats.length
       ? listRowsTpl(chats.map(botRowTpl))

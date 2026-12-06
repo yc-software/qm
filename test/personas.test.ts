@@ -183,9 +183,9 @@ test("a persona conversation stays private to the people in it, even from the pe
   const bobChat = await sysprompt(BOB, { kind: "dm", threadRef: "dm:U_BOB:with-ada" });
   ok(await personas.assign(BOB, (await built.sessions.get(bobChat.sessionId))!, ada.id));
   assert.equal(await built.app.getSessionForViewer(bobChat.sessionId, { actorId: ALICE }), null);
-  const aliceList = await built.app.listSessionPage(ALICE, { limit: 50, status: "active" });
+  const aliceList = await built.app.listSessionPage(ambientTenant(), ALICE, { limit: 50, status: "active" });
   assert.ok(!aliceList.sessions.some((session) => session.id === bobChat.sessionId));
-  const bobList = await built.app.listSessionPage(BOB, { limit: 50, status: "active" });
+  const bobList = await built.app.listSessionPage(ambientTenant(), BOB, { limit: 50, status: "active" });
   assert.equal(bobList.sessions.find((session) => session.id === bobChat.sessionId)?.personaId, ada.id);
 });
 

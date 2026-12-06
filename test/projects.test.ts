@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import pg from "pg";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import { canAdministerLoop } from "../src/api/loop-administration.ts";
@@ -37,6 +38,7 @@ import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { isAgentReply } from "../src/sessions/items.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const asMember = { actorId: "member" };
 const asOwner = { actorId: "owner" };
@@ -81,10 +83,10 @@ test("session lists check each project once per request and observe membership c
       reads++;
       return list(...args);
     };
-    assert.equal((await built.app.listSessions(asMember)).length, 50);
+    assert.equal((await built.app.listSessions(ambientTenant(), asMember)).length, 50);
     assert.equal(reads, 1);
     await built.projects.removeMember(project.id, "owner", "member");
-    assert.deepEqual(await built.app.listSessions(asMember), []);
+    assert.deepEqual(await built.app.listSessions(ambientTenant(), asMember), []);
     assert.equal(reads, 2);
   } finally {
     await built.runtime.stop();
@@ -126,6 +128,23 @@ test("batched loop administration preserves scope rules and observes membership 
     };
     assert.deepEqual(await built.app.loopAdministration(member, [...cases, ...cases]), [...expected, ...expected]);
     assert.equal(reads, 1);
+    const query = pg.Client.prototype.query;
+    let queries = 0;
+    pg.Client.prototype.query = function counted(this: unknown, ...args: unknown[]) {
+      queries++;
+      return Reflect.apply(query, this, args);
+    } as typeof query;
+    try {
+      const cost = async (loops: Loop[]) => {
+        queries = 0;
+        await built.app.loopAdministration(member, loops);
+        return queries;
+      };
+      const oneOwner = await cost(cases.map((loop) => ({ ...loop, owner: "member" })));
+      assert.equal(await cost(cases), oneOwner);
+    } finally {
+      pg.Client.prototype.query = query;
+    }
     await built.projects.removeMember(project.id, "owner", "member");
     assert.equal((await built.app.loopAdministration(member, cases))[3], false);
     const ambient = { owner: "system:ambient:acme", ownerScopeId: "channel:C_PUBLIC" } as Loop;
@@ -534,7 +553,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.equal(((await renamed.json()) as { project: { name: string } }).project.name, "Launch Renamed");
   assert.equal(await built.projects.name(groupRef), "Launch Renamed");
 
-  assert.ok((await built.app.listSessions(asMember)).some((session) => session.id === first.id));
+  assert.ok((await built.app.listSessions(ambientTenant(), asMember)).some((session) => session.id === first.id));
   assert.equal(
     (await built.sessions.listByParticipant("member")).find((session) => session.id === first.id)?.title,
     (await built.sessions.get(first.id))?.title,
@@ -586,7 +605,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   });
   assert.equal((await deploy.reachApp(publishedApp.id, "member")).status, "ok");
   assert.equal((await turn("owner", "web:owner:first", "Simulate four-way title outage after joining")).status, "ok");
-  assert.ok((await built.app.listSessions(asMember)).some((session) => session.id === first.id));
+  assert.ok((await built.app.listSessions(ambientTenant(), asMember)).some((session) => session.id === first.id));
   const latestRequest = (await built.sessions.listLlmRequests(first.id)).at(-1)!;
   assert.match(JSON.stringify(latestRequest.promptEnvelope), /secret-before-join/);
   assert.match(JSON.stringify(latestRequest.promptEnvelope), /after joining/);
@@ -611,19 +630,22 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.equal(regenerated?.title, "secret-before-join");
   assert.equal((await built.sessions.get(first.id))?.title ?? null, globalTitle);
   assert.equal(
-    (await built.app.listSessions(asMember)).find((session) => session.id === first.id)?.title,
+    (await built.app.listSessions(ambientTenant(), asMember)).find((session) => session.id === first.id)?.title,
     regenerated.title,
   );
-  assert.equal((await built.app.listSessions(asOwner)).find((session) => session.id === first.id)?.title, globalTitle);
+  assert.equal(
+    (await built.app.listSessions(ambientTenant(), asOwner)).find((session) => session.id === first.id)?.title,
+    globalTitle,
+  );
   assert.equal(await built.app.regenerateTitle(first.id, "outsider"), null);
   assert.ok(await built.app.updateSession(first.id, asOwner, { title: "Owner-only project title" }));
   assert.equal((await built.sessions.get(first.id))?.title ?? null, globalTitle);
   assert.equal(
-    (await built.app.listSessions(asMember)).find((session) => session.id === first.id)?.title,
+    (await built.app.listSessions(ambientTenant(), asMember)).find((session) => session.id === first.id)?.title,
     regenerated.title,
   );
   assert.equal(
-    (await built.app.listSessions(asOwner)).find((session) => session.id === first.id)?.title,
+    (await built.app.listSessions(ambientTenant(), asOwner)).find((session) => session.id === first.id)?.title,
     "Owner-only project title",
   );
   const unchangedAdd = await built.app.addProjectMember(project.id, "owner", "member");
@@ -760,7 +782,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   assert.equal(await built.app.managesScope("member", scope), false);
   assert.equal((await deploy.reachApp(publishedApp.id, "member")).status, "denied");
   assert.equal(await built.app.listScopeResources(tenant, "member", scope), null);
-  assert.ok(!(await built.app.listSessions(asMember)).some((session) => session.scopeId === scope));
+  assert.ok(!(await built.app.listSessions(ambientTenant(), asMember)).some((session) => session.scopeId === scope));
   assert.equal(await built.app.getSessionForViewer(first.id, asMember), null);
   assert.equal((await turn("member", "web:owner:first")).status, "refused");
   assert.equal(await built.app.pendingApprovalForThread(removableApprovalThread), null);
@@ -1004,7 +1026,7 @@ test("a member added to a Project inherits the chats that predate them", async (
 
   assert.equal((await built.app.addProjectMember(project.id, "owner", "member")).status, "ok");
 
-  const listed = await built.app.listSessions(asMember);
+  const listed = await built.app.listSessions(ambientTenant(), asMember);
   const row = listed.find((entry) => entry.id === session.id);
   assert.ok(row, "a chat that predates the member must appear in their conversation list");
   assert.equal(row.title, "Pre-join chat", "the joiner sees the chat's real title, not a blanked one");
@@ -1051,7 +1073,7 @@ test("leaving a Project still cuts off everything after the member left", async 
     "ok",
   );
   assert.equal(await built.app.getSessionForViewer(session.id, asMember), null);
-  assert.deepEqual(await built.app.listSessions(asMember), []);
+  assert.deepEqual(await built.app.listSessions(ambientTenant(), asMember), []);
 });
 test("linking a just-created channel refreshes the surface directory and retries", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "projects-fresh-chan-")) }));
@@ -1165,7 +1187,7 @@ test("Project slack-channel routes gate on visibility and workspace use, and syn
   assert.equal(linkedProject.members.find((m) => m.principalId === "chan-pal")?.viaChannel, true);
   assert.equal(linkedProject.members.find((m) => m.principalId === "member")?.viaChannel, undefined);
   assert.equal(await built.projects.membership(groupRef, "chan-pal"), true);
-  assert.ok((await built.app.listSessions({ actorId: "chan-pal" })).some((s) => s.scopeId === scope));
+  assert.ok((await built.app.listSessions(ambientTenant(), { actorId: "chan-pal" })).some((s) => s.scopeId === scope));
 
   const rosterReads = t.mock.method(built.directory, "channelMemberIds");
   await built.app.upsertChannels([channels[1]!], [], Date.now(), undefined, [], true);
@@ -1209,7 +1231,7 @@ test("Project slack-channel routes gate on visibility and workspace use, and syn
   assert.equal(await built.projects.slackChannel(groupRef), undefined);
   assert.equal(await built.projects.membership(groupRef, "chan-pal"), false);
   assert.equal(await built.projects.membership(groupRef, "member"), true);
-  assert.ok(!(await built.app.listSessions({ actorId: "chan-pal" })).some((s) => s.scopeId === scope));
+  assert.ok(!(await built.app.listSessions(ambientTenant(), { actorId: "chan-pal" })).some((s) => s.scopeId === scope));
 });
 
 test("a project can add a signed-in principal on an app whose directory is never populated", async () => {

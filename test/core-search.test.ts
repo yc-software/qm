@@ -16,6 +16,7 @@ import { artifactPath } from "../src/files/file-artifact-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const principals = [
   { id: "alice@example.com", type: "internal" as const },
@@ -165,7 +166,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       [false, true],
     );
     assert.deepEqual(
-      (await built.app.listSessions(c1Claims)).map((s) => s.id).sort(),
+      (await built.app.listSessions(ambientTenant(), c1Claims)).map((s) => s.id).sort(),
       [session.id, extraC1.id, nullC1.id].sort(),
     );
     const ok = await post(c1Tok);
@@ -203,7 +204,7 @@ test("POST /v1/search derives principals from capability and shared scopes fail 
       assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, "internal_audience_required"]);
     }
     assert.deepEqual(
-      (await built.app.listSessions(c1Claims)).map((s) => s.id),
+      (await built.app.listSessions(ambientTenant(), c1Claims)).map((s) => s.id),
       [session.id],
     );
     assert.deepEqual((await built.app.search({ query: "pelican", principals: [principals[0]!, guest] })).hits, []);
@@ -427,7 +428,7 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
     ["C-PUB:200.2", "C1:200.1", "D-SHARED:200.3"],
   );
   assert.equal(found.hits.find((h) => h.backend === "conversations")?.title, "Team Sync");
-  const listed = await built.app.listSessions({ ...c1Claims, actorId: principals[0]!.id });
+  const listed = await built.app.listSessions(ambientTenant(), { ...c1Claims, actorId: principals[0]!.id });
   assert.equal(listed.find((s) => s.id === sMsg.id)?.title, "Team Sync");
   assert.equal(
     (await built.app.getSessionForViewer(sMsg.id, { ...c1Claims, actorId: principals[0]!.id }))?.session.title,

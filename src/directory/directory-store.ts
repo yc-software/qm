@@ -85,7 +85,10 @@ export interface DirectoryStore {
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
-  channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
+  channelMemberships(
+    channelIds: readonly string[],
+    principalIds: readonly string[],
+  ): Promise<Map<string, Map<string, ChannelMembershipFacts>>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
   channelRosters?(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
@@ -107,7 +110,10 @@ export interface DirectoryStore {
   resolveGroupByParticipants(participants: readonly string[], surface: string): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
-  groupMemberships(groupIds: readonly string[], principalId: string): Promise<Map<string, ScopeMembershipFacts>>;
+  groupMemberships(
+    groupIds: readonly string[],
+    principalIds: readonly string[],
+  ): Promise<Map<string, Map<string, ScopeMembershipFacts>>>;
   listGroupsFor(principalId: string): Promise<string[]>;
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;

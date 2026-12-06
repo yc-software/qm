@@ -1,13 +1,13 @@
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="working"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="working"] {
   --bot-state-color: var(--working-dot, #2f81f7);
 }
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="waiting"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="waiting"] {
   --bot-state-color: var(--awaiting-dot, var(--warning));
 }
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="scheduled"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="scheduled"] {
   --bot-state-color: var(--success);
 }
-:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row, .bot-worker-row)[data-state="resting"] {
+:where(.bot-avatar, .bot-row, .bot-roster-item, .bot-status, .bot-chat-row)[data-state="resting"] {
   --bot-state-color: color-mix(in srgb, var(--muted-foreground) 55%, var(--background));
 }
 
@@ -638,51 +638,6 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-tabs + .bot-feed {
   margin-top: 12px;
-}
-.bot-worker-row {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  cursor: default;
-}
-.bot-worker-row:hover {
-  background: transparent;
-}
-.bot-worker-main {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-.bot-worker-main .list-row-title {
-  flex: 1 1 160px;
-}
-.bot-worker-row[data-state="working"] .bot-chat-meta,
-.bot-worker-row[data-state="waiting"] .bot-chat-meta {
-  color: var(--foreground);
-}
-.bot-worker-actions {
-  display: inline-flex;
-  gap: 6px;
-}
-.bot-worker-details {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--font-13);
-}
-.bot-worker-details > div {
-  display: flex;
-  gap: 8px;
-}
-.bot-worker-details dt {
-  flex: 0 0 96px;
-}
-.bot-worker-details dd {
-  margin: 0;
-  color: var(--foreground);
 }
 
 .bot-compose {

@@ -271,7 +271,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async setPersona(sessionId, personaId): Promise<boolean> {
       const changed = await q(
-        "UPDATE sessions SET persona_id = $2 WHERE id = $1 AND bot_root_id IS DISTINCT FROM id RETURNING id",
+        "UPDATE sessions SET persona_id = $2 WHERE id = $1 AND bot_root_id IS NULL RETURNING id",
         [sessionId, personaId],
       );
       return changed.length > 0;
@@ -312,15 +312,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return found;
     },
 
-    async endedInFailure(sessionIds): Promise<Set<string>> {
+    async endedInFailure(tenant, sessionIds): Promise<Set<string>> {
       if (!sessionIds.length) return new Set();
-      const rows = await q(
+      const rows = await db.forTenant(tenant).q(
         `SELECT ids.id FROM unnest($1::text[]) AS ids(id)
          CROSS JOIN LATERAL (
-           SELECT kind FROM items WHERE tenant_id = ${TENANT} AND session_id = ids.id ORDER BY seq DESC LIMIT 1
+           SELECT kind FROM items WHERE tenant_id = $2 AND session_id = ids.id ORDER BY seq DESC LIMIT 1
          ) last
          WHERE last.kind = 'Error'`,
-        [[...new Set(sessionIds)]],
+        [[...new Set(sessionIds)], tenant.id],
       );
       return new Set(rows.map((row) => row.id as string));
     },

@@ -83,31 +83,48 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     );
   }
 
+  function factsByPrincipal<T>(
+    principalIds: readonly string[],
+    rows: Record<string, unknown>[],
+    refCol: string,
+    facts: (row: Record<string, unknown>) => T,
+  ): Map<string, Map<string, T>> {
+    return new Map(
+      principalIds.map((principalId) => {
+        const mine = new Set(rosterIds(principalId));
+        return [
+          principalId,
+          new Map(
+            rows.map((row) => [
+              row[refCol] as string,
+              facts({ ...row, member: (row.members as string[]).some((id) => mine.has(id)) }),
+            ]),
+          ),
+        ];
+      }),
+    );
+  }
+
   async function channelMemberships(
     channelIds: readonly string[],
-    principalId: string,
-  ): Promise<Map<string, ChannelMembershipFacts>> {
-    if (!channelIds.length) return new Map();
+    principalIds: readonly string[],
+  ): Promise<Map<string, Map<string, ChannelMembershipFacts>>> {
+    if (!channelIds.length || !principalIds.length) return new Map();
     const rows = await q(
       `SELECT ids.channel_id, c.is_private, c.roster_known, c.observed_at,
-         EXISTS (
-           SELECT 1 FROM directory_channel_members m
+         ARRAY(
+           SELECT m.principal_id FROM directory_channel_members m
            WHERE m.org_id = $1 AND m.channel_id = ids.channel_id AND m.principal_id = ANY($3::text[])
-         ) AS member
+         ) AS members
        FROM unnest($2::text[]) AS ids(channel_id)
        LEFT JOIN directory_channels c ON c.org_id = $1 AND c.channel_id = ids.channel_id`,
-      [orgId, [...new Set(channelIds)], rosterIds(principalId)],
+      [orgId, [...new Set(channelIds)], [...new Set(principalIds.flatMap(rosterIds))]],
     );
-    return new Map(
-      rows.map((row) => [
-        row.channel_id as string,
-        {
-          member: row.member === true,
-          membership: channelMembershipOf(row),
-          isPrivate: (row.is_private as boolean | null) ?? undefined,
-        },
-      ]),
-    );
+    return factsByPrincipal(principalIds, rows, "channel_id", (row) => ({
+      member: row.member === true,
+      membership: channelMembershipOf(row),
+      isPrivate: (row.is_private as boolean | null) ?? undefined,
+    }));
   }
 
   async function rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]> {
@@ -122,23 +139,24 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
   async function groupMemberships(
     groupIds: readonly string[],
-    principalId: string,
-  ): Promise<Map<string, ScopeMembershipFacts>> {
-    if (!groupIds.length) return new Map();
+    principalIds: readonly string[],
+  ): Promise<Map<string, Map<string, ScopeMembershipFacts>>> {
+    if (!groupIds.length || !principalIds.length) return new Map();
     const rows = await q(
       `SELECT ids.group_id, g.group_id IS NOT NULL AS listed, COALESCE(g.roster_known, FALSE) AS roster_known, g.observed_at,
-         EXISTS (
-           SELECT 1 FROM directory_group_members m
+         ARRAY(
+           SELECT m.principal_id FROM directory_group_members m
            WHERE m.org_id = $1 AND m.group_id = ids.group_id AND m.principal_id = ANY($3::text[])
-         ) AS member,
+         ) AS members,
          EXISTS (SELECT 1 FROM directory_sync WHERE org_id = $1 AND groups_hash IS NOT NULL) AS synced
        FROM unnest($2::text[]) AS ids(group_id)
        LEFT JOIN directory_groups g ON g.org_id = $1 AND g.group_id = ids.group_id`,
-      [orgId, [...new Set(groupIds)], rosterIds(principalId)],
+      [orgId, [...new Set(groupIds)], [...new Set(principalIds.flatMap(rosterIds))]],
     );
-    return new Map(
-      rows.map((row) => [row.group_id as string, { member: row.member === true, membership: groupMembershipOf(row) }]),
-    );
+    return factsByPrincipal(principalIds, rows, "group_id", (row) => ({
+      member: row.member === true,
+      membership: groupMembershipOf(row),
+    }));
   }
 
   async function pick<T>(
@@ -264,7 +282,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async channelMember(channelId, principalId) {
-      return (await channelMemberships([channelId], principalId)).get(channelId)?.member === true;
+      return (await channelMemberships([channelId], [principalId])).get(principalId)?.get(channelId)?.member === true;
     },
 
     async rosterCoversAudience(id, kind = "channel") {
@@ -309,7 +327,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     rosterPrincipalIds,
 
     async channelMembership(channelId, principalId) {
-      return (await channelMemberships([channelId], principalId)).get(channelId)?.membership;
+      return (await channelMemberships([channelId], [principalId])).get(principalId)?.get(channelId)?.membership;
     },
 
     channelMemberships,
@@ -338,11 +356,11 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async groupMember(groupId, principalId) {
-      return (await groupMemberships([groupId], principalId)).get(groupId)?.member === true;
+      return (await groupMemberships([groupId], [principalId])).get(principalId)?.get(groupId)?.member === true;
     },
 
     async groupMembership(groupId, principalId) {
-      return (await groupMemberships([groupId], principalId)).get(groupId)?.membership;
+      return (await groupMemberships([groupId], [principalId])).get(principalId)?.get(groupId)?.membership;
     },
 
     groupMemberships,

@@ -16,6 +16,7 @@ import { isUserItem, type Item } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-fork-"));
@@ -53,7 +54,7 @@ test("forking copies the transcript into a fresh independent web session", async
   assert.deepEqual(fork.session.forkedFrom, { sessionId: sid, title: source.session.title ?? null });
   assert.equal(fork.session.forkBoundarySeq, fork.items.at(-1)?.seq);
 
-  const mine = await app.listSessions({ actorId: "U1" });
+  const mine = await app.listSessions(ambientTenant(), { actorId: "U1" });
   assert.ok(mine.some((s) => s.id === fork.session.id));
   const forkItems = await sessions.getItems(fork.session.id);
   assert.deepEqual(forkItems, fork.items);
@@ -169,7 +170,7 @@ test("side chats preserve their anchor, stay out of session pages, expand in pla
   assert.equal((await app.sideChats("U1", source.session.id))![0]!.id, fork.session.id);
   assert.equal(await app.sideChats("stranger", source.session.id), null);
   assert.equal(await app.expandSideChat("stranger", fork.session.id), null);
-  const page = await app.listSessionPage("U1", { limit: 50 });
+  const page = await app.listSessionPage(ambientTenant(), "U1", { limit: 50 });
   assert.ok(!page.sessions.some((session) => session.id === fork.session.id));
   const before = await sessions.getItems(fork.session.id);
   const expanded = await app.expandSideChat("U1", fork.session.id);
@@ -177,7 +178,9 @@ test("side chats preserve their anchor, stay out of session pages, expand in pla
   assert.equal(expanded?.sideChat?.expanded, true);
   assert.deepEqual(await sessions.getItems(fork.session.id), before);
   assert.ok(
-    (await app.listSessionPage("U1", { limit: 50 })).sessions.some((session) => session.id === fork.session.id),
+    (await app.listSessionPage(ambientTenant(), "U1", { limit: 50 })).sessions.some(
+      (session) => session.id === fork.session.id,
+    ),
   );
   assert.equal((await app.sideChats("U1", source.session.id))![0]!.sideChat?.expanded, true);
   assert.equal((await app.sideChats("U1", source.session.id))![0]!.working, undefined);

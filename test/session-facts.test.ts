@@ -6,6 +6,7 @@ import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { TurnSurfaceOrigin } from "../src/surfaces/contract.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
 const scope = scopeId("personal", "U1");
@@ -51,5 +52,8 @@ test("a session ended in failure while its newest item is an error", async () =>
     await sessions.append(writer, { kind: "Error", errorCode: "turn_failure", text: "boom" });
     if (session === recovered) await sessions.append(writer, { kind: "AgentMessage", text: "done" });
   }
-  assert.deepEqual(await sessions.endedInFailure([failed.id, recovered.id, "missing"]), new Set([failed.id]));
+  assert.deepEqual(
+    await sessions.endedInFailure(ambientTenant(), [failed.id, recovered.id, "missing"]),
+    new Set([failed.id]),
+  );
 });

@@ -21,7 +21,7 @@ function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): Core
     (s) =>
       Boolean(s.id) &&
       !s.parentSessionId &&
-      s.botRootId !== s.id &&
+      !s.botRootId &&
       (repliesAsViewer(s) || Boolean(s.canContinue)) &&
       arrives(s),
   );

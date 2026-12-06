@@ -69,7 +69,6 @@ import {
   Rocket,
   ScrollText,
   SquareTerminal as Terminal,
-  TriangleAlert,
   Wrench,
   X,
   type IconNode,
@@ -85,7 +84,6 @@ import {
   withBase,
   type SessionPin,
   activeRunForThread,
-  stopThreadRun,
   api,
   approvalDecidableDuringRun,
   createRunSlot,
@@ -229,6 +227,7 @@ import {
   watchActivityLabel,
 } from "./session-list";
 import { liveTurnOf } from "./working-dot";
+import { createSubagentStops, subagentRowTpl } from "./subagent-row";
 import {
   GOAL_RESUME_PROMPT,
   goalElapsedLabel,
@@ -259,12 +258,6 @@ import { uiCanvasPanel } from "./ui-canvas";
 installMarkdownSanitizer();
 
 const detachedAgents = new WeakSet<Agent>();
-interface SubagentStop {
-  state: "stopping" | "failed";
-  run: number | undefined;
-  error?: string;
-}
-const SUBAGENT_STOP_LABEL = { idle: "Stop", stopping: "Stopping…", failed: "Couldn't stop" };
 interface SettledRowKey {
   day: string;
   index: number;
@@ -2866,7 +2859,6 @@ export function createChatSurface(
   const SUBAGENT_POLL_MS = 4000;
   const subagentUi = {
     expanded: false,
-    stops: new Map<string, SubagentStop>(),
     ticking: false,
     rowsRoot: null as string | null,
     rowsTimer: null as ReturnType<typeof setInterval> | null,
@@ -2890,47 +2882,10 @@ export function createChatSurface(
     subagentUi.rowsRoot = rootId;
   }
 
-  async function stopSubagent(rootId: string, row: SubagentRow): Promise<void> {
-    const { id, threadRef, workingSince } = row.session;
-    if (subagentUi.stops.get(id)?.state === "stopping") return;
-    const stop: SubagentStop = { state: "stopping", run: workingSince };
-    subagentUi.stops.set(id, stop);
-    drawActiveChat();
-    try {
-      if ((await stopThreadRun(threadRef)) === "ended" && subagentUi.stops.get(id) === stop)
-        subagentUi.stops.delete(id);
-      refreshTree(rootId);
-    } catch (err) {
-      swallow("web-ui: subagent stop", err);
-      if (subagentUi.stops.get(id) === stop) {
-        stop.state = "failed";
-        stop.error = errMessage(err, "Could not stop the subagent.");
-      }
-    }
-    drawActiveChat();
-  }
-
-  function pruneSubagentStops(rows: readonly SubagentRow[]): void {
-    for (const [id, stop] of subagentUi.stops) {
-      const row = rows.find((candidate) => candidate.session.id === id && candidate.state === "working");
-      const run = row?.session.workingSince;
-      if (!row || (stop.run !== undefined && run !== undefined && run !== stop.run)) subagentUi.stops.delete(id);
-    }
-  }
-
-  function subagentStopTpl(rootId: string, row: SubagentRow): TemplateResult | typeof nothing {
-    if (row.state !== "working") return nothing;
-    const { state: stop, error } = subagentUi.stops.get(row.session.id) ?? {};
-    return html`<button
-      type="button"
-      class="subagent-row-action"
-      title=${error ?? nothing}
-      ?disabled=${stop === "stopping"}
-      @click=${() => void stopSubagent(rootId, row)}
-    >
-      ${SUBAGENT_STOP_LABEL[stop ?? "idle"]}
-    </button>`;
-  }
+  const subagentStops = createSubagentStops(
+    () => drawActiveChat(),
+    (rootId) => refreshTree(rootId),
+  );
 
   function acknowledgeSubagent(row: SubagentRow): void {
     subagentUi.acknowledged.add(ackKey(row));
@@ -2978,48 +2933,27 @@ export function createChatSurface(
       });
   }
 
-  const SUBAGENT_STATE_LABEL: Record<SubagentRow["state"], string> = {
-    working: "working",
-    waiting: "waiting",
-    done: "done",
-    failed: "failed",
-  };
-
-  function subagentRowTpl(rootId: string, row: SubagentRow): TemplateResult {
-    const now = Date.now();
-    const elapsed = goalElapsedLabel(row.startedAt, row.endedAt ?? now);
+  function subagentRow(rootId: string, row: SubagentRow): TemplateResult {
     const approvals = unresolvedApprovals(subagentUi.approvals.get(row.session.id) ?? []);
-    const title = row.session.title?.trim() || "Subagent";
-    return html`<div class="subagent-row ${row.state}" style=${`--subagent-depth:${row.depth - 1}`}>
-      <button type="button" class="subagent-row-head" @click=${() => void openSessionById(row.session.id)}>
-        ${row.state === "working" ? workingMark() : nothing}
-        ${row.state === "failed" ? html`<span class="subagent-failed-mark">${icon(TriangleAlert, 12)}</span>` : nothing}
-        <span class="subagent-row-title" dir="auto">${title}</span>
-        ${
-          row.state === "working" && row.session.purpose
-            ? html`<span class="subagent-row-purpose" dir="auto">${row.session.purpose}</span>`
-            : nothing
-        }
-        <span class="subagent-row-meta"
-          >${row.state === "working" ? elapsed : `${SUBAGENT_STATE_LABEL[row.state]} · ${elapsed}`}</span
-        >
-      </button>
-      ${
+    return subagentRowTpl(
+      row,
+      () => void openSessionById(row.session.id),
+      html`${
         row.state === "failed"
           ? html`<button type="button" class="subagent-row-action" @click=${() => acknowledgeSubagent(row)}>
               Dismiss
             </button>`
           : nothing
       }
-      ${subagentStopTpl(rootId, row)}
+      ${subagentStops.control(rootId, row)}
       ${
         approvals.length
           ? ctx.composer.composerApprovalPanel(approvals, (decision) =>
               resolveSubagentApproval(row.session.id, decision),
             )
           : nothing
-      }
-    </div>`;
+      }`,
+    );
   }
 
   function subagentStrip(): TemplateResult | typeof nothing {
@@ -3030,7 +2964,7 @@ export function createChatSurface(
     }
     const rows = visibleSubagents(subagentRows(sessionsState.list, rootId), subagentUi.acknowledged);
     syncSubagentRowsRefresh(rows.some((row) => row.state === "working") ? rootId : null);
-    pruneSubagentStops(rows);
+    subagentStops.prune(rows);
     syncSubagentApprovals(rows);
     subagentUi.ticking = rows.some((row) => row.state === "working" || row.state === "waiting");
     syncWorkTicker();
@@ -3056,7 +2990,7 @@ export function createChatSurface(
                 <span class="bg-activity-toggle">${icon(ChevronRight, 14)}</span>
               </button>`
         }
-        ${expanded ? html`<div class="subagent-list ${single ? "single" : "bg-panel"}">${rows.map((row) => subagentRowTpl(rootId, row))}</div>` : nothing}
+        ${expanded ? html`<div class="subagent-list ${single ? "single" : "bg-panel"}">${rows.map((row) => subagentRow(rootId, row))}</div>` : nothing}
       </section>
     `;
   }

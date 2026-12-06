@@ -39,7 +39,7 @@ export function createBotRoomMethods(
       if (scopeId !== scopeOf("personal", principalId) && !hold.projectScopeIds.includes(scopeId)) return null;
       const standing = async () => {
         const root = await deps.sessions.standingBotRoot(tenant, scopeId, personaId);
-        return { root, row: root && (await app.sessionRow(principalId, root)) };
+        return { root, row: root && (await app.sessionRow(tenant, principalId, root)) };
       };
       const joined = (await standing()).row;
       if (joined || existing) return joined;
@@ -55,7 +55,7 @@ export function createBotRoomMethods(
           await deps.sessions.claimBotRoot(tenant, opened.session.id, personaId);
           await personas.startOnDefaultModel(opened.session, personaId);
         }
-        return app.sessionRow(principalId, opened.session);
+        return app.sessionRow(tenant, principalId, opened.session);
       });
     },
   };

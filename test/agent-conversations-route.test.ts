@@ -19,6 +19,7 @@ import type { Item } from "../src/sessions/items.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 import { signOffs } from "./support/signed-off-action.ts";
 import { projectGroupRef } from "../src/projects/project-store.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const asU1 = { actorId: "U1" };
 
@@ -81,7 +82,8 @@ describe("agent conversations self-API", async () => {
   });
 
   it("web conversations go unread on an agent reply until read; other threads never do", async () => {
-    const unread = async (id: string) => (await built.app.listSessions(asU1)).find((s) => s.id === id)?.unread === true;
+    const unread = async (id: string) =>
+      (await built.app.listSessions(ambientTenant(), asU1)).find((s) => s.id === id)?.unread === true;
     assert.equal(await unread(mineId), true);
     await built.app.updateSession(mineId, asU1, { readAt: Date.now() });
     assert.equal(await unread(mineId), false);
@@ -105,7 +107,7 @@ describe("agent conversations self-API", async () => {
     assert.equal(run?.request.surface, "web");
     const entries = await built.sessions.getItems(out.session.id);
     assert.ok(!entries.some((e) => e.text?.includes("plan the launch")));
-    const listed = await built.app.listSessions(asU1);
+    const listed = await built.app.listSessions(ambientTenant(), asU1);
     assert.ok(listed.some((s) => s.id === out.session.id));
   });
 
@@ -179,7 +181,7 @@ describe("agent conversations self-API", async () => {
           ? { status: "refused", reason: "project membership changed" }
           : built.app.turn(req),
     };
-    const ids = async () => (await built.app.listSessions(asU1)).map((s) => s.id).sort();
+    const ids = async () => (await built.app.listSessions(ambientTenant(), asU1)).map((s) => s.id).sort();
     const before = await ids();
     assert.deepEqual(
       await startSession(raced, built.sessions, "U1", { scopeId: scopeId("personal", "U1"), text: "refused" }),
@@ -247,7 +249,7 @@ describe("agent conversations self-API", async () => {
       [undefined, undefined, undefined, forkId, mineId],
     );
     assert.deepEqual(await built.runs.list({ threadRef: "web:U1:gone" }), []);
-    assert.ok(!(await built.app.listSessions(asU1)).some((s) => s.id === goneId));
+    assert.ok(!(await built.app.listSessions(ambientTenant(), asU1)).some((s) => s.id === goneId));
   });
 
   it("requires a capability token", async () => {
@@ -280,7 +282,7 @@ describe("agent conversations self-API", async () => {
   it("archiving is per-participant view state, not visible to the other viewer's list semantics", async () => {
     const token = await capFor("U1");
     await post(`/v1/conversations/${mineId}`, { archived: true }, token);
-    const other = await built.app.listSessions({ actorId: "U2" });
+    const other = await built.app.listSessions(ambientTenant(), { actorId: "U2" });
     assert.ok(!other.some((s) => s.id === mineId && s.archived), "U1's archive never marks U2's view");
     await post(`/v1/conversations/${mineId}`, { archived: false }, token);
   });
@@ -322,7 +324,7 @@ describe("agent conversations self-API", async () => {
     assert.notEqual(out.session.id, mineId);
     const entries = await built.sessions.getItems(out.session.id);
     assert.ok(entries.some((e) => e.text?.includes("plan the launch")));
-    assert.ok((await built.app.listSessions(asU1)).some((s) => s.id === out.session.id));
+    assert.ok((await built.app.listSessions(ambientTenant(), asU1)).some((s) => s.id === out.session.id));
   });
 
   it("refuses to color a conversation the actor can't see", async () => {

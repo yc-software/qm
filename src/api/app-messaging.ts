@@ -522,8 +522,8 @@ export function createMessagingMethods(
     channelMember(channelId, principalId) {
       return deps.directory.channelMember(channelId, principalId);
     },
-    channelMemberships(channelIds, principalId) {
-      return deps.directory.channelMemberships(channelIds, principalId);
+    async channelMemberships(channelIds, principalId) {
+      return (await deps.directory.channelMemberships(channelIds, [principalId])).get(principalId) ?? new Map();
     },
     channelRosters(tenant, channelIds) {
       return deps.directory.channelRosters

@@ -11,7 +11,7 @@ import {
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
 import { sendJson } from "../../http.ts";
-import { STANDING_CHAT_KEEPS_ITS_BOT } from "../../../personas/persona-service.ts";
+import { BOT_CHAT_KEEPS_ITS_BOT } from "../../../personas/persona-service.ts";
 import { actionApproved } from "../../action-approval.ts";
 import {
   activeAdminStatus,
@@ -382,8 +382,7 @@ export async function putAdminSessionPersona(ctx: ApiCtx): Promise<void> {
   if (personaId === undefined) {
     return sendJson(res, 400, { error: "bad_request", message: "personaId (string or null) required" });
   }
-  if (session.botRootId === session.id)
-    return sendJson(res, 409, { error: "standing_bot_chat", message: STANDING_CHAT_KEEPS_ITS_BOT });
+  if (session.botRootId) return sendJson(res, 409, { error: "bot_chat", message: BOT_CHAT_KEEPS_ITS_BOT });
   if (personaId === null) {
     await deps.sessions.setPersona(session.id, null);
   } else {

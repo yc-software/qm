@@ -13,6 +13,7 @@ import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import { personalScope } from "../src/types.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const asU1 = { actorId: "U1" };
 
@@ -85,7 +86,7 @@ for (const status of ["active", "paused"] as const) {
       /The user cancelled this goal/,
       "the model is told the goal was cancelled",
     );
-    assert.ok(!(await built.app.listSessions(asU1)).find((s) => s.id === session.id)?.goal);
+    assert.ok(!(await built.app.listSessions(ambientTenant(), asU1)).find((s) => s.id === session.id)?.goal);
     assert.equal((await built.app.getSessionForViewer(session.id, asU1))?.goal, undefined, "the goal bar closes");
     assert.deepEqual(await built.app.cancelSessionGoal(session.id, "U1"), {
       cancelled: false,

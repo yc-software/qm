@@ -980,7 +980,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               boundPersona,
               actor.id,
               scopeId,
-              storedSession?.id !== undefined && storedSession.botRootId === storedSession.id,
+              Boolean(storedSession?.botRootId),
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       if (persona && !notebookOnly) {

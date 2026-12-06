@@ -243,10 +243,12 @@ export function applySessionState(
     if (s.threadRef !== delta.threadRef) return s;
     matched = true;
     if (delta.at !== undefined && s.stateAt !== undefined && delta.at < s.stateAt) return s;
+    const awaitingInput = delta.state === "awaiting_approval";
     return {
       ...s,
       working: delta.state === "working",
-      awaitingInput: delta.state === "awaiting_approval",
+      awaitingInput,
+      needsYou: Boolean(s.needsYou) && (awaitingInput || (s.subagents?.waiting ?? 0) > 0),
       ...(delta.at !== undefined ? { stateAt: delta.at } : {}),
     };
   });
