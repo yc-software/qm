@@ -36,6 +36,6 @@ Swarm workers continue to coordinate through the swarm API, which owns their com
 
 Every internal actor is offered the subagents and sessions tools. External actors are not.
 
-Slack and spine turns by internal actors run as responsive coordinators. Coordinators keep a foreground `execute` capped at 30 seconds for quick commands, but have no background process tools, file-editing `code` tool or provider-native delegation. They dispatch substantial work through `subagents.open`, end promptly, and receive completion wakes. Child sessions retain command tools. Web conversations without spine tools, swarm workers, and external actors keep the ordinary toolset and passive completion handling.
+Slack and spine turns by internal actors run as responsive coordinators. Coordinators keep a foreground `execute` capped at 30 seconds for quick commands, but have no background process tools, file-editing `code` tool or provider-native delegation. A message that arrives mid-turn waits for the running tool call, so the cap is the longest anyone waits behind a coordinator's own command. They dispatch substantial work through `subagents.open`, end promptly, and receive completion wakes. Child sessions retain command tools. Web conversations without spine tools, swarm workers, and external actors keep the ordinary toolset and passive completion handling.
 
 Messages use the existing durable artifact store under `session_mailbox`; no process-local queue owns delivery.
