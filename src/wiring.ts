@@ -133,7 +133,6 @@ import { createCronStore, type CronStore } from "./cron/cron-store.ts";
 import { createPostgresCronFireStore } from "./cron/fire-store.ts";
 import { createLoopStore } from "./loops/loop-store.ts";
 import { createLoopItemLedger } from "./loops/item-ledger.ts";
-import { createPostgresLedgerEventBus, type LedgerEventBus } from "./loops/ledger-events.ts";
 import { createInboxPass } from "./loops/verdict/pass.ts";
 import { createConversationFetcher, createSourceClients } from "./loops/verdict/fetch.ts";
 import { createDiscoverer } from "./loops/verdict/discover.ts";
@@ -1697,7 +1696,6 @@ export function buildApp(
   });
   runs.onTerminal((run) => refreshRunStream(run.id));
   const sessionStateBus: SessionStateBus = createPostgresSessionStateBus(databaseUrl);
-  const ledgerEventBus: LedgerEventBus = createPostgresLedgerEventBus(databaseUrl);
   const activityStore: RunActivityStore = createPostgresRunActivityStore(databaseUrl);
   const runActivity: RunActivityStore = {
     ...activityStore,
@@ -2003,29 +2001,14 @@ export function buildApp(
   const monitors = createMonitorStore(artifactMap<Monitor>("monitors", ["ownerScopeId"]));
   const loopStore = createLoopStore(artifactMap<Loop>("loops"));
   const loopItemsMap = artifactMap<LoopItem>("loop_items", ["loopId"]);
-  const loopOwnerCache = new Map<string, string>();
-  const publishLoopEvent = (event: import("./loops/ledger-events.ts").LedgerEvent): void => {
-    void (async () => {
-      const tenantId = boundTenant() ?? bootTenant();
-      const cacheKey = `${tenantId ?? ""}\0${event.loopId}`;
-      let owner = loopOwnerCache.get(cacheKey);
-      if (owner === undefined) {
-        owner = (await loopStore.get(event.loopId))?.owner ?? "";
-        loopOwnerCache.set(cacheKey, owner);
-      }
-      if (owner) ledgerEventBus.emit({ ...event, owner, ...(tenantId ? { tenantId } : {}) });
-    })().catch(() => {});
-  };
-  const loopItems = createLoopItemLedger(loopItemsMap, publishLoopEvent, {
+  const loopItems = createLoopItemLedger(loopItemsMap, {
     lock: advisoryLock,
     accepts: async (id) => {
       const loop = await loopStore.get(id);
       return Boolean(loop && loop.state !== "archived");
     },
   });
-  const loopOutputs = createLoopOutputStore(artifactMap<LoopOutput>("loop_outputs", ["itemId"]), (output) =>
-    publishLoopEvent({ loopId: output.loopId, itemId: output.itemId, op: "ready", at: Date.now() }),
-  );
+  const loopOutputs = createLoopOutputStore(artifactMap<LoopOutput>("loop_outputs", ["itemId"]));
   const loopGrants = createShipGrantStore(artifactMap<ShipGrant>("loop_ship_grants"));
   const cronChanged: { notify?: (id: string) => void } = {};
   const cronFires = createPostgresCronFireStore(databaseUrl);
@@ -2460,7 +2443,6 @@ export function buildApp(
     approvals,
     continueApproval: (decision, actorId) => continueApproval(decision, actorId),
     sessionStateBus,
-    ledgerEventBus,
     contextRequests: artifactMap<SurfaceContextRequest>("context_requests"),
     engaged,
     reaperPoke: pokeReaper,
@@ -3214,7 +3196,6 @@ export function buildApp(
           runs.close?.(),
           runSignals.close?.(),
           sessionStateBus.close?.(),
-          ledgerEventBus.close?.(),
           runActivity.close?.(),
           runStreamEvents.close?.(),
           layerChanges.close?.(),

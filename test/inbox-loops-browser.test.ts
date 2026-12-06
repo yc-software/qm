@@ -40,16 +40,24 @@ function browser(user: string, method: string, path: string, body?: unknown, coo
   });
 }
 
-async function firstInboxLoop(user: string): Promise<string> {
-  const inbox = (await (await browser(user, "GET", "/api/inbox")).json()) as { available: { id: string }[] };
-  return inbox.available[0]!.id;
+async function ownLoop(user: string): Promise<string> {
+  const owner = scopeId("personal", user);
+  const { loop } = await built.loops.store.create({
+    owner: user,
+    createdBy: user,
+    ownerScopeId: owner,
+    name: "Email",
+    playbook: "Review.",
+    successCondition: "Reviewed.",
+  });
+  return loop.id;
 }
 
 const inboxLoopsAliases = [...API_ALIASES.keys()]
   .map((key) => key.split(" ", 2) as [string, string])
-  .filter(([, path]) => ["/api/inbox", "/api/loops", "/api/todos"].some((prefix) => path.startsWith(prefix)));
+  .filter(([, path]) => ["/api/loops", "/api/todos"].some((prefix) => path.startsWith(prefix)));
 
-test("every inbox and loops page route refuses a signed-in person without the inbox_loops flag", async () => {
+test("every loops and to-dos page route refuses a signed-in person without the inbox_loops flag", async () => {
   assert.ok(inboxLoopsAliases.length > 0);
   for (const [method, pattern] of inboxLoopsAliases) {
     const path = pattern.replaceAll(/:[A-Za-z]+/g, "x1");
@@ -67,7 +75,7 @@ test("a person without the flag gets no default app pins", async () => {
   assert.deepEqual([response.status, ((await response.json()) as { pins: unknown[] }).pins], [200, []]);
 });
 
-test("the flag alone opens inbox and loops to a person", async () => {
+test("the flag alone opens loops to a person", async () => {
   await flag("erin", true);
   assert.equal((await browser("erin", "GET", "/api/loops")).status, 200);
   const created = await browser("erin", "POST", "/api/loops", {
@@ -76,10 +84,6 @@ test("the flag alone opens inbox and loops to a person", async () => {
     successCondition: "Reviewed.",
   });
   assert.ok(created.status < 300, await created.clone().text());
-  const selected = await browser("erin", "POST", "/api/inbox/selection", { loopIds: [await firstInboxLoop("erin")] });
-  assert.equal(selected.status, 200);
-  const sent = await browser("erin", "GET", "/api/inbox/sent");
-  assert.deepEqual([sent.status, ((await sent.json()) as { error: string }).error], [409, "not_connected"]);
   await flag("erin", false);
   assert.equal((await browser("erin", "GET", "/api/loops")).status, 403);
 });
@@ -102,7 +106,7 @@ test("agents keep using loops through their capability without the person flag",
 
 test("loop grants and decisions refuse an impersonating admin and a token with no run to carry a card", async () => {
   await flag("fay", true);
-  const loopId = await firstInboxLoop("fay");
+  const loopId = await ownLoop("fay");
   const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "fay")}`;
   for (const [path, body] of [
     ["grants", { shipAction: "send" }],
@@ -152,7 +156,7 @@ test("an inbox item image is served only as a sandboxed image, sending the Slack
   itemImages.set(api, () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }));
   await flag("ivy", true);
   await built.keychain!.setConnectorToken("slack.com", "ivy", { accessToken: "xoxp-ivy" }, "personal");
-  const loopId = await firstInboxLoop("ivy");
+  const loopId = await ownLoop("ivy");
   await built.loops.items.ingest([
     {
       loopId,

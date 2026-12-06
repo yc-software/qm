@@ -695,10 +695,10 @@ struct WorkspaceTests {
       Identity.self, from: Data(#"{"user":"test","permissions":["inbox","loops","admin"]}"#.utf8))
     let basicIDs = Set(WorkspaceDestination.available(to: restricted).map(\.id))
     let fullIDs = Set(WorkspaceDestination.available(to: full).map(\.id))
-    #expect(!basicIDs.contains("inbox"))
     #expect(!basicIDs.contains("calendar"))
     #expect(!basicIDs.contains("admin"))
-    #expect(fullIDs.isSuperset(of: ["inbox", "calendar", "loops"]))
+    #expect(fullIDs.isSuperset(of: ["calendar", "loops"]))
+    #expect(!fullIDs.contains("inbox"))
     #expect(!fullIDs.contains("admin"))
   }
 }

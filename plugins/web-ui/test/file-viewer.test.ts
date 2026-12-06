@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture, until } from "./inbox-composer-fixture.ts";
+import { createDomFixture, until } from "./dom-fixture.ts";
 
 test("file preview escapes CSV cells, preserves truncation warnings, copies raw text and restores focus", async () => {
-  const { dom, vite, host, close } = await createInboxFixture();
+  const { dom, vite, host, close } = await createDomFixture();
   try {
     const text = `${Array.from({ length: 101 }, (_, i) => `column${i}`).join(",")}\n"<script>bad()</script>","quoted, comma"\n"unterminated`;
     globalThis.fetch = async () => new Response(text);
@@ -48,7 +48,7 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
 });
 
 test("HTML files render in a sandboxed frame instead of showing their source", async () => {
-  const { dom, vite, close } = await createInboxFixture();
+  const { dom, vite, close } = await createDomFixture();
   try {
     globalThis.fetch = async () => assert.fail("the frame loads the file itself");
     dom.window.HTMLDialogElement.prototype.showModal = function () {

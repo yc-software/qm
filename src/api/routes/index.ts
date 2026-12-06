@@ -57,7 +57,6 @@ import { egressAuditRoutes } from "./egress-audit.ts";
 import { slackEventRawRoutes } from "./slack-events.ts";
 import { genericChatEventRawRoutes } from "./generic-chat-events.ts";
 import { authBrokerRoutes } from "./auth-broker.ts";
-import { inboxRoutes } from "./inbox.ts";
 import { loopItemRoutes } from "./loop-items.ts";
 import { searchRoutes } from "./search.ts";
 import { userModelAuthRoutes } from "./user-model-auth.ts";
@@ -169,7 +168,6 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...surfaceCacheRoutes,
   ...environmentRoutes,
   ...emojiRoutes,
-  ...inboxRoutes,
   ...appRoutes,
   ...appSharingRoutes,
   ...seededAppRoutes,

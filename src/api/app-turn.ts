@@ -70,7 +70,6 @@ export function createTurnMethods(
   | "turn"
   | "getApproval"
   | "subscribeSessionStates"
-  | "subscribeLedgerEvents"
   | "listSessionApprovals"
   | "pendingApprovalForThread"
   | "getRun"
@@ -739,10 +738,6 @@ export function createTurnMethods(
       );
     },
 
-    subscribeLedgerEvents(cb, opts) {
-      return deps.ledgerEventBus?.subscribe(cb, opts) ?? (() => {});
-    },
-
     async getApproval(requestId, viewer) {
       const record = await deps.approvals?.get(requestId);
       if (!record || !(await approvalRecordIsCurrent(record))) return null;
@@ -901,13 +896,6 @@ export function createTurnMethods(
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
       if (viewer && !(await viewerMayUseRun(run, viewer))) return { accepted: false, reason: "not_found" };
-      if (
-        signal.kind === "steer" &&
-        run.request.surface === "web" &&
-        /^web:.+:inbox$/.test(run.request.conversation.threadRef) &&
-        !signal.request
-      )
-        return { accepted: false, reason: "conversation_mismatch" };
       const signalSteerReply = (steered: SteerResult) => {
         const delivery = classifySteerResult(steered);
         if (delivery === "steered") return { accepted: true };

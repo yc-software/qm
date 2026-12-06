@@ -126,7 +126,7 @@ type TriageKey = [number, number, number, string, number, number, number, number
 
 type Triaged = Pick<LoopItem, "id" | "status" | "triage">;
 
-export function triageKeys<T extends Triaged>(
+function triageKeys<T extends Triaged>(
   items: T[],
   loopOf: (item: T) => Pick<Loop, "triage"> | undefined,
   recency: (item: T) => number,
@@ -158,7 +158,7 @@ export function triageKeys<T extends Triaged>(
   );
 }
 
-export function compareKeys(a: ReadonlyArray<number | string>, b: ReadonlyArray<number | string>): number {
+function compareKeys(a: ReadonlyArray<number | string>, b: ReadonlyArray<number | string>): number {
   for (let i = 0; i < Math.min(a.length, b.length); i++) {
     if (a[i]! < b[i]!) return -1;
     if (a[i]! > b[i]!) return 1;

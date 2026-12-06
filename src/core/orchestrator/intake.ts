@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { AgentTurnInput, TurnLlmRequestRecord } from "../../agent/agent.ts";
+import type { AgentTurnInput } from "../../agent/agent.ts";
 import { reportFailure } from "../../util/errors.ts";
-import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { AttachmentMeta, Session } from "../../types.ts";
 import type { ArtifactRegistration } from "../attachments.ts";
 import type { DocumentInput } from "../documents.ts";
 import { introducesUser, isSessionTurn, midTurnSessionMessage, withMessageId } from "../turn-origin.ts";
-import { cleanVerdict, screenChunks, type ClassifyAs, type InboundScreenTurn } from "./security-screen.ts";
 import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { samePerson } from "../../directory/person.ts";
 import { unscreenedNotice } from "../../security/security-posture.ts";
@@ -124,15 +122,11 @@ export interface SteerTurn {
   tenant: Tenant;
   deps: OrchestratorDeps;
   orchestrator: Orchestrator;
-  input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
   session: Session;
-  securityPolicy: InboundScreenTurn["resolution"]["securityPolicy"];
   nameOf: (id: string) => string | undefined;
   speakerLine: (speaker: Speaker, said: string) => string;
-  classifyAs: ClassifyAs;
-  recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   takeIn: (message: IncomingMessage, registration: ArtifactRegistration) => Promise<ReturnType<typeof intakeOf>>;
   fileRegistration: ArtifactRegistration;
   ingestDocuments: (
@@ -149,15 +143,11 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
     tenant,
     deps,
     orchestrator,
-    input,
     actor,
     conversation,
     session,
-    securityPolicy,
     nameOf,
     speakerLine,
-    classifyAs,
-    recordScreenRequest,
     takeIn,
     fileRegistration,
     ingestDocuments,
@@ -226,28 +216,6 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
       if (screen === "unscreened") said = `${unscreenedNotice("mid-turn message")}\n${said}`;
     }
     if (request && introducesUser(speaker.origin, request)) await recordUser(deps.users, author, request.botActor);
-    const refreshedInbox =
-      input.surface === "web" &&
-      conversation.kind === "dm" &&
-      /^web:.+:inbox$/.test(conversation.threadRef) &&
-      request?.conversation.threadRef === conversation.threadRef
-        ? request.conversationHeader?.trim()
-        : undefined;
-    if (refreshedInbox) {
-      let allowed = true;
-      if (securityPolicy.screening !== "off") {
-        const verdict = await screenChunks(
-          securityScreenChunks("conversation-header", refreshedInbox),
-          classifyAs(
-            { sessionId: session.id, hook: "user_input", request: text, surface: "steer" },
-            recordScreenRequest,
-          ),
-          { stopUnclean: true },
-        );
-        allowed = cleanVerdict(verdict);
-      }
-      said = `${said}\n\n${allowed ? refreshedInbox : "Updated inbox context was withheld by the security screen."}`;
-    }
     if (!request?.attachments?.length && !request?.inboundNotes?.length) return { text: said, ...by };
     const intake = await takeIn(
       {

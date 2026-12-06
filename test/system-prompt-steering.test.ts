@@ -297,8 +297,7 @@ test("steered documents use the inbound security screen before writing their con
     prepared = await turn.prepareSteer!("read the attachment", {
       surface: "web",
       actor: { externalId: actor.id },
-      conversation: { kind: "dm", threadRef: "web:alice:inbox" },
-      conversationHeader: "REFRESH_WITH_ATTACHMENT",
+      conversation: { kind: "dm", threadRef: "web:alice:default" },
       text: "read the attachment",
       attachments: [{ name: "unsafe.txt", mimetype: "text/plain", ...blob }],
     });
@@ -313,12 +312,11 @@ test("steered documents use the inbound security screen before writing their con
     }),
   };
   const { orchestrator } = buildOrchestrator({ agent, sandbox, blobTransfer, securityScreener });
-  const result = await orchestrator.handleTurn(dm("web:alice:inbox", "hello", { surface: "web" }));
+  const result = await orchestrator.handleTurn(dm("web:alice:default", "hello", { surface: "web" }));
   assert.equal(result.status, "ok", result.reason);
   assert.deepEqual(prepared?.attachments, []);
   assert.deepEqual(prepared?.documents, []);
   assert.match(prepared?.text ?? "", /unsafe.txt.*withheld/);
-  assert.match(prepared?.text ?? "", /REFRESH_WITH_ATTACHMENT/);
   assert.equal(
     writes.some((path) => path.endsWith("unsafe.txt")),
     false,

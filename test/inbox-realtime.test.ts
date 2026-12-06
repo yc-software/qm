@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { createLoopItemLedger, type IngestEntryInput } from "../src/loops/item-ledger.ts";
 import { createInboxRealtime } from "../src/loops/inbox-realtime.ts";
 import { slackConversationRef } from "../src/loops/sources/slack.ts";
-import type { LedgerEvent } from "../src/loops/ledger-events.ts";
 import type { Loop } from "../src/loops/types.ts";
 import type { IngressEntry } from "../src/loops/ingress.ts";
 import { testMap } from "./support/test-database.ts";
@@ -162,20 +161,6 @@ test("slack conversation refs key DMs by channel and channel asks by thread root
   assert.equal(slackConversationRef("C77", "100.1", undefined, true), "C77");
   assert.equal(slackConversationRef("D9", "200.2", undefined, false), "D9:200.2");
   assert.equal(slackConversationRef("C9", "200.2", "100.1", false), "C9:100.1");
-});
-
-test("ledger mutations emit change events", async () => {
-  const events: LedgerEvent[] = [];
-  const items = createLoopItemLedger(testMap(), (e) => events.push(e));
-  await items.ingest([slackEntry()]);
-  const [item] = await items.byLoop(LOOP.id);
-  await items.setProposal(item!.id, { data: { body: "draft" }, by: "agent" });
-  await items.recordAction(item!.id, { kind: "dismiss", outcome: "dismissed" });
-  assert.deepEqual(
-    events.map((e) => e.op),
-    ["ingest", "proposal", "action"],
-  );
-  assert.ok(events.every((e) => e.loopId === LOOP.id && e.itemId === item!.id));
 });
 
 test("private-channel mentions stay anchored to their thread, not the channel tail", () => {

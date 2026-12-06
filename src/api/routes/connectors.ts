@@ -1,5 +1,3 @@
-import { getSentEmail, listSentEmails } from "../../connectors/gmail-sent.ts";
-import { GmailApiError } from "../../connectors/gmail-api.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import {
   authorizeUrl,
@@ -18,7 +16,7 @@ import {
   oauthCallbackUrl,
 } from "../../connectors/oauth.ts";
 import { providerTokenStatuses } from "../../credentials/connector-status.ts";
-import type { ConnectorTokenStore, DerivedOAuthAuth, OAuthTokenStatus } from "../../credentials/keychain.ts";
+import type { ConnectorTokenStore, OAuthTokenStatus } from "../../credentials/keychain.ts";
 import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
@@ -26,7 +24,6 @@ import { normalizeInboundExpiresAt } from "../expiry.ts";
 import { sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
-import { forInboxLoopsPeople } from "./loops.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60_000;
@@ -578,59 +575,7 @@ export const connectorRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   },
 ];
 
-export async function gmailSent(ctx: ApiCtx): Promise<void> {
-  const principal = ctx.actor?.p;
-  ctx.res.setHeader("Cache-Control", "no-store");
-  if (!principal) return sendJson(ctx.res, 403, { error: "forbidden", message: "Sign in to read sent mail." });
-  const requestedAccountType = ctx.url.searchParams.get("accountType");
-  if (requestedAccountType !== null && !isAccountType(requestedAccountType))
-    return sendJson(ctx.res, 400, { error: "bad_request" });
-  const pageToken = ctx.url.searchParams.get("pageToken") ?? undefined;
-  if (pageToken && pageToken.length > 2048) return sendJson(ctx.res, 400, { error: "bad_request" });
-  try {
-    let accountType: AccountType | undefined;
-    let auth: DerivedOAuthAuth | null | undefined;
-    let authError: unknown;
-    for (const candidate of requestedAccountType ? [requestedAccountType] : ACCOUNT_TYPES) {
-      try {
-        auth = await ctx.deps.connectorTokens.connectorDerivedAuth("gmail.googleapis.com", principal, candidate);
-        if (auth) {
-          accountType = candidate;
-          break;
-        }
-      } catch (error) {
-        authError ??= error;
-      }
-    }
-    if (!auth && authError) throw authError;
-    if (!auth || !accountType)
-      return sendJson(ctx.res, 409, {
-        error: "not_connected",
-        message: "Connect this Google account in Settings to see sent mail.",
-      });
-    return sendJson(ctx.res, 200, {
-      ...(ctx.params.messageId
-        ? await getSentEmail(auth.accessToken, ctx.params.messageId)
-        : await listSentEmails(auth.accessToken, pageToken)),
-      accountType,
-    });
-  } catch (error) {
-    const upstream = error instanceof GmailApiError ? error.status : 0;
-    const reconnect = upstream === 401 || upstream === 403;
-    let status = upstream === 404 ? 404 : 502;
-    if (reconnect) status = 409;
-    return sendJson(ctx.res, status, {
-      error: "gmail_unavailable",
-      message: reconnect ? "Reconnect Google to read sent mail." : "Couldn't load sent mail from Gmail. Try again.",
-    });
-  }
-}
-
 export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  ...forInboxLoopsPeople([
-    { method: "GET", path: "/v1/connectors/gmail/sent/:messageId", actor: "person", auth: "source", handle: gmailSent },
-    { method: "GET", path: "/v1/connectors/gmail/sent", actor: "person", auth: "source", handle: gmailSent },
-  ]),
   { method: "POST", path: "/v1/connectors/oauth/consent/mint", auth: { aud: "oauth-consent" }, handle: consentMint },
   {
     method: "GET",

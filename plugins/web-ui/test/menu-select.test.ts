@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture } from "./inbox-composer-fixture.ts";
+import { createDomFixture } from "./dom-fixture.ts";
 
 test("shared menu selection supports keyboard navigation and preserves disabled choices", async () => {
-  const { dom, vite, host, close } = await createInboxFixture();
+  const { dom, vite, host, close } = await createDomFixture();
   try {
     const { menuSelect } = await vite.ssrLoadModule("/src/ui.ts");
     const { render } = await vite.ssrLoadModule("lit");
@@ -70,7 +70,7 @@ test("shared menu selection supports keyboard navigation and preserves disabled 
 });
 
 test("shared menu selection preserves default keyboard and focus behavior without opting in", async () => {
-  const { dom, vite, host, close } = await createInboxFixture();
+  const { dom, vite, host, close } = await createDomFixture();
   try {
     const { menuSelect } = await vite.ssrLoadModule("/src/ui.ts");
     const { render } = await vite.ssrLoadModule("lit");

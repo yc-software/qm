@@ -85,21 +85,13 @@ export function unresolvedOutput(output: LoopOutput): boolean {
   return output.state === "ready" || output.state === "shipping" || output.state === "unconfirmed";
 }
 
-export function createLoopOutputStore(
-  backing: DurableMap<LoopOutput>,
-  onEvent?: (output: LoopOutput) => void,
-): LoopOutputStore {
+export function createLoopOutputStore(backing: DurableMap<LoopOutput>): LoopOutputStore {
   const forLoop = async (loopId: string): Promise<LoopOutput[]> =>
     (await backing.all()).filter((output) => output.loopId === loopId);
 
   const byAttempt = async (itemId: string, attemptId: string): Promise<LoopOutput[]> =>
     (await backing.all()).filter((output) => output.itemId === itemId && output.attemptId === attemptId);
-  const atomicUpdate = backing.update.bind(backing);
-  const update = async (id: string, change: (output: LoopOutput) => LoopOutput): Promise<LoopOutput | null> => {
-    const output = await atomicUpdate(id, change);
-    if (output) onEvent?.(output);
-    return output;
-  };
+  const update = backing.update.bind(backing);
   const applyIf = async (
     id: string,
     when: (output: LoopOutput) => boolean,
@@ -156,7 +148,6 @@ export function createLoopOutputStore(
           updatedAt: Date.now(),
         }));
       }
-      onEvent?.(captured);
       return captured;
     },
     get: (id) => backing.get(id),

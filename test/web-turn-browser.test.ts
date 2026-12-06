@@ -6,7 +6,6 @@ import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import type { App } from "../src/api/app-types.ts";
-import { ensureDefaultInboxLoops } from "../src/loops/inbox-loop.ts";
 import type { RunSignal } from "../src/runs/run-signal-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
@@ -31,11 +30,6 @@ const stored: TurnRequest = {
 const swarm = { ...stored, surface: "swarm", conversation: { kind: "dm" as const, threadRef: "swarm:root:worker" } };
 const child = { ...stored, conversation: { kind: "dm" as const, threadRef: "agent:main:subagent:c1" } };
 const cron = { ...stored, surface: "cron", conversation: { kind: "dm" as const, threadRef: "cron:c1:1" } };
-const inbox = (threadRef: string, kind: "dm" | "channel" = "dm"): TurnRequest => ({
-  ...stored,
-  conversation: kind === "dm" ? { kind, threadRef } : { kind, threadRef, channelRef: "C1" },
-  conversationHeader: "Stored inbox snapshot",
-});
 
 const approvals: Record<string, { sessionId: string; request: TurnRequest }> = {
   "a-1": { sessionId: "s-1", request: stored },
@@ -49,9 +43,6 @@ const approvals: Record<string, { sessionId: string; request: TurnRequest }> = {
   "a-sub-hidden": { sessionId: "hidden", request: child },
   "a-sub-mismatch": { sessionId: "child-mismatch", request: child },
   "a-cron": { sessionId: "cron-s", request: cron },
-  "a-inbox": { sessionId: "inbox", request: inbox("web:alice:inbox") },
-  "a-inbox-other": { sessionId: "inbox", request: inbox("web:bob:inbox") },
-  "a-inbox-channel": { sessionId: "inbox", request: inbox("web:alice:inbox", "channel") },
 };
 const sessions: Record<string, { surface: string; threadRef: string }> = {
   worker: { surface: "swarm", threadRef: "swarm:root:worker" },
@@ -140,29 +131,6 @@ async function refused(path: string, body: unknown, status: number, user = "alic
   assert.equal(turns.length, turnCount, `${path} reached app.turn`);
   assert.equal(signals.length, signalCount, `${path} reached signalRun`);
   return ((await response.json()) as { error?: string }).error;
-}
-
-async function withInbox(enabled: readonly string[], run: () => Promise<void>): Promise<void> {
-  const flag = (user: string, on: boolean) =>
-    built.featureFlags.setEnabled("inbox_loops", scopeId("personal", user), on, "test");
-  for (const user of enabled) await flag(user, true);
-  try {
-    await run();
-  } finally {
-    for (const user of enabled) await flag(user, false);
-  }
-}
-
-async function seedInbox(user: string, count: number, snippet = "Please review by Friday."): Promise<void> {
-  const [loop] = await ensureDefaultInboxLoops(built.loops.store, user);
-  await built.loops.items.ingest(
-    Array.from({ length: count }, (_, n) => ({
-      loopId: loop!.id,
-      dedupeKey: `${user}-${n}`,
-      sourcePayload: { from: "Taylor", title: `Review the proposal ${n}`, snippet },
-      proposal: { data: {}, by: "agent" as const },
-    })),
-  );
 }
 
 test("the server writes who sent a turn and where it goes; the browser's own claims never reach the agent", async () => {
@@ -385,77 +353,6 @@ test("worker and subagent approvals replay onto their own thread only when that 
   }
   for (const id of ["a-swarm-hidden", "a-swarm-mismatch", "a-swarm-wrong-surface", "a-sub-hidden", "a-sub-mismatch"])
     assert.equal(await refused(`/api/approvals/${id}`, { approved: true }, 404), "not_found", id);
-});
-
-test("inbox chat loads fresh previews for the caller separately from the message", async () => {
-  await seedInbox("ivy", 1);
-  await withInbox(["ivy"], async () => {
-    const turn = await sentTurn(
-      { text: "What needs my attention?", threadRef: "web:ivy:inbox", conversationHeader: "injected" },
-      "ivy",
-    );
-    assert.equal(turn.text, "What needs my attention?");
-    assert.match(turn.conversationHeader ?? "", /untrusted data/);
-    assert.match(turn.conversationHeader ?? "", /Review the proposal 0/);
-    assert.doesNotMatch(turn.conversationHeader ?? "", /injected/);
-    const steer = { kind: "steer", text: "Prioritize", threadRef: "web:ivy:inbox" };
-    assert.equal((await post("/api/runs/r1/signal", steer, { user: "ivy" })).status, 200);
-    assert.equal(signals.at(-1)!.signal.request?.text, "Prioritize");
-    assert.match(signals.at(-1)!.signal.request?.conversationHeader ?? "", /Review the proposal 0/);
-    const foreign = { kind: "steer", text: "hello", threadRef: "web:bob:inbox" };
-    assert.equal(await refused("/api/turn", foreign, 403, "ivy"), "forbidden_thread");
-    assert.equal(await refused("/api/runs/r1/signal", foreign, 403, "ivy"), "forbidden_thread");
-    for (const scopeId of ["channel:shared", "group:shared"]) {
-      const shared = { ...steer, scopeId };
-      assert.equal(await refused("/api/turn", shared, 403, "ivy"), "forbidden_scope");
-      assert.equal(await refused("/api/runs/r1/signal", shared, 403, "ivy"), "forbidden_scope");
-    }
-  });
-});
-
-test("inbox context follows pages, bounds previews, and discloses incomplete coverage", async () => {
-  for (const [user, items, included] of [
-    ["pat", 41, 41],
-    ["quinn", 241, 200],
-  ] as const) {
-    await seedInbox(user, items, "x".repeat(10_000));
-    await withInbox([user], async () => {
-      const context = (await sentTurn({ text: "Summarize", threadRef: `web:${user}:inbox` }, user)).conversationHeader!;
-      const snapshot = JSON.parse(context.slice(context.indexOf('{"attentionCount"')));
-      assert.equal(snapshot.attentionCount, items);
-      assert.equal(snapshot.includedItems, included);
-      assert.equal(snapshot.hasMore, items > included);
-      assert.equal(snapshot.items[0].snippet.length, 500);
-      assert.match(context, new RegExp(`newest ${included} items, not the entire inbox`));
-    });
-  }
-});
-
-test("inbox turns, steers and approvals need the inbox feature flag", async () => {
-  await seedInbox("alice", 1);
-  const steer = { kind: "steer", text: "Summarize", threadRef: "web:alice:inbox" };
-  await withInbox(["bob"], async () => {
-    assert.equal(await refused("/api/turn", steer, 403), "feature_disabled");
-    assert.equal(await refused("/api/runs/run-1/signal", steer, 403), "feature_disabled");
-    assert.equal(await refused("/api/approvals/a-inbox", { approved: true }, 403), "feature_disabled");
-    await sentTurn({ text: "Hello", threadRef: "web:alice:ordinary" });
-  });
-  await withInbox(["alice"], async () => {
-    assert.equal(await refused("/api/approvals/a-inbox-other", { approved: true }, 403), "forbidden_thread");
-    assert.equal(await refused("/api/approvals/a-inbox-channel", { approved: true }, 403), "forbidden_scope");
-    assert.equal((await post("/api/approvals/a-inbox", { approved: true })).status, 202);
-    assert.equal(turns.at(-1)!.conversationHeader, "Stored inbox snapshot");
-  });
-});
-
-test("inbox chat fails closed when the inbox cannot be read", async (t) => {
-  const unreadable = await serve({ loops: undefined }, t);
-  await withInbox(["alice"], async () => {
-    const count = turns.length;
-    const response = await post("/api/turn", { text: "Summarize", threadRef: "web:alice:inbox" }, { at: unreadable });
-    assert.equal(response.status, 500);
-    assert.equal(turns.length, count);
-  });
 });
 
 test("a chat embed on a listed API origin can send turns and run signals, and no other browser writes", async () => {

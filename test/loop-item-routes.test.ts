@@ -9,7 +9,6 @@ import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
 import { createLoopOutputStore } from "../src/loops/output-store.ts";
 import { createShipGrantStore } from "../src/loops/ship-grant-store.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { ensureDefaultInboxLoops, inboxSyncCronAction } from "../src/loops/inbox-loop.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import type { Loop, LoopItem } from "../src/loops/types.ts";
 import type { LedgerItemView } from "../src/loops/ledger-view.ts";
@@ -187,7 +186,20 @@ const ITEM = {
 };
 
 async function inboxLoop(w: World, source = "slack"): Promise<Loop> {
-  return (await ensureDefaultInboxLoops(w.loops.store, "josh")).find((loop) => loop.sources?.includes(source))!;
+  const existing = (await w.loops.store.list()).find((loop) => loop.surface === `inbox:${source}`);
+  if (existing) return existing;
+  const { loop } = await w.loops.store.create({
+    owner: "josh",
+    createdBy: "josh",
+    ownerScopeId: personalScope("josh"),
+    name: source,
+    surface: `inbox:${source}`,
+    sources: [source],
+    playbook: "Draft replies.",
+    successCondition: "Every conversation has a draft.",
+    shipActions: [{ action: "send", gate: "hold" }],
+  });
+  return loop;
 }
 
 async function seed(
@@ -618,46 +630,6 @@ test("follow-up needs a message and a wired fire service", async () => {
     body: { message: "x".repeat(4_001) },
   });
   assert.equal(long.status, 400);
-});
-
-test("the inbox resolver reports no loop until sync is set up", async () => {
-  const w = world();
-  const before = await call(w, { method: "GET", path: "/v1/loops/inbox" });
-  assert.equal(before.status, 200);
-  assert.equal((before.body as { loop: Loop | null }).loop, null);
-  const created = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
-  assert.equal(created.status, 200);
-  const body = created.body as { loop: Loop; syncCron: { id: string } };
-  assert.equal(body.loop.surface, "inbox:gmail");
-  const stored = w.crons.get(body.syncCron.id)!;
-  assert.equal(stored.ownerScopeId, personalScope("josh"));
-  assert.equal(stored.owner, "josh");
-  assert.equal((stored.destination as { target: string }).target, "josh");
-  assert.equal(stored.action, inboxSyncCronAction("gmail"));
-  assert.equal(body.loop.cronId, body.syncCron.id);
-  const after = await call(w, { method: "GET", path: "/v1/loops/inbox" });
-  assert.equal((after.body as { loop: Loop }).loop.id, body.loop.id);
-});
-
-test("sync-cron is created once, refreshes stale task text, and disables on request", async () => {
-  const w = world();
-  const created = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
-  const syncCron = (created.body as { syncCron: { id: string } }).syncCron;
-  const stored = w.crons.get(syncCron.id)!;
-  const current = inboxSyncCronAction("gmail");
-  w.crons.set(syncCron.id, {
-    ...stored,
-    action: "Older wording.",
-    enabled: false,
-  });
-  const refreshed = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} });
-  const after = (refreshed.body as { syncCron: { id: string; enabled: boolean } }).syncCron;
-  assert.equal(after.id, syncCron.id);
-  assert.equal(w.crons.get(syncCron.id)!.action, current);
-  assert.equal(after.enabled, true);
-  assert.equal(w.crons.size, 2);
-  const disabled = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { enabled: false } });
-  assert.equal((disabled.body as { syncCron: { enabled: boolean } }).syncCron.enabled, false);
 });
 
 test("a send carrying the draft it saw is refused when the agent redrafted in between", async () => {

@@ -68,7 +68,6 @@ test("each aliased /api path resolves to the browser-enabled /v1 route that serv
     ["GET", "/api/turn"],
     ["POST", "/api/approvals/1/2"],
     ["POST", "/api/crons"],
-    ["PUT", "/api/inbox"],
     ["DELETE", "/api/loops/1/grants/2"],
     ["GET", "/api/files/upload-client"],
     ["GET", "/api/files/uploads"],

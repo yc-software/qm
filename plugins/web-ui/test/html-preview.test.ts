@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture } from "./inbox-composer-fixture.ts";
+import { createDomFixture } from "./dom-fixture.ts";
 
 test("an HTML attachment previews in a sandboxed frame and stays folded once the reader folds it", async () => {
-  const { dom, vite, host, close } = await createInboxFixture();
+  const { dom, vite, host, close } = await createDomFixture();
   try {
     const { render } = await vite.ssrLoadModule("lit");
     const { htmlPreviewCard } = await vite.ssrLoadModule("/src/html-preview.ts");
