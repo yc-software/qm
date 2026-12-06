@@ -9,7 +9,7 @@ export const browserSessionDeps = {
 
 export function browserSessionCookie(sub: string, extra: Record<string, unknown> = {}): string {
   const iat = Math.floor(Date.now() / 1000);
-  const claims = { k: "session", sub, org: "default-org", sid: "s1", iat, exp: iat + 3600, ...extra };
+  const claims = { k: "session", sid: "s1", sub, org: "default-org", iat, exp: iat + 3600, ...extra };
   return `portal_session=${encodeURIComponent(seal(claims, deriveKey(SECRET, "portal.session.v1")))}`;
 }
 

@@ -48,6 +48,7 @@ function mintPortalSession(
   const body = Buffer.from(
     JSON.stringify({
       k: "session",
+      sid: "s1",
       sub,
       org: orgId(),
       iat: now,
@@ -86,7 +87,7 @@ test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong 
   assert.deepEqual(portalSession("portal_session=", SESSION_SECRET), null);
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const nowSec = Math.floor(Date.now() / 1000);
-  const okBase = { k: "session", sub: "alice@example.com", org: orgId(), iat: nowSec, exp: nowSec + 60 };
+  const okBase = { k: "session", sid: "s1", sub: "alice@example.com", org: orgId(), iat: nowSec, exp: nowSec + 60 };
   for (const bad of [
     { k: "impersonate", sub: "eve", exp: nowSec + 60 },
     { ...okBase, org: "other-org" },

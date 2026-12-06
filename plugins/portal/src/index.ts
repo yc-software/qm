@@ -952,7 +952,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden", message: "cross-origin request refused" });
     if (!(await isOrgAdmin(session.sub, session.t)))
       return json(res, 403, { error: "forbidden", message: "admin access required" });
-    if (!session.sid) return json(res, 401, { error: "sign in", message: "sign in again to start impersonating" });
     const target = (url.searchParams.get("target") ?? "").trim();
     if (!target) return json(res, 400, { error: "bad_request", message: "target required" });
     const targetCanonical = await canonicalPrincipal(target, session.t);

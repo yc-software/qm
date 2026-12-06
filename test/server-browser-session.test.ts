@@ -64,9 +64,9 @@ const nowS = (): number => Math.floor(Date.now() / 1000);
 function sessionCookie(claims: Record<string, unknown> = {}): string {
   const session = {
     k: "session",
+    sid: "s1",
     sub: "alice",
     org: "default-org",
-    sid: "s1",
     iat: nowS(),
     exp: nowS() + 3600,
     ...claims,
@@ -187,7 +187,7 @@ test("a session sealed for another org does not authenticate", async () => {
 
 test("forged, expired and over-age sessions do not authenticate", async () => {
   await withServer(async (base) => {
-    const forged = `portal_session=${encodeURIComponent(seal({ k: "session", sub: "alice", org: "default-org", iat: nowS(), exp: nowS() + 3600 }, deriveKey("wrong-secret-0123456789abcdef0123", "portal.session.v1")))}`;
+    const forged = `portal_session=${encodeURIComponent(seal({ k: "session", sid: "s1", sub: "alice", org: "default-org", iat: nowS(), exp: nowS() + 3600 }, deriveKey("wrong-secret-0123456789abcdef0123", "portal.session.v1")))}`;
     for (const cookie of [forged, sessionCookie({ exp: nowS() - 1 }), sessionCookie({ auth: nowS() - 40 * 86400 })]) {
       const r = await fetch(`${base}/v1/test/browser-read`, { headers: { cookie } });
       assert.equal(r.status, 401);

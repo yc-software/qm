@@ -40,7 +40,7 @@ export interface SessionClaims {
   auth?: number;
   appOnly?: boolean;
   t?: string;
-  sid?: string;
+  sid: string;
   iat: number;
   exp: number;
 }
@@ -79,6 +79,8 @@ export function openSession(
     !p.sub ||
     typeof p.org !== "string" ||
     !p.org ||
+    typeof p.sid !== "string" ||
+    !p.sid ||
     typeof p.iat !== "number" ||
     typeof p.exp !== "number"
   )
