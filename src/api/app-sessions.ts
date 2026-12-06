@@ -1334,7 +1334,10 @@ export function createSessionMethods(
       const fork = async (projectMembers?: readonly string[]) => {
         const visible = (await transcripts.forViewer(sessionId, principalId)).items;
         const upToSeq = opts?.upToSeq;
-        const copied = upToSeq === undefined ? visible : visible.filter((item) => item.seq <= upToSeq);
+        const copied =
+          upToSeq === undefined
+            ? visible
+            : visible.filter((item) => Math.min(item.seq, item.targetSeq ?? item.seq) <= upToSeq);
         if (
           opts?.sideChat &&
           (!isSideChatAnchor(opts.sideChat) || !copied.some((item) => item.seq === opts.sideChat!.entrySeq))
