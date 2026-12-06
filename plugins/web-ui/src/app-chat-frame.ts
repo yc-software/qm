@@ -1,3 +1,5 @@
+import { swallow } from "../../chassis/src/errors";
+
 const FRAME_KEY = "web-ui:app-chat-frame";
 const EDGE = 8;
 const SNAP = 28;
@@ -19,8 +21,8 @@ export function storedFrame(): Frame {
   try {
     const saved = JSON.parse(localStorage.getItem(FRAME_KEY) ?? "null") as Partial<Frame> | null;
     if (saved && [saved.x, saved.y, saved.w, saved.h].every(Number.isFinite)) return { ...DOCKED, ...saved };
-  } catch {
-    return DOCKED;
+  } catch (cause) {
+    swallow("read app chat frame", cause);
   }
   return DOCKED;
 }
@@ -28,9 +30,15 @@ export function storedFrame(): Frame {
 export function storeFrame(frame: Frame): void {
   try {
     localStorage.setItem(FRAME_KEY, JSON.stringify(frame));
-  } catch {
-    void 0;
+  } catch (cause) {
+    swallow("save app chat frame", cause);
   }
+}
+
+export function dockIn(area: Rect, size: { w: number; h: number }): Rect {
+  const w = Math.min(size.w, area.w);
+  const h = Math.min(size.h, area.h);
+  return { x: area.x + area.w - w, y: area.y + area.h - h, w, h };
 }
 
 export function clamp(rect: Rect): Rect {

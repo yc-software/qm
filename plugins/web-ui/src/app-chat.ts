@@ -16,6 +16,7 @@ import { brandName, workingWave } from "./ui";
 import {
   box,
   clamp,
+  dockIn,
   follow,
   glide,
   grow,
@@ -159,18 +160,21 @@ class AppChat extends LitElement {
     return this.querySelector(".app-chat-launcher");
   }
 
-  private dockRect(w: number, h: number): Rect {
+  private dockArea(): Rect {
     const area = this.getBoundingClientRect();
     const pad = getComputedStyle(this);
-    const right = area.right - parseFloat(pad.paddingRight);
-    const bottom = area.bottom - parseFloat(pad.paddingBottom);
-    const width = Math.min(w, right - area.left - parseFloat(pad.paddingLeft));
-    const height = Math.min(h, bottom - area.top - parseFloat(pad.paddingTop));
-    return { x: right - width, y: bottom - height, w: width, h: height };
+    const x = area.left + parseFloat(pad.paddingLeft);
+    const y = area.top + parseFloat(pad.paddingTop);
+    return {
+      x,
+      y,
+      w: area.right - parseFloat(pad.paddingRight) - x,
+      h: area.bottom - parseFloat(pad.paddingBottom) - y,
+    };
   }
 
-  private rect(): Rect {
-    return this.frame.docked ? this.dockRect(this.frame.w, this.frame.h) : clamp(this.frame);
+  private rect(area = this.dockArea()): Rect {
+    return this.frame.docked ? dockIn(area, this.frame) : clamp(this.frame);
   }
 
   private settle(frame: Frame, moves: boolean): void {
@@ -189,7 +193,8 @@ class AppChat extends LitElement {
   private drag = (event: PointerEvent): void => {
     if ((event.target as Element).closest("button")) return;
     this.stopMotion();
-    const start = this.rect();
+    const area = this.dockArea();
+    const start = this.rect(area);
     let moved = false;
     follow(
       event,
@@ -200,7 +205,7 @@ class AppChat extends LitElement {
         moved = true;
         this.lifted = true;
         this.frame = { ...clamp({ ...start, x: start.x + dx, y: start.y + dy }), docked: false };
-        this.snap = snapFor(this.frame, this.dockRect(this.frame.w, this.frame.h));
+        this.snap = snapFor(this.frame, dockIn(area, this.frame));
       },
       () => {
         const snap = this.snap;
@@ -215,13 +220,14 @@ class AppChat extends LitElement {
 
   private resize(event: PointerEvent, edge: string): void {
     this.stopMotion();
-    const start = this.rect();
+    const area = this.dockArea();
+    const start = this.rect(area);
     const docked = this.frame.docked && !edge.includes("e") && !edge.includes("s");
     follow(
       event,
       (move) => {
         const next = resized(start, edge, move.clientX - event.clientX, move.clientY - event.clientY);
-        const dock = this.dockRect(next.w, next.h);
+        const dock = dockIn(area, next);
         this.lifted = true;
         this.frame = { ...next, docked: docked && dock.w === next.w && dock.h === next.h };
       },
