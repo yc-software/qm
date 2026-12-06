@@ -8,7 +8,7 @@ import type { TurnResult } from "../src/types.ts";
 
 type ActionHandler = (args: any) => Promise<void>;
 
-function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
+function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfaceTools = false) {
   const pinnedDuringWait: boolean[] = [];
   const events: string[] = [];
   const core = {
@@ -18,7 +18,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
       return results.wait;
     },
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
-    reportRunEditRef: async () => {},
+    reportRunEditRef: async (runId: string, ts: string) => void events.push(`edit:${runId}:${ts}`),
   } as unknown as SlackCoreClient;
   const flow = createTurnFlow(core, "slack");
   const directory = {
@@ -38,6 +38,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }) {
       conversation: { kind: "dm", threadRef: "dm:D1", audience: [{ externalId: "U1" }] },
       deliveryTarget: "D1",
       text: "please run it",
+      ...(surfaceTools ? { surfaceTools } : {}),
     },
   });
   const updates: any[] = [];
@@ -88,6 +89,19 @@ test("an approved resume that succeeds leaves no pin behind either", async () =>
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.flow.inFlightRuns.has("R2"), false);
   assert.match(String(f.updates.at(-1)?.text ?? ""), /done/);
+  assert.ok(f.events.includes("edit:R2:1.0"), "the run may replace the card with its reply");
+});
+
+test("an approved resume that speaks through surface tools keeps its card as the decision", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R4" }, wait: { status: "ok", reply: "" } }, true);
+  await f.clickApprove();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    f.events.filter((e) => e.startsWith("edit:")),
+    [],
+    "a post from the run must not replace the card, which the handler rewrites to the decision afterwards",
+  );
+  assert.match(String(f.updates.at(-1)?.text ?? ""), /allowed/i);
 });
 
 test("an approved resume that is stopped before replying settles the card without a stopped note", async () => {

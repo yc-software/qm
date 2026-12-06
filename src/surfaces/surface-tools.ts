@@ -51,13 +51,12 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
   completedSurfaceEnqueues,
-  replaceThreadSegment,
   stripAckPrefix,
   turnPostKeys,
   type TurnPostKeys,
 } from "../core/orchestrator/turn-helpers.ts";
 import { replyEditNote } from "../delivery/run-result-delivery.ts";
-import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
+import { editableIn, SLACK, threadTargetIn, turnCapabilities } from "./registry.ts";
 import { sleep } from "../util/async.ts";
 import { foldPrincipalId, ownPrivateConversation } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
@@ -407,13 +406,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const seq = postKeys.take();
       let destination = currentDestination;
       if (opts?.ts && destination.type !== "principal") {
-        const surface = deps.surfaces.get(destination.type);
-        destination = {
-          ...destination,
-          target: surface?.threadTarget
-            ? await surface.threadTarget(destination.target, opts.ts)
-            : replaceThreadSegment(destination.target, opts.ts),
-        };
+        destination = { ...destination, target: await threadTargetIn(deps.surfaces, destination, opts.ts) };
       } else if (opts?.broadcast && destination.type !== "principal" && conversation.channelRef) {
         destination = { ...destination, target: conversation.channelRef };
       }
