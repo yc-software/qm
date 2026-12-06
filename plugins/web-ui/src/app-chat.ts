@@ -17,6 +17,7 @@ import { reducedMotion } from "./viewer-shell";
 import {
   box,
   clamp,
+  DOCKED,
   dockIn,
   follow,
   glide,
@@ -65,7 +66,7 @@ class AppChat extends LitElement {
     super();
     this.open = false;
     this.working = false;
-    this.frame = storedFrame();
+    this.frame = DOCKED;
     this.snap = null;
     this.lifted = false;
     this.closing = false;
@@ -86,6 +87,7 @@ class AppChat extends LitElement {
     if (!changed.has("app") || changed.get("app")?.id === this.app.id) return;
     this.release();
     this.open = storedFlag(OPEN_KEY + this.app.id);
+    this.frame = storedFrame(this.app.id);
   }
 
   protected updated(changed: PropertyValues<this>): void {
@@ -180,7 +182,7 @@ class AppChat extends LitElement {
   private settle(frame: Frame, moves: boolean): void {
     const from = this.rect();
     this.frame = frame;
-    storeFrame(frame);
+    storeFrame(this.app.id, frame);
     if (moves) void this.updateComplete.then(() => this.open && glide(this.panel, from, this.rect()));
   }
 
@@ -233,7 +235,7 @@ class AppChat extends LitElement {
       },
       () => {
         this.lifted = false;
-        storeFrame(this.frame);
+        storeFrame(this.app.id, this.frame);
       },
     );
   }

@@ -27,7 +27,6 @@ qm-app-chat {
   background: var(--background);
   flex-direction: column;
   border-radius: 12px;
-  transition: box-shadow 150ms ease;
 }
 .app-chat-panel.floating,
 .app-chat-launcher.floating,
@@ -36,15 +35,9 @@ qm-app-chat {
   position: fixed;
   z-index: 50;
 }
-.app-chat-panel.lifted {
-  box-shadow:
-    0 4px 10px rgb(0 0 0 / 0.1),
-    0 18px 48px rgb(0 0 0 / 0.16);
-}
 .app-chat-panel.closing {
   pointer-events: none;
   box-shadow: none;
-  transition: none;
 }
 .app-chat-morph {
   box-sizing: border-box;
@@ -60,10 +53,8 @@ qm-app-chat {
 }
 .app-chat-snap {
   box-sizing: border-box;
-  border: 1.5px dashed color-mix(in srgb, var(--foreground) 22%, transparent);
+  border: 1px dashed var(--brand-accent, var(--border));
   border-radius: 12px;
-  background: color-mix(in srgb, var(--foreground) 3%, transparent);
-  transition: all 90ms ease;
 }
 .app-chat-head {
   flex: none;
@@ -137,10 +128,4 @@ body.app-chat-moving {
 }
 body.app-chat-moving iframe {
   pointer-events: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .app-chat-panel,
-  .app-chat-snap {
-    transition: none;
-  }
 }

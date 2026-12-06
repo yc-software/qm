@@ -1,7 +1,7 @@
 import { swallow } from "../../chassis/src/errors";
 import { reducedMotion, VIEWER_EASE } from "./viewer-shell";
 
-const FRAME_KEY = "web-ui:app-chat-frame";
+const FRAME_KEY = "web-ui:app-chat-frame:";
 const EDGE = 8;
 const SNAP = 28;
 const DOCK_SNAP = 56;
@@ -15,11 +15,11 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Frame = Rect & { docked: boolean };
 export type Snap = { docked: boolean; rect: Rect };
 
-const DOCKED: Frame = { docked: true, x: 0, y: 0, w: 400, h: 600 };
+export const DOCKED: Frame = { docked: true, x: 0, y: 0, w: 400, h: 600 };
 
-export function storedFrame(): Frame {
+export function storedFrame(appId: string): Frame {
   try {
-    const saved = JSON.parse(localStorage.getItem(FRAME_KEY) ?? "null") as Partial<Frame> | null;
+    const saved = JSON.parse(localStorage.getItem(FRAME_KEY + appId) ?? "null") as Partial<Frame> | null;
     if (saved && [saved.x, saved.y, saved.w, saved.h].every(Number.isFinite)) return { ...DOCKED, ...saved };
   } catch (cause) {
     swallow("read app chat frame", cause);
@@ -27,9 +27,9 @@ export function storedFrame(): Frame {
   return DOCKED;
 }
 
-export function storeFrame(frame: Frame): void {
+export function storeFrame(appId: string, frame: Frame): void {
   try {
-    localStorage.setItem(FRAME_KEY, JSON.stringify(frame));
+    localStorage.setItem(FRAME_KEY + appId, JSON.stringify(frame));
   } catch (cause) {
     swallow("save app chat frame", cause);
   }
