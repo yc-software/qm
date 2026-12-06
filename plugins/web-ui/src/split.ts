@@ -34,7 +34,7 @@ import {
   type SplitEdge,
 } from "./split-layout";
 import { SplitDropPreview } from "./split-drop-preview";
-import { paneKindByKey, paneKindEntry } from "./pane-kinds";
+import { paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
 import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
@@ -694,15 +694,6 @@ export function beginSessionDrag(s: CoreSession): void {
   if (!s.id) return;
   const sessionId = s.id;
   beginPaneDrag(sessionTarget(sessionId, s.threadRef));
-}
-
-export function beginPaneKindDrag(paramsKey: string, id: string): void {
-  const kind = paneKindByKey(paramsKey);
-  if (!kind) return;
-  beginPaneDrag({
-    params: { [kind.paramsKey]: id },
-    existing: () => dockApi?.panels.find((p) => panelParams(p)[kind.paramsKey] === id) ?? null,
-  });
 }
 
 function beginPaneDrag(drag: PaneDrag): void {

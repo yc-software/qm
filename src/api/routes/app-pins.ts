@@ -33,7 +33,7 @@ async function pinsFor(ctx: ApiCtx, person: string) {
     store: ctx.deps.appPins,
     lock: ctx.deps.advisoryLock,
     origins: webUiOrigins(ctx.deps.publicWebUrl),
-    defaultSeeds: (await inboxPreviewEnabled(ctx.deps, person)) ? ["calendar"] : [],
+    defaultSeeds: (await inboxPreviewEnabled(ctx.deps, person)) ? ["todos", "calendar"] : [],
   });
 }
 

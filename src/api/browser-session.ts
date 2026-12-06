@@ -185,6 +185,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/app-pins", "/v1/app-pins"],
   ["PUT /api/app-pins/:id", "/v1/app-pins/:id"],
   ["DELETE /api/app-pins/:id", "/v1/app-pins/:id"],
+  ["GET /api/todos", "/v1/todos"],
+  ["POST /api/todos/:id", "/v1/todos/:id"],
   ["POST /api/webhooks", "/v1/webhooks"],
   ["POST /api/webhooks/:id/update", "/v1/webhooks/:id/update"],
   ["POST /api/webhooks/:id/disable", "/v1/webhooks/:id/disable"],

@@ -53,7 +53,7 @@ export class AppPinError extends Error {
   }
 }
 
-const SEED_TITLES: Readonly<Record<string, string>> = { calendar: "Calendar" };
+const SEED_TITLES: Readonly<Record<string, string>> = { calendar: "Calendar", todos: "To-dos" };
 
 const pinId = (pin: AppPin): string => pin.appId ?? `seed:${pin.seed}`;
 const titleOf = (app: PublishedApp): string => app.displayName ?? app.name ?? app.id;
