@@ -154,6 +154,8 @@ export function createTodoService(deps: {
         if (claimed?.lastRefreshAt === at) {
           const run = await deps.scheduler.runNow(cron.id);
           pending = run.started || run.reason === "already_running";
+          if (!run.started && run.reason === "unavailable")
+            console.warn(`[todos] refresh for cron ${cron.id} did not start: scheduler unavailable`);
         }
       }
       return { todos: open(result ?? [], profile), pending };
