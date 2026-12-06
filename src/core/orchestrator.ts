@@ -1029,7 +1029,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const effectiveGatewayContext = input.gatewayContext ?? inheritedContext?.gatewayContext;
       const branding = await resolveBranding(deps.config, resolution.orgScopeId, deps.brandingDefault);
       const productName = branding.selfLabel ?? "QM";
-      const botName = cleanBrandingLabel(persona?.persona.name, 40) ?? productName;
+      const botName = cleanBrandingLabel(persona?.persona.name, Infinity) ?? productName;
       const orgName = branding.orgName ?? "this organization";
       const rawHandle = cleanBrandingLabel(effectiveGatewayContext?.botHandle?.replace(/^@/, ""), 40);
       const botHandle = rawHandle && rawHandle.toLowerCase() !== botName.toLowerCase() ? rawHandle : undefined;
