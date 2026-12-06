@@ -13,15 +13,7 @@ import { appTitle, type AppView } from "./app-view";
 import { appChat, appChatButton, toggleAppChat } from "./app-chat";
 import { appGlyph, findPin, onPinsChange, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
-import { sendInStartedChat, startPrivateChat } from "./new-chat";
-
-interface Todo {
-  id: string;
-  title: string;
-  prompt: string;
-  icon: string;
-  source: string;
-}
+import { handleTodosMessage } from "./todos-app";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write"; manage?: boolean };
 
@@ -417,30 +409,6 @@ onPinsChange(() => {
   draw();
 });
 
-let todos: Todo[] = [];
-
-async function sendTodos(frame: HTMLIFrameElement): Promise<void> {
-  const { src } = frame;
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const result = await api<{ todos: Todo[]; pending: boolean }>(`/api/todos?timezone=${encodeURIComponent(timezone)}`);
-  if (!frame.isConnected || frame.src !== src || page.seed !== "todos") return;
-  todos = result.todos;
-  frame.contentWindow?.postMessage({ type: "qm:todos", ...result }, new URL(src).origin);
-}
-
-async function closeTodo(frame: HTMLIFrameElement, id: string, status: unknown): Promise<void> {
-  try {
-    await api(`/api/todos/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) });
-  } finally {
-    await sendTodos(frame);
-  }
-}
-
-async function openTodo(id: string): Promise<void> {
-  const todo = todos.find((candidate) => candidate.id === id);
-  if (todo) await sendInStartedChat(await startPrivateChat(), todo.prompt);
-}
-
 const todosFailed =
   (message: string) =>
   (cause: unknown): void => {
@@ -453,10 +421,5 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (!frame || event.source !== frame.contentWindow || !owns(page.app)) return;
   const data = event.data as { type?: unknown; connector?: unknown; id?: unknown; status?: unknown } | null;
   if (data?.type === "qm:connect" && data.connector === "google") void connectGoogle();
-  if (page.seed !== "todos") return;
-  if (data?.type === "qm:todos") void sendTodos(frame).catch(todosFailed("Couldn't load your to-dos."));
-  if (data?.type === "qm:todo-open" && typeof data.id === "string")
-    void openTodo(data.id).catch(todosFailed("Couldn't start a chat for this to-do."));
-  if (data?.type === "qm:todo-close" && typeof data.id === "string")
-    void closeTodo(frame, data.id, data.status).catch(todosFailed("Couldn't update this to-do."));
+  if (page.seed === "todos") handleTodosMessage(frame, data, todosFailed);
 });

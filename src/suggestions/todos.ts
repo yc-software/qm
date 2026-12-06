@@ -4,7 +4,8 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, latestManagedReply, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { isAgentReply } from "../sessions/items.ts";
 import { scopeId } from "../types.ts";
 import type { Cron } from "../triggers/types.ts";
 
@@ -95,7 +96,21 @@ export function createTodoService(deps: {
     await deps.store.merge(cron.owner, { managedAction: action });
   };
 
-  const latest = (cron: Cron, principalId: string) => latestManagedReply(deps, cron, principalId, parseTodos);
+  const latest = async (cron: Cron, principalId: string) => {
+    const { runs } = await deps.crons.listFires(cron.id, { limit: 10 });
+    for (const run of runs.toReversed()) {
+      if (run.status !== "ok" || !run.sessionId) continue;
+      const session = await deps.sessions.get(run.sessionId);
+      if (!session || session.scopeId !== scopeId("personal", principalId) || session.threadRef !== run.threadRef)
+        continue;
+      const seq = await deps.sessions.latestItemSeq(session.id);
+      const items = await deps.sessions.getItems(session.id, { sinceSeq: Math.max(0, seq - 20), limit: 20 });
+      const text = items.findLast(isAgentReply)?.text;
+      const result = typeof text === "string" ? parseTodos(text) : undefined;
+      if (result) return { runs, result, firedAt: run.firedAt };
+    }
+    return { runs, result: undefined, firedAt: 0 };
+  };
 
   const open = (todos: Todo[], profile: TodoProfile) => {
     const closed = new Set(profile.closed?.map((entry) => entry.id));

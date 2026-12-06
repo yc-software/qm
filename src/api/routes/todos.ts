@@ -3,8 +3,6 @@ import { forInboxLoopsPeople } from "./loops.ts";
 import { withInternalAudience, type ApiCtx, type Route } from "./route.ts";
 import { isObj } from "./shared.ts";
 
-const personOf = (ctx: ApiCtx): string | undefined => ctx.capability?.actorId ?? ctx.actor?.p;
-
 function validTimezone(timezone: string): boolean {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: timezone });
@@ -20,9 +18,9 @@ export const todoRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience(
       method: "GET",
       path: "/v1/todos",
       actor: "person",
-      auth: "either",
+      auth: "source",
       handle: async (ctx) => {
-        const person = personOf(ctx);
+        const person = ctx.actor?.p;
         if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
         if (!ctx.deps.todos) return sendJson(ctx.res, 404, { error: "not_found" });
         const timezone = ctx.url.searchParams.get("timezone") ?? "UTC";
@@ -34,9 +32,9 @@ export const todoRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience(
       method: "POST",
       path: "/v1/todos/:id",
       actor: "person",
-      auth: "either",
+      auth: "source",
       handle: async (ctx) => {
-        const person = personOf(ctx);
+        const person = ctx.actor?.p;
         if (!person) return sendJson(ctx.res, 401, { error: "unauthorized" });
         if (!ctx.deps.todos) return sendJson(ctx.res, 404, { error: "not_found" });
         const status = isObj(ctx.body) ? ctx.body.status : undefined;

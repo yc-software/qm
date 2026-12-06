@@ -53,7 +53,7 @@ export class AppPinError extends Error {
   }
 }
 
-const SEED_TITLES: Readonly<Record<string, string>> = { todos: "To-dos", calendar: "Calendar" };
+const SEED_TITLES: Readonly<Record<string, string>> = { calendar: "Calendar", todos: "To-dos" };
 
 const pinId = (pin: AppPin): string => pin.appId ?? `seed:${pin.seed}`;
 const titleOf = (app: PublishedApp): string => app.displayName ?? app.name ?? app.id;
@@ -80,19 +80,18 @@ export function createAppPins(deps: AppPinDeps) {
       }),
     );
     const seedDefaults = [...doc.seedDefaults];
-    const added: AppPin[] = [];
     for (const seed of deps.defaultSeeds.filter((s) => !seedDefaults.includes(s))) {
       seedDefaults.push(seed);
-      if (pins.length + added.length >= APP_PIN_LIMIT) continue;
+      if (pins.length >= APP_PIN_LIMIT) continue;
       const app = await access.seeded(seed);
       if (app && pins.some((pin) => pin.appId === app.id)) continue;
-      added.push(
+      pins.push(
         app
           ? { appId: app.id, seed, title: titleOf(app), pinnedAt: now() }
           : { seed, title: SEED_TITLES[seed] ?? seed, pinnedAt: now() },
       );
     }
-    return { ...doc, pins: [...added, ...pins], seedDefaults };
+    return { ...doc, pins, seedDefaults };
   }
 
   async function view(pin: AppPin, position: number, access: AppPinAccess): Promise<AppPinView> {

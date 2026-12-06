@@ -16,8 +16,8 @@ interface SeedSpec {
 }
 
 const SEEDS: Readonly<Record<string, SeedSpec>> = {
-  todos: { displayName: "To-dos", entrypoint: "node server.mjs", connectors: [] },
   calendar: { displayName: "Calendar", entrypoint: "node server.mjs", connectors: ["www.googleapis.com"] },
+  todos: { displayName: "To-dos", entrypoint: "node server.mjs", connectors: [] },
 };
 
 async function seedFiles(seed: string): Promise<DeployFile[]> {
