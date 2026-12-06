@@ -626,7 +626,7 @@ a.navrow {
   background: var(--background);
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .session-menu-popover.drop-up {
@@ -3940,6 +3940,9 @@ qm-draft .draft-card-body {
   font: inherit;
   font-size: var(--font-13);
   text-align: left;
+}
+.slash-option + .slash-option {
+  margin-top: 2px;
 }
 .slash-option:hover,
 .slash-option.active {

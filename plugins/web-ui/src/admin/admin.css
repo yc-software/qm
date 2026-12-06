@@ -1052,6 +1052,9 @@
   cursor: pointer;
   font-size: var(--font-13);
 }
+#app-view .sc-picker-item + .sc-picker-item {
+  margin-top: 2px;
+}
 #app-view .sc-picker-item:hover {
   background: var(--secondary);
 }
