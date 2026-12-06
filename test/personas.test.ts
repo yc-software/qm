@@ -151,7 +151,10 @@ test("a conversation's persona shapes the turn only for people who hold a role o
   const session = (await built.sessions.get(first.sessionId))!;
   ok(await personas.assign(ALICE, session, ada.id));
   assert.equal((await built.sessions.get(first.sessionId))?.personaId, ada.id);
-  assert.ok((await sysprompt(ALICE, dm)).reply.includes(marker));
+  const worn = (await sysprompt(ALICE, dm)).reply;
+  assert.ok(worn.includes(marker));
+  assert.match(worn, /You are Ada, in a live private 1:1/);
+  assert.doesNotMatch(worn, /You are QM/);
 
   const channel = { kind: "channel" as const, channelRef: "C_PERSONA", threadRef: "channel:C_PERSONA:t1" };
   const opened = await sysprompt(ALICE, channel);
