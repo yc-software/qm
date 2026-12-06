@@ -12,7 +12,7 @@ import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, PendingApprovalRecord, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
-import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
+import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
@@ -1334,10 +1334,7 @@ export function createSessionMethods(
       const fork = async (projectMembers?: readonly string[]) => {
         const visible = (await transcripts.forViewer(sessionId, principalId)).items;
         const upToSeq = opts?.upToSeq;
-        const copied =
-          upToSeq === undefined
-            ? visible
-            : visible.filter((item) => Math.min(item.seq, item.targetSeq ?? item.seq) <= upToSeq);
+        const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
         if (
           opts?.sideChat &&
           (!isSideChatAnchor(opts.sideChat) || !copied.some((item) => item.seq === opts.sideChat!.entrySeq))

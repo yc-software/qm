@@ -4,7 +4,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { Meeting, NewMeeting } from "./session-meetings.ts";
-import { isUserItem, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const EPHEMERAL_SESSION_TTL_MS = 24 * 60 * 60_000;
@@ -371,10 +371,7 @@ export function windowedTranscript(
   items: Item[],
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
 ): { items: TranscriptItem[]; earlier: number } {
-  if (window?.beforeSeq !== undefined) {
-    const at = items.findIndex((e) => e.seq >= window.beforeSeq!);
-    items = items.slice(0, at < 0 ? items.length : at);
-  }
+  if (window?.beforeSeq !== undefined) items = items.filter((e) => placedSeq(e) < window.beforeSeq!);
   let cut = 0;
   if (window?.sinceSeq !== undefined) {
     const at = items.findIndex((e) => e.seq >= window.sinceSeq!);

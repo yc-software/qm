@@ -6,6 +6,7 @@ import { editSideChatSource, shiftedAnchor } from "../src/core/side-chat-edit.ts
 import { sideChatContext } from "../src/core/side-chat-context.ts";
 import { currentVersions } from "../src/sessions/message-revisions.ts";
 import { createTranscriptSource } from "../src/sessions/transcript-source.ts";
+import { windowedTranscript } from "../src/sessions/session-store.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -96,7 +97,8 @@ test("a side chat edits its anchored reply in place, and every reader sees the c
   assert.match(context, /"passage":"Ship on Monday"/);
   assert.match(context, new RegExp(`"editedMessageSeq":${reply.seq}`));
 
-  const earlier = await createTranscriptSource(store).forRender(parent.id, { beforeSeq: reply.seq + 1 });
+  const window = { beforeSeq: reply.seq + 1 };
+  const earlier = windowedTranscript((await createTranscriptSource(store).forRender(parent.id, window)).items, window);
   assert.deepEqual(
     earlier.items.map((item) => item.targetSeq),
     [null, null, null, reply.seq, reply.seq],
