@@ -135,17 +135,21 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   await built.sessions.addParticipant(side.id, BOB);
   const channelRef = team.slice("group:".length);
   const scopeVersion = await built.projects.version(channelRef);
-  const turnIn = (session: Session, who: string) => {
+  const turnIn = (session: Session, who: string, joined: string[] = []) => {
+    const actor = { id: who, type: "internal" as const };
+    const audience: Array<typeof actor> = [];
     const binding = {
       session,
       scopeId: team,
       request: {
         surface: "web",
-        conversation: { kind: "group" as const, channelRef, threadRef: session.threadRef, audience: [] },
-        actor: { id: who, type: "internal" as const },
+        conversation: { kind: "group" as const, channelRef, threadRef: session.threadRef, audience },
+        actor,
       },
     };
-    return built.sessionSyscalls.forTurn({ ...binding, capability: { ...testCapability(binding), scopeVersion } });
+    const capability = { ...testCapability(binding), scopeVersion };
+    audience.push(...joined.map((id) => ({ id, type: "internal" as const })));
+    return built.sessionSyscalls.forTurn({ ...binding, capability });
   };
   const agent = (who: string) => turnIn(side, who);
 
@@ -206,6 +210,12 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   const open = await reads(BOB);
   assert.deepEqual(open, all(true));
   assert.deepEqual(await agentReads(BOB), [true, true]);
+  await built.sessions.addParticipant(root.id, CAROL);
+  const withCarol = await turnIn(side, BOB, [CAROL]).list!();
+  assert.ok(
+    withCarol.ok && !withCarol.sessions.some((s) => s.sessionId === root.id),
+    "but not beside someone without the Bot",
+  );
 
   await share([]);
   assert.deepEqual(await reads(BOB), all(false), "revoked Bot access");

@@ -148,6 +148,7 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { botTreeChanged } from "./bot-watch";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -2161,6 +2162,7 @@ type TreeRefresh = {
 const treeRefreshes = new Map<string, TreeRefresh>();
 
 export function refreshTreesFor(threadRef: string): void {
+  botTreeChanged(threadRef);
   const row = sessionsState.list.find((s) => s.threadRef === threadRef);
   if (row) return refreshTreesFrom(row.id);
   if (!openConversationIds().length) return;

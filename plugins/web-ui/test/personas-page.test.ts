@@ -256,8 +256,8 @@ test("a bot that needs you leads the list, and its page lists its chats and send
         .slice(0, 2)
         .map((c) => [c.method, c.path.split("?")[0], c.body]),
       [
-        ["POST", "/api/blobs", null],
         ["POST", "/api/personas/p-cy/session", { scopeId: "personal:tester" }],
+        ["POST", "/api/blobs", null],
       ],
     );
     assert.equal(
@@ -544,15 +544,13 @@ test("Workers that fail to load say so and load on Retry", async () => {
   await settle();
   assert.equal(main.querySelector('.bot-feed [role="alert"]'), null);
   assert.match(main.querySelector(".bot-feed .bot-chat-empty")?.textContent ?? "", /no Workers yet/);
-  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
-  const working = { id: "s-w", type: "dm", scopeId: "personal:tester", threadRef: "web:tester:s-w", createdAt: 1 };
+  const { refreshTreesFor } = await vite.ssrLoadModule("/src/sessions.ts");
   calls = [];
-  sessionsState.list = [{ ...working, personaId: "p-cy", working: true }];
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
-  sessionsState.list = [];
+  refreshTreesFor("web:tester:s-w");
+  await settle();
   assert.ok(
     calls.some((c) => c.path.includes("/session?scopeId=")),
-    "an open Workers tab loads again when its Bot's work changes",
+    "an open Workers tab loads again when a chat's Workers change",
   );
 });
 

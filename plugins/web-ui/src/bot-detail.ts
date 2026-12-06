@@ -1,11 +1,12 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Pencil, Settings2 } from "lucide";
-import { composeKey, sendToBotChat, standingBotChat } from "./bot-chat";
+import { composeKey, standingBotChat } from "./bot-chat";
 import { botWorkersTpl } from "./bot-workers";
+import { subagentRows } from "./subagent-activity";
 import { createSubagentStops } from "./subagent-row";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
-import { fetchSessionChildren, uploadedAttachment, type CoreSession } from "./core-bridge";
+import { fetchSessionChildren, type CoreSession } from "./core-bridge";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -15,14 +16,14 @@ import {
   elapsedLabel,
   type BotStatus,
 } from "./bot-presence";
-import { watchBots } from "./bot-watch";
+import { botTreeChanged, watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
 import { resetContextModel } from "./context-model";
 import { icon } from "./icons";
 import { listBackLink, listRowsTpl } from "./list-page";
 import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
-import { openSession, sessionTitle } from "./sessions";
+import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
@@ -96,6 +97,9 @@ function botRooms(persona: PersonaDetail): Array<[string, string]> {
   return [...teams, ...(personal ? [[personal, "Just me"] as [string, string]] : [])];
 }
 
+const WORKER_POLL_MS = 4000;
+let workerPoll: ReturnType<typeof setTimeout> | undefined;
+
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
 
@@ -147,7 +151,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   let workers: CoreSession[] | null = null;
   let loadFailed = false;
   let request = 0;
-  let loading = false;
   const workerStops = createSubagentStops(
     () => draw(),
     () => void load(),
@@ -156,8 +159,8 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : persona.homeScopeId);
   const load = async (): Promise<void> => {
     const mine = ++request;
+    clearTimeout(workerPoll);
     if (tab === "chat") return;
-    loading = true;
     try {
       const found = chat ?? (await standingBotChat(persona.id, roomScope()));
       const kids = found ? await fetchSessionChildren(found.id) : [];
@@ -165,12 +168,12 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       chat = found;
       workers = kids;
       loadFailed = false;
+      if (found && subagentRows([found, ...(kids ?? [])], found.id).some((row) => row.state === "working"))
+        workerPoll = setTimeout(() => botTreeChanged(found.threadRef), WORKER_POLL_MS);
     } catch (error) {
       reportHandledError("web:bot_workers", error);
       if (mine !== request) return;
       loadFailed = true;
-    } finally {
-      if (mine === request) loading = false;
     }
     draw();
   };
@@ -235,12 +238,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     html`<div class="bot-compose">
       ${embeddedComposer(composeKey(persona.id, roomScope()), {
         placeholder: `Message ${persona.name}`,
-        prepareSubmit: () => {
-          const scope = roomScope();
-          return async (text, sent) => {
-            await sendToBotChat(persona.id, text, (sent.attachments ?? []).map(uploadedAttachment), scope);
-          };
-        },
+        bot: () => ({ id: persona.id, name: persona.name, scopeId: roomScope() }),
       })}
     </div>`;
   const drop = botDropHandlers(persona.id);
@@ -284,14 +282,16 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   void ensureContexts().then(draw);
   watchBots(
     () => `${deps.presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(deps.statusOf(persona)))}`,
-    () => {
-      draw();
-      if (tab === "workers" && !loading) void load();
-    },
+    draw,
     async () => {
       persona.crons = (await deps.fetchPersona(persona.id)).crons;
     },
     () => persona.crons ?? [],
+    (threadRef) => {
+      if (tab !== "workers") return;
+      const row = sessionsState.list.find((session) => session.threadRef === threadRef);
+      if (!row || (chat ? row.botRootId === chat.id : row.personaId === persona.id)) void load();
+    },
   );
   const input = host.querySelector<HTMLTextAreaElement>(".bot-compose .composer-input");
   if (fresh && input && !isTouch()) input.focus({ preventScroll: true });

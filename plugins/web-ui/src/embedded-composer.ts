@@ -26,7 +26,8 @@ class EmbeddedComposer extends AsyncDirective {
 
   render(
     key: string,
-    options: ComposerOptions & { prepareSubmit: NonNullable<ComposerOptions["prepareSubmit"]> },
+    options: ComposerOptions &
+      ({ prepareSubmit: NonNullable<ComposerOptions["prepareSubmit"]> } | { bot: NonNullable<ComposerOptions["bot"]> }),
     compact = false,
   ): TemplateResult {
     if (!this.ctx || this.key !== key) {
@@ -70,6 +71,7 @@ class EmbeddedComposer extends AsyncDirective {
     }
     this.ctx.pane = compact;
     this.options!.prepareSubmit = options.prepareSubmit;
+    this.options!.bot = options.bot;
     this.options!.slack = options.slack;
     this.options!.placeholder = options.placeholder;
     return this.template();

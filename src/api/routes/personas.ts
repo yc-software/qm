@@ -238,7 +238,7 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
 
 function refreshBotRoomStreams(ctx: ApiCtx, personaId: string): Promise<void> {
   return ctx.deps.runs
-    .runningInBotRooms(tenantOf(ctx), personaId)
+    .activeInBotRooms(tenantOf(ctx), personaId)
     .then((runIds) => runIds.forEach((runId) => ctx.deps.runStreamEvents?.emit({ runId, kind: "refresh" })))
     .catch(swallowAs("personas: refresh run streams", undefined));
 }

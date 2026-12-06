@@ -11,6 +11,7 @@ let presence: {
   redraw: () => void;
   refresh: () => Promise<void>;
   crons: () => readonly BotCron[];
+  tree: (threadRef: string) => void;
 } | null = null;
 let presenceTicks = 0;
 let presenceRefreshing = false;
@@ -27,8 +28,9 @@ export function watchBots(
   redraw: () => void,
   refresh: () => Promise<void>,
   crons: () => readonly BotCron[],
+  tree: (threadRef: string) => void = () => {},
 ): void {
-  presence = { key, last: key(), redraw, refresh, crons };
+  presence = { key, last: key(), redraw, refresh, crons, tree };
   presenceTimer ??= setInterval(() => {
     const watched = presence;
     if (appState.currentView !== "personas" || !watched) {
@@ -62,6 +64,10 @@ export function redrawBots(): void {
   if (!presence || appState.currentView !== "personas") return;
   presence.last = presence.key();
   presence.redraw();
+}
+
+export function botTreeChanged(threadRef: string): void {
+  if (appState.currentView === "personas") presence?.tree(threadRef);
 }
 
 export function stopWatchingBots(): void {

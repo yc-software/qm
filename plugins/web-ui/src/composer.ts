@@ -215,8 +215,11 @@ export interface ComposerSubmission {
   attachments?: CoreAttachment[];
 }
 
+type BotTarget = { id: string; name: string; scopeId?: string };
+
 export interface ComposerOptions {
   prepareSubmit?: () => (text: string, options: ComposerSubmission) => Promise<void>;
+  bot?: () => BotTarget;
   includeSideChatExcerpt?: () => boolean;
   placeholder?: string;
   preferenceKey?: string;
@@ -227,6 +230,7 @@ export interface ComposerOptions {
 
 export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {}): ComposerSurface {
   let submitting = false;
+  const embedded = Boolean(options.prepareSubmit ?? options.bot);
   const loadoutKey = options.preferenceKey ? `web-ui:loadout:${options.preferenceKey}` : undefined;
   const refreshAccount = () => {
     loadoutRestored = false;
@@ -251,7 +255,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let fastSelectionRevision = 0;
 
   function isUnsentNewChat(): boolean {
-    return !options.prepareSubmit && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
+    return !embedded && ctx.chat.state.sessionId === null && !ctx.chat.state.agent?.state.messages.length;
   }
 
   function isPlainPersonalChat(): boolean {
@@ -299,7 +303,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function mentionsOn(): boolean {
     return (
       !options.slack &&
-      !options.prepareSubmit &&
+      !embedded &&
       !ctx.chat.state.ephemeral &&
       !ctx.chat.state.forkSession?.sideChat &&
       !fireArmed() &&
@@ -324,7 +328,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function clearActiveDraft(): void {
     if (ctx.chat.state.threadRef) clearDraft(ctx.chat.state.threadRef);
-    if (!options.prepareSubmit && ctx.chat.state.sessionId === null) clearDraft(newChatDraftKey(appState.me?.user));
+    if (!embedded && ctx.chat.state.sessionId === null) clearDraft(newChatDraftKey(appState.me?.user));
   }
 
   const composerState = {
@@ -564,7 +568,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     agent: Agent,
     preserveSelection = false,
   ): Promise<void> {
-    if (options.prepareSubmit) {
+    if (embedded) {
       if (change.modelId) selectModel(change.modelId, agent);
       return;
     }
@@ -745,7 +749,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       >
         ${header} ${slashMenu(agent)}
         ${
-          !options.prepareSubmit && activeRuntimeConfig?.upgradeAvailable
+          !embedded && activeRuntimeConfig?.upgradeAvailable
             ? html`<div class="runtime-upgrade">
                 <span
                   >The org now recommends
@@ -1120,7 +1124,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function dockedApprovals(agent: Agent | null = ctx.chat.state.agent): PendingApproval[] {
-    if (!agent || agent.state.isStreaming || options.prepareSubmit) return [];
+    if (!agent || agent.state.isStreaming || embedded) return [];
     return ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
   }
 
@@ -1229,8 +1233,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     toggleFastMode,
     effectiveFastMode,
     changeDefault: changeScopeRuntime,
-    showDefaultAction: !options.prepareSubmit,
-    showInheritAction: !options.prepareSubmit,
+    showDefaultAction: !embedded,
+    showInheritAction: !embedded,
   });
   const placeLoadout = modelPicker.place;
 
@@ -1376,8 +1380,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const sessionId = ctx.chat.state.sessionId;
     const messages = agent.state.messages;
     const last = messages.at(-1);
-    if (!sessionId || options.prepareSubmit || last?.role !== "assistant" || composerState.attachments.length)
-      return null;
+    if (!sessionId || embedded || last?.role !== "assistant" || composerState.attachments.length) return null;
     if (agent.state.isStreaming || ctx.chat.hasLiveRun()) return null;
     const replyKey = `${messages.length}:${(last as { ts?: string }).ts ?? ""}`;
     return nextPromptSuggestion(sessionId, replyKey, () => {
@@ -1830,7 +1833,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     declineDocked(agent);
     if (fireArmed()) return fireAway(agent, draft);
-    const bot = canRouteToBot() ? botRoute.target() : null;
+    const bot = options.bot?.() ?? (canRouteToBot() ? botRoute.target() : null);
     if (bot) return sendToBot(agent, bot, wired(draft));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
@@ -1922,13 +1925,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
+  async function sendToBot(agent: Agent, bot: BotTarget, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
-      await sendToBotChat(bot.id, draft, attachments);
+      await sendToBotChat(bot.id, draft, attachments, bot.scopeId);
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
@@ -2427,14 +2430,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       fillSuggestedPrompt(prompt, agent);
       await sendPrompt(agent);
     },
-    readyToSend: () => !options.prepareSubmit && readyToSend(),
+    readyToSend: () => !embedded && readyToSend(),
     sendText: async (
       text: string,
       agent: Agent,
       attachments: Attachment[] = [],
       declinesPending = false,
     ): Promise<boolean> => {
-      if (agent !== ctx.chat.state.agent || options.prepareSubmit) return false;
+      if (agent !== ctx.chat.state.agent || embedded) return false;
       if (agent.state.isStreaming) return queueMessage(agent, text, attachments);
       if (!readyToSend()) return false;
       pendingSubmissions++;

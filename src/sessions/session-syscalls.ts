@@ -1482,7 +1482,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const candidates = (await conversations.list(binding.capability)).filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
-          const visible = await filterByParticipants(candidates, audience.members);
+          const visible = await filterByParticipants(await botReadable(candidates, audience), audience.members);
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);
