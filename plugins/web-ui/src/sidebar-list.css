@@ -547,7 +547,11 @@ a.chat-row-open {
 }
 .chat-row-actions {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  width: 92px;
   gap: 3px;
   padding-right: 8px;
   opacity: 0;
