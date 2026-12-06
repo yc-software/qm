@@ -625,6 +625,14 @@ a.chat-row-open {
     align-items: stretch;
     flex-direction: column;
   }
+  .chat-row .list-row-title {
+    flex: 1 0 45%;
+  }
+  .chat-row .list-row-meta {
+    width: auto;
+    min-width: 0;
+    flex-shrink: 1;
+  }
 }
 @media (max-width: 860px) {
   :where(html:not(.desktop-embed)) .sidebar .session {
