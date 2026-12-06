@@ -14,6 +14,7 @@ import type {
   Conversation,
   Principal,
   PendingApprovalRecord,
+  Session,
   TurnRequest,
   TurnResult,
 } from "../../types.ts";
@@ -184,6 +185,7 @@ export interface OrchestratorDeps {
   directory: DirectoryStore;
   projects?: Pick<ProjectStore, "recognizes" | "name">;
   personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
+  botAccess?: (principalIds: readonly string[], sessions: readonly Session[]) => Promise<Session[]>;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
   managedGroups?: Pick<

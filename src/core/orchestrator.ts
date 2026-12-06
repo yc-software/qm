@@ -1,4 +1,4 @@
-import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
+import { BOT_ROOM_CLOSED, personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -587,6 +587,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const storedSession =
         delegatedSession ??
         (webSession === undefined ? await deps.sessions.getByThread(conversation.threadRef) : webSession);
+      if (storedSession?.botRootId && deps.botAccess && !(await deps.botAccess([actor.id], [storedSession])).length)
+        return { status: "refused", refusalKind: "persona_access", reason: BOT_ROOM_CLOSED };
       const botRequest = input.botActor;
       if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
         input = { ...input, botActor: true };

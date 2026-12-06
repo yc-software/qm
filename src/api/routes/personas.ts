@@ -179,6 +179,7 @@ async function deletePersona(ctx: ApiCtx): Promise<void> {
     auditPersona(ctx, principalId, id, "keychain.revoke", grantId),
   );
   if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.delete", id);
+  await refreshBotRoomStreams(ctx, id);
   respond(ctx, result, "deleted");
 }
 
@@ -230,7 +231,16 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const principalId = personas && principalOf(ctx, "body");
   if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
   const access = isObj(ctx.body) ? ctx.body.access : undefined;
-  respond(ctx, await personas.setAccess(principalId, ctx.params.id!, access), "access");
+  const result = await personas.setAccess(principalId, ctx.params.id!, access);
+  await refreshBotRoomStreams(ctx, ctx.params.id!);
+  respond(ctx, result, "access");
+}
+
+function refreshBotRoomStreams(ctx: ApiCtx, personaId: string): Promise<void> {
+  return ctx.deps.runs
+    .runningInBotRooms(tenantOf(ctx), personaId)
+    .then((runIds) => runIds.forEach((runId) => ctx.deps.runStreamEvents?.emit({ runId, kind: "refresh" })))
+    .catch(swallowAs("personas: refresh run streams", undefined));
 }
 
 async function keychainResult<T>(ctx: ApiCtx, fn: () => Promise<PersonaResult<T>>, key: string): Promise<void> {

@@ -2279,6 +2279,7 @@ export function buildApp(
     managedGroups,
     projects,
     personas,
+    botAccess: (principalIds, targets) => app.botReadable(principalIds, targets),
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
     ...(decisions ? { replyCheck: createReplyCheck(decisions, decide), decide } : {}),
     environments,
@@ -2575,7 +2576,7 @@ export function buildApp(
     bus: sessionStateBus,
     sessions,
     notifiable: () => enabledPeople(featureFlags, "web_notifications"),
-    readers: (sessionId, principalIds) => app.botReaders(sessionId, principalIds),
+    readers: (sessionId, people) => app.botReaders(sessionId, people),
     ...(apns ? { send: apns.send } : {}),
   });
   let lastSignalPrune = 0;

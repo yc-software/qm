@@ -86,7 +86,7 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   });
   const copy = (await app.forkSession(personal.id, ALICE, {}))!.session;
   const copied = (await built.sessions.get(copy.id))!;
-  assert.equal(copied.botRootId, personal.id);
+  assert.deepEqual([copied.botRootId, copied.personaId], [personal.id, botId], "a copy stays with its Bot");
   assert.equal((await built.app.personas!.assign(ALICE, copied, null)).status, "invalid", "a copy keeps its Bot");
   assert.equal(
     (await app.addSessionParticipants(ambientTenant(), copy.id, ALICE, [BOB], [BOB])).status,
@@ -219,6 +219,8 @@ test("losing access to a Bot or leaving its Team closes every way to read its ch
   const inRoom = turnIn(root, BOB);
   await assert.rejects(() => inRoom.read({}), /no longer has access to this Bot/);
   assert.equal((await say(BOB)).status, "refused", "and they can no longer send to the chat");
+  assert.deepEqual(await app.botReadable([ALICE], [{ botRootId: "gone" }]), [], "a room with no chat is closed");
+  assert.deepEqual(await app.botReaders("gone", [ALICE]), [], "and nobody is told about a chat that is gone");
   const unavailable = async (id: string, who: string) => (await app.sessionUnavailable(id, who)).message;
   assert.equal(await unavailable(root.id, BOB), "Request access from ALICE");
   assert.equal(await unavailable(root.id, CAROL), "Conversation unavailable");
@@ -275,7 +277,7 @@ test("an agent's token loses pins when its person loses the Bot", async () => {
   }
 });
 
-test("a canvas closes when its person loses the Bot", async () => {
+test("a canvas and a queued message close when their person loses the Bot", async () => {
   const { built, share, standing } = await room();
   const own = scopeId("personal", BOB);
   await built.featureFlags.setEnabled("ui_canvas", own, true, "admin");
@@ -292,9 +294,23 @@ test("a canvas closes when its person loses the Bot", async () => {
       })
     ).status;
   try {
+    const link = await fetch(`${base()}/v1/sessions/${chat.id}/share`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ principalId: BOB, audience: "internal" }),
+    });
+    assert.equal(link.status, 409, "a Bot's chat cannot be shared by link");
     assert.equal(await dismiss(), 200);
     await share([]);
     assert.equal(await dismiss(), 404);
+    const queued = await built.orchestrator.handleTurn({
+      surface: "web",
+      actor: { id: BOB, type: "internal" },
+      conversation: { kind: "dm", threadRef: chat.threadRef, audience: [] },
+      text: "sent before the Bot was taken away",
+      origin: { kind: "human" },
+    });
+    assert.equal(queued.status, "refused", "a message still queued when they lost the Bot does not run");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

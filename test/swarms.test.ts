@@ -113,8 +113,7 @@ test("every agent swarm operation requires a running persisted run with a live l
 });
 
 test("ordinary root and worker turns bypass frozen rosters but swarm notifications still fail closed", async () => {
-  const { service, caller, root, sessions, runs, template } = await swarmFixture();
-  await sessions.claimBotRoot(testTenant, root.id, "bot-1");
+  const { service, caller, root, sessions, runs, template } = await swarmFixture({ bot: "bot-1" });
   await service.spawn(caller, { requestId: "initial", text: "Work" });
   await service.sweep();
   await service.send(caller, { requestId: "notify-root", audience: [root.id], text: "Reply" });

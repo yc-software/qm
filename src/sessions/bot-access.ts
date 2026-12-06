@@ -19,18 +19,21 @@ export function createBotAccess(deps: BotAccessDeps) {
     const personas = deps.personas;
     const rootIds = [...new Set(rows.flatMap((row) => (row.botRootId ? [row.botRootId] : [])))];
     if (!personas || !rootIds.length) return principalIds.map(() => new Map());
-    const roots = await deps.sessions.getMany({ ids: rootIds, threadRefs: [] });
-    const rooted = [...new Set(roots.flatMap((root) => (root.personaId ? [root.personaId] : [])))];
-    if (!rooted.length) return principalIds.map(() => new Map());
-    const held = await personas.held(principalIds, rooted);
+    const roots = new Map(
+      (await deps.sessions.getMany({ ids: rootIds, threadRefs: [] })).map((root) => [root.id, root]),
+    );
+    const rooted = [...new Set([...roots.values()].flatMap((root) => (root.personaId ? [root.personaId] : [])))];
+    const held = rooted.length ? await personas.held(principalIds, rooted) : principalIds.map(() => new Set<string>());
     return principalIds.map(
       (principalId, i) =>
         new Map(
-          roots.flatMap((root): Array<[string, string]> => {
-            const bot = root.personaId;
-            if (!bot || held[i]!.has(bot)) return [];
+          rootIds.flatMap((rootId): Array<[string, string]> => {
+            const root = roots.get(rootId);
+            const bot = root?.personaId;
+            if (!root || !bot) return [[rootId, ""]];
+            if (held[i]!.has(bot)) return [];
             if (actsAsScope(principalId, scopeId("persona", bot)) || actsAsScope(principalId, root.scopeId)) return [];
-            return [[root.id, bot]];
+            return [[rootId, bot]];
           }),
         ),
     );
@@ -54,7 +57,7 @@ export function createBotAccess(deps: BotAccessDeps) {
       const [closed] = await closedRooms([principalId], rows);
       return rows.map((row) => {
         const bot = row.botRootId ? closed!.get(row.botRootId) : undefined;
-        return bot ? { allowed: false, personaId: bot } : { allowed: true };
+        return bot === undefined ? { allowed: true } : { allowed: false, personaId: bot };
       });
     },
     async opens(principalId: string, row: BotRoomMember | null): Promise<boolean> {
@@ -62,8 +65,9 @@ export function createBotAccess(deps: BotAccessDeps) {
     },
     opensMany,
     async readers(principalIds: readonly string[], row: BotRoomMember | null): Promise<string[]> {
-      const closed = row?.botRootId ? await closedRooms(principalIds, [row]) : [];
-      return principalIds.filter((_, i) => !closed[i]?.has(row!.botRootId!));
+      if (!row) return [];
+      const closed = row.botRootId ? await closedRooms(principalIds, [row]) : [];
+      return principalIds.filter((_, i) => !closed[i]?.has(row.botRootId!));
     },
     async readable<S extends BotRoomMember>(principalIds: readonly string[], rows: readonly S[]): Promise<S[]> {
       const closed = await closedRooms(principalIds, rows);

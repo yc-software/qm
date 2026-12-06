@@ -1081,24 +1081,23 @@ function sessionActionItems(sessionId: string, panelId: string): SessionAction[]
       },
     });
   }
-  items.push(
-    {
+  if (!sessionsState.list.find((row) => row.id === sessionId)?.botRootId)
+    items.push({
       label: "Share conversation",
       glyph: Link,
       cls: "split-tab-share",
       run: () => {
         void openSessionShare(sessionId);
       },
+    });
+  items.push({
+    label: "Archive session",
+    glyph: Archive,
+    cls: "split-tab-archive",
+    run: () => {
+      archiveSessionById(sessionId);
     },
-    {
-      label: "Archive session",
-      glyph: Archive,
-      cls: "split-tab-archive",
-      run: () => {
-        archiveSessionById(sessionId);
-      },
-    },
-  );
+  });
   return items;
 }
 

@@ -23,6 +23,8 @@ async function createShare(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 403, { error: "forbidden" });
   const source = await app.getSessionForViewer(params.id!, { actorId: viewer });
   if (!source) return sendJson(res, 404, { error: "not_found" });
+  if (source.session.botRootId)
+    return sendJson(res, 409, { error: "bot_chat", message: "A chat in a Bot's room can't be shared by link." });
   const deliveries = await deps.deliveries.listBySourceSession(source.session.id, source.session.threadRef, {
     limit: 10_000,
   });

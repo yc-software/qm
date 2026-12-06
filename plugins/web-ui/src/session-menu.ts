@@ -29,7 +29,7 @@ export interface SessionMenu {
   place: (el?: Element) => void;
   pin: () => void;
   markUnread: () => void;
-  share: () => void;
+  share?: () => void;
   archive: () => void;
   copyLink: () => void;
   rename: () => void;
@@ -61,7 +61,7 @@ export function sessionMenuTpl(menu: SessionMenu): TemplateResult {
       <div class="chat-menu-tiles">
         ${tile(menu.pinned ? PinOff : Pin, menu.pinned ? "Unpin" : "Pin", menu.pin, menu.pinned)}
         ${tile(menu.unread ? MailOpen : Mail, menu.unread ? "Read" : "Unread", menu.markUnread, menu.unread)}
-        ${tile(Share, "Share", menu.share)}
+        ${menu.share ? tile(Share, "Share", menu.share) : nothing}
         ${tile(
           menu.archived ? ArchiveRestore : Archive,
           menu.archived ? "Unarchive" : "Archive",

@@ -1146,15 +1146,19 @@ function chatPageRow(s: CoreSession): TemplateResult {
               >
                 ${s.pinned ? icon(PinOff, 13.5) : icon(Pin, 13.5)}
               </button>
-              <button
-                class="icon-btn"
-                type="button"
-                ${tip("Share conversation")}
-                aria-label=${`Share ${sessionTitle(s)}`}
-                @click=${() => void openSessionShare(s.id)}
-              >
-                ${icon(Link, 13.5)}
-              </button>
+              ${
+                s.botRootId
+                  ? nothing
+                  : html`<button
+                      class="icon-btn"
+                      type="button"
+                      ${tip("Share conversation")}
+                      aria-label=${`Share ${sessionTitle(s)}`}
+                      @click=${() => void openSessionShare(s.id)}
+                    >
+                      ${icon(Link, 13.5)}
+                    </button>`
+              }
               <button
                 class="icon-btn"
                 type="button"
@@ -1377,18 +1381,22 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
       ${
         saved
           ? html`<div class="session-menu">
-              <button
-                class="session-menu-btn session-share-btn"
-                type="button"
-                ${tip("Share conversation")}
-                aria-label=${`Share ${sessionTitle(s)}`}
-                @click=${(e: Event) => {
-                  e.stopPropagation();
-                  void openSessionShare(s.id);
-                }}
-              >
-                ${icon(Link, 13.5)}
-              </button>
+              ${
+                s.botRootId
+                  ? nothing
+                  : html`<button
+                      class="session-menu-btn session-share-btn"
+                      type="button"
+                      ${tip("Share conversation")}
+                      aria-label=${`Share ${sessionTitle(s)}`}
+                      @click=${(e: Event) => {
+                        e.stopPropagation();
+                        void openSessionShare(s.id);
+                      }}
+                    >
+                      ${icon(Link, 13.5)}
+                    </button>`
+              }
               <button
                 class="session-menu-btn session-archive-btn"
                 type="button"
@@ -1516,11 +1524,15 @@ function sessionMenuPopover(s: CoreSession): TemplateResult {
     place: placeSessionMenu,
     pin: () => setPinned(s, !s.pinned),
     markUnread: () => setUnread(s, !s.unread),
-    share: () => {
-      sessionsState.openMenuId = null;
-      renderList();
-      void openSessionShare(s.id);
-    },
+    ...(s.botRootId
+      ? {}
+      : {
+          share: () => {
+            sessionsState.openMenuId = null;
+            renderList();
+            void openSessionShare(s.id);
+          },
+        }),
     archive: () => setArchived(s, !s.archived),
     copyLink: () => void copySessionLink(s),
     rename: () => startRename(s),

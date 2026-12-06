@@ -13,6 +13,7 @@ export function createRunReads(
   | "inFlightForThread"
   | "inFlight"
   | "activeSessionIds"
+  | "runningInBotRooms"
   | "list"
 > {
   const { query: q } = pg;
@@ -25,6 +26,7 @@ export function createRunReads(
     | "inFlightForThread"
     | "inFlight"
     | "activeSessionIds"
+    | "runningInBotRooms"
     | "list"
   > = {
     async getByDedupKey(dedupKey) {
@@ -93,6 +95,17 @@ export function createRunReads(
     async activeSessionIds(): Promise<string[]> {
       const { rows } = await q("SELECT DISTINCT session_id FROM runs WHERE status IN ('pending','running')");
       return rows.map((r) => r.session_id as string);
+    },
+
+    async runningInBotRooms(tenant, personaId): Promise<string[]> {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT r.id FROM sessions root
+           JOIN sessions member ON member.tenant_id = root.tenant_id AND member.bot_root_id = root.id
+           JOIN runs r ON r.tenant_id = member.tenant_id AND r.session_id = member.thread_ref AND r.status = 'running'
+          WHERE root.tenant_id = $1 AND root.persona_id = $2 AND root.bot_root_id = root.id`,
+        [tenant.id, personaId],
+      );
+      return rows.map((r) => r.id as string);
     },
 
     async list({

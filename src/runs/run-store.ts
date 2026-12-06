@@ -188,6 +188,8 @@ export interface RunStore {
 
   activeSessionIds(): Promise<string[]>;
 
+  runningInBotRooms(tenant: Tenant, personaId: string): Promise<string[]>;
+
   list(opts?: { limit?: number; threadRef?: string; surface?: string }): Promise<Run[]>;
 
   reapExpired(opts?: {

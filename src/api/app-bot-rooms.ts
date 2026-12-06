@@ -11,8 +11,14 @@ export function createBotRoomMethods(
 ): Pick<App, "botReadable" | "botReaders" | "sessionUnavailable" | "standingBotSession"> {
   return {
     botReadable: helpers.botAccess.readable,
-    botReaders: async (sessionId, principalIds) =>
-      helpers.botAccess.readers(principalIds, await deps.sessions.get(sessionId)),
+    botReaders: async (sessionId, people) => {
+      const session = await deps.sessions.get(sessionId);
+      if (people === "everyone" && session && !session.botRootId) return people;
+      return helpers.botAccess.readers(
+        people === "everyone" ? await deps.sessions.participantsOf(sessionId) : people,
+        session,
+      );
+    },
 
     async sessionUnavailable(sessionId, principalId) {
       const unavailable = { reason: "unavailable" as const, message: CONVERSATION_UNAVAILABLE };
@@ -20,7 +26,7 @@ export function createBotRoomMethods(
       if (!session || (await helpers.managedGroupMembership(session.scopeId, principalId)) === false)
         return unavailable;
       const [access] = await helpers.botAccess.verdicts(principalId, [session]);
-      if (!access || access.allowed) return unavailable;
+      if (!access || access.allowed || !access.personaId) return unavailable;
       const owners = (await deps.personas!.access(access.personaId))
         .filter((held) => held.role === "owner")
         .map((held) => parseScopeId(held.scopeId));
@@ -48,13 +54,10 @@ export function createBotRoomMethods(
         if (row) return row;
         const opened = await app.spawnSession(principalId, {
           scopeId,
-          ...(root ? { threadRef: root.threadRef } : { title: persona.name }),
+          ...(root ? { threadRef: root.threadRef } : { title: persona.name, standingBot: personaId }),
         });
         if (!opened) return null;
-        if (!root) {
-          await deps.sessions.claimBotRoot(tenant, opened.session.id, personaId);
-          await personas.startOnDefaultModel(opened.session, personaId);
-        }
+        if (!root) await personas.startOnDefaultModel(opened.session, personaId);
         return app.sessionRow(tenant, principalId, opened.session);
       });
     },

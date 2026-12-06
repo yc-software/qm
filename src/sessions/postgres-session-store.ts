@@ -111,7 +111,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(surface ? { surface } : {}),
       };
       const rows = await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget, bot_root_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11,$12) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget, bot_root_id, persona_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11,$12,$13) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
         [
           session.id,
           session.type,
@@ -124,7 +124,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           cronIdOf(threadRef),
           facts?.ephemeral === true,
           facts?.fireAndForget === true,
-          facts?.botRootId ?? null,
+          facts?.botRoom ? (facts.botRoom.rootId ?? session.id) : null,
+          facts?.botRoom?.personaId ?? null,
         ],
       );
       return heal(rows[0]!);
@@ -286,16 +287,6 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           personaId,
         ]);
       return rows[0] ? rowToSession(rows[0]) : null;
-    },
-
-    async claimBotRoot(tenant, sessionId, personaId): Promise<void> {
-      await db
-        .forTenant(tenant)
-        .q("UPDATE sessions SET persona_id = $3, bot_root_id = id WHERE tenant_id = $1 AND id = $2", [
-          tenant.id,
-          sessionId,
-          personaId,
-        ]);
     },
 
     async personasOfThreads(threadRefs): Promise<Map<string, Set<string>>> {

@@ -67,6 +67,7 @@ const { vite, dom, close } = await browserEnv({
     if (path === "/api/personas" && method === "POST")
       return json({ persona: { ...persona("p-fork", String(calls.at(-1)!.body!.name), "owner") } }, 201);
     if (path.startsWith("/api/skills")) return json({ skills: [] });
+    if (path.startsWith("/api/blobs")) return json({ blobId: "goats-blob", sizeBytes: 3 });
     if (path === "/api/keychain/overview")
       return json({
         credentials: [
@@ -241,20 +242,33 @@ test("a bot that needs you leads the list, and its page lists its chats and send
     const input = main.querySelector<HTMLTextAreaElement>(".embedded-composer textarea")!;
     input.value = "Count the goats";
     input.dispatchEvent(new window.Event("input"));
+    const paste = new window.Event("paste", { bubbles: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: { items: [], files: [], getData: () => "goat ".repeat(500) },
+    });
+    input.dispatchEvent(paste);
     calls = [];
     main.querySelector<HTMLButtonElement>(".embedded-composer button.send-btn")!.click();
     await settle();
     assert.deepEqual(
       calls
         .filter((c) => c.method !== "GET")
-        .slice(0, 1)
-        .map((c) => [c.method, c.path, c.body]),
-      [["POST", "/api/personas/p-cy/session", { scopeId: "personal:tester" }]],
+        .slice(0, 2)
+        .map((c) => [c.method, c.path.split("?")[0], c.body]),
+      [
+        ["POST", "/api/blobs", null],
+        ["POST", "/api/personas/p-cy/session", { scopeId: "personal:tester" }],
+      ],
     );
     assert.equal(
       calls.find((c) => c.path === "/api/turn")?.body?.declinePendingApprovals,
       true,
       "a message sent from the Bot's page answers what its chat was waiting on",
+    );
+    assert.deepEqual(
+      calls.find((c) => c.path === "/api/turn")?.body?.attachments,
+      [{ name: "pasted-text.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "goats-blob" }],
+      "and carries the files staged with it",
     );
   } finally {
     sessionsState.list = [];
@@ -530,6 +544,16 @@ test("Workers that fail to load say so and load on Retry", async () => {
   await settle();
   assert.equal(main.querySelector('.bot-feed [role="alert"]'), null);
   assert.match(main.querySelector(".bot-feed .bot-chat-empty")?.textContent ?? "", /no Workers yet/);
+  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
+  const working = { id: "s-w", type: "dm", scopeId: "personal:tester", threadRef: "web:tester:s-w", createdAt: 1 };
+  calls = [];
+  sessionsState.list = [{ ...working, personaId: "p-cy", working: true }];
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  sessionsState.list = [];
+  assert.ok(
+    calls.some((c) => c.path.includes("/session?scopeId=")),
+    "an open Workers tab loads again when its Bot's work changes",
+  );
 });
 
 test("an editor saves name, description and instructions inline with PATCH", async () => {

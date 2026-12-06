@@ -27,6 +27,7 @@ export async function swarmFixture(
     spawnMeta?: Pick<SpawnMeta, "memoryNotebookOnly">;
     claims?: Pick<CapabilityClaims, "memory" | "scopeVersion" | "botActor">;
     channel?: string;
+    bot?: string;
   } = {},
 ) {
   const sessions = options.sessions ?? createPostgresSessionStore(testDatabaseUrl());
@@ -89,6 +90,7 @@ export async function swarmFixture(
     options.channel ? `channel:${options.channel}` : personalScope("alice"),
     undefined,
     "web",
+    options.bot ? { botRoom: { personaId: options.bot } } : undefined,
   );
   await sessions.addParticipant(root.id, actor.id);
   const conversation: OrchestratorInput["conversation"] = options.channel

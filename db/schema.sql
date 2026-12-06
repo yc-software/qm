@@ -5604,6 +5604,7 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-bot-rooms', '98cb92144df8e950bca039a1ba2fd093cf236fdde89e70106375401f875ca9c0');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-bot-rooms', '71c8ed099380b0bf219c5b804f898f802381bec57f5d96b42cdad707784ebfa8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-validate-bot-rooms', '158a69b93d4af58990b06fe7088df1e7719cfcc1804d98003c43ad631c28fbb5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');

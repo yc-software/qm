@@ -493,13 +493,13 @@ export interface App {
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
   spawnSession(
     principalId: string,
-    opts: { scopeId: ScopeId; title?: string; threadRef?: string },
+    opts: { scopeId: ScopeId; title?: string; threadRef?: string; standingBot?: string },
   ): Promise<{ session: Session } | null>;
   botReadable<S extends Pick<Session, "botRootId">>(
     principalIds: readonly string[],
     sessions: readonly S[],
   ): Promise<S[]>;
-  botReaders(sessionId: string, principalIds: readonly string[]): Promise<string[]>;
+  botReaders(sessionId: string, people: readonly string[] | "everyone"): Promise<readonly string[] | "everyone">;
   sessionUnavailable(
     sessionId: string,
     principalId: string,

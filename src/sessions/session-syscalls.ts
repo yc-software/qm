@@ -778,13 +778,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      async function botReadable(targets: readonly Session[]): Promise<Session[]> {
-        if (!deps.botAccess) return [...targets];
-        const { audience } = binding.request.conversation;
-        return deps.botAccess(
-          (audience.length ? audience : [binding.request.actor]).map((person) => person.id),
-          targets,
-        );
+      async function botReadable(
+        targets: readonly Session[],
+        live?: Awaited<ReturnType<typeof liveAudience>>,
+      ): Promise<Session[]> {
+        if (!deps.botAccess || !targets.some((target) => target.botRootId)) return [...targets];
+        const audience = live === undefined ? await liveAudience() : live;
+        if (audience)
+          return deps.botAccess(
+            audience.members.map((person) => person.id),
+            targets,
+          );
+        return isUnsolicitedAmbient()
+          ? deps.botAccess([binding.request.actor.id], targets)
+          : targets.filter((target) => !target.botRootId);
       }
 
       const botAllows = async (target: Session): Promise<boolean> => (await botReadable([target])).length > 0;
@@ -895,9 +902,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       }
 
       async function filterVisibleChildren(current: Session, candidates: readonly Session[]): Promise<Session[]> {
-        const children = await botReadable(candidates);
-        if (!children.length) return [];
         const audience = await liveAudience();
+        const children = await botReadable(candidates, audience);
+        if (!children.length) return [];
         if (audience) return filterByParticipants(children, audience.members);
         if (!isUnsolicitedAmbient()) return [];
         const allowed = await Promise.all(
@@ -1475,7 +1482,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const candidates = (await conversations.list(binding.capability)).filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
-          const visible = await filterByParticipants(await botReadable(candidates), audience.members);
+          const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);

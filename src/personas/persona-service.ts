@@ -113,6 +113,7 @@ export async function unsharedAppRefusal(
 }
 
 export const BOT_CHAT_KEEPS_ITS_BOT = "This chat stays with its Bot. Start a new chat to use a different Bot.";
+export const BOT_ROOM_CLOSED = "This Bot is no longer shared with you, so this message was not run.";
 
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";

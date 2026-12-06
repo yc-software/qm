@@ -5,7 +5,7 @@ import { botWorkersTpl } from "./bot-workers";
 import { createSubagentStops } from "./subagent-row";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId } from "./contexts";
-import { fetchSessionChildren, type CoreSession } from "./core-bridge";
+import { fetchSessionChildren, uploadedAttachment, type CoreSession } from "./core-bridge";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -147,6 +147,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   let workers: CoreSession[] | null = null;
   let loadFailed = false;
   let request = 0;
+  let loading = false;
   const workerStops = createSubagentStops(
     () => draw(),
     () => void load(),
@@ -156,16 +157,20 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   const load = async (): Promise<void> => {
     const mine = ++request;
     if (tab === "chat") return;
+    loading = true;
     try {
-      const found = await standingBotChat(persona.id, roomScope());
+      const found = chat ?? (await standingBotChat(persona.id, roomScope()));
       const kids = found ? await fetchSessionChildren(found.id) : [];
       if (mine !== request) return;
       chat = found;
       workers = kids;
+      loadFailed = false;
     } catch (error) {
       reportHandledError("web:bot_workers", error);
       if (mine !== request) return;
       loadFailed = true;
+    } finally {
+      if (mine === request) loading = false;
     }
     draw();
   };
@@ -232,8 +237,8 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         placeholder: `Message ${persona.name}`,
         prepareSubmit: () => {
           const scope = roomScope();
-          return async (text) => {
-            await sendToBotChat(persona.id, text, [], scope);
+          return async (text, sent) => {
+            await sendToBotChat(persona.id, text, (sent.attachments ?? []).map(uploadedAttachment), scope);
           };
         },
       })}
@@ -279,7 +284,10 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   void ensureContexts().then(draw);
   watchBots(
     () => `${deps.presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(deps.statusOf(persona)))}`,
-    draw,
+    () => {
+      draw();
+      if (tab === "workers" && !loading) void load();
+    },
     async () => {
       persona.crons = (await deps.fetchPersona(persona.id)).crons;
     },

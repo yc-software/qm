@@ -116,6 +116,20 @@ test("a fired session sends no reply notification until it has come back to the 
   );
 });
 
+test("a reply stays unclaimed while the people who may read it cannot be looked up", async () => {
+  const bus: SessionStateBus = createMemoryEventBus<SessionStateEvent>("test");
+  let claimed = 0;
+  watchReplyNotices({
+    bus,
+    sessions: { claimReplyNotifications: async () => (claimed++, []) },
+    notifiable: async () => "everyone",
+    readers: () => Promise.reject(new Error("lookup down")),
+  });
+  bus.emit({ threadRef: "web:alice@example.com:t", sessionId: "s", state: "idle", at: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(claimed, 0);
+});
+
 test("long replies are cut to fit one session-state event on the Postgres bus", () => {
   const notice = fitReplyNotice({ sessionId: "s", title: "t", body: "é".repeat(5000) });
   const event = {

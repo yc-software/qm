@@ -75,6 +75,7 @@ interface PiAttachment {
   size: number;
   content: string;
   extractedText?: string;
+  blobId?: string;
 }
 export interface CoreAttachment {
   name: string;
@@ -118,6 +119,10 @@ export async function uploadAttachments(attachments: readonly PiAttachment[]): P
     const skip = (note: string, permanent: boolean): void => {
       skipped.push({ ...(a.id ? { id: a.id } : {}), name: a.fileName, note, permanent });
     };
+    if (a.blobId) {
+      uploaded.push({ name: a.fileName, mimetype: a.mimeType, sizeBytes: a.size, blobId: a.blobId });
+      continue;
+    }
     if (typeof a.content !== "string" || a.content.length === 0) {
       skip(emptyAttachmentNote(a.fileName), true);
       continue;
@@ -843,6 +848,18 @@ async function toCoreAttachment(a: PiAttachment): Promise<CoreAttachment> {
   if (!r.ok) throw new ApiError(`attachment upload failed: HTTP ${r.status}`, r.status);
   const { blobId, sizeBytes } = (await r.json()) as { blobId: string; sizeBytes: number };
   return { name: a.fileName, mimetype: a.mimeType, sizeBytes: sizeBytes ?? a.size, blobId };
+}
+
+export function uploadedAttachment(a: CoreAttachment): Attachment & { blobId: string } {
+  return {
+    id: a.blobId,
+    type: a.mimetype.startsWith("image/") ? "image" : "document",
+    fileName: a.name,
+    mimeType: a.mimetype,
+    size: a.sizeBytes,
+    content: "",
+    blobId: a.blobId,
+  };
 }
 
 export class ApiError extends Error {

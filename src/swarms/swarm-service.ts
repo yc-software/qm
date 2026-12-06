@@ -590,7 +590,7 @@ export function createSwarmService(deps: {
                 swarm!.scopeId,
                 undefined,
                 "swarm",
-                botRootId ? { botRootId } : undefined,
+                botRootId ? { botRoom: { rootId: botRootId } } : undefined,
               );
             });
             await Promise.all(

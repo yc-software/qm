@@ -258,14 +258,14 @@ export function createSessionMethods(
   };
   const accessibleFireSession = async (
     sessionId: string,
-    principalId: string,
+    viewer: SessionViewer,
     fireScope: "accessible" | ScopeId,
   ): Promise<Session | null> => {
     const session = await deps.sessions.get(sessionId);
     if (!session?.origin || !fireOrigins.has(session.origin)) return null;
     if (fireScope !== "accessible" && session.scopeId !== fireScope) return null;
-    return (await canUseContext(principalId, session.scopeId))
-      ? ((await viewable(principalId, [session]))[0] ?? null)
+    return (await canUseContext(viewer.actorId, session.scopeId))
+      ? ((await viewable(viewer, [session]))[0] ?? null)
       : null;
   };
   const pinView = (
@@ -585,7 +585,7 @@ export function createSessionMethods(
       if ("scopeId" in viewer) fireScope = audience.inOwnPrivate ? "accessible" : audience.roomScope!;
       const participantSession = await sessionForViewer(sessionId, viewer, !audience.inOwnPrivate);
       const found =
-        participantSession ?? (fireScope ? await accessibleFireSession(sessionId, principalId, fireScope) : null);
+        participantSession ?? (fireScope ? await accessibleFireSession(sessionId, viewer, fireScope) : null);
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(found, audience))) return null;
@@ -1260,12 +1260,12 @@ export function createSessionMethods(
       if (!audience) return null;
       if (audience.onlySessionId && sessionId !== audience.onlySessionId) return null;
       const shared = !audience.inOwnPrivate;
-      const session = await sessionForViewer(sessionId, principalId, shared);
+      const session = await sessionForViewer(sessionId, viewer, shared);
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (shared && session.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(session, audience))) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
-      const updated = await sessionForViewer(sessionId, principalId, shared);
+      const updated = await sessionForViewer(sessionId, viewer, shared);
       return (
         updated && {
           ...withoutStoredFacts(updated),
@@ -1355,7 +1355,14 @@ export function createSessionMethods(
           own ? scopeId("personal", principalId) : source.scopeId,
           source.channelName,
           "web",
-          source.botRootId ? { botRootId: source.botRootId } : undefined,
+          source.botRootId
+            ? {
+                botRoom: {
+                  rootId: source.botRootId,
+                  personaId: source.personaId ?? (await deps.sessions.get(source.botRootId))?.personaId,
+                },
+              }
+            : undefined,
         );
         const copiedItems = await deps.sessions.appendCopies({ sessionId: forked.id }, copied);
         const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
@@ -1403,7 +1410,14 @@ export function createSessionMethods(
         let kind: "group" | "channel" | "dm" = "dm";
         if (parsed.kind === "group") kind = "group";
         else if (parsed.kind === "channel") kind = "channel";
-        const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, channelName, "web");
+        const session = await deps.sessions.getOrCreateByThread(
+          threadRef,
+          kind,
+          scope,
+          channelName,
+          "web",
+          opts.standingBot ? { botRoom: { personaId: opts.standingBot } } : undefined,
+        );
         await Promise.all(
           (projectMembers ?? [principalId]).map((memberId) => deps.sessions.addParticipant(session.id, memberId)),
         );

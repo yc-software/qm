@@ -748,6 +748,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     )
       return false;
     if (!(await allMembersInManagedGroup(roomScope, members))) return false;
+    const people = [capability.actorId, ...members.map((member) => member.id)];
+    if (!(await botAccess.readable(people, [session])).length) return false;
     return !isPrivateWebRoomSession(session, { room: sessionSearchRoom(roomScope, capability.sessionId, true) });
   }
 

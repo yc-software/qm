@@ -48,7 +48,7 @@ export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
   notifiable: () => Promise<readonly string[] | "everyone">;
-  readers: (sessionId: string, principalIds: readonly string[]) => Promise<readonly string[]>;
+  readers: (sessionId: string, people: readonly string[] | "everyone") => Promise<readonly string[] | "everyone">;
   send?: (notices: readonly AddressedReplyNotice[]) => Promise<void>;
 }): () => void {
   const notify = async (event: SessionStateEvent): Promise<void> => {
@@ -56,19 +56,14 @@ export function watchReplyNotices(deps: {
     const people = await deps.notifiable();
     if (people !== "everyone" && !people.length) return;
     const sessionId = event.sessionId;
-    const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
-    if (!claims.length) return;
-    const readers = await deps.readers(
-      sessionId,
-      claims.map((claim) => claim.principalId),
-    );
-    const notices = claims
-      .filter((claim) => readers.includes(claim.principalId))
-      .map((claim) => ({
-        principalId: claim.principalId,
-        threadRef: event.threadRef,
-        notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: plainMentions(claim.text).trim() },
-      }));
+    const readers = await deps.readers(sessionId, people);
+    if (readers !== "everyone" && !readers.length) return;
+    const claims = await deps.sessions.claimReplyNotifications(sessionId, readers);
+    const notices = claims.map((claim) => ({
+      principalId: claim.principalId,
+      threadRef: event.threadRef,
+      notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: plainMentions(claim.text).trim() },
+    }));
     for (const { principalId, notice } of notices)
       deps.bus.emit({
         threadRef: event.threadRef,
