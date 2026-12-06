@@ -64,9 +64,11 @@ test("the play button on a paused goal bar resumes the goal and sends the turn t
   try {
     assert.match(bar()!.textContent ?? "", /Goal paused/);
     const sent: unknown[] = [];
+    const declines: boolean[] = [];
     const agent = chat.state.agent!;
     agent.prompt = (async (message: unknown) => {
       sent.push(message);
+      declines.push(chat.state.declineApprovalsOnSend);
       Object.assign(agent.state, { isStreaming: true });
     }) as typeof agent.prompt;
 
@@ -79,6 +81,7 @@ test("the play button on a paused goal bar resumes the goal and sends the turn t
 
     assert.deepEqual(posts, [`POST /api/sessions/${SESSION.id}/goal/resume`]);
     assert.match(JSON.stringify(sent[0]), /Continue the goal\./);
+    assert.deepEqual(declines, [false], "resuming a goal answers no decision the chat is waiting on");
     assert.equal(chat.state.host!.querySelector("textarea")!.value, draft, "the person's own draft stays put");
     chat.drawActiveChat();
     assert.match(bar()!.textContent ?? "", /Pursuing goal/, "the bar follows the goal core reports, not the stop");

@@ -2428,14 +2428,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       await sendPrompt(agent);
     },
     readyToSend: () => !options.prepareSubmit && readyToSend(),
-    sendText: async (text: string, agent: Agent, attachments: Attachment[] = []): Promise<boolean> => {
+    sendText: async (
+      text: string,
+      agent: Agent,
+      attachments: Attachment[] = [],
+      declinesPending = false,
+    ): Promise<boolean> => {
       if (agent !== ctx.chat.state.agent || options.prepareSubmit) return false;
       if (agent.state.isStreaming) return queueMessage(agent, text, attachments);
       if (!readyToSend()) return false;
       pendingSubmissions++;
       try {
-        declineDocked(agent);
-        ctx.chat.state.declineApprovalsOnSend = true;
+        if (declinesPending) declineDocked(agent);
+        ctx.chat.state.declineApprovalsOnSend = declinesPending;
         const sentFromThread = beginSend();
         ctx.chat.drawActiveChat(agent);
         await deliver(agent, sentFromThread, text, text, attachments);

@@ -88,6 +88,11 @@ test("a Bot has one standing chat per Team, however many people open it at once"
   const copied = (await built.sessions.get(copy.id))!;
   assert.equal(copied.botRootId, personal.id);
   assert.equal((await built.app.personas!.assign(ALICE, copied, null)).status, "invalid", "a copy keeps its Bot");
+  assert.equal(
+    (await app.addSessionParticipants(ambientTenant(), copy.id, ALICE, [BOB], [BOB])).status,
+    "forbidden",
+    "nor is a copy of it, so deleting the chat never takes a chat other people are in",
+  );
   assert.equal(await app.deleteSession(ambientTenant(), personal.id, ALICE, async () => true), "deleted");
   assert.equal(await built.sessions.get(copy.id), null, "deleting a Bot's chat deletes the copies made from it");
 

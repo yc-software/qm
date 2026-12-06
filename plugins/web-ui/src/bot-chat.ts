@@ -55,6 +55,6 @@ export async function sendToBotChat(
     !!conversation &&
     !!agent &&
     conversation.state.threadRef === session.threadRef &&
-    (await conversation.composer.sendText(text, agent, attachments));
+    (await conversation.composer.sendText(text, agent, attachments, true));
   if (!sent) throw new Error(conversation?.composer.state.error || "That chat could not take the message. Try again.");
 }

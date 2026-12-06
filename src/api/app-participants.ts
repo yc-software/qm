@@ -19,7 +19,7 @@ export function createParticipantMethods(
   const shareable = (session: Session, principalId: string): boolean =>
     session.surface === "web" &&
     !session.parentSessionId &&
-    session.botRootId !== session.id &&
+    !session.botRootId &&
     !session.sideChat &&
     !session.ephemeral &&
     !session.fireAndForget &&
