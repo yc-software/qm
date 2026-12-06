@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
-import type { Context, ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { Context, ImageContent, TextContent, ToolCall } from "@earendil-works/pi-ai";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
@@ -60,7 +60,7 @@ export async function completeChatRequest(
       if (typeof id !== "string" || typeof fn?.name !== "string" || !args)
         throw new ChatCompletionError("tool_calls must be functions with an id, a name and JSON object arguments");
       toolNames.set(id, fn.name);
-      return { type: "toolCall" as const, id, name: fn.name, arguments: args };
+      return { type: "toolCall" as const, id, name: fn.name, arguments: args as ToolCall["arguments"] };
     });
     const content: (TextContent | ImageContent)[] = [];
     const parts =
