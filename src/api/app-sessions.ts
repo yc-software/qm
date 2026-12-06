@@ -10,7 +10,7 @@ import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
-import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
+import type { ParticipantPageQuery, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
@@ -120,7 +120,7 @@ export function createSessionMethods(
   | "currentScopeMembers"
   | "membershipControlsScope"
   | "roomAudience"
-  | "canReadRoomSession"
+  | "canReadRoomSessions"
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
@@ -154,7 +154,7 @@ export function createSessionMethods(
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
-    canReadRoomSession,
+    canReadRoomSessions,
     grantsReachRoom,
     filterRoomAudienceSessions,
     sessionAudienceFor,
@@ -351,35 +351,18 @@ export function createSessionMethods(
     });
   };
 
-  const titleSearchHits = async (
-    viewer: SessionViewer,
-    query: string,
-    capped: number,
-    room?: SessionSearchRoom,
-    shared = false,
-  ): Promise<SessionSearchHit[]> => {
-    const matches = await deps.sessions.searchSessionTitles(
-      viewer.actorId,
-      query,
-      capped,
-      viewer.botActor,
-      room,
-      shared,
-    );
-    if (!matches.length) return [];
-    return (await viewable(viewer, matches)).map((s) => ({
-      sessionId: s.id,
-      title: s.title ?? null,
-      scopeId: s.scopeId,
-      ...(s.channelName ? { channelName: s.channelName } : {}),
-      ...(s.surface ? { surface: s.surface } : {}),
-      seq: 0,
-      entryType: "title",
-      snippet: s.title ?? s.id,
-      createdAt: s.lastActivityAt ?? s.createdAt,
-      ...(s.archived ? { archived: true } : {}),
-    }));
-  };
+  const toTitleHit = (s: Session): SessionSearchHit => ({
+    sessionId: s.id,
+    title: s.title ?? null,
+    scopeId: s.scopeId,
+    ...(s.channelName ? { channelName: s.channelName } : {}),
+    ...(s.surface ? { surface: s.surface } : {}),
+    seq: 0,
+    entryType: "title",
+    snippet: s.title ?? s.id,
+    createdAt: s.lastActivityAt ?? s.createdAt,
+    ...(s.archived ? { archived: true } : {}),
+  });
 
   const ownRunState = (run: Run | undefined) =>
     run ? { working: true as const, workingSince: run.startedAt ?? run.createdAt, workingRun: run.id } : {};
@@ -897,24 +880,40 @@ export function createSessionMethods(
     ) {
       const principalId = viewer.actorId;
       const capped = Math.max(1, Math.min(Math.floor(limit), 100));
-      if (titlesOnly) return titleSearchHits(viewer, query, capped, room, shared);
-      const [hits, titleHits] = await Promise.all([
+      if (titlesOnly) {
+        const matches = await deps.sessions.searchSessionTitles(
+          principalId,
+          query,
+          capped,
+          viewer.botActor,
+          room,
+          shared,
+        );
+        return matches.length ? (await viewable(viewer, matches)).map(toTitleHit) : [];
+      }
+      const [hits, titleMatches] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),
-        titleSearchHits(viewer, query, capped, room, shared),
+        deps.sessions.searchSessionTitles(principalId, query, capped, viewer.botActor, room, shared),
       ]);
-      const entryHits: SessionSearchHit[] = (await viewable(viewer, hits)).map((hit) => ({
-        sessionId: hit.sessionId,
-        title: hit.title ?? null,
-        scopeId: hit.scopeId,
-        ...(hit.channelName ? { channelName: hit.channelName } : {}),
-        ...(hit.surface ? { surface: hit.surface } : {}),
-        seq: hit.seq,
-        entryType: hit.type,
-        ...(hit.author ? { author: hit.author } : {}),
-        snippet: searchSnippet(hit.text, searchTerms(query)),
-        createdAt: hit.createdAt,
-        ...(hit.archived ? { archived: true } : {}),
-      }));
+      const combined: Array<(typeof hits)[number] | (typeof titleMatches)[number]> = [...hits, ...titleMatches];
+      if (!combined.length) return [];
+      const allowed = new Set(await viewable(viewer, combined));
+      const titleHits = titleMatches.filter((s) => allowed.has(s)).map(toTitleHit);
+      const entryHits: SessionSearchHit[] = hits
+        .filter((hit) => allowed.has(hit))
+        .map((hit) => ({
+          sessionId: hit.sessionId,
+          title: hit.title ?? null,
+          scopeId: hit.scopeId,
+          ...(hit.channelName ? { channelName: hit.channelName } : {}),
+          ...(hit.surface ? { surface: hit.surface } : {}),
+          seq: hit.seq,
+          entryType: hit.type,
+          ...(hit.author ? { author: hit.author } : {}),
+          snippet: searchSnippet(hit.text, searchTerms(query)),
+          createdAt: hit.createdAt,
+          ...(hit.archived ? { archived: true } : {}),
+        }));
       const bySession = Map.groupBy(entryHits, (hit) => hit.sessionId);
       const ranked = titleHits.flatMap((hit) => bySession.get(hit.sessionId) ?? [hit]);
       const rest = entryHits.filter((hit) => !titleHits.some((t) => t.sessionId === hit.sessionId));
@@ -1241,7 +1240,7 @@ export function createSessionMethods(
     },
 
     roomAudience,
-    canReadRoomSession,
+    canReadRoomSessions,
     membershipControlsScope(scope) {
       return membershipControlsScope(scope);
     },

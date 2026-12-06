@@ -43,8 +43,8 @@ export function testCapability(b: Pick<SessionSyscallBinding, "session" | "scope
 
 type TestSyscallDeps = Omit<SessionSyscallDeps, "roomAudience" | "conversations"> & {
   roomAudience?: SessionSyscallDeps["roomAudience"];
-  conversations?: Partial<Pick<NonNullable<SessionSyscallDeps["conversations"]>, "canReadRoomSession">> &
-    Omit<NonNullable<SessionSyscallDeps["conversations"]>, "canReadRoomSession">;
+  conversations?: Partial<Pick<NonNullable<SessionSyscallDeps["conversations"]>, "canReadRoomSessions">> &
+    Omit<NonNullable<SessionSyscallDeps["conversations"]>, "canReadRoomSessions">;
 };
 
 export function testSessionSyscalls({ conversations, roomAudience, ...rest }: TestSyscallDeps) {
@@ -56,7 +56,9 @@ export function testSessionSyscalls({ conversations, roomAudience, ...rest }: Te
         internalRoom: c.internalAudience === true && !(c.members ?? []).some((p) => p.type !== "internal"),
         members: c.members?.length ? c.members : [{ id: c.actorId, type: "internal" }],
       })),
-    ...(conversations ? { conversations: { canReadRoomSession: async () => true, ...conversations } } : {}),
+    ...(conversations
+      ? { conversations: { canReadRoomSessions: async (targets) => [...targets], ...conversations } }
+      : {}),
   });
   return {
     ...factory,

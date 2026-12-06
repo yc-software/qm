@@ -1,4 +1,5 @@
 import type { Attachment } from "@earendil-works/pi-web-ui";
+import { reportHandledError } from "./browser-errors";
 import { rememberThreadPick } from "./composer";
 import { api, type CoreSession } from "./core-bridge";
 import { saveDraft, storedDraft } from "./drafts";
@@ -50,11 +51,27 @@ export async function sendToBotChat(
   const session = await botChat(personaId, scopeId);
   const conversation = await openStartedChat(session);
   const agent = conversation?.state.agent;
-  if (conversation && agent) await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
-  const sent =
-    !!conversation &&
-    !!agent &&
-    conversation.state.threadRef === session.threadRef &&
-    (await conversation.composer.sendText(text, agent, attachments, true));
-  if (!sent) throw new Error(conversation?.composer.state.error || "That chat could not take the message. Try again.");
+  let reason: string | null = null;
+  if (!conversation) reason = "conversation did not open";
+  else if (!agent) reason = "conversation has no active agent";
+  else {
+    await conversation.composer.refreshRuntimeSelection(conversation.state.scopeId, agent);
+    if (conversation.state.threadRef !== session.threadRef)
+      reason = `active chat changed from ${session.threadRef} to ${conversation.state.threadRef ?? "none"}`;
+    else if (conversation.state.agent !== agent) reason = "conversation agent changed";
+    else if (!agent.state.isStreaming && !conversation.composer.readyToSend()) reason = "composer not ready to send";
+    else {
+      const sent = await conversation.composer.sendText(text, agent, attachments, true);
+      if (!sent) {
+        if (conversation.composer.state.error) throw new Error(conversation.composer.state.error);
+        reason = agent.state.isStreaming
+          ? `queueMessage returned false (threadRef=${conversation.state.threadRef ?? "none"})`
+          : "sendText returned false without composer error";
+      }
+    }
+  }
+  if (!reason) return;
+  const detail = new Error(`sendToBotChat failed for ${personaId} (${session.threadRef}): ${reason}`);
+  reportHandledError("web:bot_send", detail);
+  throw new Error("That chat could not take the message. Try again.", { cause: detail });
 }

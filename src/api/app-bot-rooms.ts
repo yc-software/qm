@@ -1,5 +1,6 @@
 import type { App, AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
+import { personKey } from "../directory/person.ts";
 import { parseScopeId, scopeId as scopeOf } from "../types.ts";
 
 export const CONVERSATION_UNAVAILABLE = "Conversation unavailable";
@@ -13,11 +14,14 @@ export function createBotRoomMethods(
     botReadable: helpers.botAccess.readable,
     botReaders: async (sessionId, people) => {
       const session = await deps.sessions.get(sessionId);
-      if (people === "everyone" && session && !session.botRootId) return people;
-      return helpers.botAccess.readers(
-        people === "everyone" ? await deps.sessions.participantsOf(sessionId) : people,
-        session,
-      );
+      if (!session || session.parentSessionId || session.surface !== "web") return [];
+      if (!session.botRootId) return people;
+      const participants = await deps.sessions.participantsOf(sessionId);
+      if (!participants.length) return [];
+      if (people === "everyone") return helpers.botAccess.readers(participants, session);
+      const allowed = new Set(people.map(personKey).filter(Boolean));
+      const candidates = participants.filter((id) => allowed.has(personKey(id)));
+      return candidates.length ? helpers.botAccess.readers(candidates, session) : [];
     },
 
     async sessionUnavailable(sessionId, principalId) {

@@ -575,7 +575,11 @@ export interface App {
   roomAudience(
     capability: CapabilityClaims,
   ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
-  canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
+  canReadRoomSessions(
+    sessions: readonly Session[],
+    capability: CapabilityClaims,
+    members: readonly Principal[],
+  ): Promise<Session[]>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
   fileForViewer(

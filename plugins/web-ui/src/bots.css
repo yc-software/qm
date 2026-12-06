@@ -582,6 +582,56 @@ button.bot-head-description:focus-visible svg {
   margin-top: 24px;
   padding-bottom: 20px;
 }
+.bot-feed .subagent-list {
+  gap: 0;
+  margin-top: 6px;
+}
+.bot-feed .subagent-row {
+  position: relative;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding-left: calc(var(--subagent-depth, 0) * 18px);
+  border-radius: var(--radius-sm);
+  transition: background 0.12s ease;
+}
+.bot-feed .subagent-row + .subagent-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 65%, transparent);
+  pointer-events: none;
+}
+.bot-feed .subagent-row:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.bot-feed .subagent-row-head {
+  gap: 10px;
+  padding: 12px;
+  font-size: var(--font-14);
+  border-radius: var(--radius-sm);
+}
+.bot-feed .subagent-row-title {
+  font-size: var(--font-14);
+}
+.bot-feed .subagent-row-purpose {
+  font-size: var(--font-13);
+}
+.bot-feed .subagent-row-meta {
+  margin-left: auto;
+  font-size: var(--font-12-5);
+  white-space: nowrap;
+}
+.bot-feed .subagent-row-action {
+  margin-right: 8px;
+  padding: 4px 8px;
+  font-size: var(--font-12-5);
+}
+.bot-feed .subagent-row-action:hover {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
 .bot-chat-row .list-row-title {
   flex: 1 1 auto;
 }

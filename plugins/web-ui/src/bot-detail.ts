@@ -5,8 +5,8 @@ import { botWorkersTpl } from "./bot-workers";
 import { subagentRows } from "./subagent-activity";
 import { createSubagentStops } from "./subagent-row";
 import { reportHandledError } from "./browser-errors";
-import { contextsState, ensureContexts, personalScopeId } from "./contexts";
-import { fetchSessionChildren, type CoreSession } from "./core-bridge";
+import { contextsState, ensureContexts, personalScopeId, scopeGlyph } from "./contexts";
+import { api, type CoreSession } from "./core-bridge";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -16,7 +16,7 @@ import {
   elapsedLabel,
   type BotStatus,
 } from "./bot-presence";
-import { botTreeChanged, watchBots } from "./bot-watch";
+import { watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
 import { resetContextModel } from "./context-model";
 import { icon } from "./icons";
@@ -27,7 +27,7 @@ import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
-import { fieldSelect, relTime, workingWave } from "./ui";
+import { menuSelect, relTime, workingWave } from "./ui";
 import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
 
 function statusTarget(status: BotStatus, openCron: (cronId: string) => void): (() => void) | null {
@@ -94,11 +94,14 @@ function botRooms(persona: PersonaDetail): Array<[string, string]> {
     .filter((context) => context.project && shared.has(context.scopeId))
     .map((context): [string, string] => [context.scopeId, context.name ?? context.project!.name]);
   const personal = personalScopeId();
-  return [...teams, ...(personal ? [[personal, "Just me"] as [string, string]] : [])];
+  return [...teams, ...(personal ? [[personal, "Personal"] as [string, string]] : [])];
 }
 
 const WORKER_POLL_MS = 4000;
+const WORKER_REFRESH_MS = 2000;
 let workerPoll: ReturnType<typeof setTimeout> | undefined;
+let workerRefresh: ReturnType<typeof setTimeout> | undefined;
+let activeDetail = 0;
 
 const rowsKey = (rows: readonly BotRow[]): string =>
   rows.map((row) => `${row.id}|${row.title}|${row.state}|${row.label}`).join("\n");
@@ -145,49 +148,94 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       <span dir="auto">${persona.description || "Add a description"}</span>${icon(Pencil, 13)}
     </button>`;
   };
+  const detailId = ++activeDetail;
+  clearTimeout(workerPoll);
+  clearTimeout(workerRefresh);
+  workerRefresh = undefined;
   let tab: BotTab = "chat";
   let room = "";
   let chat: CoreSession | null | undefined;
   let workers: CoreSession[] | null = null;
   let loadFailed = false;
   let request = 0;
-  const workerStops = createSubagentStops(
-    () => draw(),
-    () => void load(),
-  );
+  let loadRunning = false;
+  let loadAgain = false;
+  let loadAt = 0;
+  let lookupChat = true;
   const rooms = (): Array<[string, string]> => botRooms(persona);
   const roomScope = (): string => (rooms().some(([scope]) => scope === room) ? room : persona.homeScopeId);
-  const load = async (): Promise<void> => {
-    const mine = ++request;
+  const alive = (): boolean =>
+    detailId === activeDetail && tab === "workers" && host.isConnected && Boolean(host.querySelector(".bot-detail"));
+  const scheduleLoad = (refreshChat: boolean): void => {
+    if (!alive()) return;
+    if (refreshChat) lookupChat = true;
+    if (loadRunning) {
+      loadAgain = true;
+      return;
+    }
+    if (workerRefresh) return;
+    workerRefresh = setTimeout(() => void runLoad(), Math.max(0, loadAt + WORKER_REFRESH_MS - Date.now()));
+  };
+  const runLoad = async (): Promise<void> => {
     clearTimeout(workerPoll);
-    if (tab === "chat") return;
+    clearTimeout(workerRefresh);
+    workerRefresh = undefined;
+    if (!alive()) return;
+    const mine = ++request;
+    loadRunning = true;
+    loadAt = Date.now();
+    const resolveChat = chat === undefined || lookupChat;
+    lookupChat = false;
     try {
-      const found = chat ?? (await standingBotChat(persona.id, roomScope()));
-      const kids = found ? await fetchSessionChildren(found.id) : [];
-      if (mine !== request) return;
+      const found = resolveChat ? await standingBotChat(persona.id, roomScope()) : chat;
+      const kids = found
+        ? (await api<{ sessions: CoreSession[] }>(`/api/sessions/${encodeURIComponent(found.id)}/children`)).sessions
+        : [];
+      if (mine !== request || !alive()) return;
       chat = found;
       workers = kids;
       loadFailed = false;
-      if (found && subagentRows([found, ...(kids ?? [])], found.id).some((row) => row.state === "working"))
-        workerPoll = setTimeout(() => botTreeChanged(found.threadRef), WORKER_POLL_MS);
+      if (found && subagentRows([found, ...kids], found.id).some((row) => row.state === "working"))
+        workerPoll = setTimeout(() => scheduleLoad(false), WORKER_POLL_MS);
     } catch (error) {
       reportHandledError("web:bot_workers", error);
-      if (mine !== request) return;
+      if (mine !== request || !alive()) return;
       loadFailed = true;
+    } finally {
+      if (mine === request) {
+        loadRunning = false;
+        if (loadAgain) {
+          loadAgain = false;
+          scheduleLoad(false);
+        }
+      }
     }
     draw();
   };
+  const workerStops = createSubagentStops(
+    () => draw(),
+    () => scheduleLoad(false),
+  );
   const show = (next: BotTab, scope = roomScope()): void => {
+    clearTimeout(workerPoll);
+    clearTimeout(workerRefresh);
+    workerRefresh = undefined;
+    request++;
+    loadRunning = false;
+    loadAgain = false;
     tab = next;
     room = scope;
     chat = undefined;
     workers = null;
     loadFailed = false;
+    lookupChat = true;
     draw();
-    void load();
+    if (tab === "workers") void runLoad();
   };
-  const tabs = (): TemplateResult =>
-    html`<div class="bot-tabs">
+  const tabs = (): TemplateResult => {
+    const available = rooms();
+    const activeRoom = roomScope();
+    return html`<div class="bot-tabs">
       <div class="resource-tabs" role="tablist" aria-label=${`${persona.name} sections`}>
         ${BOT_TABS.map(
           ([value, label]) =>
@@ -203,20 +251,23 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         )}
       </div>
       ${
-        rooms().length > 1
-          ? html`<label class="list-select"
-              ><span>Team/Project</span>${fieldSelect({
-                compact: true,
-                value: roomScope(),
-                onChange: (scope) => show(tab, scope),
-                options: rooms().map(
-                  ([scope, name]) => html`<option value=${scope} ?selected=${scope === roomScope()}>${name}</option>`,
-                ),
-              })}</label
-            >`
+        available.length > 1
+          ? html`<div class="list-select">
+              ${menuSelect({
+                value: activeRoom,
+                ariaLabel: "Project or personal room",
+                className: "scope-filter",
+                keyboardNavigation: true,
+                onSelect: (scope) => {
+                  if (scope) show(tab, scope);
+                },
+                options: available.map(([scope, name]) => ({ value: scope, label: name, glyph: scopeGlyph(scope) })),
+              })}
+            </div>`
           : nothing
       }
     </div>`;
+  };
   const panel = (status: BotStatus): TemplateResult => {
     if (tab === "workers" && loadFailed)
       return html`<div class="empty compact">
@@ -234,13 +285,17 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     html`<div class="bot-feed" role="tabpanel" aria-label=${BOT_TABS.find(([value]) => value === tab)![1]}>
       ${panel(status)}
     </div>`;
-  const composer = (): TemplateResult =>
-    html`<div class="bot-compose">
-      ${embeddedComposer(composeKey(persona.id, roomScope()), {
-        placeholder: `Message ${persona.name}`,
-        bot: () => ({ id: persona.id, name: persona.name, scopeId: roomScope() }),
+  const composer = (): TemplateResult => {
+    const available = rooms();
+    const scope = roomScope();
+    const roomName = available.length > 1 ? available.find(([id]) => id === scope)?.[1] : null;
+    return html`<div class="bot-compose">
+      ${embeddedComposer(composeKey(persona.id, scope), {
+        placeholder: roomName ? `Message ${persona.name} in ${roomName}` : `Message ${persona.name}`,
+        bot: () => ({ id: persona.id, name: persona.name, scopeId: scope }),
       })}
     </div>`;
+  };
   const drop = botDropHandlers(persona.id);
   const draw = (): void => {
     const status = deps.statusOf(persona);
@@ -290,7 +345,11 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     (threadRef) => {
       if (tab !== "workers") return;
       const row = sessionsState.list.find((session) => session.threadRef === threadRef);
-      if (!row || (chat ? row.botRootId === chat.id : row.personaId === persona.id)) void load();
+      if (chat) {
+        if (!row || row.botRootId === chat.id || row.id === chat.id) scheduleLoad(false);
+      } else if (row && row.personaId === persona.id && row.scopeId === roomScope()) {
+        scheduleLoad(true);
+      }
     },
   );
   const input = host.querySelector<HTMLTextAreaElement>(".bot-compose .composer-input");

@@ -2,6 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
 import "./bots.css";
+import { reportHandledError } from "./browser-errors";
 import { api, ApiError, type CoreSession, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
@@ -365,6 +366,7 @@ async function busy(persona: PersonaView, work: () => Promise<void>, fallback: s
   try {
     await work();
   } catch (e) {
+    reportHandledError("web:bot_action", e);
     notice = errMessage(e, fallback);
     if (appState.currentView === "personas") drawPersonasPage();
   } finally {

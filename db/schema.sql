@@ -4319,7 +4319,7 @@ CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree 
 
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
 
-CREATE UNIQUE INDEX sessions_standing_bot_root ON public.sessions USING btree (tenant_id, scope_id, persona_id) WHERE (bot_root_id = id);
+CREATE UNIQUE INDEX sessions_standing_bot_root ON public.sessions USING btree (tenant_id, persona_id, scope_id) WHERE (bot_root_id = id);
 
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
 
@@ -5606,5 +5606,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-i
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-bot-rooms', '71c8ed099380b0bf219c5b804f898f802381bec57f5d96b42cdad707784ebfa8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-validate-bot-rooms', '158a69b93d4af58990b06fe7088df1e7719cfcc1804d98003c43ad631c28fbb5');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-sessions-standing-bot-root-index', '6b48d54a1f3076edb5e64f6333db78a5b09b3b03a87fdcc9ad3e1f6bdd831318');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-sessions-standing-bot-root-index', '1654aa5d7ee5111135f1aab356130d8abb0d6313ed87d74ce584763a54fe5686');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-sessions-bot-root-members-index', '4dc8482f5479bea097c9b7182acbe24f27f036c32fef48261d7e932bf1122301');

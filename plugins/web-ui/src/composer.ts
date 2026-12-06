@@ -1933,6 +1933,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     try {
       await sendToBotChat(bot.id, draft, attachments, bot.scopeId);
     } catch (error) {
+      reportHandledError("web:bot_send", error);
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
       if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);

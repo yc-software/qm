@@ -365,22 +365,106 @@ test("Bot access costs the same queries for one person, approval or queued run a
     }
     return Math.min(...runs);
   };
+  const own = scopeId("personal", ALICE);
+  const inbox = await built.sessions.getOrCreateByThread("web:inbox", "dm", own, undefined, "web");
+  await built.sessions.addParticipant(inbox.id, ALICE);
+  await app.turn({
+    surface: "web",
+    actor: { externalId: ALICE },
+    conversation: { kind: "dm", threadRef: inbox.threadRef },
+    text: "hello",
+  });
+  const worker = await built.sessions.getOrCreateByThread("subagent:w-cost", "group", team, undefined, "web");
+  await built.sessions.setParentSession(worker.id, root.id);
+  const slack = await built.sessions.getOrCreateByThread(
+    "slack:C1:1",
+    "channel",
+    scopeId("channel", "C1"),
+    undefined,
+    "slack",
+  );
+  const personalTurn = (session: Session) => {
+    const actor = { id: ALICE, type: "internal" as const };
+    const binding = {
+      session,
+      scopeId: own,
+      request: {
+        surface: "web",
+        conversation: { kind: "dm" as const, threadRef: session.threadRef, audience: [actor] },
+        actor,
+      },
+    };
+    return built.sessionSyscalls.forTurn({
+      ...binding,
+      capability: { ...testCapability(binding), personAuthority: true },
+    });
+  };
+  const addBotMail = async (name: string) => {
+    const created = (await app.personas!.create(ALICE, { name })) as { value: { id: string } };
+    const chat = (await app.standingBotSession(ambientTenant(), ALICE, { scopeId: own, personaId: created.value.id }))!;
+    await app.turn({
+      surface: "web",
+      actor: { externalId: ALICE },
+      conversation: { kind: "dm", threadRef: chat.threadRef },
+      text: "Release zanzibar",
+    });
+    const sent = await personalTurn(chat).write({
+      target: inbox.id,
+      peer: true,
+      wake: false,
+      text: `ping from ${name}`,
+    });
+    assert.equal(sent.ok, true, sent.ok ? "" : sent.message);
+  };
   try {
     const page = () => app.listSessionPage(ambientTenant(), ALICE, { limit: 50, status: "active" });
     const inFlight = () => app.activeRunForThread(root.threadRef, ALICE);
+    const search = () => app.searchSessions({ actorId: ALICE }, "Release");
+    const recv = () => personalTurn(inbox).receive!(0);
     await ask("ask-a", ALICE);
     await queue(ALICE, "first");
-    const one = [await cost(() => app.botReaders(root.id, [ALICE])), await cost(page), await cost(inFlight)];
+    await addBotMail("Release One");
+    const one = [
+      await cost(() => app.botReaders(root.id, [ALICE])),
+      await cost(page),
+      await cost(inFlight),
+      await cost(search),
+      await cost(recv),
+    ];
     await ask("ask-b", BOB);
     await ask("ask-c", BOB);
     await queue(BOB, "second");
     await queue(ALICE, "third");
+    await addBotMail("Release Two");
+    await addBotMail("Release Three");
     const several = [
       await cost(() => app.botReaders(root.id, [ALICE, BOB, CAROL, BOB])),
       await cost(page),
       await cost(inFlight),
+      await cost(search),
+      await cost(recv),
     ];
     assert.deepEqual(several, one);
+    assert.equal((await recv()).length, 3);
+    const getOnly = await cost(() => built.sessions.get(worker.id));
+    const getAndParts = getOnly + (await cost(() => built.sessions.participantsOf(root.id)));
+    assert.deepEqual(
+      [await app.botReaders(worker.id, "everyone"), await cost(() => app.botReaders(worker.id, "everyone"))],
+      [[], getOnly],
+    );
+    assert.deepEqual(
+      [await app.botReaders(slack.id, "everyone"), await cost(() => app.botReaders(slack.id, "everyone"))],
+      [[], getOnly],
+    );
+    assert.deepEqual(
+      [await app.botReaders(inbox.id, "everyone"), await cost(() => app.botReaders(inbox.id, "everyone"))],
+      ["everyone", getOnly],
+    );
+    assert.deepEqual(
+      [await app.botReaders(root.id, [CAROL]), await cost(() => app.botReaders(root.id, [CAROL]))],
+      [[], getAndParts],
+    );
+    assert.deepEqual([...(await app.botReaders(root.id, "everyone"))].sort(), [ALICE, BOB]);
   } finally {
     pg.Client.prototype.query = query;
   }

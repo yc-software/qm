@@ -726,31 +726,35 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return !!groupMembers?.length && people.length > 0 && hasAllPeople(groupMembers, people);
   }
 
-  async function canReadRoomSession(
-    session: Session,
+  async function canReadRoomSessions(
+    sessions: readonly Session[],
     capability: CapabilityClaims,
     members: readonly Principal[],
-  ): Promise<boolean> {
+  ): Promise<Session[]> {
+    if (!sessions.length) return [];
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-    if (inOwnPrivate || !roomScope || session.scopeId !== roomScope) return false;
-    if (
-      session.ephemeral ||
-      (session.surface !== undefined && UNLISTED_SESSION_SURFACES.has(session.surface)) ||
-      !sessionVisibleTo(capability, session)
-    )
-      return false;
-    if (!(await authorizesAudienceScope(capability, roomScope))) return false;
+    if (inOwnPrivate || !roomScope) return [];
+    const room = { room: sessionSearchRoom(roomScope, capability.sessionId, true) };
+    const eligible = sessions.filter(
+      (session) =>
+        session.scopeId === roomScope &&
+        !session.ephemeral &&
+        (session.surface === undefined || !UNLISTED_SESSION_SURFACES.has(session.surface)) &&
+        sessionVisibleTo(capability, session) &&
+        !isPrivateWebRoomSession(session, room),
+    );
+    if (!eligible.length) return [];
+    if (!(await authorizesAudienceScope(capability, roomScope))) return [];
     if (
       !members.length ||
       !members.every(
         (member) => member.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.id)),
       )
     )
-      return false;
-    if (!(await allMembersInManagedGroup(roomScope, members))) return false;
+      return [];
+    if (!(await allMembersInManagedGroup(roomScope, members))) return [];
     const people = [capability.actorId, ...members.map((member) => member.id)];
-    if (!(await botAccess.readable(people, [session])).length) return false;
-    return !isPrivateWebRoomSession(session, { room: sessionSearchRoom(roomScope, capability.sessionId, true) });
+    return botAccess.readable(people, eligible);
   }
 
   async function sessionForViewer(
@@ -1589,7 +1593,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     isPrivateWebRoomSession,
     roomAudience,
     roomAudienceSets,
-    canReadRoomSession,
+    canReadRoomSessions,
     grantsReachRoom,
     filterRoomAudienceSessions,
     sessionAudienceFor,

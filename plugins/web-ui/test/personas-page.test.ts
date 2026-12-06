@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { after, beforeEach } from "node:test";
+import test, { after, beforeEach, mock } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 
 const persona = (id: string, name: string, role: string, extra: Record<string, unknown> = {}) => ({
@@ -48,6 +48,11 @@ let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
 let chatLookupDown = false;
+let standingSession: Record<string, unknown> | null = null;
+let childrenStatus = 200;
+let contextsList: Array<Record<string, unknown>> = [
+  { scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 },
+];
 let access = defaultAccess();
 let personaGate: Promise<unknown> = Promise.resolve();
 
@@ -88,7 +93,9 @@ const { vite, dom, close } = await browserEnv({
       });
     if (path.includes("/credentials")) return json({ credential: { grantId: "g-2" } });
     if (path.includes("/session?scopeId="))
-      return chatLookupDown ? json({ error: "down" }, 500) : json({ session: null });
+      return chatLookupDown ? json({ error: "down" }, 500) : json({ session: standingSession });
+    if (path.endsWith("/children"))
+      return childrenStatus === 404 ? json({ error: "not_found" }, 404) : json({ sessions: [] });
     if (path.startsWith("/api/personas/") && path.endsWith("/session") && method === "POST")
       return json({
         session: {
@@ -129,8 +136,7 @@ const { vite, dom, close } = await browserEnv({
     }
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
-    if (path === "/api/contexts")
-      return json({ contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 }] });
+    if (path === "/api/contexts") return json({ contexts: contextsList });
     if (path.includes("/persona")) return json({ persona: null });
     if (path.startsWith("/api/sessions/s-new"))
       return json({
@@ -185,6 +191,10 @@ beforeEach(() => {
   calls = [];
   disabled = false;
   accessError = false;
+  chatLookupDown = false;
+  standingSession = null;
+  childrenStatus = 200;
+  contextsList = [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 }];
   access = defaultAccess();
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
@@ -525,10 +535,45 @@ test("New cron and Ask QM open the bot's chat with the request started", async (
   assert.equal(turn?.text, "Let's add a new cron to the Bot Ada");
 });
 
-test("Workers that fail to load say so and load on Retry", async () => {
+test("Workers that fail to load say so, report 404 as Retry, coalesce room events, and use menuSelect", async () => {
+  contextsList = [
+    {
+      scopeId: "group:web-project-launch",
+      kind: "group",
+      name: "Launch",
+      project: { id: "launch", name: "Launch", memberIds: ["tester"] },
+      sessionCount: 1,
+    },
+    { scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 },
+  ];
+  access = [
+    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
+    { scopeId: "group:web-project-launch", role: "read", label: "Launch", personasEnabled: true },
+  ];
+  const { contextsState } = await vite.ssrLoadModule("/src/contexts.ts");
+  contextsState.loaded = false;
+  contextsState.list = [];
   const { main } = await mountPage();
   openBot(main, "Cy");
   await settle();
+  assert.equal(main.querySelector(".bot-tabs select"), null, "room picker uses menuSelect, not native select");
+  const roomOptions = [...main.querySelectorAll<HTMLButtonElement>(".bot-tabs .menu-option")].map((b) =>
+    b.textContent?.trim(),
+  );
+  assert.deepEqual(roomOptions, ["Launch", "Personal"]);
+  assert.equal(
+    main.querySelector<HTMLTextAreaElement>(".embedded-composer textarea")?.placeholder,
+    "Message Cy in Personal",
+  );
+  main.querySelectorAll<HTMLButtonElement>(".bot-tabs .menu-option")[0]!.click();
+  await settle();
+  assert.equal(
+    main.querySelector<HTMLTextAreaElement>(".embedded-composer textarea")?.placeholder,
+    "Message Cy in Launch",
+  );
+  main.querySelectorAll<HTMLButtonElement>(".bot-tabs .menu-option")[1]!.click();
+  await settle();
+
   chatLookupDown = true;
   try {
     [...main.querySelectorAll<HTMLElement>('[role="tab"]')]
@@ -540,18 +585,74 @@ test("Workers that fail to load say so and load on Retry", async () => {
   } finally {
     chatLookupDown = false;
   }
+  standingSession = {
+    id: "s-w",
+    type: "dm",
+    scopeId: "personal:tester",
+    threadRef: "web:tester:s-w",
+    createdAt: 1,
+    personaId: "p-cy",
+    botRootId: "s-w",
+  };
+  childrenStatus = 404;
+  button(main.querySelector<HTMLElement>(".bot-feed")!, "Retry").click();
+  await settle();
+  assert.match(main.querySelector('.bot-feed [role="alert"]')?.textContent ?? "", /Couldn't load Cy's Workers/);
+  assert.equal(
+    main.querySelector('.bot-feed [role="status"]'),
+    null,
+    "404 on children renders Retry instead of Loading",
+  );
+
+  standingSession = null;
+  childrenStatus = 200;
   button(main.querySelector<HTMLElement>(".bot-feed")!, "Retry").click();
   await settle();
   assert.equal(main.querySelector('.bot-feed [role="alert"]'), null);
   assert.match(main.querySelector(".bot-feed .bot-chat-empty")?.textContent ?? "", /no Workers yet/);
-  const { refreshTreesFor } = await vite.ssrLoadModule("/src/sessions.ts");
-  calls = [];
-  refreshTreesFor("web:tester:s-w");
-  await settle();
-  assert.ok(
-    calls.some((c) => c.path.includes("/session?scopeId=")),
-    "an open Workers tab loads again when a chat's Workers change",
-  );
+
+  const { refreshTreesFor, sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
+  const realTimeout = globalThis.setTimeout;
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((resolve) => realTimeout(resolve, 5));
+  };
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  try {
+    calls = [];
+    refreshTreesFor("web:other:unrelated");
+    mock.timers.tick(2_500);
+    await flush();
+    assert.equal(
+      calls.filter((c) => c.path.includes("/session?scopeId=")).length,
+      0,
+      "unseen events do not repeat standingBotChat when chat is null",
+    );
+
+    sessionsState.list = [
+      {
+        id: "s-w",
+        type: "dm",
+        scopeId: "personal:tester",
+        threadRef: "web:tester:s-w",
+        createdAt: 1,
+        personaId: "p-cy",
+        botRootId: "s-w",
+      },
+    ];
+    refreshTreesFor("web:tester:s-w");
+    refreshTreesFor("web:tester:s-w");
+    refreshTreesFor("web:tester:s-w");
+    mock.timers.tick(2_500);
+    await flush();
+    assert.equal(
+      calls.filter((c) => c.path.includes("/session?scopeId=")).length,
+      1,
+      "burst of room events coalesces into one reload",
+    );
+  } finally {
+    sessionsState.list = [];
+    mock.timers.reset();
+  }
 });
 
 test("an editor saves name, description and instructions inline with PATCH", async () => {
