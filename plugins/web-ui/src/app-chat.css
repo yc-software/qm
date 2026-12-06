@@ -90,11 +90,12 @@ qm-app-chat {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  isolation: isolate;
   border-radius: 0 0 11px 11px;
 }
 .app-chat-resize {
   position: absolute;
-  z-index: 2;
+  z-index: 1;
   touch-action: none;
 }
 .app-chat-resize:is(.n, .s) {
@@ -130,6 +131,12 @@ qm-app-chat {
 }
 .app-chat-resize:is(.ne, .sw) {
   cursor: nesw-resize;
+}
+body.app-chat-moving {
+  user-select: none;
+}
+body.app-chat-moving iframe {
+  pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .app-chat-panel,

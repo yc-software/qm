@@ -1,4 +1,5 @@
 import { swallow } from "../../chassis/src/errors";
+import { reducedMotion, VIEWER_EASE } from "./viewer-shell";
 
 const FRAME_KEY = "web-ui:app-chat-frame";
 const EDGE = 8;
@@ -8,7 +9,6 @@ const MIN_WIDTH = 300;
 const MIN_HEIGHT = 320;
 export const HANDLES = ["n", "s", "e", "w", "nw", "ne", "sw", "se"];
 const EASE_OUT = "cubic-bezier(0.2, 0.9, 0.3, 1)";
-const EASE_MORPH = "cubic-bezier(0.32, 0.72, 0, 1)";
 const CLOSE_MS = 380;
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -100,7 +100,6 @@ export function resized(start: Rect, edge: string, dx: number, dy: number): Rect
   return { x, y, w, h };
 }
 
-export const still = (): boolean => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const animates = (element: Element | null): element is HTMLElement =>
   element instanceof HTMLElement && typeof element.animate === "function";
 
@@ -109,19 +108,21 @@ export function follow(event: PointerEvent, move: (moved: PointerEvent) => void,
   event.preventDefault();
   const target = event.currentTarget as HTMLElement;
   target.setPointerCapture(event.pointerId);
+  document.body.classList.add("app-chat-moving");
   const stop = (): void => {
     target.removeEventListener("pointermove", move);
     target.removeEventListener("pointerup", stop);
-    target.removeEventListener("pointercancel", stop);
+    target.removeEventListener("lostpointercapture", stop);
+    document.body.classList.remove("app-chat-moving");
     end();
   };
   target.addEventListener("pointermove", move);
   target.addEventListener("pointerup", stop);
-  target.addEventListener("pointercancel", stop);
+  target.addEventListener("lostpointercapture", stop);
 }
 
 export function glide(panel: Element | null, from: Rect, to: Rect): void {
-  if (still() || !animates(panel)) return;
+  if (reducedMotion() || !animates(panel)) return;
   const resized = Math.abs(from.w - to.w) > 0.5 || Math.abs(from.h - to.h) > 0.5;
   if (Math.hypot(from.x - to.x, from.y - to.y) < 0.5 && !resized) return;
   const size = (rect: Rect) => (resized ? { width: `${rect.w}px`, height: `${rect.h}px` } : {});
@@ -136,7 +137,7 @@ export function glide(panel: Element | null, from: Rect, to: Rect): void {
 
 export function grow(panel: Element | null, source: DOMRect | undefined): void {
   if (!animates(panel)) return;
-  if (still()) return void panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
+  if (reducedMotion()) return void panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 });
   if (!source?.width) return;
   const to = panel.getBoundingClientRect();
   const scale = Math.min(1, Math.max(source.width / to.width, source.height / to.height, 0.12));
@@ -156,7 +157,7 @@ export function shrink(panel: Element | null, pill: Element | null, morph: Eleme
   if (!animates(panel) || !animates(pill) || !animates(morph)) return Promise.resolve();
   const a = panel.getBoundingClientRect();
   const b = pill.getBoundingClientRect();
-  const timing = { duration: CLOSE_MS, easing: EASE_MORPH, fill: "both" as const };
+  const timing = { duration: CLOSE_MS, easing: VIEWER_EASE, fill: "both" as const };
   const shape = (r: DOMRect, radius: number) => ({
     left: `${r.left}px`,
     top: `${r.top}px`,

@@ -13,6 +13,7 @@ import { storedFlag, storeFlag } from "./sessions";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 import { brandName, workingWave } from "./ui";
+import { reducedMotion } from "./viewer-shell";
 import {
   box,
   clamp,
@@ -25,7 +26,6 @@ import {
   resized,
   shrink,
   snapFor,
-  still,
   storedFrame,
   storeFrame,
   type Frame,
@@ -256,7 +256,7 @@ class AppChat extends LitElement {
     const source = this.launcher?.getBoundingClientRect();
     this.stopMotion();
     this.open = open;
-    this.closing = !open && !still();
+    this.closing = !open && !reducedMotion();
     storeFlag(OPEN_KEY + this.app.id, open);
     void this.updateComplete.then(() => {
       if (!open) {
