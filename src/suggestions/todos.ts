@@ -6,6 +6,7 @@ import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
 import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
 import { isAgentReply } from "../sessions/items.ts";
+import { errMessage } from "../util/errors.ts";
 import { scopeId } from "../types.ts";
 import type { Cron } from "../triggers/types.ts";
 
@@ -48,28 +49,29 @@ export interface TodoProfile extends ManagedCronClaim {
 }
 
 const REFRESH_AFTER_MS = 4 * 60 * 60_000;
-const MAX_CLOSED = 50;
+const CLOSED_IN_TASK = 50;
 
 const todoList = z
   .array(
     z.object({
-      id: z.string().min(1).max(64),
-      title: z.string().trim().min(1).max(80),
-      prompt: z.string().trim().min(1).max(1200),
+      id: z.string().min(1),
+      title: z.string().trim().min(1),
+      prompt: z.string().trim().min(1),
       icon: z.string().refine(validIcon),
-      source: z.string().trim().min(1).max(60),
+      source: z.string().trim().min(1),
     }),
   )
-  .max(MAX_TODOS)
-  .refine((todos) => new Set(todos.map((todo) => todo.id)).size === todos.length);
+  .refine((todos) => new Set(todos.map((todo) => todo.id)).size === todos.length, "duplicate to-do ids");
 
-function parseTodos(text: string): Todo[] | undefined {
+function parseTodos(text: string, sessionId: string): Todo[] | undefined {
   try {
     const parsed = todoList.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
+    if (parsed.success) return parsed.data;
+    console.warn(`[todos] session ${sessionId} returned an invalid list: ${z.prettifyError(parsed.error)}`);
+  } catch (cause) {
+    console.warn(`[todos] session ${sessionId} did not return JSON: ${errMessage(cause)}: ${text.slice(0, 200)}`);
   }
+  return undefined;
 }
 
 export function createTodoService(deps: {
@@ -85,7 +87,7 @@ export function createTodoService(deps: {
 
   const actionFor = (closed: ClosedTodo[] = []) =>
     closed.length
-      ? `${TODOS_TASK}\n\nThe owner already closed these. Do not list them again:\n${JSON.stringify(closed.map(({ title, status }) => ({ title, status })))}`
+      ? `${TODOS_TASK}\n\nThe owner already closed these. Do not list them again:\n${JSON.stringify(closed.slice(-CLOSED_IN_TASK).map(({ title, status }) => ({ title, status })))}`
       : TODOS_TASK;
 
   const syncAction = async (cronId: string, profile: TodoProfile) => {
@@ -106,7 +108,7 @@ export function createTodoService(deps: {
       const seq = await deps.sessions.latestItemSeq(session.id);
       const items = await deps.sessions.getItems(session.id, { sinceSeq: Math.max(0, seq - 20), limit: 20 });
       const text = items.findLast(isAgentReply)?.text;
-      const result = typeof text === "string" ? parseTodos(text) : undefined;
+      const result = typeof text === "string" ? parseTodos(text, session.id) : undefined;
       if (result) return { runs, result, firedAt: run.firedAt };
     }
     return { runs, result: undefined, firedAt: 0 };
@@ -119,10 +121,7 @@ export function createTodoService(deps: {
 
   return {
     async get(principalId: string, timezone = "UTC"): Promise<{ todos: Todo[]; pending: boolean }> {
-      const seen = { lastSeenAt: now() };
-      const stored = await deps.store.putIfAbsent(principalId, { timezone, ...seen });
-      await deps.store.merge(principalId, seen);
-      let profile = { ...stored, ...seen };
+      let profile = await deps.store.putIfAbsent(principalId, { timezone, lastSeenAt: now() });
       if (!profile.cronId || profile.arming) {
         profile = await claimManagedCron(
           deps,
@@ -142,6 +141,9 @@ export function createTodoService(deps: {
       const cron = await deps.crons.get(profile.cronId!);
       if (!owned(cron, principalId) || cron.archived) return { todos: [], pending: false };
       const { runs, result, firedAt } = await latest(cron, principalId);
+      const lastFire = runs.at(-1)?.firedAt;
+      if (lastFire !== undefined && profile.lastSeenAt <= lastFire)
+        await deps.store.merge(principalId, { lastSeenAt: now() });
       let pending = runs.some((run) => run.status === "running");
       const stale = now() - REFRESH_AFTER_MS;
       if (!pending && cron.enabled && firedAt <= stale && (profile.lastRefreshAt ?? 0) <= stale) {
@@ -168,7 +170,7 @@ export function createTodoService(deps: {
         closed: [
           ...(value.closed ?? []).filter((entry) => entry.id !== id),
           { id, title: todo.title, status, at: now() },
-        ].slice(-MAX_CLOSED),
+        ],
       }));
       if (updated) await syncAction(cron.id, updated);
       return Boolean(updated);
