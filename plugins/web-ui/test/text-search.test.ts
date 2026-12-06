@@ -14,6 +14,7 @@ test("search highlighting marks every match, case-insensitively, beside characte
     return [...host.querySelectorAll("mark")].map((mark) => mark.textContent);
   };
   assert.deepEqual(marks("Deploy the app, then redeploy", ["deploy"]), ["Deploy", "deploy"]);
+  assert.deepEqual(marks("Search redesign", ["sea", "search"]), ["Search"]);
   assert.deepEqual(marks("İstanbul deploy notes", ["deploy", "notes"]), ["deploy", "notes"]);
   assert.equal(host.textContent, "İstanbul deploy notes");
 });
