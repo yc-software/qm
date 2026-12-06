@@ -57,6 +57,7 @@ import {
   seal,
   openSession,
   openImpersonation,
+  impersonationFor,
   openTmp,
   setCookie,
   sessionCookieHeaders,
@@ -884,6 +885,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
     }
     const signedOutSession = currentSession(req);
+    const endedImpersonation =
+      signedOutSession && impersonationFor(signedOutSession, req.headers.cookie, impersonateKey, Date.now());
+    if (endedImpersonation)
+      await coreImpersonate("stop", signedOutSession.sub, endedImpersonation.target, signedOutSession.t);
     const trustedSignOut = Boolean(trustedSubjectPrefix && signedOutSession?.sub.startsWith(trustedSubjectPrefix));
     const redirectTo = signedOutSession && (!AUTH_BROKER_UPSTREAM || trustedSignOut) ? "/auth/signed-out" : "/";
     setSession(res, [

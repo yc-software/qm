@@ -828,6 +828,13 @@ test("impersonate: an admin starts it, gets a cookie, and can stop it", async ()
   });
   assert.equal(stop.status, 200);
   assert.match(stop.headers.get("set-cookie") ?? "", /portal_impersonate=;[^,]*Max-Age=0/);
+
+  lastImpersonateIdentity = null;
+  await fetch(`${base}/auth/logout`, {
+    method: "POST",
+    headers: { cookie: `${sessionCookie("U-admin")}; ${impCookie}`, origin: PUBLIC, accept: "application/json" },
+  });
+  assert.ok(lastImpersonateIdentity, "signing out mid-impersonation tells core it stopped");
 });
 
 test("the deployment live session forwards both credentials only on its exact route", async () => {
