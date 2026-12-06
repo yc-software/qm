@@ -2177,14 +2177,17 @@ export function buildApp(
     },
   });
   const uiState = artifactMap<PersistedUiState>("web_ui_state");
+  const cachedMessages: Pick<SurfaceCache, "readMessages"> = {
+    readMessages: (container, opts) => surfaceCache.readMessages(container, opts),
+  };
   const surfaces = createSurfaceRegistry({
     surfaces: [
-      createSlackSurface({ deliveries }),
+      createSlackSurface({ deliveries, surfaceCache: cachedMessages }),
       ...(config.genericChat
         ? [
             createGenericChatSurface({
               deliveries,
-              surfaceCache: { readMessages: (container, opts) => surfaceCache.readMessages(container, opts) },
+              surfaceCache: cachedMessages,
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
             }),

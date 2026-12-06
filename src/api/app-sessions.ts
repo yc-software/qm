@@ -13,7 +13,7 @@ import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
-import { isUserItem, type Item, messageTs, proseText } from "../sessions/items.ts";
+import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
@@ -862,7 +862,7 @@ export function createSessionMethods(
     async expandSideChat(principalId, sessionId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session?.sideChat || !(await mayWriteSession(principalId, session))) return null;
-      await deps.sessions.expandSideChat(sessionId);
+      await deps.sessions.updateSideChat(sessionId, { expanded: true });
       const expanded = await sessionForViewer(sessionId, principalId);
       return expanded && withoutStoredFacts(expanded);
     },
@@ -1344,7 +1344,7 @@ export function createSessionMethods(
       const fork = async (projectMembers?: readonly string[]) => {
         const visible = (await transcripts.forViewer(sessionId, principalId)).items;
         const upToSeq = opts?.upToSeq;
-        const copied = upToSeq === undefined ? visible : visible.filter((item) => item.seq <= upToSeq);
+        const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
         if (
           opts?.sideChat &&
           (!isSideChatAnchor(opts.sideChat) || !copied.some((item) => item.seq === opts.sideChat!.entrySeq))
@@ -1359,10 +1359,7 @@ export function createSessionMethods(
           source.channelName,
           "web",
         );
-        const copiedItems = await deps.sessions.appendMany(
-          { sessionId: forked.id },
-          copied.map(({ sessionId: _sessionId, seq: _seq, createdAt: _createdAt, ...item }) => item),
-        );
+        const copiedItems = await deps.sessions.appendCopies({ sessionId: forked.id }, copied);
         const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
         if (forkBoundarySeq !== null) {
           await deps.sessions.updateForkProvenance(forked.id, {

@@ -1,6 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
+import type { SideChatSourceEdit } from "../core/side-chat-edit.ts";
 import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
 import { rankedSkills } from "../skills/materialize.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
@@ -217,6 +218,7 @@ export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) =
 
 export interface ToolContext extends SurfaceToolDeps {
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
+  editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
   selfApi?: SelfApiCall;
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;
@@ -1067,7 +1069,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const { handle } = await machine(sandboxId);
           await withAbort(() => deps.sandbox.writeFile(handle, path, parked.text), signal);
           return {
-            content: `[copied the full output (${parked.text.length} chars) to ${path} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
+            content: `[copied the full output (${parked.text.length} chars) to ${posixJoin(handle.rootDir, path)} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
             sourceScopeId: writableScopeId,
           };
         }

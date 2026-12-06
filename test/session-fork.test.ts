@@ -66,11 +66,18 @@ test("forking copies the transcript into a fresh independent web session", async
 });
 
 test("upToSeq truncates the copy at the cut point", async () => {
-  const { app } = freshApp();
+  const { app, sessions } = freshApp();
   await app.turn(dm("Keep this turn", "web:U1:f2"));
   const r2 = await app.turn(dm("Drop this turn", "web:U1:f2"));
   const sid = r2.sessionId!;
-  const secondUser = (await app.getSession(sid))!.items.filter(isUserItem)[1]!;
+  const { items } = (await app.getSession(sid))!;
+  const secondUser = items.filter(isUserItem)[1]!;
+  const reply = items.find((item) => item.kind === "AgentMessage" && item.seq < secondUser.seq)!;
+  await sessions.appendEdit(
+    { sessionId: sid },
+    { kind: "Retraction", targetSeq: reply.seq, body: { action: "edited", text: "Kept, edited later" } },
+    reply.seq,
+  );
 
   const fork = await app.forkSession(sid, "U1", { upToSeq: secondUser.seq - 1 });
   assert.ok(fork);
@@ -78,6 +85,7 @@ test("upToSeq truncates the copy at the cut point", async () => {
   const copiedTexts = fork.items.filter(isUserItem).map((e) => e.text ?? "");
   assert.ok(copiedTexts.some((t) => t.includes("Keep this turn")));
   assert.ok(!copiedTexts.some((t) => t.includes("Drop this turn")));
+  assert.equal(fork.items.find((item) => item.kind === "Retraction")?.body.text, "Kept, edited later");
   assert.equal(fork.session.forkBoundarySeq, fork.items.at(-1)?.seq);
 });
 

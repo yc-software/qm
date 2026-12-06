@@ -230,11 +230,11 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows[0] ? rowToSession(rows[0]) : null;
     },
 
-    async expandSideChat(sessionId) {
-      await q(
-        "UPDATE sessions SET side_chat = jsonb_set(side_chat, '{expanded}', 'true') WHERE id = $1 AND side_chat IS NOT NULL",
-        [sessionId],
-      );
+    async updateSideChat(sessionId, patch) {
+      await q("UPDATE sessions SET side_chat = side_chat || $2::jsonb WHERE id = $1 AND side_chat IS NOT NULL", [
+        sessionId,
+        JSON.stringify(patch),
+      ]);
     },
 
     async updateForkProvenance(sessionId, provenance): Promise<void> {
