@@ -74,12 +74,12 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         const healSurface = !!surface && !s.surface;
         const healFire = facts?.fireAndForget === true && !s.fireAndForget;
         if (healSurface || healFire) {
-          await q(
-            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3 WHERE id = $1",
+          const [healed] = await q(
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR ($3 AND type = 'dm') WHERE id = $1 RETURNING fire_and_forget",
             [s.id, surface ?? null, healFire],
           );
           if (healSurface) s.surface = surface;
-          if (healFire) s.fireAndForget = true;
+          if (healed?.fire_and_forget === true) s.fireAndForget = true;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
@@ -321,6 +321,44 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
     },
 
+    async shareChat(tenant, rosterFrom, sessionIds, memberIds, scopeId, spawnMeta) {
+      await db.forTenant(tenant).q(
+        `WITH moved AS (
+           UPDATE sessions s
+              SET type = 'group', fire_and_forget = false, scope_id = $4, spawn_meta = COALESCE(m.meta, s.spawn_meta)
+             FROM unnest($3::text[], $5::text[]) AS m(id, meta)
+            WHERE s.tenant_id = $1 AND s.id = m.id
+           RETURNING s.id
+         ), roster AS (
+           SELECT principal_id FROM participants WHERE tenant_id = $1 AND session_id = $2
+           UNION SELECT unnest($6::text[])
+         )
+         INSERT INTO participants(tenant_id, session_id, principal_id)
+         SELECT $1, moved.id, roster.principal_id FROM moved CROSS JOIN roster
+         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
+        [
+          tenant.id,
+          rosterFrom,
+          [...sessionIds],
+          scopeId,
+          sessionIds.map((id) => {
+            const meta = spawnMeta.get(id);
+            return meta ? JSON.stringify(meta) : null;
+          }),
+          [...memberIds],
+        ],
+      );
+    },
+
+    async unshareChat(tenant, sessionIds, memberId) {
+      await db
+        .forTenant(tenant)
+        .q(
+          "DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND principal_id = ANY($3::text[])",
+          [tenant.id, [...sessionIds], rosterIds(memberId)],
+        );
+    },
+
     async deleteSession(sessionId): Promise<void> {
       await withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);
@@ -493,7 +531,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q),
+    ...createSessionParticipants(q, db.forTenant),
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
     ...createSessionMeetings(db),

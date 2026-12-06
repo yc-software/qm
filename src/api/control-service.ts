@@ -45,7 +45,13 @@ import {
   ARTIFACT_NOUN,
 } from "./artifact-share.ts";
 import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
-import { administersCron, canAdministerCron, managesPersonaCron, ownsCron } from "./cron-administration.ts";
+import {
+  administersCron,
+  canAdministerCron,
+  managesPersonaCron,
+  ownsCron,
+  retiresCron,
+} from "./cron-administration.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
@@ -235,7 +241,7 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
   return "soul_update_failed";
 }
 
-export { administersCron, canAdministerCron };
+export { administersCron, canAdministerCron, retiresCron };
 
 async function inShareAudience(
   app: App,
@@ -472,6 +478,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     id: string,
     capability: CapabilityClaims,
     allowOwnFire = false,
+    mayChange: typeof retiresCron = administersCron,
   ): Promise<ControlOk<{ cron: Cron; ownFire: boolean }> | ControlErr<"not_found" | "forbidden">> {
     const ownFire = allowOwnFire && capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
     const allowed = ownFire
@@ -480,8 +487,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     if (!allowed) return { ok: false, code: "not_found", message: `no cron ${id}` };
     const cron = await app.getCron(id);
     if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-    if (!(await administersCron(app, cron, capability)))
-      return { ok: false, code: "forbidden", message: "not your cron" };
+    if (!(await mayChange(app, cron, capability))) return { ok: false, code: "forbidden", message: "not your cron" };
     return { ok: true, cron, ownFire };
   }
   async function authorizedWebhook(
@@ -783,7 +789,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async deleteCron(id, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCron(id, capability, false, retiresCron);
       if (!auth.ok) return auth;
       await app.deleteCron(id, capability);
       await notifyEdit(auth.cron, capability, ["deleted"]);
@@ -791,7 +797,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async setCronEnabled(id, enabled, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
       await app.setCronEnabled(id, enabled);

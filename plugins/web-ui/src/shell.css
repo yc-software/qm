@@ -30,6 +30,10 @@
   --radius-lg: 16px;
   --chat-pad: 16px;
   --composer-inset: 13px;
+  --mention: #1264a3;
+  --mention-bg: rgb(29 155 209 / 0.1);
+  --mention-bg-hover: rgb(29 155 209 / 0.2);
+  --mention-active: #1164a3;
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
   /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
      as the rhythm between message blocks. */
@@ -89,6 +93,10 @@
 }
 
 .dark {
+  --mention: oklch(0.8 0.07 250);
+  --mention-bg: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
+  --mention-bg-hover: color-mix(in srgb, oklch(0.8 0.07 250) 28%, transparent);
+  --mention-active: #1d6fb8;
   --ultrafast-accent: #ceadff;
   --markdown-link: #4c8edb;
   --cta: oklch(0.42 0.085 250);
@@ -1160,10 +1168,6 @@ a.navrow {
 .session-fork-badge:disabled {
   cursor: default;
 }
-.session-tools {
-  gap: 2px;
-  flex: none;
-}
 .session-tool {
   display: inline-flex;
   align-items: center;
@@ -1179,58 +1183,126 @@ a.navrow {
   cursor: pointer;
   white-space: nowrap;
 }
-.session-tool:hover {
+.members-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin-left: auto;
+  padding: 0 8px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+  font-weight: 600;
+  cursor: pointer;
+}
+.members-button:hover {
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
   color: var(--foreground);
 }
-.session-tool.active {
-  background: color-mix(in srgb, var(--secondary) 85%, transparent);
-  color: var(--foreground);
+.members-button .group-avatar-stack > .inbox-avatar {
+  width: 22px;
+  height: 22px;
+  border-color: var(--background);
+  border-radius: 6px;
+  font-size: 9px;
 }
-.session-tool-count {
-  min-width: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--secondary) 90%, transparent);
+.members-sub {
+  margin: 4px 0 0;
   color: var(--muted-foreground);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 15px;
-  text-align: center;
+  font-size: var(--font-13);
 }
-.session-tool.active .session-tool-count,
-.session-tool:hover .session-tool-count {
+.project-dialog.members-dialog {
+  margin-top: max(var(--dialog-pad-top), 12vh);
+  overflow: visible;
+}
+.members-field .members-chip {
+  height: 28px;
+  padding: 0 4px 0 2px;
+  border-radius: 6px;
+  background: var(--secondary);
+  border-color: transparent;
   color: var(--foreground);
 }
-.session-heading.as-link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  text-align: left;
-  color: inherit;
-  font: inherit;
+.members-field .members-chip > .inbox-avatar {
+  border-radius: 4px;
 }
-.session-heading.as-link:hover .session-title {
-  text-decoration: underline;
+.members-picker {
+  position: relative;
+  margin-top: 16px;
+}
+.members-field {
+  height: auto;
+  min-height: 42px;
+  flex-wrap: wrap;
+  padding: 5px 8px 5px 12px;
+  row-gap: 4px;
+  cursor: text;
+}
+.members-field input {
+  flex: 1 0 120px;
+  height: 30px;
+  font-size: var(--font-14);
+}
+.slash-popover.members-suggest {
+  top: calc(100% + 4px);
+  bottom: auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+.members-add-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.members-add-foot .members-sub {
+  flex: 1;
+  margin: 0;
+}
+.members-list {
+  margin-top: 12px;
+}
+.members-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--font-13);
+}
+.members-chip > .inbox-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 9px;
+}
+.mention-add-dialog .project-dialog-head h2 {
+  margin: 2px 0 0;
+}
+.mention-add-dialog .project-icon-button {
+  margin: -6px -6px 0 0;
+}
+.mention-add-dialog p {
+  margin: 10px 0 0;
+  font-size: var(--font-14);
+}
+.mention-add-dialog .project-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 22px;
+}
+.session-tool:hover {
+  background: color-mix(in srgb, var(--secondary) 70%, transparent);
+  color: var(--foreground);
 }
 .pane .session-topbar {
   margin: -28px -28px 12px;
   position: sticky;
   top: -28px;
   z-index: 5;
-}
-.scoped-view .pane-title {
-  font-size: var(--font-14);
-  font-weight: 550;
-  color: var(--muted-foreground);
-}
-.scoped-view .pane-subtitle {
-  display: none;
-}
-.scoped-view .list-page-head,
-.scoped-view .pane-head {
-  margin-bottom: 8px;
 }
 .session-crumb.as-link {
   border: 0;
@@ -3848,6 +3920,39 @@ qm-draft .draft-card-body {
 .composer-input::placeholder {
   color: var(--muted-foreground);
 }
+.composer-input.mentioning {
+  position: relative;
+  z-index: 1;
+  color: transparent;
+  caret-color: var(--foreground);
+}
+.composer-mention-layer {
+  position: absolute;
+  z-index: 0;
+  margin: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: transparent;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+.composer-mention {
+  border-radius: 3px;
+  color: var(--mention);
+  background: var(--mention-bg);
+  box-shadow:
+    -2px 0 0 var(--mention-bg),
+    2px 0 0 var(--mention-bg);
+}
+.composer-mention.hovered {
+  background: var(--mention-bg-hover);
+  box-shadow:
+    -2px 0 0 var(--mention-bg-hover),
+    2px 0 0 var(--mention-bg-hover);
+}
 .composer-approval-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3953,8 +4058,7 @@ qm-draft .draft-card-body {
   flex: 0 0 auto;
   color: var(--muted-foreground);
 }
-.emoji-completion,
-.mention-completion {
+.emoji-completion {
   width: min(300px, calc(100vw - 36px));
 }
 :is(.emoji-completion, .mention-completion) .slash-option {
@@ -3969,11 +4073,76 @@ qm-draft .draft-card-body {
   font-size: 18px;
   line-height: 1;
 }
+.mention-completion {
+  box-shadow: var(--chat-surface-shadow);
+}
+.mention-completion .slash-option {
+  min-height: 38px;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: var(--font-14);
+}
+.mention-completion .slash-icon,
 .mention-completion .slash-icon .inbox-avatar {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 10px;
+  width: 26px;
+  height: 26px;
+}
+.mention-completion .slash-icon .inbox-avatar {
+  border-radius: 7px;
+  font-size: 11px;
+}
+.completion-names {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  height: 1.45em;
+  line-height: 1.45;
+  overflow: hidden;
+}
+.completion-label {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-completion .completion-label {
+  font-weight: 700;
+}
+.completion-detail {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.completion-end {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  white-space: nowrap;
+}
+.completion-end .chat-search-kbd {
+  font-family: inherit;
+}
+.mention-completion .slash-option:hover:not(.active) {
+  background: transparent;
+}
+.mention-completion .slash-option.active {
+  background: var(--mention-active);
+  color: #fff;
+}
+.mention-completion .slash-option.active :is(.completion-detail, .completion-end) {
+  color: rgb(255 255 255 / 0.8);
+}
+.mention-completion .slash-option.active .chat-search-kbd {
+  border-color: rgb(255 255 255 / 0.35);
+  background: rgb(255 255 255 / 0.15);
+  color: #fff;
 }
 .slash-name {
   flex: 0 0 auto;
@@ -7322,18 +7491,6 @@ h3.ambient-field-label {
   font-weight: 400;
 }
 
-.split-single-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-@container pane-canvas (max-width: 700px) {
-  .split-single-tools {
-    display: none;
-  }
-}
-
 .split-dock > .dv-dockview {
   width: 100%;
   height: 100%;
@@ -7630,12 +7787,6 @@ h3.ambient-field-label {
 
 .split-tools-menu {
   z-index: 60;
-}
-
-.split-tools-menu-sep {
-  height: 1px;
-  margin: 5px 4px;
-  background: var(--border);
 }
 
 /* In the strip the shared hover wash needs to differ from the strip's own background. */
@@ -9240,10 +9391,67 @@ h3.ambient-field-label {
   background: color-mix(in srgb, var(--secondary) 76%, var(--background));
 }
 .slack-mention {
-  padding: 0 3px;
-  border-radius: 4px;
-  color: var(--cta);
-  background: color-mix(in srgb, var(--cta) 10%, transparent);
+  padding: 0 2px;
+  border-radius: 3px;
+  color: var(--mention);
+  background: var(--mention-bg);
+}
+.slack-mention.hovered {
+  background: var(--mention-bg-hover);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.mention-card {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  min-width: 240px;
+  max-width: 340px;
+  padding: 18px 22px 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: var(--chat-surface-shadow);
+  font-size: var(--font-15);
+  animation: mention-card-in 120ms ease-out;
+}
+@keyframes mention-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+.mention-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mention-card-head > .inbox-avatar {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  border-radius: 8px;
+  font-size: var(--font-16);
+}
+.mention-card-head strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-20);
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-card-handle {
+  margin-top: 12px;
+}
+.mention-card-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted-foreground);
 }
 .inbox-text-link {
   color: var(--cta);
@@ -9261,11 +9469,6 @@ h3.ambient-field-label {
   color: var(--foreground);
   background: color-mix(in srgb, oklch(0.85 0.16 90) 45%, transparent);
   font-weight: 500;
-}
-:root.dark .slack-mention,
-.dark .slack-mention {
-  color: oklch(0.8 0.07 250);
-  background: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
 }
 :root.dark .slack-mention.self,
 .dark .slack-mention.self {
@@ -9829,9 +10032,6 @@ h3.ambient-field-label {
 .mobile-menu-btn {
   display: none;
 }
-.session-tools-more {
-  display: none;
-}
 @keyframes sheet-in {
   from {
     transform: translateY(24px);
@@ -9887,6 +10087,11 @@ h3.ambient-field-label {
     opacity: 0;
     pointer-events: none;
   }
+  :where(html:not(.desktop-embed)) .members-button {
+    height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
   :where(html:not(.desktop-embed)) .sidebar-collapse-toggle {
     width: 44px;
     height: 44px;
@@ -9920,21 +10125,6 @@ h3.ambient-field-label {
     font-size: 15px;
     font-weight: 550;
   }
-  :where(html:not(.desktop-embed)) .session-tools {
-    display: none;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more {
-    display: flex;
-    flex: none;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more-btn {
-    width: 44px;
-    height: 44px;
-    max-width: none;
-    padding: 0;
-    justify-content: center;
-    color: var(--foreground);
-  }
   :where(html:not(.desktop-embed)) .chat-topbar .topbar-actions .icon-btn {
     width: 44px;
     height: 44px;
@@ -9951,11 +10141,13 @@ h3.ambient-field-label {
     grid-template-rows: minmax(44px, auto);
   }
   :where(html:not(.desktop-embed)) .pane > .list-page-head:first-child,
-  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child {
+  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child,
+  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child {
     margin-top: -44px;
   }
   :where(html:not(.desktop-embed)) .pane > .list-page-head:first-child > :first-child,
-  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child > :first-child {
+  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child > :first-child,
+  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child > :first-child {
     padding-left: 48px;
   }
   :where(html:not(.desktop-embed)) .pane-title {
@@ -10119,12 +10311,6 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .chat-topbar:has(.menu-popover:not([hidden])) {
     z-index: 60;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more .menu-option {
-    align-items: center;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more .menu-option-copy {
-    flex: 1;
   }
   :where(html:not(.desktop-embed)) .menu-title {
     padding: 10px 12px 6px;

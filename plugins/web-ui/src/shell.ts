@@ -125,7 +125,6 @@ import {
 } from "./personas";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
-import { setScopedSession } from "./session-scope";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
@@ -164,7 +163,7 @@ import {
 } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
-export { appState, can, type Me, type View } from "./shell-state";
+export { appState, can, type View } from "./shell-state";
 
 let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
@@ -237,7 +236,7 @@ setSigninRequiredHandler((detail) => {
 onExitCanvas(() => exitSplitIfActive());
 
 export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
-export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
+const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
 
 function viewUrlItem(): string | null {
   if (appState.currentView === "app") return pinnedAppTarget();
@@ -401,7 +400,7 @@ export async function signOut(): Promise<void> {
   location.href = redirectTo;
 }
 
-export async function exitImpersonation(): Promise<void> {
+async function exitImpersonation(): Promise<void> {
   try {
     await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } });
   } catch {
@@ -555,7 +554,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
   `);
 }
 
-export type AuthGate =
+type AuthGate =
   { kind: "portal" } | { kind: "unreachable" } | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
@@ -719,7 +718,7 @@ function inboxNavRow(): TemplateResult {
   </a>`;
 }
 
-export function renderSidebarFooter(): void {
+function renderSidebarFooter(): void {
   if (!footerEl) return;
   render(
     html`
@@ -937,7 +936,6 @@ function onNavClick(e: Event): void {
   if (pinRow?.dataset.pin) {
     if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
     e.preventDefault();
-    setScopedSession(null);
     openPinnedApp(pinRow.dataset.pin);
     switchView("app");
     closeSidebarOnNarrowView();
@@ -948,7 +946,6 @@ function onNavClick(e: Event): void {
   if (!isView(view)) return;
   if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
   e.preventDefault();
-  setScopedSession(null);
   switchView(view);
   closeSidebarOnNarrowView();
 }
@@ -1121,7 +1118,7 @@ function refreshActiveView(v: View): void {
   }
 }
 
-export function showMainEmpty(text: string): void {
+function showMainEmpty(text: string): void {
   exitSplitIfActive();
   mainConversation().state.host = null;
   if (appState.mainEl)

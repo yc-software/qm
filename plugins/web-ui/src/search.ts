@@ -4,6 +4,8 @@ import { ChevronDown, MessageSquare, Search, Sparkles } from "lucide";
 import { api, fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
 import { isActiveRow, rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { mentionName } from "./mention-card";
+import { plainMentions } from "./mention-wire";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
 import { destinations } from "./browse";
@@ -410,7 +412,11 @@ function askQm(): void {
 }
 
 function hitSnippet(hit: ChatSearchHit): string {
-  return plainText(hit.surface === "slack" ? slackWireToPlain(stripSlackDirectives(hit.snippet)) : hit.snippet);
+  return plainText(
+    hit.surface === "slack"
+      ? slackWireToPlain(stripSlackDirectives(hit.snippet))
+      : plainMentions(hit.snippet, mentionName),
+  );
 }
 
 function hitWho(hit: ChatSearchHit): string {

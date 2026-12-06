@@ -35,6 +35,37 @@ enum SlackText {
     return out
   }
 
+  static func mentionLinks(_ text: String) -> String {
+    var out = ""
+    var rest = Substring(text)
+    while let open = rest.range(of: "<@") {
+      out += rest[..<open.lowerBound]
+      let body = rest[open.upperBound...]
+      guard let close = body.firstIndex(of: ">") else {
+        out += "<@"
+        rest = body
+        continue
+      }
+      let inner = body[..<close]
+      let parts = inner.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+      let id = String(parts[0])
+      guard !id.isEmpty, !id.contains(where: \.isWhitespace),
+        !inner.contains(where: { $0 == "<" || $0.isNewline })
+      else {
+        out += "<@"
+        rest = body
+        continue
+      }
+      let label = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+      let name = (label.isEmpty ? String(id.split(separator: "@").first ?? "") : label)
+        .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+      let target = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+      out += "[@\(name)](qm-mention:\(target))"
+      rest = body[body.index(after: close)...]
+    }
+    return out + String(rest)
+  }
+
   private static let marks: [Character: String] = ["*": "**", "_": "_", "~": "~~"]
   private static let markdownSyntax = Set("\\`*_~[]()<>#+-=.!|&")
 
