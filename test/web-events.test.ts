@@ -6,14 +6,11 @@ import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { createWebEvents } from "../src/api/routes/web-events.ts";
-import { installPrincipalLinks } from "../src/directory/person.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
-import type { OwnedLedgerEvent } from "../src/loops/ledger-events.ts";
 import type { Delivery } from "../src/types.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
-import { personalScope } from "../src/types.ts";
 
 const config = testConfig({ signingSecret: "web-events-signing-secret-0123456789abc" });
 const built = stopAtEnd(buildApp(config));
@@ -105,7 +102,7 @@ test("the live-update stream answers with the relay's SSE headers and only to a 
   assert.equal(response.status, 404);
 });
 
-test("a person sees their own deliveries, session states and inbox items and nobody else's", async (t) => {
+test("a person sees their own deliveries and session states and nobody else's", async (t) => {
   const alice = await listen(browserSessionCookie("alice"), t);
   const bob = await listen(browserSessionCookie("bob"), t);
   await until(() => (alice.raw() && bob.raw() ? true : undefined), "both streams to open");
@@ -136,22 +133,6 @@ test("a person sees their own deliveries, session states and inbox items and nob
     seen(alice, "session_state", (d) => d.threadRef === "web:alice:t1"),
     "alice's own state",
   );
-
-  const { loop } = await built.loops.store.create({
-    owner: "alice",
-    createdBy: "alice",
-    ownerScopeId: personalScope("alice"),
-    name: "Triage",
-    playbook: "triage",
-    successCondition: "done",
-  });
-  await built.loops.items.ingest([{ loopId: loop.id, dedupeKey: "ITEM-1", sourcePayload: { n: 1 } }]);
-  const item = await until(
-    seen(alice, "inbox_item", (d) => d.loopId === loop.id),
-    "alice's inbox item",
-  );
-  const [ingested] = await built.loops.items.byLoop(loop.id);
-  assert.deepEqual(item.data, { loopId: loop.id, itemId: ingested!.id, op: "ingest" });
 
   built.sessionStateBus.emit({ threadRef: "web:bob:sentinel", state: "working", at: 3 });
   await until(
@@ -206,9 +187,6 @@ function fakeHub(t: TestContext, pending: Delivery[] = []) {
   const acked: string[] = [];
   let state: (event: SessionStateEvent) => void = () => {};
   let stateResync: () => void = () => {};
-  let ledger: (event: OwnedLedgerEvent) => void = () => {};
-  const owners = new Map<string, string>();
-  const managers = new Set<string>();
   let failures = 0;
   const app = {
     pendingDeliveries: async () => {
@@ -224,37 +202,14 @@ function fakeHub(t: TestContext, pending: Delivery[] = []) {
       stateResync = opts?.onResync ?? (() => {});
       return () => {};
     },
-    subscribeLedgerEvents: (cb: typeof ledger) => {
-      ledger = cb;
-      return () => {};
-    },
-    membershipControlsScope: async (scope: string) => scope.startsWith("group:"),
-    managesScope: async (who: string, scope: string) => scope === "group:core" && managers.has(who),
-    samePerson: async (a: string, b: string) => a === b,
   };
-  const deps = {
-    loops: {
-      store: {
-        get: async (id: string) => {
-          if (id === "broken") throw new Error("db");
-          return owners.has(id) ? { id, owner: "alice", ownerScopeId: owners.get(id)! } : null;
-        },
-      },
-    },
-    identity: {
-      refresh: async () => {},
-      classify: (id: string) => ({ id, type: id === "carol" ? "deactivated" : "internal" }),
-    },
-  } as unknown as Pick<ServerDeps, "loops" | "identity">;
   t.mock.timers.enable({ apis: ["setInterval"] });
-  const hub = createWebEvents(app as never, deps);
+  const hub = createWebEvents(app as never, {});
   hub.start();
   t.after(() => hub.stop());
   return {
     hub,
     acked,
-    owners,
-    managers,
     fail: (times: number) => (failures = times),
     drain: async () => {
       t.mock.timers.tick(2_500);
@@ -262,10 +217,6 @@ function fakeHub(t: TestContext, pending: Delivery[] = []) {
     },
     state: (event: SessionStateEvent) => state(event),
     stateResync: () => stateResync(),
-    ledger: async (event: OwnedLedgerEvent) => {
-      ledger(event);
-      await settled();
-    },
   };
 }
 
@@ -319,44 +270,4 @@ test("a session state without participants goes to the web thread's owner, and r
   bob.close();
   world.state({ threadRef: "web:bob:t", state: "idle", at: 4 });
   assert.equal(parse(bob.text).length, 1);
-});
-
-test("inbox items reach exactly the active watchers who can administer the loop, including group scopes and aliases", async (t) => {
-  const world = fakeHub(t);
-  installPrincipalLinks({
-    canonical: (key) => (key === "bob-slack" ? "bob" : undefined),
-    aliases: () => [],
-    userId: () => undefined,
-    claim: () => {},
-  });
-  t.after(() => installPrincipalLinks(null));
-  world.owners.set("mine", personalScope("alice"));
-  world.owners.set("team", "group:core");
-  world.managers.add("alice").add("bob").add("carol");
-  const streams = Object.fromEntries(
-    ["alice", "bob-slack", "carol", "mallory"].map((user) => {
-      const res = fakeRes();
-      world.hub.stream(user, res, undefined);
-      return [user, res];
-    }),
-  );
-  const items = (user: string) => parse(streams[user]!.text).filter((f) => f.event === "inbox_item");
-  await world.ledger({ loopId: "mine", itemId: "i1", op: "ingest", at: 1, owner: "alice" });
-  await world.ledger({ loopId: "team", itemId: "i2", op: "triage", at: 2, owner: "alice" });
-  await world.ledger({ loopId: "missing", itemId: "i3", op: "triage", at: 3, owner: "alice" });
-  assert.deepEqual(
-    items("alice").map((f) => f.data),
-    [
-      { loopId: "mine", itemId: "i1", op: "ingest" },
-      { loopId: "team", itemId: "i2", op: "triage" },
-    ],
-  );
-  assert.deepEqual(
-    items("bob-slack").map((f) => f.data),
-    [{ loopId: "team", itemId: "i2", op: "triage" }],
-  );
-  assert.deepEqual(items("carol"), []);
-  assert.deepEqual(items("mallory"), []);
-  await world.ledger({ loopId: "broken", itemId: "i4", op: "triage", at: 4, owner: "alice" });
-  assert.equal(parse(streams.mallory!.text).at(-1)?.event, "inbox_resync");
 });

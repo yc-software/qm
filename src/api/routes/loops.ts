@@ -58,7 +58,7 @@ export function forInboxLoopsPeople(routes: Route<ApiCtx>[]): Route<ApiCtx>[] {
   }));
 }
 
-export function actingPrincipal(ctx: ApiCtx): ActingPrincipal | null {
+function actingPrincipal(ctx: ApiCtx): ActingPrincipal | null {
   if (ctx.capability)
     return { actorId: ctx.capability.actorId, scopeId: ctx.capability.scopeId as ScopeId, capability: ctx.capability };
   if (ctx.actor?.p) return { actorId: ctx.actor.p };

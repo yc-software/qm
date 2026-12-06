@@ -317,7 +317,7 @@ test("a steer delivered by notification is screened in the context of the turn i
       turnStarted();
       await turnHeld;
     }
-    if (headers.get("x-qm-purpose") === "security_screen" && String(init?.body).includes("UPDATED_INBOX_SNAPSHOT"))
+    if (headers.get("x-qm-purpose") === "security_screen" && String(init?.body).includes("summarize again"))
       screens.push(contextHeaders(headers));
     return new Response(anthropicStream('{"decision":"auto"}'), { headers: { "content-type": "text/event-stream" } });
   }) as typeof fetch;
@@ -337,7 +337,7 @@ test("a steer delivered by notification is screened in the context of the turn i
       signals,
     }),
   });
-  const thread = "web:alice:inbox";
+  const thread = "web:alice:default";
   const turn = orchestrator.handleTurn(dm(thread, "hello", { surface: "web", runId: "run-steered" }));
   await started;
   const steer = (ts: string) =>
@@ -350,7 +350,6 @@ test("a steer delivered by notification is screened in the context of the turn i
         actor: { externalId: actor.id },
         conversation: { kind: "dm", threadRef: thread },
         text: "summarize again",
-        conversationHeader: "UPDATED_INBOX_SNAPSHOT",
       },
     });
   const sender = { sessionId: "session-sender", actorId: "U2", scopeId: personalScope("U2"), origin: "cron" as const };

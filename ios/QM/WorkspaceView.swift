@@ -6,7 +6,7 @@ struct WorkspaceDestination: Identifiable {
   let icon: String
   var section: String {
     switch id {
-    case "inbox", "calendar", "voice.html", "contexts", "files": "Your work"
+    case "calendar", "voice.html", "contexts", "files": "Your work"
     case "crons", "webhooks", "loops": "Automations"
     default: "Tools and settings"
     }
@@ -26,11 +26,7 @@ struct WorkspaceDestination: Identifiable {
       .init(id: "settings", title: "Settings", icon: "gearshape"),
     ]
     if identity.permissions?.contains("inbox") == true {
-      destinations.insert(
-        contentsOf: [
-          .init(id: "inbox", title: "Inbox", icon: "tray"),
-          .init(id: "calendar", title: "Calendar", icon: "calendar"),
-        ], at: 0)
+      destinations.insert(.init(id: "calendar", title: "Calendar", icon: "calendar"), at: 0)
     }
     if identity.permissions?.contains("loops") == true {
       destinations.append(.init(id: "loops", title: "Loops", icon: "repeat"))
@@ -73,7 +69,6 @@ struct WorkspaceDestinationView: View {
     case "keychain": NativeKeychainView(client: client)
     case "settings": NativeSettingsView(client: client, identity: identity)
     case "loops": NativeLoopsView(client: client)
-    case "inbox": NativeInboxView(client: client, user: identity.user)
     case "memory": NativeMemoryView(client: client)
     case "voice.html": VoiceView(client: client)
     default: EmptyView()

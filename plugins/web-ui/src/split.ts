@@ -34,7 +34,6 @@ import {
   type SplitEdge,
 } from "./split-layout";
 import { SplitDropPreview } from "./split-drop-preview";
-import { paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
 import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
@@ -325,8 +324,6 @@ function ensureCanvas(): boolean {
 }
 
 function paneSeedTitle(params: PaneParams): string {
-  const entry = paneKindEntry(params);
-  if (entry) return entry.kind.title(entry.id);
   return params.sessionId ? "Conversation" : "New session";
 }
 
@@ -815,7 +812,7 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}`;
     })
     .join("~");
 }
@@ -843,7 +840,7 @@ function refreshHeaders(): void {
 export function singlePaneSessionId(): string | null {
   if (!dockApi || dockApi.panels.length !== 1) return null;
   const params = panelParams(dockApi.panels[0]!);
-  return paneKindEntry(params) ? null : (params.sessionId ?? null);
+  return params.sessionId ?? null;
 }
 
 function paneSession(panel: IDockviewPanel): CoreSession | undefined {
@@ -864,16 +861,9 @@ export function focusedPaneSession(): CoreSession | undefined {
 
 function paneTitle(panel: IDockviewPanel): string {
   const params = panelParams(panel);
-  const entry = paneKindEntry(params);
-  if (entry) return entry.kind.title(entry.id);
   const session = paneSession(panel);
   if (session) return sessionTitle(session);
   return params.sessionId ? "Conversation" : "New session";
-}
-
-function paneKindBadge(panel: IDockviewPanel): number {
-  const entry = paneKindEntry(panelParams(panel));
-  return entry ? entry.kind.badge(entry.id) : 0;
 }
 
 function paneScopeId(panel: IDockviewPanel): string | null {
@@ -903,7 +893,6 @@ function paneBackground(panel: IDockviewPanel): RowIndicators["background"] {
 class PaneContent implements IContentRenderer {
   readonly element: HTMLElement;
   conversation: Conversation | null = null;
-  private kindPane: { dispose(): void } | null = null;
   private readonly chatEl: HTMLElement;
   private readonly zonesEl: HTMLElement;
   private readonly resize: ResizeObserver;
@@ -987,16 +976,6 @@ class PaneContent implements IContentRenderer {
     this.loaded = true;
     this.syncDensity();
     const { sessionId, threadRef, scopeId } = this.params;
-    const entry = paneKindEntry(this.params);
-    if (entry) {
-      this.kindPane = entry.kind.mount({
-        host: this.chatEl,
-        id: entry.id,
-        density: () => this.density,
-        onDensityChange: (handler) => this.redrawOnResize.push(handler),
-      });
-      return;
-    }
     const conversation = this.ensureConversation();
     const wanted =
       sessionId ?? (threadRef ? (sessionsState.list.find((s) => s.threadRef === threadRef)?.id ?? null) : null);
@@ -1054,8 +1033,6 @@ class PaneContent implements IContentRenderer {
     this.disposed = true;
     this.resize.disconnect();
     paneContents.delete(this.panelId);
-    this.kindPane?.dispose();
-    this.kindPane = null;
     if (this.conversation) disposeConversation(this.conversation);
   }
 }
@@ -1163,38 +1140,6 @@ class PaneTab implements ITabRenderer {
     this.panel ??= dockApi?.getPanel(this.panelId) ?? null;
     const panel = this.panel;
     if (!panel) return;
-    const entry = paneKindEntry(panelParams(panel));
-    if (entry) {
-      const title = entry.kind.title(entry.id);
-      const count = entry.kind.badge(entry.id);
-      render(
-        html`
-          <span class="pane-kind-glyph">${icon(entry.kind.glyph, 12)}</span>
-          <span class="split-pane-title-text">${title}</span>
-          ${count > 0 ? html`<span class="pane-kind-count" title=${`${count} waiting on you`}>${count}</span>` : nothing}
-          ${
-            this.inStrip
-              ? html`<span class="split-tab-actions"
-                  ><button
-                    class="icon-btn subtle split-tab-close"
-                    type="button"
-                    ${tip("Close pane")}
-                    aria-label="Close pane"
-                    @click=${(e: Event) => {
-                      e.stopPropagation();
-                      closePanels([panel]);
-                    }}
-                  >
-                    ${icon(X, 13)}
-                  </button></span
-                >`
-              : nothing
-          }
-        `,
-        this.element,
-      );
-      return;
-    }
     const title = paneTitle(panel);
     const crumb = paneCrumb(panel);
     const working = paneIsWorking(panel);
@@ -1377,8 +1322,7 @@ class GroupActions implements IHeaderActionsRenderer {
     const panel = activePanel();
     const scope = panel ? paneScopeId(panel) : null;
     const single = dockApi?.panels.length === 1;
-    const sessionId =
-      panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
+    const sessionId = panel ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
     const maximized = props.api.isMaximized();
     if (single) this.menuOpen = false;
     const closeMenu = (): void => {
@@ -1511,7 +1455,7 @@ class GroupActions implements IHeaderActionsRenderer {
             </span>`
       }
       ${
-        panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
+        panel && !paneHeaderExtraKey(sessionId ?? undefined)
           ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" })
           : nothing
       }

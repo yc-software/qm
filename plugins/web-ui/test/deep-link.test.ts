@@ -148,18 +148,6 @@ test("/c/<id> is accepted as an alias for /s/<id> (links shared from Slack)", ()
   });
 });
 
-test("sent and pending email URLs use the same id route shape", () => {
-  for (const base of ["", "/web-ui"]) {
-    const path = deepLinkPath(base, "inbox", null, null, "96e58b52e75bf97f");
-    assert.equal(path, `${base}/inbox/96e58b52e75bf97f`);
-    assert.deepEqual(parseDeepLink(base, path, ""), {
-      view: "inbox",
-      session: null,
-      item: "96e58b52e75bf97f",
-    });
-  }
-});
-
 test("in-app session links resolve to the session and optional message seq", () => {
   const origin = "https://qm.example.com";
   assert.deepEqual(sessionLinkTarget(`${origin}/s/abc`, origin, ""), { session: "abc", seq: null });

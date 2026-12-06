@@ -117,7 +117,7 @@ test("single-pane navigation follows the pane identity without depending on the 
 test("background canvas updates preserve non-chat detail routes", async () => {
   known = [];
   await canvas(session("first"));
-  for (const view of ["crons", "webhooks", "inbox", "skills", "contexts"]) {
+  for (const view of ["crons", "webhooks", "skills", "contexts"]) {
     shell.appState.currentView = view;
     history.replaceState(null, "", `/${view}/detail`);
     sessions.sessionsState.list[0].title = `Renamed for ${view}`;

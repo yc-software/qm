@@ -8,7 +8,7 @@ Source updates invalidate old held drafts before processing the new conversation
 
 ## Preview rollout
 
-The durable `inbox_loops` feature flag defaults off. Enable it only for the intended `personal:<principal>` scopes in Admin → Feature flags. It is the only gate for Inbox and Loops in the web UI: both the UI permissions and server routes enforce it. Event receipt and background processing also check the source owner's flag. Revocation retains queued work without accepting or processing more events.
+The durable `inbox_loops` feature flag defaults off. Enable it only for the intended `personal:<principal>` scopes in Admin → Feature flags. It is the only gate for Loops, To-dos and Calendar in the web UI: both the UI permissions and server routes enforce it. Event receipt and background processing also check the source owner's flag. Revocation retains queued work without accepting or processing more events.
 
 Slack receipt recovery covers events already persisted by QM. There is no Slack history reconciliation yet. Enable Slack's Delayed Events option for extended delivery retries; Gmail has history reconciliation as described below.
 
@@ -65,8 +65,8 @@ tracked conversation from its source, discovers new ones in the scan window, and
 hands any conversation whose newest message changed since the last look to one
 model verdict (`needs_reply`, `resolved` or `noise`, with a one-line reason and,
 for `needs_reply`, a draft in the owner's voice). The verdict is the only writer
-of an item's needs-reply state; sending or dismissing in the Inbox are the only
-human-set states.
+of an item's needs-reply state; sending or dismissing an item from its loop are the
+only human-set states.
 
 - **Realtime nudges.** QM's Slack bot and Gmail history (INBOX and SENT) bump a
   tracked conversation's `sourceAt` through the per-Loop internal `conversation`

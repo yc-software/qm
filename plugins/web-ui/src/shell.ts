@@ -138,7 +138,6 @@ import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
-import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -262,7 +261,6 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
     if (target) openKeychainItemById(target);
   }
   switchView(view, historyMode);
-  if (view === "inbox") routeInboxHistory(item);
 }
 
 async function restoreChatsEntry(sessionId: string | null): Promise<void> {
@@ -356,7 +354,6 @@ export async function signOut(): Promise<void> {
   }
   appState.me = null;
   closeBrowse();
-  resetInboxState();
   clearAllDrafts();
   exitSplitIfActive();
   mainConversation().resetChatState();
@@ -966,9 +963,6 @@ function showView(v: View): void {
       } else showChats();
       break;
     }
-    case "inbox":
-      void renderInbox();
-      break;
     case "app":
     case "calendar":
       renderPinnedApp();
@@ -1014,9 +1008,6 @@ function showView(v: View): void {
 
 function resetActiveDetail(v: View): void {
   switch (v) {
-    case "inbox":
-      resetActiveInboxItem();
-      break;
     case "webhooks":
       resetActiveWebhook();
       break;
@@ -1042,9 +1033,6 @@ function refreshActiveView(v: View): void {
     case "chats":
       if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
       else void renderChatsPage();
-      break;
-    case "inbox":
-      void renderInbox();
       break;
     case "app":
     case "calendar":
@@ -1236,7 +1224,7 @@ export function replacePanePreservingFocus(host: HTMLElement): void {
 window.addEventListener("popstate", () => {
   if (!appState.me) return;
   cancelNavigation();
-  const routed = ["crons", "webhooks", "inbox", "skills", "personas", "keychain"];
+  const routed = ["crons", "webhooks", "skills", "personas", "keychain"];
   const { view: linkedView, session, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
   const view = isView(linkedView) ? linkedView : "chats";
   if (view === appState.currentView && routed.includes(view)) {
@@ -1244,8 +1232,7 @@ window.addEventListener("popstate", () => {
     else if (view === "webhooks") routeWebhooksHistory(item);
     else if (view === "skills") routeSkillsHistory(item);
     else if (view === "personas") routePersonasHistory(item);
-    else if (view === "keychain") routeKeychainHistory(item);
-    else routeInboxHistory(item);
+    else routeKeychainHistory(item);
     return;
   }
   if (view !== "chats") openViewAt(view, item, "replace");

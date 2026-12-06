@@ -1787,18 +1787,10 @@ export interface SessionStateEvent {
   notice?: ReplyNotice;
 }
 
-export interface InboxItemEvent {
-  loopId: string;
-  itemId: string;
-  op: string;
-}
-
 export function subscribeDeliveries(
   onThread: (threadRef: string) => void,
   onSessionState?: (event: SessionStateEvent) => void,
   onResync?: () => void,
-  onInboxItem?: (event: InboxItemEvent) => void,
-  onInboxResync?: () => void,
 ): () => void {
   if (typeof EventSource === "undefined") return () => {};
   let everOpened = false;
@@ -1817,26 +1809,16 @@ export function subscribeDeliveries(
       watchSilence();
       if (everOpened) {
         onResync?.();
-        onInboxResync?.();
       }
       everOpened = true;
     };
     es.addEventListener("session_state_resync", () => onResync?.());
-    es.addEventListener("inbox_resync", () => onInboxResync?.());
     es.addEventListener("session_state", (e: MessageEvent) => {
       try {
         const ev = JSON.parse(e.data) as SessionStateEvent;
         if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") onSessionState?.(ev);
       } catch (err) {
         swallow("web-ui: handle session-state frame", err);
-      }
-    });
-    es.addEventListener("inbox_item", (e: MessageEvent) => {
-      try {
-        const ev = JSON.parse(e.data) as InboxItemEvent;
-        if (typeof ev.loopId === "string" && typeof ev.itemId === "string") onInboxItem?.(ev);
-      } catch (err) {
-        swallow("web-ui: handle inbox-item frame", err);
       }
     });
     es.addEventListener("delivery", (e: MessageEvent) => {

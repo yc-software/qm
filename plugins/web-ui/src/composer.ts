@@ -257,7 +257,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function isPlainPersonalChat(): boolean {
     return (
       !options.slack &&
-      !ctx.inbox &&
       !ctx.chat.state.ephemeral &&
       (ctx.chat.state.scopeId ?? "personal:").startsWith("personal:") &&
       !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)

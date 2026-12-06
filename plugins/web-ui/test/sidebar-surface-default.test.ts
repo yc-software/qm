@@ -103,7 +103,6 @@ for (const stored of [null, "1", "0", "unavailable"] as const) {
         assert.ok(genericRow()?.querySelector(".surface-glyph svg:not(.slack-mark)"));
         assert.match(genericRow()?.querySelector(".session")?.getAttribute("aria-label") ?? "", /Community chat/);
       }
-      assert.equal(document.querySelector('[data-view="inbox"]'), null);
       assert.equal(document.querySelector('[data-view="calendar"]'), null);
       sidebar.setWebOnly(true);
       await sidebar.refreshSessions();

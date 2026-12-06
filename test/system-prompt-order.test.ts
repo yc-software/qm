@@ -624,48 +624,6 @@ test("scheduled-work narrowing resets the system prompt without rewriting histor
   assert.deepEqual((await sessions.getItems(first.sessionId!)).slice(0, originalItems.length), originalItems);
 });
 
-for (const mode of ["safe", "blocked", "unavailable", "ordinary", "observe"] as const) {
-  test(`live inbox steering refreshes context with ${mode} screening`, async () => {
-    const agent = createMockAgent();
-    const thread = mode === "ordinary" ? "web:alice:default" : "web:alice:inbox";
-    let prepared: Awaited<ReturnType<NonNullable<AgentTurnInput["prepareSteer"]>>> | undefined;
-    agent.runTurn = async (turn) => {
-      prepared = await turn.prepareSteer!("summarize again", {
-        surface: "web",
-        actor: { externalId: actor.id },
-        conversation: { kind: "dm", threadRef: thread },
-        text: "summarize again",
-        conversationHeader: "UPDATED_INBOX_SNAPSHOT",
-      });
-      return { reply: "done" };
-    };
-    let refreshedScreens = 0;
-    const securityScreener: SecurityScreener = {
-      provider: "test",
-      classify: async ({ payload }) => {
-        if (payload.includes("UPDATED_INBOX_SNAPSHOT")) {
-          refreshedScreens++;
-          if (mode === "unavailable") throw new Error("screen unavailable");
-          if (mode === "blocked") return { verdict: { decision: "strict" }, score: 1, threshold: 1 };
-        }
-        return { verdict: { decision: "auto" }, score: 0, threshold: 1 };
-      },
-    };
-    const { orchestrator, config } = buildOrchestrator({ agent, securityScreener });
-    if (mode === "observe") await config.setSecurityPosture(scopeId("org", ORG), "dangerous");
-    const result = await orchestrator.handleTurn(dm(thread, "hello", { surface: "web" }));
-    assert.equal(result.status, "ok", result.reason);
-    if (mode === "safe" || mode === "observe") assert.match(prepared!.text, /UPDATED_INBOX_SNAPSHOT/);
-    else if (mode === "ordinary") assert.equal(prepared!.text, "summarize again");
-    else {
-      assert.doesNotMatch(prepared!.text, /UPDATED_INBOX_SNAPSHOT/);
-      assert.match(prepared!.text, /withheld/);
-    }
-    if (mode === "ordinary") assert.equal(refreshedScreens, 0);
-    else assert.ok(refreshedScreens > 0);
-  });
-}
-
 test("a shared thread keeps one byte-identical system prompt until compaction or narrowing; additive changes emit once", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const teammate: Principal = { id: "U2", type: "internal", displayName: "Teammate" };

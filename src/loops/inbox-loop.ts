@@ -1,10 +1,7 @@
 import type { Loop } from "./types.ts";
 import { scopeId } from "../types.ts";
-import type { LoopStore } from "./loop-store.ts";
 import { latestOwnedFile, type FileArtifactStore } from "../files/file-artifact-store.ts";
 import { promptText } from "../util/text.ts";
-
-export const INBOX_SYNC_DEFAULT_EVERY_MS = 15 * 60 * 1000;
 
 export const INBOX_LEDGER_MAX_ITEMS = 500;
 
@@ -19,13 +16,6 @@ const INBOX_SOURCE_NAMES = {
 
 export type InboxSourceId = keyof typeof INBOX_SOURCE_NAMES;
 
-const INBOX_PLAYBOOK =
-  "Inbox loops are kept current by the built-in fetch and verdict pass for their source; this stored playbook is not used.";
-
-export function inboxSyncCronAction(source: InboxSourceId): string {
-  return `Read every tracked ${INBOX_SOURCE_NAMES[source].name} conversation and new ones in the scan window, then run the reply verdict on each conversation that changed.`;
-}
-
 export function inboxPlaybook(source: string, voiceProfile?: string): string {
   const name = INBOX_SOURCE_NAMES[source as InboxSourceId]?.name ?? source;
   return [
@@ -39,33 +29,6 @@ export function inboxPlaybook(source: string, voiceProfile?: string): string {
         ]
       : []),
   ].join("\n");
-}
-
-export async function ensureDefaultInboxLoops(store: LoopStore, owner: string): Promise<Loop[]> {
-  const loops: Loop[] = [];
-  for (const [source, { loopName: name }] of Object.entries(INBOX_SOURCE_NAMES)) {
-    const existing = (await store.list()).find(
-      (loop) => loop.ownerScopeId === scopeId("personal", owner) && loop.surface === `inbox:${source}`,
-    );
-    if (existing) {
-      loops.push(existing);
-      continue;
-    }
-    const { loop } = await store.create({
-      owner,
-      createdBy: owner,
-      ownerScopeId: scopeId("personal", owner),
-      name,
-      surface: `inbox:${source}`,
-      sources: [source],
-      purpose: `Messages in ${name} waiting on your reply.`,
-      playbook: INBOX_PLAYBOOK,
-      successCondition: `Every ${name} conversation needing a reply has a draft for review.`,
-      shipActions: [{ action: "send", gate: "hold" }],
-    });
-    loops.push(loop);
-  }
-  return loops;
 }
 
 export function inboxSource(loop: Loop): InboxSourceId | undefined {

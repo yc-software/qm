@@ -1,12 +1,9 @@
 import type { ServerResponse } from "node:http";
 import type { App } from "../app-types.ts";
-import type { ServerDeps } from "../deps.ts";
 import type { SessionStateEvent } from "../../runs/session-state-bus.ts";
-import type { OwnedLedgerEvent } from "../../loops/ledger-events.ts";
 import { canonicalPerson } from "../../directory/person.ts";
-import { reportFailure, swallowAs } from "../../util/errors.ts";
+import { reportFailure } from "../../util/errors.ts";
 import { createSweeper } from "../../util/sweeper.ts";
-import { canAdministerLoop } from "../loop-administration.ts";
 import type { ApiCtx, Route } from "./route.ts";
 import { sendJson } from "../http.ts";
 import { bootTenant, tenancyBooted } from "../../tenants/boot.ts";
@@ -18,16 +15,7 @@ const POLL_MS = 2_500;
 const GIVEUP_MS = 60_000;
 const HEARTBEAT_MS = 15_000;
 
-type HubApp = Pick<
-  App,
-  | "pendingDeliveries"
-  | "ackDelivery"
-  | "subscribeSessionStates"
-  | "subscribeLedgerEvents"
-  | "membershipControlsScope"
-  | "managesScope"
-  | "samePerson"
->;
+type HubApp = Pick<App, "pendingDeliveries" | "ackDelivery" | "subscribeSessionStates">;
 
 export interface WebEvents {
   stream(user: string, res: ServerResponse, tenant: Tenant | undefined): void;
@@ -46,7 +34,7 @@ const laneOf = (tenant: string | undefined): string => tenant ?? bootTenant() ??
 
 export function createWebEvents(
   app: HubApp,
-  deps: Pick<ServerDeps, "loops" | "identity"> & { deliveries?: Pick<DeliveryStore, "undeliveredTenants"> },
+  deps: { deliveries?: Pick<DeliveryStore, "undeliveredTenants"> },
 ): WebEvents {
   const lanes = new Map<string, Map<string, Set<ServerResponse>>>();
   const clientsOf = (tenant: string | undefined) => lanes.get(laneOf(tenant)) ?? new Map<string, Set<ServerResponse>>();
@@ -105,33 +93,6 @@ export function createWebEvents(
     for (const user of targets) send(tenant, user, "session_state", visible);
   };
 
-  const viewersOf = async (loopId: string, tenant: string | undefined): Promise<string[] | null> => {
-    const loop = await deps.loops.store.get(loopId);
-    if (!loop) return null;
-    const identity = deps.identity;
-    await identity.refresh();
-    const candidates = [...clientsOf(tenant).keys()];
-    const allowed = await Promise.all(
-      candidates.map(
-        async (id) =>
-          (!identity || identity.classify(id).type === "internal") && canAdministerLoop(app, loop, { actorId: id }),
-      ),
-    );
-    return candidates.filter((_, i) => allowed[i]);
-  };
-  const forwardInboxItem = async (event: OwnedLedgerEvent): Promise<void> => {
-    const tenant = boundTenant();
-    if (!event.loopId || !event.itemId || !clientsOf(tenant).size) return;
-    if (tenancyBooted() && !tenant) return;
-    const viewers = await viewersOf(event.loopId, tenant).catch(swallowAs("web: inbox item viewers", undefined));
-    if (viewers === undefined) {
-      for (const user of clientsOf(tenant).keys()) send(tenant, user, "inbox_resync", {});
-      return;
-    }
-    const frame = { loopId: event.loopId, itemId: event.itemId, op: event.op ?? "" };
-    for (const user of viewers ?? []) send(tenant, user, "inbox_item", frame);
-  };
-
   let unsubscribe: Array<() => void> = [];
   return {
     stream(user, res, tenant) {
@@ -161,7 +122,6 @@ export function createWebEvents(
       if (unsubscribe.length) return;
       unsubscribe = [
         app.subscribeSessionStates(forwardSessionState, { onResync: () => broadcast("session_state_resync") }),
-        app.subscribeLedgerEvents(forwardInboxItem, { onResync: () => broadcast("inbox_resync") }),
       ];
       sweeper.start();
     },

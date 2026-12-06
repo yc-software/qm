@@ -1,10 +1,8 @@
-import { type DurableMapSelect } from "../src/persistence/durable-map.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import type { LoopItem } from "../src/loops/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  INBOX_SUMMARY_FIELDS,
   agentDraftOf,
   createLoopItemLedger,
   loopItemId,
@@ -394,48 +392,6 @@ test("continuing a sent reply clears the old draft without losing chat or allowi
   assert.equal(await ledger.reopen(ordinary.id, { sentReply: true }), null);
 });
 
-test("summaries pick the inbox preview fields from the source payload without scanning the ledger", async (t) => {
-  const backing = testMap<LoopItem>();
-  const ledger = createLoopItemLedger(backing);
-  await ledger.ingest([
-    entry({
-      sourcePayload: {
-        title: "Budget",
-        from: "Ada",
-        snippet: "can you look at this?",
-        participants: [{ id: "U1", name: "Alex" }],
-        sentChat: true,
-        privateDetail: "hidden",
-      },
-      proposal: { by: "agent", data: { body: "Draft" } },
-    }),
-    entry({ loopId: "unselected", sourcePayload: { title: "Other" } }),
-  ]);
-  const stored = structuredClone(await ledger.get(loopItemId(LOOP, "gmail:thread-1")));
-  t.mock.method(backing, "all", async () => {
-    assert.fail("summaries must not scan the full ledger");
-  });
-  const originalSelect = backing.select.bind(backing);
-  t.mock.method(backing, "select", async (query: DurableMapSelect<LoopItem, keyof LoopItem>) => {
-    assert.deepEqual(query.where, { field: "loopId", anyOfFold: [LOOP] });
-    assert.deepEqual(query.omit, ["proposal", "agentDrafts", "thread"]);
-    assert.deepEqual(query.pickNested, { sourcePayload: [...INBOX_SUMMARY_FIELDS] });
-    return originalSelect(query);
-  });
-  const summaries = await ledger.summaries([LOOP]);
-  assert.equal(summaries.length, 1);
-  const [summary] = summaries;
-  assert.deepEqual(summary!.sourcePayload, {
-    title: "Budget",
-    from: "Ada",
-    snippet: "can you look at this?",
-    participants: [{ id: "U1", name: "Alex" }],
-    sentChat: true,
-  });
-  for (const key of ["proposal", "thread", "agentDrafts"]) assert.ok(!(key in summary!));
-  assert.deepEqual(await ledger.get(loopItemId(LOOP, "gmail:thread-1")), stored);
-});
-
 test("ingest batches per-loop locks and writes and skips duplicate events", async () => {
   const backing = testMap<LoopItem>();
   const seed = createLoopItemLedger(backing);
@@ -453,7 +409,6 @@ test("ingest batches per-loop locks and writes and skips duplicate events", asyn
         return backing.mutateMany(updates);
       },
     },
-    undefined,
     {
       lock: {
         ...createNoopAdvisoryLock(),
@@ -538,10 +493,6 @@ test("annotations flow into summaries only through the inbox preview fields", as
   });
   assert.equal(updated!.sourcePayload!.title, "Updated title");
   assert.deepEqual(updated!.sourcePayload!.reactions, ["eyes"]);
-  const [summary] = await ledger.summaries([LOOP]);
-  assert.equal(summary!.sourcePayload!.title, "Updated title");
-  assert.deepEqual(summary!.sourcePayload!.participants, updated!.sourcePayload!.participants);
-  assert.equal(summary!.sourcePayload!.reactions, undefined);
   assert.deepEqual((await ledger.get(item!.id))!.sourcePayload, updated!.sourcePayload);
 });
 

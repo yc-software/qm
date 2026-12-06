@@ -45,7 +45,7 @@ export function createConversation(host: ConvHost, composerOptions?: ComposerOpt
 
 export function openThreadPane(
   threadRef: string,
-  host: Pick<ConvHost, "container" | "visible" | "inbox" | "onState" | "onToolFinished">,
+  host: Pick<ConvHost, "container" | "visible" | "onState" | "onToolFinished">,
   composerOptions?: ComposerOptions,
   contextName: string | null = null,
 ): Conversation {
@@ -161,18 +161,6 @@ export function onExitCanvas(fn: () => void): void {
   exitCanvas = fn;
 }
 
-let inboxItemHandler: ((event: { loopId: string; itemId: string; op: string }) => void) | null = null;
-
-export function onInboxItemEvent(fn: (event: { loopId: string; itemId: string; op: string }) => void): void {
-  inboxItemHandler = fn;
-}
-
-let inboxResyncHandler: (() => void) | null = null;
-
-export function onInboxResync(fn: () => void): void {
-  inboxResyncHandler = fn;
-}
-
 let deliveryStreamOpen = false;
 
 function refreshCachedThread(threadRef: string): void {
@@ -232,8 +220,6 @@ export function ensureDeliveryStream(): void {
       resyncUiCanvas(openIds);
       catchUpAll();
     },
-    (event) => inboxItemHandler?.(event),
-    () => inboxResyncHandler?.(),
   );
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") catchUpAll();

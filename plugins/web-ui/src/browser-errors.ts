@@ -18,7 +18,6 @@ const API_RESOURCES = new Set([
   "deliveries",
   "directory",
   "files",
-  "inbox",
   "keychain",
   "loops",
   "memory",

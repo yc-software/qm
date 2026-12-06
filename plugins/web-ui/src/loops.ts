@@ -195,13 +195,11 @@ async function setLoopIcon(loop: LoopView, value: string | null | File): Promise
     const icon = value instanceof File ? await readLoopIcon(value) : value;
     await api(`/api/loops/${encodeURIComponent(loop.id)}`, { method: "PATCH", body: JSON.stringify({ icon }) });
     iconPickerOpen = false;
-    const { refreshInbox } = await import("./inbox");
-    await refreshInbox({ silent: true });
   });
   loopsHost?.querySelector<HTMLElement>(".loop-icon-picker summary")?.focus();
 }
 
-export function openLoop(id: string): void {
+function openLoop(id: string): void {
   resetActiveLoop();
   activeLoopId = id;
   void refreshDetail(id);

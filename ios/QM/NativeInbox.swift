@@ -81,380 +81,9 @@ struct NativeInboxItem: Decodable, Identifiable {
   var canReopen: Bool { state == "dismissed" }
   var leadsGroup: Bool { !handled && triage?.groupId == id }
 }
-struct NativeInboxLoop: Decodable, Identifiable {
-  struct Sync: Decodable {
-    let id: String
-    let enabled: Bool
-    let lastFiredAt: Double?
-  }
-  let id: String
-  let name: String
-  let source: String?
-  let sources: [String]?
-  let selected: Bool?
-  var count: Int?
-  let syncCron: Sync?
-  let ingestionActive: Bool?
-  let prioritize: Bool?
-}
-struct NativeInboxFeed: Decodable {
-  let selected: [NativeInboxLoop]
-  let available: [NativeInboxLoop]
-  let items: [NativeInboxItem]
-  let total: Int
-  let nextCursor: String?
-  let filter: String
-}
 struct NativeInboxDetail: Decodable {
   let item: NativeInboxItem
   let outputs: [NativeLoopOutput]?
-}
-
-@MainActor @Observable
-final class InboxModel {
-  let client: APIClient
-  var items: [NativeInboxItem] = []
-  var selected: [NativeInboxLoop] = []
-  var available: [NativeInboxLoop] = []
-  private(set) var total = 0
-  var loaded = false
-  private(set) var filter = "human"
-  var nextCursor: String?
-  var busy = false
-  var error: String?
-  var notice: String?
-  private let loader = LoadGuard()
-  var loading: Bool { loader.loading }
-  private var cursors: Set<String> = []
-  private var completedQuery = ""
-  private var requested = (view: "open", loop: "all")
-  static let filters = [
-    (id: "all", label: "All emails"), (id: "human", label: "Light filtering"),
-    (id: "triaged", label: "Heavy filtering"),
-  ]
-  init(client: APIClient) { self.client = client }
-  func completed(view: String, loop: String) -> Bool { completedQuery == "\(view)|\(loop)" }
-  func showsEmptyState(view: String, loop: String) -> Bool {
-    items.isEmpty && loaded && error == nil && completed(view: view, loop: loop)
-  }
-  func filtersEmail(_ loop: String) -> Bool {
-    loop == "all" || selected.contains { $0.id == loop && $0.sources?.contains("gmail") == true }
-  }
-  func selectFilter(_ value: String) async {
-    struct Receipt: Decodable { let ok: Bool }
-    guard !busy, value != filter else { return }
-    busy = true
-    loader.cancel()
-    defer { busy = false }
-    do {
-      let receipt: Receipt = try await client.fetch(
-        "api/ui-state",
-        body: [
-          "key": "inbox-filter", "value": value,
-          "updatedAt": Int(Date().timeIntervalSince1970 * 1000),
-        ], method: "PUT")
-      await reload()
-      notice = receipt.ok ? nil : "Filter not saved. A newer filter was saved elsewhere."
-    } catch { notice = "Filter not saved. \(error.localizedDescription)" }
-  }
-  func load(view: String, loop: String, reset: Bool = true, afterMutation: Bool = false) async {
-    guard !busy || afterMutation else { return }
-    if !reset && (loading || nextCursor == nil) { return }
-    requested = (view, loop)
-    let cursor = reset ? nil : nextCursor
-    let completing = "\(view)|\(loop)"
-    let refreshing = reset && !afterMutation && completing == completedQuery && !cursors.isEmpty
-    if reset && !refreshing { cursors = [] }
-    var query: [URLQueryItem] = []
-    if view != "open" { query.append(.init(name: "view", value: view)) }
-    if loop != "all" { query.append(.init(name: "loopId", value: loop)) }
-    if let cursor { query.append(.init(name: "cursor", value: cursor)) }
-    await loader.run(restart: reset) {
-      try await client.fetch("api/inbox", query: query) as NativeInboxFeed
-    } apply: { result in
-      selected = result.selected
-      available = result.available
-      total = result.total
-      let fresh = Set(result.items.map(\.id))
-      let keeping = refreshing && result.nextCursor != nil && result.filter == filter
-      filter = result.filter
-      let later =
-        keeping ? items.suffix(from: (items.lastIndex { fresh.contains($0.id) } ?? -1) + 1) : []
-      if reset { items = [] }
-      if reset && !keeping { cursors = [] }
-      var ids = Set(items.map(\.id))
-      items.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
-      items.append(contentsOf: later)
-      if let cursor { cursors.insert(cursor) }
-      if !keeping {
-        if let next = result.nextCursor, cursors.contains(next) {
-          nextCursor = nil
-          throw QMError.message("The inbox did not advance. Refresh to try again.")
-        }
-        nextCursor = result.nextCursor
-      }
-      loaded = true
-      completedQuery = completing
-      error = nil
-    } failed: {
-      completedQuery = completing
-      error = $0.localizedDescription
-    }
-  }
-  func prioritizes(_ item: NativeInboxItem) -> Bool {
-    item.triage?.priority != nil
-      || selected.contains { $0.id == item.loopId && $0.prioritize == true }
-  }
-  func reload() async {
-    await load(view: requested.view, loop: requested.loop, afterMutation: true)
-  }
-  func groupSize(_ item: NativeInboxItem) -> Int {
-    guard item.leadsGroup, nextCursor == nil || items.last?.triage?.groupId != item.id else {
-      return 1
-    }
-    return max(1, items.count { !$0.handled && $0.triage?.groupId == item.id })
-  }
-  func openCount(_ loop: String) -> Int {
-    loop == "all" ? total : selected.first { $0.id == loop }?.count ?? 0
-  }
-  func reconcile(_ item: NativeInboxItem, wasHandled: Bool) {
-    guard item.handled != wasHandled else {
-      if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
-      return
-    }
-    items.removeAll { $0.id == item.id }
-    let change = item.handled ? -1 : 1
-    total = max(0, total + change)
-    if let index = selected.firstIndex(where: { $0.id == item.loopId }) {
-      selected[index].count = max(0, (selected[index].count ?? 0) + change)
-    }
-  }
-  func enableSync(_ loop: NativeInboxLoop, view: String, active: String) async throws {
-    guard !busy else { return }
-    busy = true
-    loader.cancel()
-    defer { busy = false }
-    let _: MutationReceipt = try await client.fetch(
-      "api/inbox/sync-cron", body: ["enabled": true, "loopId": loop.id])
-    await load(view: view, loop: active, afterMutation: true)
-  }
-  func select(_ loop: NativeInboxLoop, view: String, active: String) async throws -> String {
-    guard !busy else { return active }
-    busy = true
-    loader.cancel()
-    defer { busy = false }
-    var ids = selected.map(\.id)
-    if ids.contains(loop.id) { ids.removeAll { $0 == loop.id } } else { ids.append(loop.id) }
-    let _: MutationReceipt = try await client.fetch("api/inbox/selection", body: ["loopIds": ids])
-    let next = active == "all" || ids.contains(active) ? active : "all"
-    await load(view: view, loop: next, afterMutation: true)
-    return next
-  }
-}
-
-struct NativeInboxView: View {
-  let user: String
-  @State private var model: InboxModel
-  @State private var view = "open"
-  @State private var loop = "all"
-  @State private var managing = false
-  @State private var opened: NativeInboxItem?
-  @State private var opening = false
-  @State private var refreshing = false
-  @State private var loadingMore = false
-  @Environment(\.scenePhase) private var phase
-  init(client: APIClient, user: String) {
-    self.user = user
-    _model = State(initialValue: InboxModel(client: client))
-  }
-  var body: some View {
-    QMList {
-      Picker("Status", selection: $view) {
-        Text("Open").tag("open")
-        Text("Handled").tag("handled")
-        Text("Sent actions").tag("sent")
-      }.pickerStyle(.segmented)
-      NavigationLink("Sent mail") { NativeSentMailView(client: model.client, user: user) }
-      Picker("Source", selection: $loop) {
-        Text(model.loaded ? "All (\(model.openCount("all")))" : "All").tag("all")
-        ForEach(model.selected) { Text("\($0.name) (\(model.openCount($0.id)))").tag($0.id) }
-      }
-      if view == "open" && model.filtersEmail(loop) {
-        Picker(
-          "Email filter",
-          selection: Binding(
-            get: { model.filter },
-            set: { value in Task { await model.selectFilter(value) } })
-        ) {
-          ForEach(InboxModel.filters, id: \.id) { Text($0.label).tag($0.id) }
-        }
-      }
-      if let notice = model.notice { Text(notice).foregroundStyle(QMTheme.warning) }
-      if let error = model.error { Text(error).foregroundStyle(.red) }
-      if model.loading && !model.loaded && model.error == nil {
-        NativeCollectionLoading(label: "Loading inbox", symbol: "tray")
-      }
-      ForEach(model.items) { item in
-        NativeLinkRow {
-          opened = item
-          opening = true
-        } label: {
-          VStack(alignment: .leading, spacing: 7) {
-            Text(item.title).font(.headline).lineLimit(2)
-            if let from = item.sourcePayload.from { Text(from).font(.subheadline) }
-            Text(
-              item.sourcePayload.snippet.map(item.sourcePayload.readable) ?? item.parkedReason
-                ?? item.summary ?? ""
-            ).font(
-              .subheadline
-            ).foregroundStyle(.secondary).lineLimit(3)
-            Text(caption(item)).font(.caption)
-          }
-        }
-      }
-      if model.nextCursor != nil {
-        if loadingMore && model.loading {
-          NativeCollectionRefreshHeader(label: "Loading more inbox items")
-        }
-        Button("Load more") {
-          Task {
-            loadingMore = true
-            defer { loadingMore = false }
-            await model.load(view: view, loop: loop, reset: false)
-          }
-        }.disabled(model.loading)
-      }
-      if model.showsEmptyState(view: view, loop: loop) {
-        ContentUnavailableView(
-          view == "handled"
-            ? "No handled items"
-            : view == "sent"
-              ? "No sent actions" : loop == "all" ? "You're caught up" : "No open items",
-          systemImage: "tray",
-          description: Text(
-            view == "open" && model.filter == "triaged" && model.filtersEmail(loop)
-              ? "Choose Light filtering or All emails to see more."
-              : loop == "all"
-                ? "Items from your selected loops will appear here."
-                : "No items in this source match the selected status."))
-      }
-    }
-    .navigationTitle("Inbox").scrollContentBackground(.hidden).background(QMTheme.paper)
-    .modifier(
-      NativeCollectionRefresh(
-        active: (refreshing || !model.completed(view: view, loop: loop)) && model.loading
-          && (model.loaded || (refreshing && model.error != nil)),
-        label: "Refreshing inbox")
-    )
-    .toolbar { Button("Manage sources", systemImage: "tray.2") { managing = true } }
-    .task(id: "\(view)|\(loop)|\(phase == .active)") {
-      guard phase == .active else { return }
-      while !Task.isCancelled {
-        await model.load(view: view, loop: loop)
-        do { try await Task.sleep(for: .seconds(15)) } catch { return }
-      }
-    }
-    .onChange(of: model.selected.map(\.id)) { _, sources in
-      if loop != "all" && !sources.contains(loop) { loop = "all" }
-    }
-    .refreshable { await refresh() }
-    .navigationDestination(isPresented: $opening) {
-      if let opened {
-        NativeInboxItemView(client: model.client, user: user, original: opened, inbox: model)
-          .id(opened.id)
-      }
-    }
-    .sheet(
-      isPresented: $managing, onDismiss: { Task { await refresh() } },
-      content: { NativeInboxSources(model: model, view: view, loop: $loop) })
-  }
-
-  private func refresh() async {
-    refreshing = true
-    defer { refreshing = false }
-    await model.load(view: view, loop: loop)
-  }
-
-  private func caption(_ item: NativeInboxItem) -> String {
-    var parts = [item.kind.capitalized, item.state]
-    if !item.handled && item.priority != "normal" { parts.append(item.priority.capitalized) }
-    let size = model.groupSize(item)
-    if size > 1 {
-      parts.append("Group of \(size)")
-    } else if !item.handled && item.triage?.groupId != nil {
-      parts.append("Grouped")
-    }
-    return parts.joined(separator: " · ")
-  }
-}
-
-struct NativeInboxSources: View {
-  @Bindable var model: InboxModel
-  let view: String
-  @Binding var loop: String
-  @Environment(\.dismiss) private var dismiss
-  @State private var error: String?
-  var body: some View {
-    NavigationStack {
-      QMList {
-        if let error = error ?? model.error { Text(error).foregroundStyle(.red) }
-        ForEach(model.available) { source in
-          Button {
-            Task { await toggle(source) }
-          } label: {
-            Label(
-              source.name,
-              systemImage: model.selected.contains { $0.id == source.id }
-                ? "checkmark.circle.fill" : "circle")
-          }
-        }
-        if model.available.isEmpty {
-          if model.loading && !model.loaded && error == nil && model.error == nil {
-            NativeCollectionLoading(label: "Loading sources", symbol: "tray", rows: 3)
-          } else if model.loaded && error == nil && model.error == nil {
-            ContentUnavailableView("No sources available", systemImage: "tray")
-          }
-        }
-        ForEach(model.selected) { source in
-          Section(source.name) {
-            if source.source != nil && source.syncCron?.enabled != true {
-              Button("Turn on scheduled sync") {
-                Task {
-                  await attempt { try await model.enableSync(source, view: view, active: loop) }
-                }
-              }
-            }
-            if let cron = source.syncCron {
-              Button("Sync now") { Task { await sync(cron) } }
-            }
-            Button("Remove from Inbox", role: .destructive) { Task { await toggle(source) } }
-          }
-        }
-      }
-      .disabled(model.busy).navigationTitle("Inbox sources").toolbar {
-        Button("Done") { dismiss() }.disabled(model.busy)
-      }
-    }
-  }
-  private func attempt(_ change: () async throws -> Void) async {
-    do {
-      try await change()
-      error = nil
-    } catch { self.error = error.localizedDescription }
-  }
-  private func toggle(_ source: NativeInboxLoop) async {
-    await attempt { loop = try await model.select(source, view: view, active: loop) }
-  }
-  private func sync(_ cron: NativeInboxLoop.Sync) async {
-    guard !model.busy else { return }
-    model.busy = true
-    defer { model.busy = false }
-    await attempt {
-      let _: MutationReceipt = try await model.client.fetch(
-        "api/crons/\(cron.id.apiComponent)/run", body: [:])
-      await model.load(view: view, loop: loop, afterMutation: true)
-    }
-  }
 }
 
 @MainActor @Observable
@@ -485,14 +114,12 @@ final class InboxDetailModel {
   var dirty: Bool { text != savedText || to != savedTo || cc != savedCC || subject != savedSubject }
   var path: String { "api/loops/\(item.loopId.apiComponent)/items/\(item.id.apiComponent)" }
   var canPrioritize: Bool {
-    !item.handled && (inbox?.prioritizes(item) ?? (item.triage?.priority != nil))
+    !item.handled && item.triage?.priority != nil
   }
   var canUngroup: Bool { !item.handled && item.triage?.groupId != nil }
-  private let inbox: InboxModel?
-  init(client: APIClient, user: String, item: NativeInboxItem, inbox: InboxModel? = nil) {
+  init(client: APIClient, user: String, item: NativeInboxItem) {
     self.client = client
     self.item = item
-    self.inbox = inbox
     drafts = DraftStore(
       account: client.baseURL.absoluteString + user,
       thread: "native-inbox:\(item.loopId):\(item.id)")
@@ -541,7 +168,6 @@ final class InboxDetailModel {
     }
   }
   func accept(_ result: NativeInboxDetail) {
-    inbox?.reconcile(result.item, wasHandled: item.handled)
     item = result.item
     outputs = result.outputs ?? outputs
     loaded = true
@@ -591,7 +217,6 @@ final class InboxDetailModel {
       if !args.isEmpty { body["args"] = args }
       if let message { body = ["message": message] }
       accept(try await client.fetch(path + (message == nil ? "/action" : "/followup"), body: body))
-      if args["group"] != nil { await inbox?.reload() }
       error = nil
       persistDraft()
       return true
@@ -627,10 +252,9 @@ struct NativeInboxItemView: View {
   @State private var note = ""
   @State private var decision = "ship"
   @State private var refreshing = false
-  init(client: APIClient, user: String, original: NativeInboxItem, inbox: InboxModel? = nil) {
+  init(client: APIClient, user: String, original: NativeInboxItem) {
     self.user = user
-    _model = State(
-      initialValue: InboxDetailModel(client: client, user: user, item: original, inbox: inbox))
+    _model = State(initialValue: InboxDetailModel(client: client, user: user, item: original))
   }
   var body: some View {
     QMForm {

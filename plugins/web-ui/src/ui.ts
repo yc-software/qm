@@ -207,7 +207,7 @@ export function menuSelect(props: {
   `;
 }
 
-export function initials(s: string): string {
+function initials(s: string): string {
   const base = (s.split("@")[0] || s).trim();
   const parts = base.split(/[.\-_ ]+/).filter(Boolean);
   const two = parts.length >= 2 ? (parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "") : base.slice(0, 2);

@@ -1,7 +1,6 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { createSideChatController } from "./side-chat";
 import { createReadOnlySession } from "./readonly-session";
-import { assistantSidebar, assistantMessage } from "./assistant-sidebar";
 import { formatMessageTime } from "./message-time.ts";
 import { viaLine } from "./via-label.ts";
 import { replyVersions, replyVersionsPanel, replyVersionsToggle, rowEntrySeqs } from "./reply-versions.ts";
@@ -1734,7 +1733,7 @@ export function createChatSurface(
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
-    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
+    const showWelcome = !chatState.ephemeral && !editingApp && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
@@ -1747,7 +1746,6 @@ export function createChatSurface(
     const glanceTier = tier === "card" || tier === "strip" ? tier : null;
     const emptyChat = !messages.length && (showWelcome || !chatState.forkSession);
     const showSuggestions =
-      !ctx.inbox &&
       emptyChat &&
       !chatState.ephemeral &&
       !editingApp &&
@@ -1832,29 +1830,6 @@ export function createChatSurface(
           </div>
         </div>
       `;
-    } else if (ctx.inbox) {
-      content = assistantSidebar({
-        context: ctx.inbox.context(),
-        messages: html`${pinnedStrip()} ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing}
-        ${messageContent} ${waitingSteerRows(agent)}
-        ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
-        status: liveWorkStatus(agent),
-        busy: agent.state.isStreaming,
-        showPrompts: !messages.length,
-        toolbar: html`${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
-        ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
-        composer: ctx.composer.composerForm(agent),
-        onPrompt: (prompt) => ctx.composer.fillSuggestedPrompt(prompt, agent),
-        onDragEnter: (event) => ctx.composer.onDragEnter(event),
-        onDragOver: (event) => ctx.composer.onDragOver(event),
-        onDragLeave: (event) => ctx.composer.onDragLeave(event),
-        onDrop: (event) => void ctx.composer.onDrop(event, agent),
-        overlay: ctx.composer.state.dragging
-          ? html`<div class="drop-overlay">
-              <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
-            </div>`
-          : nothing,
-      });
     } else {
       content = html`
         <div class="side-chat-layout" @keydown=${sideChats.onKeydown}>
@@ -2151,23 +2126,6 @@ export function createChatSurface(
       const speaker = speakerLabelFor(message);
       const deleted = Boolean((message as { deleted?: boolean }).deleted);
       const edited = !deleted && Boolean((message as { edited?: boolean }).edited);
-      if (ctx.inbox)
-        return assistantMessage({
-          role: "human",
-          text: `${messageText(message)}${edited || deleted ? ` (${deleted ? "deleted" : "edited"})` : ""}`,
-          index,
-          entrySeqs: messageEntrySeqs(message).join(" "),
-          before: html`${speakerLabelTpl(speaker, message)}${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}`,
-          after: sendFailure
-            ? html`<div class="send-failure">
-                <span>${sendFailure}</span
-                ><button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
-                  ${icon(RefreshCw, 12)} Retry
-                </button>
-              </div>`
-            : nothing,
-          meta: messageMeta(message, index),
-        });
       return html`
         <article
           class="message-row user-row ${speaker ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
@@ -2280,21 +2238,6 @@ export function createChatSurface(
         Boolean(deliveredFiles?.length) ||
         msg.content.some((chunk) => chunk.type === "thinking" && chunk.thinking.trim());
       if (!hasVisibleContent && msg.stopReason !== "error" && msg.stopReason !== "aborted") return nothing;
-      if (ctx.inbox)
-        return assistantMessage({
-          role: "agent",
-          index,
-          entrySeqs: rowEntrySeqs(
-            versions,
-            message,
-            messageEntrySeqs(message).filter((seq) => !inlineSteers.has(seq)),
-          ),
-          streaming: isStreaming,
-          content: html`${workView} ${assistantContent(msg, isStreaming, showWork)} ${assistantFileList(deliveredFiles)}
-          ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
-          ${replyVersionsPanel(versions, message)}`,
-          meta: isStreaming ? nothing : messageMeta(message, index),
-        });
       const labeled = chatState.labelSpeakers;
       const speaker = assistantSpeaker(msg);
       const workBelow = isReadOnlySlackView();
