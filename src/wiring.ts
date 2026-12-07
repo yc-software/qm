@@ -2748,7 +2748,7 @@ export function buildApp(
             getCron: (id) => crons.get(id),
             getAsk: (id) => keychain.getAsk(id),
             getGrant: (id) => keychain.getGrant(id),
-            getSession: (threadRef) => sessions.getByThread(threadRef),
+            sessionTree: sessions,
           },
           ask,
           grant,
@@ -2756,7 +2756,10 @@ export function buildApp(
     : undefined;
   const dropResolution = keychain
     ? (drop: DropResolution) =>
-        fireDropResolution({ deliveries, idempotency, identity, run: runTriggered, directory, resolveRecipient }, drop)
+        fireDropResolution(
+          { deliveries, idempotency, identity, run: runTriggered, directory, resolveRecipient, sessionTree: sessions },
+          drop,
+        )
     : undefined;
   const inboxClients =
     keychain &&

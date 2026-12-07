@@ -25,6 +25,7 @@ import {
 } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
+import { decisionRecipient } from "../../triggers/keychain-ask.ts";
 import { connectorHostLabel } from "../../connectors/oauth.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 
@@ -434,13 +435,15 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       scopeLabel: capability.scopeId,
     });
   }
+  const delegated = ask.status === "pending" && (await decisionRecipient(deps.sessions, capability.threadRef)).subagent;
   return sendJson(res, 200, {
     ask,
     existing,
     ...(ask.status === "pending"
       ? {
-          message:
-            "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies.",
+          message: delegated
+            ? "Requested. Don't wait for it: finish what doesn't need this credential and report back. When the owner approves or denies, the main conversation is told, not this session."
+            : "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies.",
         }
       : {}),
   });

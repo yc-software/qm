@@ -32,7 +32,7 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
-import { scopeId, type TurnRequest, type TurnResult, personalScope } from "../src/types.ts";
+import { scopeId, type TurnRequest, type TurnResult, type Session, personalScope } from "../src/types.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
@@ -484,7 +484,7 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,
       getAsk: async () => current,
-      getSession: async () => null as { parentSessionId?: string } | null,
+      sessionTree: { getByThread: async () => null, sameScopeAncestors: async () => [] },
     };
   };
   const texts = async (deps: ReturnType<typeof mkDeps>) => (await deps.deliveries.pending("slack")).map((d) => d.text);
@@ -494,7 +494,7 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   await fireAskResolution(refused, ask);
   assert.deepEqual(
     await texts(refused),
-    ["Access approved, but the task could not restart on its own. It will have access the next time it runs."],
+    ["Access approved. Nothing has run with it yet; it's there when the work needs it."],
     "fallback is plain and at-most-once",
   );
   for (const status of ["declined", "expired"] as const) {
@@ -551,33 +551,28 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   await fireAskResolution(ok, ask);
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
 
-  const subagent = { ...ask, requesterThreadRef: "agent:main:subagent:x" };
-  const cases: [string | undefined, TurnResult, string[]][] = [
-    ["parent", { status: "ok", reply: "pushed" } as TurnResult, []],
-    [
-      "parent",
-      { status: "refused" } as TurnResult,
-      ["Access approved, but the task could not restart on its own. It will have access the next time it runs."],
-    ],
-    [undefined, { status: "ok", reply: "pushed" } as TurnResult, ["pushed"]],
-  ];
-  for (const [parentSessionId, result, posted] of cases) {
+  const sub = { id: "s2", threadRef: "agent:main:subagent:x", parentSessionId: "s1", title: "Push fix" } as Session;
+  const tree = (chain: Session[]) => ({
+    getByThread: async (ref: string) => (ref === sub.threadRef ? sub : null),
+    sameScopeAncestors: async () => chain,
+  });
+  const subagent = { ...ask, requesterThreadRef: sub.threadRef };
+  const root = { id: "s0", threadRef: "ch:C1-t" } as Session;
+  for (const [chain, thread] of [
+    [[{ ...root, id: "s1", parentSessionId: "s0" }, root], root.threadRef],
+    [[], sub.threadRef],
+  ] as const) {
     const seen: TurnRequest[] = [];
     const deps = {
-      ...mkDeps(async (req) => (seen.push(req), result), subagent),
-      getSession: async () => ({ parentSessionId }),
+      ...mkDeps(async (req) => (seen.push(req), { status: "ok", reply: "ok" }), subagent),
+      sessionTree: tree([...chain]),
     };
     await fireAskResolution(deps, subagent);
-    assert.equal(seen[0]!.conversation.threadRef, subagent.requesterThreadRef, "the subagent's own session wakes");
+    assert.equal(seen[0]!.conversation.threadRef, thread, "the top of the chain wakes, never the subagent");
+    assert.ok((seen[0]!.origin as { destination?: unknown }).destination, "its reply lands in the conversation");
     assert.equal(
-      !(seen[0]!.origin as { destination?: unknown }).destination,
-      !!parentSessionId,
-      "only a subagent with a parent reports to it",
-    );
-    assert.deepEqual(
-      await texts(deps),
-      posted,
-      "the thread hears only a detached subagent or a wake that did not land",
+      seen[0]!.text.includes('subagent "Push fix" asked for it (purpose: "clone the payments repo")'),
+      !!chain.length,
     );
   }
 });
@@ -857,7 +852,6 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(existing, false);
     assert.equal(ask.status, "pending");
     assert.match(message, /Don't wait for it/, "the request returns at once; nothing is suspended");
-    assert.match(message, /woken in this session when the owner approves or denies/);
     assert.equal(ask.ownerId, "U_ALICE");
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");

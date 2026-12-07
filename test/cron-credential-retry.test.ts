@@ -50,7 +50,7 @@ async function fixture(run: (request: TurnRequest) => Promise<TurnResult>) {
     idempotency,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     getCron: (id) => crons.get(id),
-    getSession: async () => null,
+    sessionTree: { getByThread: async () => null, sameScopeAncestors: async () => [] },
     run,
   };
   return { crons, cron, deliveries, idempotency, ask, deps };
@@ -96,7 +96,7 @@ test("failed cron credential resolution notifies only the owner", async () => {
   assert.equal(pending.length, 1);
   assert.equal(pending[0]!.destination.target, "U_ALICE");
   assert.equal(pending[0]!.destination.audienceScopeId, personalScope("U_ALICE"));
-  assert.match(pending[0]!.text, /^Access approved, but the task could not restart on its own\./);
+  assert.match(pending[0]!.text, /^Access approved\. Nothing has run with it yet/);
   assert.equal(pending.filter((delivery) => delivery.destination.target === "U_BOB").length, 0);
 });
 
