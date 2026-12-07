@@ -169,7 +169,6 @@ export interface AgentTurnResult {
   silent?: boolean;
   stopped?: true;
   stopScope?: StopScope;
-  stoppedByUser?: true;
   pendingApprovals?: Array<{
     command: string;
     reason: string;

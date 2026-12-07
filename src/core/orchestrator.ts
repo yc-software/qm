@@ -201,7 +201,7 @@ import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
   nextPostOrdinal,
-  surfaceEnqueueState,
+  surfaceEnqueues,
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
@@ -2328,8 +2328,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             .join("\n\n");
         const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
         if (partial) {
-          const turnItems = filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq }));
-          const { succeeded, interrupted } = surfaceEnqueueState(turnItems, partial.userSeq, surfaceName);
+          const rawTurnItems = filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq }));
+          const turnItems = input.runId
+            ? rawTurnItems.filter((item) => item.turnId === null || item.turnId === input.runId)
+            : rawTurnItems;
+          const { succeeded, interrupted } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
           const settledIds = new Set(
             turnItems
               .filter(
@@ -2338,7 +2341,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               .map((e) => e.body.deliveryId as string),
           );
           const turnDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, { turnKey });
-          postKeys.seed(nextPostOrdinal(turnDeliveries, turnKey, { settledIds, interrupted, floor: succeeded }));
+          postKeys.seed(
+            nextPostOrdinal(turnDeliveries, turnKey, { settledIds, dedupUnsettled: interrupted, floor: succeeded }),
+          );
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {
@@ -2981,7 +2986,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return fb?.closed && text ? text : undefined;
         })();
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
-        const cancelStopped = input.cancel?.aborted === true && result.stopped === true && !result.stoppedByUser;
+        const cancelStopped = input.cancel?.aborted === true && result.stopped === true && !result.stopScope;
 
         const outcome = deriveTurnOutcome({
           ...(reply !== undefined ? { reply } : {}),

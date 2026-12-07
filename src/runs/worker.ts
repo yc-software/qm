@@ -163,10 +163,7 @@ async function attemptRun(
       shutdown?.aborted &&
       (shutdown.reason === CRASHED ||
         result.status === "queued" ||
-        (!result.stoppedByUser &&
-          result.status === "silent" &&
-          result.stopped === true &&
-          result.stopScope === undefined))
+        (result.status === "silent" && result.stopped === true && result.stopScope === undefined))
     )
       return result;
     if (!(await deps.runs.complete(run.id, token, result))) {

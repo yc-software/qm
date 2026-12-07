@@ -645,7 +645,12 @@ export function createAgent(opts?: AgentOptions): Agent {
           return last?.stopReason;
         };
         let userAborted = false;
-        let cancelInterrupted = false;
+        const cancelAborted = (resetRound = false): boolean => {
+          if (!turn.cancel?.aborted) return false;
+          if (resetRound) startRound();
+          wallClock = "aborted";
+          return true;
+        };
         const isCancelAbortError = (err: unknown): boolean =>
           turn.cancel?.aborted === true && (err as { name?: string } | null)?.name === "AbortError";
         let abortReason: string | undefined;
@@ -759,10 +764,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         const raceCapMs = floorCap.raceCapMs;
         const roomToReprompt = () => turnWallClockMs <= 0 || raceCapMs() >= EMPTY_ENDING_MIN_BUDGET_MS;
         const reprompt = async (note: string): Promise<TurnWallClockOutcome> => {
-          if (turn.cancel?.aborted) {
-            cancelInterrupted = true;
-            return "aborted";
-          }
+          if (cancelAborted()) return "aborted";
           startRound();
           try {
             const outcome = await raceTurnWallClock(entry.agentSession.prompt(note), {
@@ -770,11 +772,11 @@ export function createAgent(opts?: AgentOptions): Agent {
               extendMs: floorCap.extendMs,
               abort: () => entry.agentSession.abort(),
             });
-            if (outcome === "aborted" && turn.cancel?.aborted) cancelInterrupted = true;
+            if (outcome === "aborted" && turn.cancel?.aborted) wallClock = "aborted";
             return outcome;
           } catch (err) {
             if (isCancelAbortError(err)) {
-              cancelInterrupted = true;
+              wallClock = "aborted";
               return "aborted";
             }
             throw err;
@@ -808,14 +810,14 @@ export function createAgent(opts?: AgentOptions): Agent {
             const outcome = await reprompt(
               refusalFallbackNote(routeLabel(route), routeLabel(fallback), failure.message),
             );
-            if (userAborted || cancelInterrupted) return false;
+            if (userAborted || (outcome === "aborted" && turn.cancel?.aborted)) return false;
             if (outcome !== "ok") throw new Error(`the retry ended ${outcome}`);
             const failed = piAssistantFailure(messagesSince(entry.agentSession, messagesBefore));
             if (failed) throw failed;
             return true;
           } catch (e) {
             if (userAborted || turn.cancel?.aborted) {
-              if (isCancelAbortError(e)) cancelInterrupted = true;
+              if (isCancelAbortError(e)) wallClock = "aborted";
               return false;
             }
             fallbackFailure = fallbackFailed(failure, fallback, e);
@@ -846,7 +848,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           documentRetried = true;
           dropFailedAssistant(entry.agentSession, messagesBefore);
           const outcome = await reprompt(DOCUMENTS_DROPPED_RETRY_NOTE);
-          if (userAborted || cancelInterrupted) return false;
+          if (userAborted || (outcome === "aborted" && turn.cancel?.aborted)) return false;
           if (outcome !== "ok")
             throw new NonRetryableTurnError(
               `${documentRejection.message} (retry without inline documents was ${outcome})`,
@@ -891,7 +893,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                   return true;
                 if (turn.cancel?.aborted) {
                   if (goalAfterPrompt.status === "active" || goalFloorUnmet(goalAfterPrompt, grindMeter))
-                    cancelInterrupted = true;
+                    wallClock = "aborted";
                   return true;
                 }
                 return false;
@@ -913,11 +915,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                 entry.ref.goalRound = (entry.ref.goalRound ?? 0) + 1;
                 entry.ref.silentRequested = false;
                 await thinkTail;
-                if (turn.cancel?.aborted) {
-                  cancelInterrupted = true;
-                  wallClock = "aborted";
-                  return false;
-                }
+                if (cancelAborted()) return false;
                 wallClock = roomToReprompt() ? await reprompt(note) : "aborted";
                 if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
                 return wallClock === "ok";
@@ -934,30 +932,26 @@ export function createAgent(opts?: AgentOptions): Agent {
             turnWallClockMs,
             elapsedMs: turnWallClockMs > 0 ? turnWallClockMs - floorCap.remainingCapMs() : Date.now() - promptStart,
           });
-          if (note) {
-            if (turn.cancel?.aborted) {
-              cancelInterrupted = true;
-            } else {
-              console.error(
-                `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
-              );
-              await thinkTail;
-              if (!userAborted && roomToReprompt()) {
-                try {
-                  const outcome = await reprompt(note);
-                  if (outcome !== "ok" && !userAborted && !cancelInterrupted) {
-                    recoveryDead = true;
-                  } else if (
-                    outcome === "ok" &&
-                    !userAborted &&
-                    !(entry.agentSession.getLastAssistantText() ?? "").trim()
-                  ) {
-                    console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
-                  }
-                } catch (e) {
-                  swallow("pi: empty-ending re-prompt", e);
+          if (note && !cancelAborted()) {
+            console.error(
+              `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
+            );
+            await thinkTail;
+            if (!userAborted && roomToReprompt()) {
+              try {
+                const outcome = await reprompt(note);
+                if (outcome !== "ok" && !userAborted && wallClock !== "aborted") {
                   recoveryDead = true;
+                } else if (
+                  outcome === "ok" &&
+                  !userAborted &&
+                  !(entry.agentSession.getLastAssistantText() ?? "").trim()
+                ) {
+                  console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
                 }
+              } catch (e) {
+                swallow("pi: empty-ending re-prompt", e);
+                recoveryDead = true;
               }
             }
           }
@@ -973,18 +967,9 @@ export function createAgent(opts?: AgentOptions): Agent {
             roomToReprompt();
           while (turn.checkReply && checkEligible()) {
             const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
-            if (!draft) break;
-            if (turn.cancel?.aborted) {
-              startRound();
-              cancelInterrupted = true;
-              break;
-            }
+            if (!draft || cancelAborted(true)) break;
             const verdict = await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
-            if (turn.cancel?.aborted) {
-              startRound();
-              cancelInterrupted = true;
-              break;
-            }
+            if (cancelAborted(true)) break;
             if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkEligible())
               break;
             if (
@@ -1006,10 +991,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             startRound();
             await thinkTail;
             if (persistError) throw persistError;
-            if (turn.cancel?.aborted) {
-              cancelInterrupted = true;
-              break;
-            }
+            if (cancelAborted()) break;
             await turn.onTextBlockStart?.();
             const prompt = replyCheckPrompt(verdict);
             const before = entry.agentSession.agent.state.messages.length;
@@ -1028,17 +1010,21 @@ export function createAgent(opts?: AgentOptions): Agent {
           if (persistError) throw persistError;
           if (fallbackFailure) throw fallbackFailure;
           const cancelAbortRejection = isCancelAbortError(err);
-          if (cancelAbortRejection) cancelInterrupted = true;
-          if (!userAborted && !cancelAbortRejection) {
+          if (cancelAbortRejection) {
+            wallClock = "aborted";
+          } else if (!userAborted) {
             const turnErr = piTurnError(entry.agentSession, err, messagesBefore);
             const recovered = await recoverFailedRound(turnErr).catch(swallowAs("pi: failed-round recovery", false));
             if (fallbackFailure) throw fallbackFailure;
             if (!recovered && !userAborted) {
-              if (!cancelInterrupted) throw turnErr;
+              if (wallClock !== "aborted") throw turnErr;
               swallow("pi: error after cancel", turnErr);
+            } else {
+              wallClock = "ok";
             }
+          } else {
+            wallClock = "ok";
           }
-          wallClock = "ok";
         } finally {
           if (retractedMessages.size) {
             const kept = entry.agentSession.agent.state.messages.filter((m) => !retractedMessages.has(m));
@@ -1092,8 +1078,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         const freshStopReason = freshAssistantStopReason();
         const cancelStoppedCleanly =
           turn.cancel?.aborted === true &&
-          (cancelInterrupted ||
-            wallClock === "aborted" ||
+          (wallClock === "aborted" ||
             Boolean(entry.ref.runtimeHandoff) ||
             Boolean(entry.ref.stoppedCalls?.size) ||
             freshStopReason === "aborted" ||
@@ -1116,8 +1101,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           );
           return result(reply, {
             stopped: true,
-            ...(userAborted ? { stoppedByUser: true } : {}),
-            ...(abortScope ? { stopScope: abortScope } : {}),
+            ...(userAborted ? { stopScope: abortScope ?? "tree" } : {}),
           });
         }
 

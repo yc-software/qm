@@ -153,18 +153,18 @@ async function deployCut(
 
 test("a turn that finished during shutdown cannot be claimed again", async () => {
   const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const settled: TurnResult[] = [
-    { status: "silent", stopped: false },
-    { status: "ok", reply: "partial", stopped: true },
-    { status: "silent", stopped: true, stopScope: "session" },
-    { status: "silent", stopped: true, stoppedByUser: true },
-  ];
-  for (const [i, result] of settled.entries()) {
+  for (const [i, result] of (
+    [
+      { status: "silent", stopped: false },
+      { status: "ok", reply: "partial", stopped: true },
+      { status: "silent", stopped: true, stopScope: "session" },
+      { status: "silent", stopped: true, stopScope: "tree" },
+    ] as TurnResult[]
+  ).entries()) {
     const { run } = await runs.enqueue({ sessionId: `settled-${i}`, request: turn });
     await deployCut(runs, false, result);
     const done = await runs.get(run.id);
-    assert.deepEqual([done?.status, done?.result], ["done", result]);
-    assert.deepEqual(await runs.claim("replacement", 5000), []);
+    assert.deepEqual([done?.status, done?.result, await runs.claim("replacement", 5000)], ["done", result, []]);
   }
   const queued = (await runs.enqueue({ sessionId: "queued", request: turn })).run;
   await deployCut(runs, false, { status: "queued", runId: queued.id });

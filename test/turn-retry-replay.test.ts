@@ -143,22 +143,27 @@ function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTur
 test("a reclaimed cron trial refuses an unknown outcome without asking the model", async () => {
   const { orchestrator, input, turns, sandbox } = buildScenario();
   let runs = 0;
-  sandbox.provision = async () => ({ id: "sb-1", rootDir: "/tmp" });
-  sandbox.run = async () => ((runs += 1), { code: 0, stdout: "", stderr: "", timedOut: false });
-  sandbox.listDir = async () => [];
-  sandbox.teardown = async () => {};
-  const trialInput = {
+  Object.assign(sandbox, {
+    provision: async () => ({ id: "sb-1", rootDir: "/tmp" }),
+    run: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, _r: (runs += 1) }),
+    listDir: async () => [],
+    teardown: async () => {},
+  });
+  const trial = {
     surface: "cron",
     attempt: 2,
     cronScriptTrial: true,
     cronScript: { command: "true" },
     origin: { kind: "automation" as const },
   };
-  const refused = await orchestrator.handleTurn(input("true", { ...trialInput, resumeCause: { kind: "shutdown" } }));
-  assert.deepEqual([refused.status, runs], ["refused", 0]);
-  const preDispatch = await orchestrator.handleTurn(input("true", trialInput));
-  assert.deepEqual([preDispatch.status, runs], ["silent", 1]);
-  assert.deepEqual(turns, []);
+  assert.deepEqual(
+    [(await orchestrator.handleTurn(input("true", { ...trial, resumeCause: { kind: "shutdown" } }))).status, runs],
+    ["refused", 0],
+  );
+  assert.deepEqual(
+    [(await orchestrator.handleTurn(input("true", trial))).status, runs, turns.length],
+    ["silent", 1, 0],
+  );
 });
 
 test("a retry replays the answer the previous attempt recorded instead of asking again", async () => {
@@ -409,25 +414,23 @@ for (const addressed of [false, true])
     );
     const scenario = buildScenario(false, async (turn) => {
       prompts.push(turn.input);
-      const result = await pi.runTurn(turn);
+      const res = await pi.runTurn(turn);
       if (prompts.length === 1) shutdown.abort();
-      return result;
+      return res;
     });
-    const input = { ...slackInput("", 1), addressed, origin: { kind: "human" as const } };
-    const { run } = await scenario.runs.enqueue({ sessionId: slackThread, request: input });
+    const req = { ...slackInput("", 1), addressed, origin: { kind: "human" as const } };
+    const { run } = await scenario.runs.enqueue({ sessionId: slackThread, request: req });
     const first = await scenario.orchestrator.handleTurn({
-      ...input,
+      ...req,
       runId: run.id,
       cancel: shutdown.signal,
       shutdown: shutdown.signal,
     });
-    assert.equal(first.stopped, true);
     for (const attempt of [2, 3])
-      await scenario.orchestrator.handleTurn({ ...input, runId: run.id, attempt, resumeCause: { kind: "shutdown" } });
-    assert.equal(prompts.length, 2);
-    assert.notEqual(prompts[1], prompts[0]);
+      await scenario.orchestrator.handleTurn({ ...req, runId: run.id, attempt, resumeCause: { kind: "shutdown" } });
+    assert.deepEqual([first.stopped, prompts.length, prompts[1] !== prompts[0]], [true, 2, true]);
     assert.deepEqual(
-      (await scenario.deliveries.pending("slack")).map((delivery) => delivery.text),
+      (await scenario.deliveries.pending("slack")).map((d) => d.text),
       addressed ? [ANSWER] : [],
     );
   });
@@ -618,6 +621,13 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
         ? []
         : [{ kind: "ToolResult" as const, tool: "slack", callId: "p1", body: { ok: true, deliveryId: d1.id } }]),
     ]);
+    if (lostResult) {
+      const otherSession = (await scenario.sessions.getByThread(slackThread))!;
+      await scenario.sessions.appendMany({ sessionId: otherSession.id, turnId: "other-turn" }, [
+        { kind: "ToolCall", tool: "slack", callId: "other-p0", body: { action: "post" } },
+        { kind: "ToolResult", tool: "slack", callId: "other-p0", body: { ok: true } },
+      ]);
+    }
     await orchestrator.handleTurn(slackInput(run.id, 2));
     assert.deepEqual(
       (await deliveries.pending("slack"))
@@ -628,43 +638,35 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
   }
 });
 
-test("a retry replays bare user Stop and stopped fallback nudges, while re-running bare lease-loss cancels", async () => {
+test("a retry replays bare user Stop with its scope, while re-running bare lease-loss cancels", async () => {
   const scenario = buildScenario();
   const { orchestrator, runs, signals, deliveries, turns } = scenario;
-  const userRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-  await signals.send(userRun.id, { kind: "abort", reason: "by user", scope: "session" });
-  await seedSlackTurn(scenario, userRun.id, [
-    { kind: "UserMessage", text: ASK },
+  const replaySlack = async (items: NewItem[], scope?: "session" | "run") => {
+    const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+    if (scope) await signals.send(run.id, { kind: "abort", reason: "by user", scope });
+    await seedSlackTurn(scenario, run.id, [{ kind: "UserMessage", text: ASK }, ...items]);
+    return orchestrator.handleTurn(slackInput(run.id, 2));
+  };
+  const userRetry = await replaySlack([{ kind: "Stop", body: { reason: "by user" } }], "session");
+  assert.deepEqual([userRetry.status, userRetry.stopped, userRetry.stopScope], ["silent", true, "session"]);
+  const nudgeStop = await replaySlack([
+    { kind: "AgentMessage", text: "draft" },
     { kind: "Stop", body: { reason: "by user" } },
   ]);
-  const userRetry = await orchestrator.handleTurn(slackInput(userRun.id, 2));
   assert.deepEqual(
-    [userRetry.status, userRetry.stopped, userRetry.stoppedByUser, userRetry.stopScope],
-    ["silent", true, true, "session"],
+    [
+      nudgeStop.status,
+      nudgeStop.stopped,
+      nudgeStop.stopScope,
+      (await deliveries.pending("slack")).length,
+      turns.length,
+    ],
+    ["silent", true, "tree", 0, 0],
   );
-
-  const nudgeStopRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-  await seedSlackTurn(scenario, nudgeStopRun.id, [
-    { kind: "UserMessage", text: ASK },
-    { kind: "AgentMessage", text: "unposted primary draft" },
-    { kind: "Stop", body: { reason: "by user" } },
-  ]);
-  const nudgeStopRetry = await orchestrator.handleTurn(slackInput(nudgeStopRun.id, 2));
-  assert.deepEqual(
-    [nudgeStopRetry.status, nudgeStopRetry.stopped, nudgeStopRetry.stoppedByUser],
-    ["silent", true, true],
-  );
-  assert.deepEqual(await deliveries.pending("slack"), []);
-  assert.equal(turns.length, 0);
-
-  const leaseCancelRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-  await seedSlackTurn(scenario, leaseCancelRun.id, [
-    { kind: "UserMessage", text: ASK },
+  const leaseCancel = await replaySlack([
     { kind: "Stop", body: { reason: "because the run was cancelled", cancelled: true } },
   ]);
-  const leaseCancelRetry = await orchestrator.handleTurn(slackInput(leaseCancelRun.id, 2));
-  assert.equal(leaseCancelRetry.stopped, undefined);
-  assert.equal(turns.length, 1);
+  assert.deepEqual([leaseCancel.stopped, turns.length], [undefined, 1]);
 
   const partialRun = (await runs.enqueue({ sessionId: conversation.threadRef, request: scenario.input(ASK) })).run;
   await signals.send(partialRun.id, { kind: "abort", reason: "by user", scope: "run" });
@@ -681,8 +683,8 @@ test("a retry replays bare user Stop and stopped fallback nudges, while re-runni
   await runs.noteTurnUserSeq(partialRun.id, u!.seq);
   const partialRetry = await orchestrator.handleTurn(scenario.input(ASK, { runId: partialRun.id, attempt: 2 }));
   assert.deepEqual(
-    [partialRetry.status, partialRetry.reply, partialRetry.stopped, partialRetry.stoppedByUser, partialRetry.stopScope],
-    ["ok", "half", true, true, "run"],
+    [partialRetry.status, partialRetry.reply, partialRetry.stopped, partialRetry.stopScope],
+    ["ok", "half", true, "run"],
   );
 });
 

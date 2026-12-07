@@ -50,8 +50,8 @@ import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
-  completedSurfaceEnqueues,
   nextPostOrdinal,
+  surfaceEnqueues,
   parseNonNegativeOrdinal,
   stripAckPrefix,
   turnPostKeys,
@@ -185,7 +185,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const { deps, input, defaultDestination } = ctx;
   if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
   const items = ctx.turnItems.filter((item) => item.turnId === null || item.turnId === input.runId);
-  const succeeded = completedSurfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
+  const { succeeded } = surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
   if (succeeded > 0) return "settled";
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
     turnKey: input.runId,

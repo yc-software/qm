@@ -150,17 +150,14 @@ export async function selectTurnResult(turn: {
   } = turn;
   let finalResult: TurnResult;
   const blockedStep = result.pendingApprovals?.[0] ?? quarantineReleaseApprovals[0];
-  const stopMeta = {
-    ...(result.stopScope ? { stopScope: result.stopScope } : {}),
-    ...(result.stoppedByUser ? { stoppedByUser: true as const } : {}),
-  };
+  const stopScope = result.stopScope ? { stopScope: result.stopScope } : {};
   const sourceUserSeq = turnUserSeq;
   const sourceAssistantEntrySeq = emittedEntries.findLast(isAgentReply)?.seq;
   const heldReply = (runCancelled: boolean, surfaceTools: boolean) =>
     heldReplyResult({
       sessionId: session.id,
       stopped: result.stopped === true,
-      ...stopMeta,
+      ...(result.stopScope ? { stopScope: result.stopScope } : {}),
       runCancelled,
       surfaceTools,
     });
@@ -236,7 +233,7 @@ export async function selectTurnResult(turn: {
       reply,
       ...(result.retracted?.length ? { retracted: result.retracted } : {}),
       ...(wornPersona ? { persona: wornPersona } : {}),
-      ...(result.stopped ? { stopped: true, ...stopMeta } : {}),
+      ...(result.stopped ? { stopped: true, ...stopScope } : {}),
       ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
       ...(sourceUserSeq !== undefined ? { sourceUserSeq } : {}),
       ...(sourceAssistantEntrySeq !== undefined ? { sourceAssistantEntrySeq } : {}),

@@ -8,7 +8,7 @@ import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { firstAttemptFailed } from "./support/settle.ts";
-import { completedSurfaceEnqueues, nextPostOrdinal, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
+import { nextPostOrdinal, surfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 
 function freshApp() {
@@ -126,18 +126,31 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     call(13, "slack", "g", { action: "post" }),
     result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
-  assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "interrupted and failed posts are not counted");
-  assert.equal(completedSurfaceEnqueues(entries, 5, "slack"), 0, "entries at or before sinceSeq are excluded");
+  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), { succeeded: 2, interrupted: true });
+  assert.equal(surfaceEnqueues(entries, 5, "slack").succeeded, 0, "entries at or before sinceSeq are excluded");
   const d = (id: string, idempotencyKey: string) => ({ id, idempotencyKey });
-  assert.equal(
-    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], "r1"),
-    2,
-    "seeds past the highest persisted ordinal even when slot 0 threw before enqueueing",
+  const afterRead = surfaceEnqueues(
+    [
+      entries[0]!,
+      call(1, "slack", "a", { action: "post" }),
+      entry(2, { kind: "ToolResult", tool: "slack", callId: "a", isError: true, body: { interrupted: true } }),
+      call(3, "slack", "b", { action: "read_thread" }),
+      result(4, "slack", "b", { ok: true }),
+    ],
+    0,
+    "slack",
   );
   assert.equal(
-    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], "r1", { settledIds: new Set(), interrupted: 1, floor: 0 }),
+    nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], "r1", {
+      settledIds: new Set(),
+      dedupUnsettled: afterRead.interrupted,
+    }),
+    0,
+  );
+  assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], "r1"), 2);
+  assert.equal(
+    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], "r1", { settledIds: new Set(), dedupUnsettled: true }),
     1,
-    "seeds onto an unsettled post ordinal when an interrupted call lost its ToolResult after a prior throw",
   );
 
   const noCallIds = [
@@ -147,7 +160,7 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     call(3, "slack", "", { action: "post" }),
   ];
   assert.equal(
-    completedSurfaceEnqueues(noCallIds, 0, "slack"),
+    surfaceEnqueues(noCallIds, 0, "slack").succeeded,
     1,
     "callId-less results pair with the latest open call",
   );
