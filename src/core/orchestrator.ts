@@ -280,7 +280,7 @@ import {
   registerKeychainCredentials,
   registerServiceCredentials,
 } from "./orchestrator/credential-catalog.ts";
-import { createSurfaceToolDeps, type SpineState } from "../surfaces/surface-tools.ts";
+import { createSurfaceToolDeps, reviveExpiredPosts, type SpineState } from "../surfaces/surface-tools.ts";
 import { createAttachStaging } from "./orchestrator/attach-tool.ts";
 import { editSideChatSource } from "./side-chat-edit.ts";
 import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-revisions.ts";
@@ -2333,16 +2333,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             idempotencyKey: { prefix: postKeys.postPrefix },
           });
           const runPosts = runDeliveries.filter((d) => d.idempotencyKey.startsWith(postKeys.postPrefix));
-          const unsentIds = new Set(
-            runPosts
-              .filter((d) => Boolean(d.failedReason) || (d.deliveredAt === null && d.expiredAt !== undefined))
-              .map((d) => d.id),
-          );
+          await reviveExpiredPosts(deps.deliveries, runPosts, postProvenance);
+          const failedIds = new Set(runPosts.filter((d) => Boolean(d.failedReason)).map((d) => d.id));
           const { completed, succeeded, settledIds } = surfaceEnqueues(
             turnItems,
             partial.userSeq,
             surfaceName,
-            unsentIds,
+            failedIds,
           );
           postKeys.seed(completed);
           spine.occupiedPostKeys = new Set(

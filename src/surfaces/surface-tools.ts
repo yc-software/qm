@@ -204,6 +204,24 @@ export async function enqueueDirectReply(ctx: {
   });
 }
 
+export async function reviveExpiredPosts(
+  deliveries: DeliveryStore,
+  posts: readonly Delivery[],
+  fallbackProvenance: (deliveryKey: string) => DeliveryProvenance,
+): Promise<number> {
+  const expired = posts.filter((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
+  for (const d of expired)
+    await reachEnqueue({
+      deliveries,
+      destination: d.destination,
+      text: d.text,
+      ...(d.attachments?.length ? { attachments: d.attachments } : {}),
+      idempotencyKey: d.idempotencyKey,
+      provenance: d.provenance ?? fallbackProvenance(d.idempotencyKey),
+    });
+  return expired.length;
+}
+
 export async function replayRecordedSurfaceAnswer(ctx: {
   deps: Pick<OrchestratorDeps, "deliveries">;
   input: Pick<OrchestratorInput, "addressed" | "runId">;
@@ -223,20 +241,8 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
   });
   const runPosts = sessionDeliveries.filter((d) => d.idempotencyKey.startsWith(keys.postPrefix));
-  const expiredPosts = runPosts.filter((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
-  for (const expired of expiredPosts)
-    await reachEnqueue({
-      deliveries: deps.deliveries,
-      destination: expired.destination,
-      text: expired.text,
-      ...(expired.attachments?.length ? { attachments: expired.attachments } : {}),
-      idempotencyKey: expired.idempotencyKey,
-      provenance: expired.provenance ?? ctx.postProvenance(expired.idempotencyKey),
-    });
-  if (
-    expiredPosts.length ||
-    runPosts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
-  )
+  const revived = await reviveExpiredPosts(deps.deliveries, runPosts, ctx.postProvenance);
+  if (revived || runPosts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined)))
     return "settled";
   if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination) return "settled";
   const items = itemsForRun(ctx.turnItems, input.runId);

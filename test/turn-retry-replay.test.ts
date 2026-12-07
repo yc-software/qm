@@ -673,14 +673,14 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
       settled2.expiredAt = Date.now() - 1000;
       await orchestrator.handleTurn(slackInput(run.id, 3));
       const kept = await deliveries.get(settled2.id);
-      assert.deepEqual([kept?.text, kept?.expiredAt !== undefined], ["after resume", true]);
+      assert.deepEqual([kept?.text, kept?.expiredAt], ["after resume", undefined]);
     }
     const texts = (await deliveries.pending("slack"))
       .filter((d) => d.idempotencyKey.startsWith(`post:${run.id}:`))
       .map((d) => d.text);
     const expected = {
       lost: ["sent at slot 1"],
-      failed: ["attempt 3"],
+      failed: ["after resume", "attempt 3"],
       settled: ["sent at slot 1", "after resume"],
     };
     assert.deepEqual(texts, expected[mode]);
