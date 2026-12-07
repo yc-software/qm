@@ -55,20 +55,26 @@ export interface RecordedTurn extends PartialTurn {
 export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn | null {
   const start = items.findIndex((e) => e.seq === userSeq);
   if (start < 0) return null;
-  const answeredCalls = new Set(
-    items
-      .slice(start + 1)
-      .filter((e) => !differentTurn(e, items[start]!) && e.kind === "ToolResult" && e.callId)
-      .map((e) => e.callId!),
+  const turnItems: Item[] = [];
+  for (let i = start + 1; i < items.length; i++) {
+    const e = items[i]!;
+    if (differentTurn(e, items[start]!)) continue;
+    if (e.kind === "UserMessage") {
+      if (isOverheard(e)) continue;
+      if (!isResumeNote(e)) break;
+    }
+    turnItems.push(e);
+  }
+  const answeredCalls = new Set(turnItems.filter((e) => e.kind === "ToolResult" && e.callId).map((e) => e.callId!));
+  const settledCalls = new Set(
+    turnItems.filter((e) => e.kind === "ToolResult" && e.callId && e.body.interrupted !== true).map((e) => e.callId!),
   );
   let workEntries = 0;
   let answer: RecordedTurn["answer"];
   let silentAnswer = false;
   let silentStepId: string | undefined;
   const callStepIds = new Map<string, string>();
-  for (let i = start + 1; i < items.length; i++) {
-    const e = items[i]!;
-    if (differentTurn(e, items[start]!)) continue;
+  for (const e of turnItems) {
     if (e.kind === "ToolCall" && e.callId) {
       const msgId = stepMessage(e)?.id;
       if (typeof msgId === "string") callStepIds.set(e.callId, msgId);
@@ -106,16 +112,12 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       workEntries += 1;
       continue;
     }
-    if (e.kind === "UserMessage") {
-      if (isOverheard(e)) continue;
-      if (!isResumeNote(e)) break;
-    }
     const sameStepSkipped =
       e.kind === "ToolCall" &&
       !!silentStepId &&
       stepMessage(e)?.id === silentStepId &&
       !!e.callId &&
-      answeredCalls.has(e.callId);
+      settledCalls.has(e.callId);
     if (
       silentAnswer &&
       ((e.kind === "ToolCall" && !sameStepSkipped) ||
@@ -136,6 +138,19 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
       workEntries += 1;
     }
+  }
+  if (
+    silentAnswer &&
+    turnItems.some(
+      (e) =>
+        e.kind === "ToolCall" &&
+        !!e.callId &&
+        (silentStepId && stepMessage(e)?.id === silentStepId
+          ? !settledCalls.has(e.callId)
+          : !answeredCalls.has(e.callId)),
+    )
+  ) {
+    answer = undefined;
   }
   return { userSeq, workEntries, ...(answer ? { answer } : {}) };
 }

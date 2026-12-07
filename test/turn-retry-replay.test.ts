@@ -755,16 +755,22 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
   );
   assert.deepEqual([(await deliveries.pending("slack")).length, turns.length], [0, 0]);
   const g = await replaySlack([
+    { kind: "ToolCall", tool: "execute", callId: "g0", body: stepWire("m2") },
     { kind: "ToolCall", tool: "finish_silently", callId: "s2", body: stepWire("m2") },
     silent("s2"),
-    { kind: "ToolCall", tool: "execute", callId: "g1", body: stepWire("m2") },
+  ]);
+  const g2 = await replaySlack([
+    { kind: "ToolCall", tool: "finish_silently", callId: "s2b", body: stepWire("m2b") },
+    silent("s2b"),
+    { kind: "ToolCall", tool: "execute", callId: "g1", body: stepWire("m2b") },
+    { kind: "ToolResult", tool: "execute", callId: "g1", body: { interrupted: true } },
   ]);
   const w = await replaySlack([silent("s3"), { kind: "Wake", wakeCause: "system", body: { text: "keep going" } }]);
   const sw = await replaySlack([silent("s4"), { kind: "Error", errorCode: "steer_withheld", text: "held", body: {} }]);
   const l = await replaySlack([{ kind: "Stop", body: { reason: "because the run was cancelled" } }]);
   assert.deepEqual(
-    [g.stopped, w.stopped, sw.stopped, l.stopped, turns.length],
-    [undefined, undefined, undefined, undefined, 4],
+    [g.stopped, g2.stopped, w.stopped, sw.stopped, l.stopped, turns.length],
+    [undefined, undefined, undefined, undefined, undefined, 5],
   );
 
   const partialRun = (await runs.enqueue({ sessionId: conversation.threadRef, request: scenario.input(ASK) })).run;
