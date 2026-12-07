@@ -1,21 +1,9 @@
+import { isUuid } from "../../chassis/src/uuid.ts";
 import { api } from "./core-bridge.ts";
 
 const labels = new Map<string, string>();
 const displayNames = new Map<string, string>();
 const requested = new Set<string>();
-
-function isUuid(value: string): boolean {
-  if (value.length !== 36) return false;
-  for (let i = 0; i < 36; i++) {
-    const ch = value[i]!;
-    if (i === 8 || i === 13 || i === 18 || i === 23) {
-      if (ch !== "-") return false;
-    } else if (!((ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f") || (ch >= "A" && ch <= "F"))) {
-      return false;
-    }
-  }
-  return true;
-}
 
 export function friendlyPrincipal(principal: string | undefined): string {
   const local = (principal ?? "").split("@")[0]!.trim();

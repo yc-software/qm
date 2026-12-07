@@ -632,6 +632,7 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
   access = [
     { scopeId: ownerA, role: "owner", label: "Ada Lovelace", personasEnabled: true },
     { scopeId: ownerB, role: "owner", label: "Blair Reeves", personasEnabled: true },
+    { scopeId: "org:acme", role: "owner", personasEnabled: true },
     { scopeId: viewerScope, role: "read", personasEnabled: true },
     { scopeId: "channel:C9", role: "read", label: "#design", personasEnabled: true },
   ];
@@ -648,9 +649,13 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
   assert.deepEqual(botRows, [
     ["AL", "Ada Lovelace", "Owner"],
     ["BR", "Blair Reeves", "Owner"],
+    ["", "Acme", "Owner"],
     ["UP", "Unknown person", ""],
-    ["", "design", ""],
+    ["", "#design", ""],
   ]);
+  const generalRow = botDialog.querySelectorAll(".project-member-list")[1]!;
+  assert.equal(generalRow.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
+  assert.equal(generalRow.querySelector(".permission-owner")?.textContent?.trim(), "Owner");
   assert.equal(botDialog.querySelector(".scope-chip"), null);
   assert.equal(
     calls.some((c) => c.path.startsWith("/api/scope-labels")),

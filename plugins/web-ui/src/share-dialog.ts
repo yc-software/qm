@@ -50,11 +50,6 @@ function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
     .map((entry) => ({ scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" }));
 }
 
-function plainScopeTitle(scope: string, fallback?: string | null): string {
-  const title = scopeTitle(scope, fallback);
-  return title.startsWith("#") ? title.slice(1) : title;
-}
-
 export async function openShare(
   { type, id, title, owner }: Shareable,
   hooks: { onChange?: () => void; onClose?: () => void } = {},
@@ -171,8 +166,19 @@ export async function openShare(
       if (dialog.isConnected) draw();
     }
   };
-  const orgGrant = (): Grant | undefined => grantees.find(isOrgGrant);
-  const generalAccess = (): GeneralAccess => generalAccessOf({ public: publicAccess, grantees });
+  const orgBotOwner = (): boolean =>
+    type === "bot" && botAccess.some((entry) => isOrgScope(entry.scopeId) && entry.role === "owner");
+  const orgGrant = (): Grant | undefined => {
+    if (type === "bot") {
+      const entry = botAccess.find((item) => isOrgScope(item.scopeId));
+      return entry ? { scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" } : undefined;
+    }
+    return grantees.find(isOrgGrant);
+  };
+  const generalAccess = (): GeneralAccess => {
+    const grant = orgGrant();
+    return generalAccessOf({ public: publicAccess, grantees: grant ? [grant] : grantees });
+  };
   const post = async (body: Record<string, unknown>) => {
     if (type === "bot") {
       grantees = await updateBotShare(String(body.scope ?? "org"), String(body.access ?? "view"));
@@ -194,7 +200,7 @@ export async function openShare(
     hooks.onChange?.();
   };
   const changeGeneral = async (next: GeneralAccess) => {
-    if (busy || next === generalAccess() || (next === "public" && !externalSharing)) return;
+    if (busy || orgBotOwner() || next === generalAccess() || (next === "public" && !externalSharing)) return;
     closeFormMenus();
     busy = true;
     error = "";
@@ -275,7 +281,7 @@ export async function openShare(
       const name = names.get(scope) ?? (fallbackLabel?.trim() || scopePersonLabel(scope));
       return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
     }
-    const title = plainScopeTitle(scope, fallbackLabel ?? null);
+    const title = scopeTitle(scope, fallbackLabel ?? null);
     return {
       avatar: html`<span class="project-member-avatar" aria-hidden="true"
         >${icon(scopeGlyph(scope, fallbackLabel ?? null), 16)}</span
@@ -465,7 +471,7 @@ export async function openShare(
                       >${icon({ public: Globe, org: Building2, restricted: Lock }[generalAccess()], 16)}</span
                     >
                     <span class="permission-person-label">
-                      <fieldset class="permission-control general-access-control" ?disabled=${busy}>
+                      <fieldset class="permission-control general-access-control" ?disabled=${busy || orgBotOwner()}>
                         ${menuSelect({
                           value: generalAccess(),
                           ariaLabel: "General access",
@@ -493,6 +499,7 @@ export async function openShare(
                       <small>${generalAccessNote()}</small>
                     </span>
                     ${(() => {
+                      if (orgBotOwner()) return html`<span class="permission-owner">Owner</span>`;
                       const grant = generalAccess() === "org" ? orgGrant() : undefined;
                       return grant
                         ? permissionMenu(

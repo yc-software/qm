@@ -1,8 +1,8 @@
-import { isPrincipalType, PRINCIPAL_TYPES, parseScopeId, scopeId, scopeLabel, personalScope } from "../../types.ts";
+import { isPrincipalType, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } from "../../types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
-import { createPersonNames, personLabel, UNKNOWN_PERSON } from "../../identity/person-names.ts";
+import { personLabel, resolvePersonalScopeNames } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -248,22 +248,12 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
 }
 
 export async function viewerScopeLabels(
-  ctx: Pick<ApiCtx, "app" | "capability"> & Partial<Pick<ApiCtx, "deps">>,
+  ctx: Pick<ApiCtx, "app" | "capability" | "deps">,
   viewer: string | undefined,
   scopes: string[],
 ): Promise<{ labels: Record<string, string>; names: Record<string, string> }> {
-  const personalRefs = [
-    ...new Set(
-      scopes
-        .map((scope) => parseScopeId(scope))
-        .filter((parsed) => parsed.kind === "personal" && parsed.ref)
-        .map((parsed) => parsed.ref),
-    ),
-  ];
   const [resolvedNames, visible] = await Promise.all([
-    personalRefs.length
-      ? createPersonNames({ users: ctx.deps?.users, directory: ctx.deps?.directory }).labels(personalRefs)
-      : Promise.resolve(new Map<string, string>()),
+    resolvePersonalScopeNames({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
     viewer && scopes.some((scope) => scope.startsWith("channel:"))
       ? audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []))
       : Promise.resolve([]),
@@ -273,15 +263,13 @@ export async function viewerScopeLabels(
   for (const scope of scopes) {
     if (scope.startsWith("channel:")) continue;
     labels[scope] = scopeLabel(scope);
-    const parsed = parseScopeId(scope);
-    if (parsed.kind === "personal") {
-      const name = resolvedNames.get(parsed.ref);
-      if (name && name !== UNKNOWN_PERSON && name !== parsed.ref) names[scope] = name;
-    }
+    const name = resolvedNames.get(scope);
+    if (name) names[scope] = name;
   }
   for (const channel of visible) {
     const scope = scopeId("channel", channel.channelId);
-    if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
+    if (scopes.includes(scope))
+      labels[scope] = `#${channel.name.startsWith("#") ? channel.name.slice(1) : channel.name}`;
   }
   return { labels, names };
 }

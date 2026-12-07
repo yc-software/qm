@@ -9,7 +9,7 @@ import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { parseScopeId, scopeId } from "../../types.ts";
-import { createPersonNames, UNKNOWN_PERSON } from "../../identity/person-names.ts";
+import { resolvePersonalScopeNames } from "../../identity/person-names.ts";
 import { actionApproved } from "../action-approval.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
@@ -118,19 +118,10 @@ async function labelPersonaAccess<T extends { scopeId: string }>(
   ctx: ApiCtx,
   grants: readonly T[],
 ): Promise<Array<T & { label: string | undefined }>> {
-  const personalRefs = [
-    ...new Set(
-      grants
-        .map((grant) => parseScopeId(grant.scopeId))
-        .filter((parsed) => parsed.kind === "personal" && parsed.ref)
-        .map((parsed) => parsed.ref),
-    ),
-  ];
-  const hasChannel = grants.some((grant) => grant.scopeId.startsWith("channel:"));
+  const scopes = grants.map((grant) => grant.scopeId);
+  const hasChannel = scopes.some((scope) => scope.startsWith("channel:"));
   const [names, channels] = await Promise.all([
-    personalRefs.length
-      ? createPersonNames({ users: ctx.deps.users, directory: ctx.deps.directory }).labels(personalRefs)
-      : Promise.resolve(new Map<string, string>()),
+    resolvePersonalScopeNames({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
     hasChannel
       ? ctx.app.directoryChannels().catch(swallowAs("persona grantee labels: channels", []))
       : Promise.resolve([]),
@@ -144,10 +135,7 @@ async function labelPersonaAccess<T extends { scopeId: string }>(
   return grants.map((grant) => {
     const { kind, ref } = parseScopeId(grant.scopeId);
     if (kind === "channel") return { ...grant, label: channelNames.get(ref) };
-    if (kind === "personal") {
-      const resolved = names.get(ref);
-      return { ...grant, label: resolved && resolved !== UNKNOWN_PERSON && resolved !== ref ? resolved : undefined };
-    }
+    if (kind === "personal") return { ...grant, label: names.get(grant.scopeId) };
     return { ...grant, label: undefined };
   });
 }
