@@ -3063,7 +3063,7 @@ export function buildApp(
   const passiveChannelCapture = passiveMemoryEnabled
     ? createPassiveChannelCapture({
         agent,
-        memory: withMemoryTidy(notebookMemory, (scope) => memoryTidy.ensure(scope)),
+        memory,
         surfaceCache,
         directory,
         leaderLease,

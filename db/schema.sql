@@ -4120,6 +4120,8 @@ CREATE INDEX channel_messages_tsv ON public.channel_messages USING gin (tsv);
 
 CREATE INDEX channel_messages_unclaimed_memory ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, ts) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
 
+CREATE INDEX channel_messages_unclaimed_memory_latest ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, GREATEST(COALESCE(edited_at, (0)::bigint), created_at) DESC) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
+
 CREATE INDEX channel_policy_history_container ON public.channel_policy_history USING btree (org_id, container, id DESC);
 
 CREATE INDEX consent_links_inbound_id ON public.consent_links USING btree (id);
@@ -5624,3 +5626,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-i
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-channel-messages-memory-claimed', '7239e496c803c4bf9c6df78a89339bbe0c36525d9d3dc24e1c8c7e7a5d4ffd66');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');

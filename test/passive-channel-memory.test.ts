@@ -7,6 +7,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { createPassiveChannelCapture } from "../src/memory/passive-channel-capture.ts";
 import { DEFAULT_MEMORY_POLICY } from "../src/memory/policy.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT } from "../src/memory/strategies/per-turn.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresSurfaceCache, type IngestEvent } from "../src/surface-cache/surface-cache.ts";
@@ -293,6 +294,23 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   await capture.tick();
   assert.equal(calls.length, 1);
   assert.match(await memory.read(scopeId("channel", "C_NEW")), /Budget locked at 50k/);
+
+  const explicitOnly = createRoutedMemoryService({
+    providers: { default: memory },
+    routes: [{ provider: "default", scopes: ["channel"], capture: "explicit" }],
+  });
+  await surfaceCache.ingest([msg("C_INT", "7.1", "Explicit-only room note")]);
+  await createPassiveChannelCapture({
+    agent,
+    memory: explicitOnly,
+    surfaceCache,
+    directory,
+    leaderLease: createNoopLeaderLease(),
+    quietMs: 0,
+  }).tick();
+  assert.equal(calls.length, 1);
+  assert.equal(await memory.read(scopeId("channel", "C_INT")), "");
+  assert.equal((await surfaceCache.readMessages("C_INT")).find((m) => m.ts === "7.1")?.memoryClaimed, true);
 });
 
 test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX rollback, and post-claim edit work durably", async () => {

@@ -267,6 +267,13 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         continue;
       }
       if (deps.quietMs > 0 && clock() - batch.latestAt < deps.quietMs) continue;
+      if (
+        deps.memory.allowsAutomaticNotebookCapture &&
+        !(await deps.memory.allowsAutomaticNotebookCapture(eligibility.scope))
+      ) {
+        ineligibleTargets.push(...claimTargetsOf(batch));
+        continue;
+      }
       ready.push({ batch, scope: eligibility.scope });
     }
 

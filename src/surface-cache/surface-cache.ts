@@ -307,24 +307,46 @@ export function createPostgresSurfaceCache(
     async readPendingPassiveMemoryBatches(tenant, opts = {}) {
       const after = opts.after;
       const rows = await pg.forTenant(tenant).q(
-        `WITH pending_containers AS (
-           SELECT surface, account, container,
-                  MAX(GREATEST(COALESCE(edited_at, 0), created_at)) AS latest_at
-           FROM channel_messages
-           WHERE tenant_id = $1 AND org_id = $2
-             AND ${PASSIVE_MEMORY_PREDICATE}
-             AND ($5::text IS NULL OR (surface, account, container) > ($5::text, $6::text, $7::text))
-           GROUP BY surface, account, container
-           ORDER BY surface ASC, account ASC, container ASC
-           LIMIT $3
+        `WITH RECURSIVE pending_containers(surface, account, container, n) AS (
+           (
+             SELECT surface, account, container, 1
+             FROM channel_messages
+             WHERE tenant_id = $1 AND org_id = $2
+               AND ${PASSIVE_MEMORY_PREDICATE}
+               AND ($5::text IS NULL OR (surface, account, container) > ($5::text, $6::text, $7::text))
+             ORDER BY surface ASC, account ASC, container ASC
+             LIMIT 1
+           )
+           UNION ALL
+           SELECT next_room.surface, next_room.account, next_room.container, p.n + 1
+           FROM pending_containers p
+           CROSS JOIN LATERAL (
+             SELECT surface, account, container
+             FROM channel_messages
+             WHERE tenant_id = $1 AND org_id = $2
+               AND ${PASSIVE_MEMORY_PREDICATE}
+               AND (surface, account, container) > (p.surface, p.account, p.container)
+             ORDER BY surface ASC, account ASC, container ASC
+             LIMIT 1
+           ) AS next_room
+           WHERE p.n < $3
          )
          SELECT p.surface AS batch_surface,
                 p.account AS batch_account,
                 p.container AS batch_container,
-                p.latest_at AS batch_latest_at,
+                latest.latest_at AS batch_latest_at,
                 s.kind AS batch_kind,
                 ${ALIASED_MESSAGE_COLUMNS}
          FROM pending_containers p
+         CROSS JOIN LATERAL (
+           SELECT GREATEST(COALESCE(edited_at, 0), created_at) AS latest_at
+           FROM channel_messages
+           WHERE tenant_id = $1 AND org_id = $2
+             AND surface = p.surface AND account = p.account AND container = p.container
+             AND ${PASSIVE_MEMORY_PREDICATE}
+           ORDER BY GREATEST(COALESCE(edited_at, 0), created_at) DESC
+           LIMIT 1
+         ) latest
          LEFT JOIN channel_state s
            ON s.tenant_id = $1 AND s.org_id = $2
           AND s.surface = p.surface AND s.account = p.account AND s.container = p.container
