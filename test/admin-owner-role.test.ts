@@ -376,7 +376,6 @@ test("owner offboards and reactivates members access-only while keeping org_admi
       schedule: { everyMs: 3_600_000 },
       action: "private prompt",
     });
-    await s.built.featureFlags.setEnabled("personas", ORG, true, "admin-alice");
     const bobPersona = await s.built.app.personas!.create("bob@example.com", { name: "Bob Persona" });
     assert.equal(bobPersona.status, "ok");
     const brokerSession = await s.built.brokerSessions!.create("bob@example.com", 3600, 7200);

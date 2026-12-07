@@ -4,7 +4,7 @@ import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./sh
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
-import type { ProjectIcon } from "../../projects/project-store.ts";
+import type { Icon } from "../../util/icon.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
@@ -32,8 +32,6 @@ function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
 function respond<T>(ctx: ApiCtx, result: PersonaResult<T>, key: string | null, okStatus = 200): void {
   if (result.status === "ok") return sendJson(ctx.res, okStatus, key === null ? result.value : { [key]: result.value });
   if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "invalid", message: result.message });
-  if (result.status === "disabled")
-    return sendJson(ctx.res, 404, { error: "personas_disabled", message: "personas are not enabled for you" });
   if (result.status === "forbidden")
     return sendJson(ctx.res, 403, { error: "forbidden", message: "your role on this persona does not allow that" });
   return sendJson(ctx.res, 404, { error: "not_found" });
@@ -149,7 +147,7 @@ async function routePersona(ctx: ApiCtx): Promise<void> {
   respond(ctx, await personas.route(tenantOf(ctx), principalId, isObj(ctx.body) ? ctx.body.draft : undefined), null);
 }
 
-async function resolvePersonaIconUrl(ctx: ApiCtx, icon: ProjectIcon | undefined): Promise<string | undefined> {
+async function resolvePersonaIconUrl(ctx: ApiCtx, icon: Icon | undefined): Promise<string | undefined> {
   if (icon?.kind === "image") return icon.url.startsWith("https://") ? icon.url : undefined;
   if (icon?.kind !== "custom") return undefined;
   const raw = (await ctx.deps.config.getSlackEmojiCatalogDurable(orgScope(ctx.deps)))?.emoji ?? {};
@@ -161,7 +159,7 @@ async function resolvePersonaIconUrl(ctx: ApiCtx, icon: ProjectIcon | undefined)
 async function syncPersonaSlackIcon(
   ctx: ApiCtx,
   personaId: string,
-  icon: ProjectIcon | undefined,
+  icon: Icon | undefined,
   updatedBy: string,
 ): Promise<string | undefined> {
   const iconUrl = await resolvePersonaIconUrl(ctx, icon);
@@ -319,7 +317,7 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
 async function authorizePersonaSlack(
   ctx: ApiCtx,
   principalId: string,
-): Promise<{ id: string; name: string; description: string; icon?: ProjectIcon } | null> {
+): Promise<{ id: string; name: string; description: string; icon?: Icon } | null> {
   const personas = service(ctx);
   if (!personas) return null;
   const id = ctx.params.id!;

@@ -65,7 +65,7 @@ test("apps links resolve to the Apps view", () => {
   assert.deepEqual(parseDeepLink("", "/", "?view=apps"), { view: "apps", session: null, item: null });
 });
 
-test("project paths open the contexts view with a resolvable project identifier", () => {
+test("generic scope paths under /projects still open the contexts view", () => {
   assert.deepEqual(parseDeepLink("", "/projects/alice", ""), {
     view: "contexts",
     session: null,
@@ -81,6 +81,17 @@ test("project paths open the contexts view with a resolvable project identifier"
     session: null,
     item: "group:G9ABC",
   });
+});
+
+test("legacy project bookmarks route to the bots list without guessing a bot id", () => {
+  const botsList = { view: "personas", session: null, item: null };
+  assert.deepEqual(parseDeepLink("", "/projects", ""), botsList);
+  assert.deepEqual(parseDeepLink("", "/", "?view=projects"), botsList);
+  assert.deepEqual(parseDeepLink("", "/contexts", "?scope=group:web-project-p1"), botsList);
+  assert.deepEqual(parseDeepLink("/web-ui/", "/web-ui/contexts", "?scope=group:web-project-p1"), botsList);
+  assert.deepEqual(parseDeepLink("", "/", "?view=contexts&scope=group:web-project-p1"), botsList);
+  assert.deepEqual(parseDeepLink("", "/projects/group/web-project-p1", ""), botsList);
+  assert.deepEqual(parseDeepLink("/web-ui/", "/web-ui/projects/group/web-project-p1", ""), botsList);
 });
 
 test("bot paths open the personas view, and personas links are written as bot paths", () => {

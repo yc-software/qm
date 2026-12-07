@@ -22,7 +22,7 @@ export function sessionTopbarTpl(o: SessionTopbarOpts): TemplateResult {
     return html`<button
         class="session-crumb as-link"
         type="button"
-        ${tip(`Open the ${o.crumb} project`)}
+        ${tip(`Open ${o.crumb}`)}
         @click=${(e: Event) => {
           e.stopPropagation();
           o.onCrumb!();
@@ -73,6 +73,6 @@ export function sessionTopbarTpl(o: SessionTopbarOpts): TemplateResult {
   `;
 }
 
-export function openProjectPage(scopeId: string): void {
-  void import("./contexts").then(({ openProjectDetail }) => openProjectDetail(scopeId));
+export function openContextPage(scopeId: string): void {
+  void import("./contexts").then(({ openContextDetail }) => openContextDetail(scopeId));
 }

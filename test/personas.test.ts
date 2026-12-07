@@ -42,7 +42,6 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
     overrides,
   );
   const personas = built.app.personas!;
-  const enable = (who: string) => built.featureFlags.setEnabled("personas", scopeId("personal", who), true, "admin");
   const sysprompt = async (who: string, conversation: TurnRequest["conversation"], botActor?: true) => {
     const result = await built.app.turn({
       surface: "test",
@@ -57,7 +56,7 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
   };
   const say = async (who: string, conversation: TurnRequest["conversation"], text: string) =>
     (await built.app.turn({ surface: "test", actor: { externalId: who }, conversation, text })).reply ?? "";
-  return { built, personas, enable, sysprompt, say };
+  return { built, personas, sysprompt, say };
 }
 
 function ok<T>(result: PersonaResult<T>): T {
@@ -65,24 +64,20 @@ function ok<T>(result: PersonaResult<T>): T {
   return (result as { value: T }).value;
 }
 
-test("personas are invisible until the flag is on, then the creator owns what they make", async () => {
-  const { personas, enable } = setup();
-  assert.deepEqual(await personas.list(ALICE), { status: "disabled" });
-  await enable(ALICE);
+test("the creator owns the personas they make and others cannot see them", async () => {
+  const { personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada", instructions: "Answer in haiku." }));
   assert.equal(ada.role, "owner");
   assert.deepEqual(
     ok(await personas.list(ALICE)).map((p) => [p.name, p.role]),
     [["Ada", "owner"]],
   );
-  await enable(BOB);
   assert.deepEqual(ok(await personas.list(BOB)), []);
   assert.equal((await personas.detail(BOB, ada.id)).status, "not_found");
 });
 
 test("readers chat, writers edit, only owners share, and the last owner cannot be removed", async () => {
-  const { built, personas, enable } = setup();
-  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -114,34 +109,8 @@ test("readers chat, writers edit, only owners share, and the last owner cannot b
   assert.deepEqual(ok(await personas.list(ALICE)), []);
 });
 
-test("the access list says which grantees the personas flag reaches", async () => {
-  const { built, personas, enable } = setup();
-  await enable(ALICE);
-  await built.featureFlags.setEnabled("personas", scopeId("team", "T_DESIGN"), true, "admin");
-  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
-  ok(
-    await personas.setAccess(ALICE, ada.id, [
-      { scopeId: scopeId("personal", ALICE), role: "owner" },
-      { scopeId: scopeId("personal", BOB), role: "read" },
-      { scopeId: scopeId("team", "T_DESIGN"), role: "read" },
-      { scopeId: scopeId("org", orgId()), role: "read" },
-    ]),
-  );
-  const reach = async () =>
-    ok(await personas.detail(ALICE, ada.id)).access.map((grant) => [grant.scopeId, grant.personasEnabled]);
-  assert.deepEqual(await reach(), [
-    [scopeId("personal", ALICE), true],
-    [scopeId("org", orgId()), false],
-    [scopeId("personal", BOB), false],
-    [scopeId("team", "T_DESIGN"), false],
-  ]);
-  await built.featureFlags.setEnabled("personas", scopeId("org", orgId()), true, "admin");
-  assert.ok((await reach()).every(([, enabled]) => enabled === true));
-});
-
 test("a conversation's persona shapes the turn only for people who hold a role on it", async () => {
-  const { built, personas, enable, sysprompt } = setup();
-  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  const { built, personas, sysprompt } = setup();
   const marker = "PERSONA-INSTRUCTIONS-7f3a";
   const ada = ok(await personas.create(ALICE, { name: "Ada", instructions: marker }));
 
@@ -174,8 +143,7 @@ test("a conversation's persona shapes the turn only for people who hold a role o
 });
 
 test("a persona conversation stays private to the people in it, even from the persona's other owners", async () => {
-  const { built, personas, enable, sysprompt } = setup();
-  for (const who of [ALICE, BOB]) await enable(who);
+  const { built, personas, sysprompt } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -193,8 +161,7 @@ test("a persona conversation stays private to the people in it, even from the pe
 });
 
 test("skills written into a persona show for everyone with a role on it, and nobody else", async () => {
-  const { built, personas, enable } = setup();
-  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -239,8 +206,7 @@ test("skills written into a persona show for everyone with a role on it, and nob
 });
 
 test("a persona's page lists its skills and the crons from conversations with it or channels it is pinned in, to people who can see them", async () => {
-  const { built, personas, enable, sysprompt } = setup();
-  for (const who of [ALICE, BOB]) await enable(who);
+  const { built, personas, sysprompt } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -288,10 +254,9 @@ test("a persona's page lists its skills and the crons from conversations with it
 });
 
 test("credentials attached by an owner reach every turn that uses the persona, and leave with it", async () => {
-  const { built, personas, enable, sysprompt } = setup();
+  const { built, personas, sysprompt } = setup();
   const keychain = built.keychain;
   assert.ok(keychain, "keychain is configured in tests");
-  for (const who of [ALICE, BOB]) await enable(who);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -322,8 +287,7 @@ test("credentials attached by an owner reach every turn that uses the persona, a
 const ownerOf = (who: string) => ({ scopeId: scopeId("personal", who), role: "owner" as const });
 
 test("what a persona holds reaches the turns that wear it, and only its writers can give it a computer", async () => {
-  const { built, personas, enable, sysprompt, say } = setup();
-  await enable(ALICE);
+  const { built, personas, sysprompt, say } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const home = scopeId("persona", ada.id);
   const org = scopeId("org", orgId());
@@ -344,7 +308,6 @@ test("what a persona holds reaches the turns that wear it, and only its writers 
     direction: "in",
     data: Buffer.from("tag it"),
   });
-  await enable(BOB);
   ok(await personas.setAccess(ALICE, ada.id, [ownerOf(ALICE), { scopeId: scopeId("personal", BOB), role: "read" }]));
   const backend = await built.sandboxResources.defaultBackend();
   await assert.rejects(built.sandboxResources.create(BOB, home, backend), /permission/);
@@ -367,8 +330,7 @@ test("what a persona holds reaches the turns that wear it, and only its writers 
 });
 
 test("a webhook a persona holds fires wearing the persona", async () => {
-  const { built, personas, enable } = setup();
-  await enable(ALICE);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const hook = await built.app.createWebhook({
     ownerScopeId: scopeId("persona", ada.id),
@@ -390,9 +352,8 @@ test("a webhook a persona holds fires wearing the persona", async () => {
 });
 
 test("credentials attached to a persona reach a Slack bot's turns that use it", async () => {
-  const { built, personas, enable, sysprompt } = setup();
+  const { built, personas, sysprompt } = setup();
   const BOT = "U_RELEASEBOT";
-  for (const who of [ALICE, BOT]) await enable(who);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -432,8 +393,7 @@ test("linking a sign-in keeps persona authorship and grants with the person", as
 });
 
 test("every edit that changes a persona is a version anyone with a role can read, and writers can roll back", async () => {
-  const { personas, enable } = setup();
-  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  const { personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada", instructions: "Answer in haiku." }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -480,8 +440,7 @@ test("every edit that changes a persona is a version anyone with a role can read
 });
 
 test("the versions API pages who and when, with content on request", async () => {
-  const { built, personas, enable } = setup();
-  await enable(ALICE);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada", instructions: "one" }));
   for (const text of ["two", "three"]) ok(await personas.update(ALICE, ada.id, { instructions: text }));
   const server = createInsecureTestServer(built.app, testCore(built));
@@ -521,8 +480,7 @@ test("a destination stored from a persona turn (a cron, watch or loop) does not 
 });
 
 test("a Slack channel can only be given read access to a persona", async () => {
-  const { personas, enable } = setup();
-  await enable(ALICE);
+  const { personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" as const };
   for (const role of ["write", "owner"] as const)
@@ -538,8 +496,7 @@ test("a Slack channel can only be given read access to a persona", async () => {
 });
 
 test("what a persona conversation posts carries the persona, so Slack can name it", async () => {
-  const { built, personas, enable, sysprompt } = setup();
-  for (const who of [ALICE, BOB]) await enable(who);
+  const { built, personas, sysprompt } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   let captured: ProvisionOptions | undefined;
   const provision = built.sandbox.provision.bind(built.sandbox);
@@ -661,8 +618,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
 });
 
 test("a persona pinned in a channel is worn by every conversation there until it's unpinned", async () => {
-  const { built, personas, enable, sysprompt } = setup();
-  for (const who of [ALICE, CAROL]) await enable(who);
+  const { built, personas, sysprompt } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada", icon: { kind: "emoji", value: "🎨" } }));
   const bea = ok(await personas.create(ALICE, { name: "Bea" }));
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" as const };
@@ -706,8 +662,7 @@ test("a persona pinned in a channel is worn by every conversation there until it
 });
 
 test("rooms that pin a persona share its notebook, read by every conversation that uses the persona", async () => {
-  const { built, personas, enable, sysprompt, say } = setup();
-  for (const who of [ALICE, BOB]) await enable(who);
+  const { built, personas, sysprompt, say } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const pin = (id: string) => ({ scopeId: scopeId("channel", id), role: "read" as const, pinned: true });
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" as const };
@@ -745,8 +700,7 @@ test("rooms that pin a persona share its notebook, read by every conversation th
 });
 
 test("a persona's default model starts its new conversations, unless the turn asks for another", async () => {
-  const { built, personas, enable } = setup();
-  await enable(ALICE);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
     await personas.setAccess(ALICE, ada.id, [
@@ -768,8 +722,7 @@ test("a persona's default model starts its new conversations, unless the turn as
 });
 
 test("an agent's runtime write lands on the scope it names, only where it may write, never silently on its own", async () => {
-  const { built, personas, enable } = setup();
-  await enable(ALICE);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(await personas.setAccess(ALICE, ada.id, [{ scopeId: scopeId("personal", ALICE), role: "owner" }]));
   await built.modelCredentials.set("openai", "test-openai-key", ALICE);
@@ -816,8 +769,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
       return { "route-ada": { ada: toAda, keep: 1 - toAda }, deep: { deep: 0.8, keep: 0.2 } };
     },
   };
-  const { built, personas, enable, sysprompt } = setup({ decisionBackend });
-  for (const who of [ALICE, BOB]) await enable(who);
+  const { built, personas, sysprompt } = setup({ decisionBackend });
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const by = { actorId: ALICE };
   await built.decisions!.saveProvider(testTenant, { id: "gw", protocol: "chat-completions" }, by);
@@ -895,8 +847,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
 });
 
 test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
-  const { built, personas, enable } = setup();
-  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  const { built, personas } = setup();
   await built.directory.replaceChannels(
     [{ channelId: "C_LAB", name: "lab", isPrivate: false }],
     [{ channelId: "C_LAB", principalId: CAROL }],
@@ -945,8 +896,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
 });
 
 test("in a thread two of the deployment's Slack apps share, a persona taken on from its own app is worn only on that app", async () => {
-  const { built, personas, enable } = setup();
-  await enable(ALICE);
+  const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const own = `persona:${ada.id}`;
   const worn = async (threadRef: string, apps: string[]) => {
@@ -984,8 +934,7 @@ test("wildcard persona turn_start rule offers only personas the sender can use i
       return { "route-any": Object.fromEntries(Object.keys(opts).map((k) => [k, k === pick ? 0.9 : 0.1])) };
     },
   };
-  const { built, personas, enable, sysprompt } = setup({ decisionBackend });
-  for (const who of [ALICE, BOB]) await enable(who);
+  const { built, personas, sysprompt } = setup({ decisionBackend });
   const ada = ok(await personas.create(ALICE, { name: "Ada", description: "Haiku" }));
   const bea = ok(await personas.create(ALICE, { name: "Bea" }));
   const grants = [
@@ -1024,7 +973,7 @@ function suggesting(reply: () => Promise<string | undefined>) {
 
 test("a brief suggests a name, description and emoji, and anything the model gets wrong falls back", async () => {
   let reply = JSON.stringify({ name: "Inbox Triage", description: "Sorts my inbox each morning", emoji: "📥" });
-  const { built, enable } = suggesting(async () => reply);
+  const { built } = suggesting(async () => reply);
   const server = createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
   try {
@@ -1037,8 +986,6 @@ test("a brief suggests a name, description and emoji, and anything the model get
       return [r.status, await r.json()];
     };
     const brief = "Summarize my email every morning";
-    assert.equal((await suggest(brief))[0], 404);
-    await enable(ALICE);
     const icon = (value: string) => ({ kind: "emoji", value });
     assert.deepEqual(await suggest(brief), [
       200,
@@ -1058,10 +1005,10 @@ test("a brief suggests a name, description and emoji, and anything the model get
   }
 });
 
-test("a draft is routed only to a bot its sender can use, and only with Bots on", async () => {
+test("a draft is routed only to a bot its sender can use", async () => {
   let pick: string | null = "b1";
   const listings: string[] = [];
-  const { personas, enable } = setup({
+  const { personas } = setup({
     agent: {
       ...createMockAgent(),
       oneShot: async (_system: string, prompt: string) => {
@@ -1070,9 +1017,6 @@ test("a draft is routed only to a bot its sender can use, and only with Bots on"
       },
     },
   });
-  assert.equal(await personas.route(testTenant, ALICE, "book me a flight").then((r) => r.status), "disabled");
-  await enable(ALICE);
-  await enable(BOB);
   const icon = { kind: "emoji", value: "🧭" };
   const atlas = ok(await personas.create(ALICE, { name: "Atlas", description: "Books travel", icon }));
   ok(await personas.create(BOB, { name: "Ledger", description: "Files expenses", icon }));
@@ -1093,11 +1037,10 @@ test("a draft is routed only to a bot its sender can use, and only with Bots on"
 
 test("a persona created without an icon gets one picked, and a model outage never blocks creation", async () => {
   let outage = false;
-  const { personas, enable } = suggesting(async () => {
+  const { personas } = suggesting(async () => {
     if (outage) throw new Error("gateway down");
     return JSON.stringify({ emoji: "🧭" });
   });
-  await enable(ALICE);
   assert.deepEqual(ok(await personas.create(ALICE, { name: "Ada" })).icon, { kind: "emoji", value: "🧭" });
   const chosen = { kind: "emoji", value: "🎨" } as const;
   assert.deepEqual(ok(await personas.create(ALICE, { name: "Bea", icon: chosen })).icon, chosen);
@@ -1112,7 +1055,6 @@ test("the icon backfill fills only personas that never had an icon, once", async
     agent: { ...createMockAgent(), oneShot: async () => JSON.stringify({ emoji: "🧭" }) },
   });
   const personas = built.app.personas!;
-  await built.featureFlags.setEnabled("personas", scopeId("personal", ALICE), true, "admin");
   const store = createPostgresPersonaStore(databaseUrl);
   const owner = scopeId("personal", ALICE);
   const bare = await store.create({ name: "Bare" }, owner, ALICE);

@@ -291,9 +291,9 @@ function fakeJoinClient(
   };
 }
 
-test("channelSurfaceUrl builds the project deep link and degrades when unset", () => {
-  assert.equal(channelSurfaceUrl(WEB_BASE, "C123"), `${WEB_BASE}/projects/channel/C123`);
-  assert.equal(channelSurfaceUrl("https://x/web-ui/", "C9"), "https://x/web-ui/projects/channel/C9");
+test("channelSurfaceUrl builds the context deep link and degrades when unset", () => {
+  assert.equal(channelSurfaceUrl(WEB_BASE, "C123"), `${WEB_BASE}/contexts?scope=channel%3AC123`);
+  assert.equal(channelSurfaceUrl("https://x/web-ui/", "C9"), "https://x/web-ui/contexts?scope=channel%3AC9");
   assert.equal(channelSurfaceUrl(undefined, "C1"), undefined);
   assert.equal(channelSurfaceUrl("", "C1"), undefined);
 });
@@ -321,7 +321,7 @@ test("onBotJoinedChannel: posts welcome with the deep link and asks the ensurer 
     },
     ensureHeader: (channel) => ensured.push(channel),
   });
-  const expectedUrl = `${WEB_BASE}/projects/channel/C123`;
+  const expectedUrl = `${WEB_BASE}/contexts?scope=channel%3AC123`;
   assert.equal(calls.posted.length, 1);
   assert.equal(calls.posted[0]!.channel, "C123");
   assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message must contain the channel surface deep link");
@@ -419,9 +419,9 @@ test("onBotJoinedChannel: welcomes a normal internal channel and hands the pinne
     },
     ensureHeader: (channel) => ensured.push(channel),
   });
-  const expectedUrl = `${WEB_BASE}/projects/channel/C123`;
+  const expectedUrl = `${WEB_BASE}/contexts?scope=channel%3AC123`;
   assert.equal(calls.posted.length, 1, "welcome lands on a normal internal channel");
-  assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message contains the project deep link");
+  assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message contains the context deep link");
   assert.deepEqual(ensured, ["C123"], "join triggers exactly one header ensure");
   assert.equal(synced, 1, "directory sync runs");
 });
@@ -608,10 +608,10 @@ test("postWithVerify: threaded post verifies via conversations.replies", async (
   assert.equal(h.historyCalled, false, "threaded verify reads replies, not history");
 });
 
-test("surfaceHeaderText names the model and the project link without branding — degrading gracefully", () => {
+test("surfaceHeaderText names the model and the context link without branding — degrading gracefully", () => {
   assert.equal(
-    surfaceHeaderText({ modelName: "Claude Opus 4.8" }, "https://claw.acme.dev/projects/channel/C1"),
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    surfaceHeaderText({ modelName: "Claude Opus 4.8" }, "https://claw.acme.dev/contexts?scope=channel%3AC1"),
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   );
   assert.equal(surfaceHeaderText({ modelName: "Claude Opus 4.8" }, undefined), "Using Claude Opus 4.8 here.");
   assert.equal(surfaceHeaderText({}, "https://claw.acme.dev"), "<https://claw.acme.dev|More settings>");
@@ -858,7 +858,7 @@ test("surface header ensurer posts and pins a channel's header message when aske
   await h.flush();
   assert.equal(h.calls.set, 0, "a channel's topic and description are left alone");
   assert.deepEqual(h.calls.posted, [
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   ]);
   assert.deepEqual(h.calls.pinned, ["99.0"], "the posted header message is pinned");
 });
@@ -868,13 +868,13 @@ test("surface header ensurer updates an existing pinned header in place instead 
     undefined,
     "Claude Haiku 4.5",
     "channel",
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   );
   h.ensure(h.client, "C1");
   await h.flush();
   assert.deepEqual(h.calls.posted, [], "no new message when a pinned header already exists");
   assert.deepEqual(h.calls.updated, [
-    "Using Claude Haiku 4.5 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Haiku 4.5 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   ]);
   assert.equal(h.readPin()?.text.startsWith("Using Claude Haiku 4.5"), true);
 });
@@ -918,7 +918,7 @@ test("disabling the toggle unpins and deletes the bot's header message", async (
     undefined,
     "Claude Opus 4.8",
     "channel",
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   );
   h.flags.channelPinEnabled = false;
   h.ensure(h.client, "C1");
@@ -939,7 +939,7 @@ test("re-enabling the toggle re-creates the pinned header on the next create-fla
   h.ensure(h.client, "C1", { pinNew: true });
   await h.flush();
   assert.deepEqual(h.calls.posted, [
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   ]);
   assert.deepEqual(h.calls.pinned, ["99.0"]);
 });
@@ -1032,8 +1032,11 @@ test("surface header ensurer never edits a pinned message the bot does not own",
   assert.equal(updates, 0, "a message a human pinned is theirs");
 });
 
-test("scopeSurfaceUrl deep-links each context to its own project page", () => {
-  assert.equal(scopeSurfaceUrl("https://claw.acme.dev/", "channel:C1"), "https://claw.acme.dev/projects/channel/C1");
+test("scopeSurfaceUrl deep-links each context to its own context page", () => {
+  assert.equal(
+    scopeSurfaceUrl("https://claw.acme.dev/", "channel:C1"),
+    "https://claw.acme.dev/contexts?scope=channel%3AC1",
+  );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:user.one@acme.dev"),
     "https://claw.acme.dev/projects/user.one",
@@ -1046,7 +1049,7 @@ test("scopeSurfaceUrl deep-links each context to its own project page", () => {
     scopeSurfaceUrl("https://claw.acme.dev", "personal:unsafe+slug@acme.dev"),
     "https://claw.acme.dev/contexts?scope=personal%3Aunsafe%2Bslug%40acme.dev",
   );
-  assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "group:G1"), "https://claw.acme.dev/projects/group/G1");
+  assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "group:G1"), "https://claw.acme.dev/contexts?scope=group%3AG1");
   assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "team:T1"), "https://claw.acme.dev/contexts?scope=team%3AT1");
   assert.equal(scopeSurfaceUrl(undefined, "channel:C1"), undefined);
   assert.equal(scopeSurfaceUrl("https://claw.acme.dev", ""), undefined);

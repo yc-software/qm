@@ -1,4 +1,4 @@
-import { recordAuditInBinding, recordAuditManyInBinding, type AuditEvent } from "../audit/audit-log.ts";
+import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
@@ -76,10 +76,9 @@ import {
 import { createSurfaceContextPuller } from "./surface-context-puller.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { authorPublishesSkill } from "./artifact-share.ts";
-import { projectGroupRef, projectIdFromGroupRef, projectScopeId, type Project } from "../projects/project-store.ts";
 
 import type { ParticipantScope } from "../sessions/session-store.ts";
-import type { App, AppDeps, ContextSummary, ProjectView, FileListPage, SessionViewer } from "./app-types.ts";
+import type { App, AppDeps, ContextSummary, FileListPage, SessionViewer } from "./app-types.ts";
 import { toFileItem } from "./app-types.ts";
 import { SLACK } from "../surfaces/registry.ts";
 import { personLabel } from "../identity/person-names.ts";
@@ -335,10 +334,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return visible;
   }
 
-  function manualMemberKeys(project: Pick<Project, "ownerId" | "memberIds">): Set<string> {
-    return new Set([project.ownerId, ...project.memberIds].map(personKey));
-  }
-
   async function memberViews(ids: readonly string[]) {
     const [users, directory] = await Promise.all([
       deps.users?.resolve([...ids]).catch(swallowAs("members: user lookup", undefined)),
@@ -356,69 +351,23 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     };
   }
 
-  async function projectViews(projects: Project[]): Promise<ProjectView[]> {
-    const rosters = await deps.projects?.rostersMany(projects.map((project) => projectGroupRef(project.id)));
-    const ids = [
-      ...new Set(
-        projects.flatMap((project) => rosters?.get(projectGroupRef(project.id))?.members ?? project.memberIds),
-      ),
-    ];
-    const viewOf = await memberViews(ids);
-    return projects.map((project) => {
-      const memberIds = rosters?.get(projectGroupRef(project.id))?.members ?? project.memberIds;
-      const manual = manualMemberKeys(project);
-      const members = memberIds.map((principalId) => ({
-        ...viewOf(principalId),
-        ...(manual.has(personKey(principalId)) ? {} : { viaChannel: true }),
-      }));
-      return { ...project, memberIds, scopeId: projectScopeId(project.id), members };
-    });
-  }
-
-  async function projectView(project: Project): Promise<ProjectView> {
-    return (await projectViews([project]))[0]!;
-  }
-
-  async function projectsForViewer(principalId: string): Promise<ProjectView[]> {
-    if (!deps.projects || !deps.identity.isInternal(deps.identity.classify(principalId))) return [];
-    const projects = (await deps.projects.listForMember(principalId)).filter((project) =>
-      deps.identity.isInternal(deps.identity.classify(project.ownerId)),
-    );
-    return projectViews(projects);
-  }
-
   async function managedGroupMemberships(
     scopes: readonly ScopeId[],
     principalId: string,
   ): Promise<Map<ScopeId, boolean>> {
-    const projectScopes = new Map<ScopeId, string>();
     const chatScopes = new Map<ScopeId, string>();
     for (const scope of scopes) {
-      const { kind, ref } = parseScopeId(scope);
-      const id = kind === "group" ? projectIdFromGroupRef(ref) : null;
-      if (id) projectScopes.set(scope, id);
-      else if (isSharedChatScope(scope)) chatScopes.set(scope, ref);
+      if (isSharedChatScope(scope)) chatScopes.set(scope, parseScopeId(scope).ref);
     }
-    if (!projectScopes.size && !chatScopes.size) return new Map();
+    if (!chatScopes.size) return new Map();
     const internal = deps.identity.isInternal(deps.identity.classify(principalId));
-    const [projects, rosters] = await Promise.all([
-      deps.projects && internal && projectScopes.size
-        ? deps.projects.listForMember(principalId, [...new Set(projectScopes.values())])
-        : [],
-      internal && chatScopes.size ? deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined,
-    ]);
-    const allowed = new Set(
-      projects
-        .filter((project) => deps.identity.isInternal(deps.identity.classify(project.ownerId)))
-        .map((project) => project.id),
-    );
-    return new Map<ScopeId, boolean>([
-      ...[...projectScopes].map(([scope, id]) => [scope, allowed.has(id)] as const),
-      ...[...chatScopes].map(
+    const rosters = internal ? await deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined;
+    return new Map<ScopeId, boolean>(
+      [...chatScopes].map(
         ([scope, ref]) =>
           [scope, rosters?.get(ref)?.members.some((id) => samePerson(id, principalId)) === true] as const,
       ),
-    ]);
+    );
   }
 
   async function managedGroupMembership(scope: ScopeId, principalId: string): Promise<boolean | undefined> {
@@ -472,9 +421,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     sessionId: string | undefined,
     internalRoom: boolean,
   ): SessionSearchRoom {
-    const { kind, ref } = parseScopeId(roomScope);
-    const shared = kind === "group" && projectIdFromGroupRef(ref) !== null ? "all" : "surface";
-    return { scopeId: roomScope, sessionId, otherSessions: internalRoom ? shared : "none" };
+    return { scopeId: roomScope, sessionId, otherSessions: internalRoom ? "surface" : "none" };
   }
 
   function isPrivateWebRoomSession(
@@ -484,7 +431,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const room = audience.room;
     if (!room || session.id === room.sessionId) return false;
     if (session.parentSessionId !== undefined || isSubagentThreadRef(session.threadRef)) return true;
-    if (room.otherSessions === "all") return false;
     return room.otherSessions === "none" || !isSharedRoomSession(session);
   }
 
@@ -523,37 +469,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     try {
       if (!(await authorizesCapabilityScope(claims))) return false;
       if (!(await currentCompleteMembers(claims.scopeId))?.length) return false;
-      if (kind === "group" && deps.projects?.recognizes(ref)) {
-        const linked = await deps.projects.slackChannel?.(ref);
-        if (linked) {
-          const channelMembers = await currentCompleteMembers(scopeId("channel", linked.channelId));
-          if (!channelMembers?.length) return false;
-          const project = await deps.projects.get(projectIdFromGroupRef(ref)!);
-          if (
-            !project ||
-            (!actsAsScope(claims.actorId, claims.scopeId) &&
-              !project.memberIds.some((id) => samePerson(id, claims.actorId)) &&
-              !channelMembers.some((member) => samePerson(member.id, claims.actorId)))
-          )
-            return false;
-        }
-      }
       return true;
     } catch (error) {
       return reportFailureAs("resolve room audience", false)(error);
-    }
-  }
-
-  async function linkedProjectChannel(roomScope: ScopeId): Promise<{ channelId: string; isPublic: boolean } | null> {
-    const { kind, ref } = parseScopeId(roomScope);
-    if (kind !== "group" || !ref || !deps.projects?.recognizes(ref) || !deps.projects.slackChannel) return null;
-    try {
-      const link = await deps.projects.slackChannel(ref);
-      if (!link) return null;
-      const isPublic = (await deps.directory.channelPrivacy(link.channelId)) !== true;
-      return { channelId: link.channelId, isPublic };
-    } catch (error) {
-      return { channelId: "", isPublic: reportFailureAs("resolve linked project channel privacy", true)(error) };
     }
   }
 
@@ -583,19 +501,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         )
       )
         return denied;
-      const linked = !inOwnPrivate && roomScope ? await linkedProjectChannel(roomScope) : null;
       const publicRoom =
         !inOwnPrivate &&
-        (roomScope === undefined ||
-          !liveMembers.length ||
-          !(await membershipControlsScope(roomScope)) ||
-          linked?.isPublic === true);
+        (roomScope === undefined || !liveMembers.length || !(await membershipControlsScope(roomScope)));
       const entitle = entitledScopes(isOwnScopeBotWork(capability));
       const orgScope = scopeId("org", orgIdOf());
       return {
         internalRoom: true,
         publicRoom,
-        ...(linked?.channelId ? { linkedChannelId: linked.channelId } : {}),
         members,
         audienceSets: async () =>
           roomScope && !publicRoom && signedMembers?.length
@@ -755,17 +668,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         });
       }
     }
-    for (const project of await projectsForViewer(principalId)) {
-      const sid = projectScopeId(project.id);
-      byScope.set(sid, {
-        scopeId: sid,
-        kind: "group",
-        name: project.name,
-        sessionCount: 0,
-        lastActivityAt: null,
-        project,
-      });
-    }
     for (const scope of await scopesForViewer(principalId)) {
       const { kind, ref } = parseScopeId(scope.scopeId);
       if (scope.scopeId !== personal && kind !== "channel" && kind !== "group") continue;
@@ -790,7 +692,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (scope.lastActivityAt !== null) ctx.lastActivityAt = Math.max(ctx.lastActivityAt ?? 0, scope.lastActivityAt);
       byScope.set(scope.scopeId, ctx);
     }
-    const slackGroups = [...byScope.values()].filter((ctx) => ctx.kind === "group" && !ctx.project);
+    const slackGroups = [...byScope.values()].filter((ctx) => ctx.kind === "group");
     const rosters = await deps.directory
       .groupRosters(slackGroups.map((ctx) => parseScopeId(ctx.scopeId).ref))
       .catch(swallowAs("contexts: group DM rosters", new Map<string, DirectoryMember[]>()));
@@ -884,11 +786,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       scopeId("org", orgIdOf()),
     ]);
     try {
-      const [sessionScopes, channels, groups, projects, personas] = await Promise.all([
+      const [sessionScopes, channels, groups, personas] = await Promise.all([
         deps.sessions ? scopesForViewer(principalId) : Promise.resolve([]),
         deps.directory ? deps.directory.listChannelsFor(principalId) : Promise.resolve([]),
         deps.directory?.listGroupsFor?.(principalId) ?? Promise.resolve([]),
-        projectsForViewer(principalId),
         deps.personas?.list(principalId),
       ]);
       const historical = new Set(sessionScopes.map((scope) => scope.scopeId));
@@ -897,7 +798,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         if (channel.isPrivate === true || historical.has(scope)) scopes.add(scope);
       }
       for (const groupId of groups) scopes.add(scopeId("group", groupId));
-      for (const project of projects) scopes.add(project.scopeId);
       for (const scope of historical) if (isSharedChatScope(scope)) scopes.add(scope);
       if (personas?.status === "ok") for (const persona of personas.value) scopes.add(scopeId("persona", persona.id));
     } catch (error) {
@@ -1228,76 +1128,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
-  async function syncProjectChannelRoster(project: Project, actorId: string): Promise<void> {
-    const link = project.slackChannel;
-    if (!link || !deps.projects) return;
-    const channels = await deps.directory.listChannels().catch(() => undefined);
-    const channel = channels?.find((c) => c.channelId === link.channelId);
-    const roster = await deps.directory.channelMemberIds(link.channelId).catch(() => undefined);
-    if (roster === undefined && (channels === undefined || channel !== undefined)) return;
-    const derived = (roster ?? []).filter((m) => deps.identity.isInternal(deps.identity.classify(m)));
-    const nextKeys = new Set(derived.map(personKey));
-    await deps.projects.syncChannelMembers(
-      project.id,
-      derived,
-      channel?.name,
-      async ({ project: p, changed }, previous) => {
-        if (!changed) return;
-        const prev = previous?.channelMemberIds ?? [];
-        const manualKeys = manualMemberKeys(p);
-        const prevKeys = new Set(prev.map(personKey));
-        const added = derived.filter((m) => !prevKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
-        const removed = prev.filter((m) => !nextKeys.has(personKey(m)) && !manualKeys.has(personKey(m)));
-        await reconcileProjectMembers(p, { added, removed }, actorId);
-      },
-      link.channelId,
-    );
-  }
-
-  async function syncLinkedProjectRosters(channelIds?: ReadonlySet<string>): Promise<void> {
-    if (!deps.projects) return;
-    for (const project of await deps.projects.listLinked().catch(() => [])) {
-      if (channelIds && (!project.slackChannel || !channelIds.has(project.slackChannel.channelId))) continue;
-      await syncProjectChannelRoster(project, "directory-sync").catch((err) =>
-        swallow(`projects: channel roster sync for ${project.id}`, err),
-      );
-    }
-  }
-
-  async function reconcileProjectMembers(
-    project: Project,
-    changes: { added?: readonly string[]; removed?: readonly string[] },
-    auditActorId?: string,
-  ): Promise<void> {
-    const added = changes.added ?? [];
-    const removed = changes.removed ?? [];
-    if (!added.length && !removed.length) return;
-    const scopeLabel = projectScopeId(project.id);
-    if (auditActorId) {
-      const at = Date.now();
-      recordAuditManyInBinding(deps.auditLog, [
-        ...added.map((resource) => ({
-          at,
-          principalId: auditActorId,
-          action: "project.member.add",
-          resource,
-          scopeLabel,
-        })),
-        ...removed.map((resource) => ({
-          at,
-          principalId: auditActorId,
-          action: "project.member.remove",
-          resource,
-          scopeLabel,
-        })),
-      ]);
-    }
-    const sessionIds = (await deps.sessions.listByScope(scopeLabel)).map((session) => session.id);
-    if (!sessionIds.length) return;
-    if (added.length) await deps.sessions.addParticipants(sessionIds, added);
-    if (removed.length) await deps.sessions.removeParticipants(sessionIds, removed);
-  }
-
   async function ownedSignalRun(
     dedupeKey: string,
     threadRef: string,
@@ -1516,9 +1346,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     viewerMayUseRun,
     runsVisibleTo,
     memberViews,
-    manualMemberKeys,
-    projectView,
-    projectsForViewer,
     managedGroupMembership,
     managedGroupMemberships,
     authorizesAudienceScope,
@@ -1532,6 +1359,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     filterRoomAudienceSessions,
     sessionAudienceFor,
     sessionsForViewer,
+    scopesForViewer,
     sessionForViewer,
     contextsFor,
     filesForViewer,
@@ -1556,9 +1384,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     belongsToScopes,
     appPermissions,
     refreshSurfaceDirectory,
-    reconcileProjectMembers,
-    syncProjectChannelRoster,
-    syncLinkedProjectRosters,
     ownedSignalRun,
     resolveSteeredSignal,
     resolveDedupedSteer,

@@ -356,7 +356,7 @@ import { createReaper, REAPER_LEASE_KEY, type Reaper } from "./runs/reaper.ts";
 import { createSweeper as createUntrackedSweeper } from "./util/sweeper.ts";
 import { createPostgresProcessRegistry, type ProcessRegistry } from "./processes/process-registry.ts";
 import { createSessionWork } from "./sessions/session-work.ts";
-import { createSharedChats, managedGroupsOf } from "./sessions/shared-chat.ts";
+import { createSharedChats } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
@@ -399,7 +399,6 @@ import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
 import { createAdminGrantStore } from "./admin/admin-grant-store.ts";
 import { createPostgresAdminGrantStore } from "./admin/postgres-admin-grant-store.ts";
-import { createProjectStore, type Project } from "./projects/project-store.ts";
 import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
@@ -1872,10 +1871,6 @@ export function buildApp(
     );
   };
   const isActiveMember = (principalId: string) => identity.isInternal(identity.classify(principalId));
-  const projects = createProjectStore(artifactMap<Project>("projects"), {
-    isActiveMember,
-    advisoryLock,
-  });
   const sharedChats = createSharedChats({
     sessions,
     files,
@@ -1890,11 +1885,10 @@ export function buildApp(
       return identity.isInternal(principal) ? principal : null;
     },
   });
-  const managedGroups = managedGroupsOf(projects, sharedChats.directory);
+  const managedGroups = sharedChats.directory;
   const personaStore = createPostgresPersonaStore(databaseUrl);
   const personas = createPersonaService({
     store: personaStore,
-    flags: featureFlags,
     orgScope: scopeId("org", config.orgId),
     teams,
     sessions,
@@ -2114,7 +2108,7 @@ export function buildApp(
         scope,
       )
     )
-      throw new Error("session owner is no longer a member of this project");
+      throw new Error("session owner is no longer a member of this shared chat");
     return {
       ...request,
       scopeVersion: version,
@@ -2276,7 +2270,6 @@ export function buildApp(
     isCurrentSharedScopeMember,
     currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
     managedGroups,
-    projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
     ...(decisions ? { replyCheck: createReplyCheck(decisions, decide), decide } : {}),
@@ -2443,7 +2436,6 @@ export function buildApp(
     deliveries,
     directory,
     ...(emailAuthMembers?.length ? { emailAuthMembers } : {}),
-    projects,
     managedGroups,
     sharedChats,
     personas,

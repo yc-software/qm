@@ -34,7 +34,7 @@ import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
-import { PROJECT_ICON_HINT, validProjectIcon } from "../../projects/project-store.ts";
+import { ICON_HINT, validIcon } from "../../util/icon.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
 import { relayWebSocket } from "../../../plugins/chassis/src/websocket-relay.ts";
@@ -1645,8 +1645,7 @@ async function setAppIcon(ctx: ApiCtx): Promise<void> {
       message: "only someone who manages this app can change its icon",
     });
   const icon = isObj(body) ? body.icon : undefined;
-  if (icon === undefined || !validProjectIcon(icon))
-    return sendJson(res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
+  if (icon === undefined || !validIcon(icon)) return sendJson(res, 400, { error: "invalid_icon", message: ICON_HINT });
   const actor = ctx.capability?.actorId ?? ctx.actor?.p;
   return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon, actor)) });
 }

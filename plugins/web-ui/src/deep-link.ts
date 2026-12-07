@@ -72,12 +72,19 @@ export function parseDeepLink(
     if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
     return projectItem ?? decodeSegment(segments[1] ?? "");
   };
+  const item = itemFor();
+  if (
+    view === "projects" ||
+    (view === "contexts" && (params.get("scope") ?? item)?.startsWith("group:web-project-")) ||
+    (pathView === "projects" && !projectItem)
+  )
+    return { view: "personas", session: null, item: null };
   const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
   const file = pathView === "files" ? (decodeSegment(segments[1] ?? "") ?? params.get("file")) : null;
   return {
     view,
     session: sessionSeg ?? params.get("session"),
-    item: itemFor(),
+    item,
     ...(sub ? { sub } : {}),
     ...(file ? { file } : {}),
   };

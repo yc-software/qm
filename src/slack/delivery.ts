@@ -5,7 +5,6 @@ import { trimTrailingSlashes } from "../util/text.ts";
 import type { WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
-import { projectScopeId } from "../projects/project-store.ts";
 import { parseScopeId, type ScopeId } from "../types.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
@@ -65,7 +64,6 @@ export function botIdentityArgs(
 export function originContext(opts: {
   persona?: WornPersona;
   appPersonaId: string | undefined;
-  project?: { id: string; name: string };
   webUiPublicUrl?: string;
   source?: { page: "crons" | "webhooks"; id: string; title?: string };
 }): Record<string, unknown> | undefined {
@@ -74,19 +72,10 @@ export function originContext(opts: {
     const label = escapeSlackText(name);
     return base ? `<${base}/${path}|${label}>` : label;
   };
-  const origin = [
-    ...(opts.persona && opts.persona.id !== opts.appPersonaId
+  const origin =
+    opts.persona && opts.persona.id !== opts.appPersonaId
       ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
-      : []),
-    ...(opts.project
-      ? [
-          linked(
-            opts.project.name.trim() || "Project",
-            `contexts?scope=${encodeURIComponent(projectScopeId(opts.project.id))}`,
-          ),
-        ]
-      : []),
-  ];
+      : [];
   const answered = origin.length && opts.source?.page !== "crons";
   const parts = answered ? [`Answered as ${origin.join(" in ")}`] : [];
   if (base && opts.source) {
@@ -137,8 +126,6 @@ export function scopeSurfaceUrl(webUiPublicUrl: string | undefined, scopeId: str
   const person = parseScopeId(scopeId as ScopeId);
   const local = person.kind === "personal" && person.ref.includes("@") ? person.ref.split("@")[0]! : "";
   if (local && /^[a-z0-9._-]+$/i.test(local)) return `${base}/projects/${local.toLowerCase()}`;
-  const shared = /^(channel|group):(.+)$/.exec(scopeId);
-  if (shared?.[1] && shared[2]) return `${base}/projects/${shared[1]}/${encodeURIComponent(shared[2])}`;
   return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
 }
 

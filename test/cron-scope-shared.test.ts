@@ -62,14 +62,14 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
     assert.equal(seen[0]!.actor.externalId, "U-carol");
   });
 
-  it("reports the owner as gone when a project's current roster no longer has them", async () => {
+  it("reports the owner as gone when a shared chat's current roster no longer has them", async () => {
     const { deps, seen } = captureDeps();
     deps.currentScopeMembers = async () => [members[1]!];
     const out = await runTrigger(deps, {
       owner: "U-owner",
-      ownerScopeId: scopeId("group", "web-project-p1"),
+      ownerScopeId: scopeId("group", "web:U-owner:t1"),
       input: "x",
-      fireKey: "owner-left-project",
+      fireKey: "owner-left-shared-chat",
       surface: "cron",
     });
     assert.equal(out.ownerLeft, true);

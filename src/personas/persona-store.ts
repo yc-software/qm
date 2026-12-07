@@ -4,7 +4,7 @@ import { createPgPool, withPgTransaction, type Rows } from "../persistence/pg-po
 import { foldPrincipalId } from "../directory/person.ts";
 import { ensureUserIn } from "../identity/user-store.ts";
 import type { ScopeId } from "../types.ts";
-import type { ProjectIcon } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -13,7 +13,7 @@ export interface Persona {
   name: string;
   description: string;
   instructions: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   version: number;
   createdBy: string;
   createdAt: number;
@@ -31,7 +31,7 @@ export interface PersonaVersion extends PersonaVersionMeta {
   name: string;
   description: string;
   instructions: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
 }
 
 export interface PersonaVersionPage {
@@ -65,7 +65,7 @@ export interface PersonaFields {
   name?: string;
   description?: string;
   instructions?: string;
-  icon?: ProjectIcon | null;
+  icon?: Icon | null;
 }
 
 export interface PersonaStore {
@@ -86,7 +86,7 @@ export interface PersonaStore {
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
-  fillIcon(tenant: Tenant, id: string, icon: ProjectIcon): Promise<boolean>;
+  fillIcon(tenant: Tenant, id: string, icon: Icon): Promise<boolean>;
 }
 
 const BEST_ROLE = `(ARRAY['read','write','owner'])[MAX(array_position(ARRAY['read','write','owner'], role))]`;
@@ -115,7 +115,7 @@ function toPersona(r: Rows[number]): Persona {
     name: r.name as string,
     description: r.description as string,
     instructions: r.instructions as string,
-    ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.icon ? { icon: r.icon as Icon } : {}),
     version: Number(r.version),
     createdBy: r.created_by_alias as string,
     createdAt: ms(r.created_at),
@@ -138,7 +138,7 @@ function toVersion(r: Rows[number]): PersonaVersion {
     name: r.name as string,
     description: r.description as string,
     instructions: r.instructions as string,
-    ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.icon ? { icon: r.icon as Icon } : {}),
   };
 }
 

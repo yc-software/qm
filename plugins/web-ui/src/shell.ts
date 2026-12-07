@@ -13,7 +13,6 @@ import {
   ChevronsUp,
   Clock,
   Files,
-  Folder,
   Ghost,
   KeyRound,
   LayoutGrid,
@@ -120,7 +119,7 @@ import {
   renderPersonasPage,
   routePersonasHistory,
 } from "./personas";
-import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
+import { onCustomEmojiLoaded } from "./project-icon";
 import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
@@ -142,7 +141,7 @@ import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory }
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
-import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveContextScope } from "./contexts";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import {
   getStartedKey,
@@ -205,13 +204,6 @@ function startPersonaChatFromMenu(personaId: string): void {
   closeSidebarOnNarrowView();
   hideTooltip();
   void chatWithPersonaId(personaId);
-}
-
-function startProjectChatFromMenu(scopeId: string, name: string): void {
-  closeFormMenus();
-  closeSidebarOnNarrowView();
-  hideTooltip();
-  startNewChat(scopeId, name);
 }
 
 let authMode: AuthMode = "portal";
@@ -331,7 +323,6 @@ function resetSidebarWidth(): void {
 const ICON = {
   newChat: Plus,
   chats: MessageSquare,
-  contexts: Folder,
   files: Files,
   keychain: KeyRound,
   apps: Rocket,
@@ -743,8 +734,7 @@ export function renderSidebarTop(): void {
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
   const newChatLabel = splitState.active ? "New session" : "Create New Chat";
-  const personas = personasState.enabled ? personasState.list : [];
-  const projects = contextsState.list.filter((c) => Boolean(c.project));
+  const personas = personasState.list;
   render(
     html`
       <nav
@@ -803,7 +793,6 @@ export function renderSidebarTop(): void {
           @click=${(e: Event) => {
             hideTooltip();
             toggleFormMenu(e);
-            if (!contextsState.loaded) void ensureContexts();
           }}
         >
           ${icon(ChevronDown, 15)}
@@ -841,30 +830,6 @@ export function renderSidebarTop(): void {
                       </button>
                     `,
                   )}
-                `
-              : nothing
-          }
-          ${
-            projects.length
-              ? html`
-                  <div class="new-chat-menu-sep" role="separator"></div>
-                  <div class="new-chat-menu-head" role="presentation">Projects</div>
-                  ${projects.map((context) => {
-                    const label = context.project!.name.trim() || context.name || "Project";
-                    return html`
-                      <button
-                        class="menu-option"
-                        type="button"
-                        role="menuitem"
-                        @click=${() => startProjectChatFromMenu(context.scopeId, label)}
-                      >
-                        <span class="new-chat-menu-icon" aria-hidden="true"
-                          >${projectIconTpl(context.project!.icon, 15) ?? icon(Folder, 15)}</span
-                        >
-                        <span class="menu-option-copy"><span class="menu-option-label" dir="auto">${label}</span></span>
-                      </button>
-                    `;
-                  })}
                 `
               : nothing
           }
@@ -1460,7 +1425,7 @@ export async function boot(): Promise<void> {
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
       const scope =
-        params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+        params.get("scope") ?? (wantedItem ? resolveContextScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
     if (wantedFile) openFileById(wantedFile);

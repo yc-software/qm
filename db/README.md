@@ -14,6 +14,17 @@ at startup.
 database that recorded all of them adopts `schema.sql` without running it. One that recorded
 only some must first be upgraded with the last release that shipped them.
 
+## Upgrading from Projects
+
+Back up the database before upgrading. Projects move into Bots and their web conversations become shared chats. Keeping the old Projects table during a rolling deploy lets the previous version finish its requests; it does not undo a migration or prevent an old instance from creating another project. Run the remaining-project sweep only after the previous cores and workers have drained. A rollback that needs the old Projects data requires the pre-upgrade backup.
+
+The migration stops without changing application data if it finds any of these conditions. Its error names the affected tenant and project IDs:
+
+- **A project has a daily or monthly spend cap.** The cap covered all its chats together. Clear or move it on the previous version before retrying; copying it to every chat would multiply the allowance.
+- **A provider still has an unadopted project computer.** Complete the [existing computer upgrade](../docs/sandbox-resources.md#upgrade-and-rollback) on the previous version first. Do not rename or delete the provider's backing resource.
+- **A project has live or resumable swarm workers.** Finish their work, use **Stop all** on the previous version and let pending work settle before retrying. A pause or an elapsed work window is not a stop. The migration preserves completed swarm records.
+- **A project recalls from a remote memory registry binding.** Move or disable the binding before retrying. Moving a project into a Bot does not give a new conversation access to the remote source. Native Postgres memory moves with the project.
+
 ## Adding a change
 
 1. Add `db/migrations/NNNN-what-it-does.sql`, numbered after the last file.

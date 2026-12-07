@@ -12,7 +12,9 @@ import { buildApp, testCore, takeSignals } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import type { Principal, TurnRequest, TurnResult } from "../src/types.ts";
-import { scopeId } from "../src/types.ts";
+import { personalScope, scopeId } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -871,26 +873,29 @@ test("web: a steer claiming another user's thread is refused", async () => {
   assert.deepEqual(await built.signals.pending(submit.runId!), []);
 });
 
-test("web: Project roster revisions revoke pending run status, signals, and events", async () => {
+test("web: shared-chat roster revisions revoke pending run status, signals, and events", async () => {
   await built.app.upsertDirectory([
-    { principalId: "project-owner", displayName: "Project Owner", type: "internal" },
-    { principalId: "project-member", displayName: "Project Member", type: "internal" },
-    { principalId: "project-late-member", displayName: "Late Member", type: "internal" },
+    { principalId: "chat-owner", displayName: "Chat Owner", type: "internal" },
+    { principalId: "chat-member", displayName: "Chat Member", type: "internal" },
+    { principalId: "chat-late-member", displayName: "Late Member", type: "internal" },
   ]);
-  const project = await built.app.createProject("project-owner", "Run access");
-  assert.ok(project);
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-member")).status, "ok");
+  const chat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
+  assert.equal(
+    (await built.app.addSessionParticipants(testTenant, chat.id, "chat-owner", ["chat-member"], ["chat-member"]))
+      .status,
+    "ok",
+  );
 
-  const threadRef = `web:project-owner:${crypto.randomUUID()}`;
+  const threadRef = chat.threadRef;
+  const chatScope = sharedChatScope(threadRef);
   const submitted = await fetch(
     `${coreBase}/api/turn`,
-    asUser("project-owner", {
+    asUser("chat-owner", {
       method: "POST",
       body: JSON.stringify({
-        text: "queued project work",
+        text: "queued shared-chat work",
         threadRef,
-        scopeId: project.scopeId,
-        channelName: project.name,
+        scopeId: chatScope,
       }),
     }),
   );
@@ -900,7 +905,7 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   assert.equal(queued.runToken, undefined);
 
   const discovered = (await (
-    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-member"))
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-member"))
   ).json()) as { runId?: string | null; runToken?: string };
   assert.equal(
     discovered.runId,
@@ -909,15 +914,26 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   );
   assert.equal(discovered.runToken, undefined);
 
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-late-member")).status, "ok");
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        testTenant,
+        chat.id,
+        "chat-owner",
+        ["chat-late-member"],
+        ["chat-late-member"],
+      )
+    ).status,
+    "ok",
+  );
   const lateMember = (await (
-    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-late-member"))
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-late-member"))
   ).json()) as { runId?: string | null };
-  assert.equal(lateMember.runId, null, "joining a Project does not reveal a turn from the prior roster");
+  assert.equal(lateMember.runId, null, "joining a shared chat does not reveal a turn from the prior roster");
   assert.equal(
     (
       (await (
-        await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-member"))
+        await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-member"))
       ).json()) as { runId?: string | null }
     ).runId,
     null,
@@ -925,20 +941,25 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   );
 
   const outsider = (await (
-    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("project-outsider"))
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(threadRef)}`, asUser("chat-outsider"))
   ).json()) as { runId?: string | null };
   assert.equal(outsider.runId, null, "core's viewer gate hides the run from non-members");
 
-  const currentThreadRef = `web:project-owner:${crypto.randomUUID()}`;
+  const currentChat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
+  assert.equal(
+    (await built.app.addSessionParticipants(testTenant, currentChat.id, "chat-owner", ["chat-member"], ["chat-member"]))
+      .status,
+    "ok",
+  );
+  const currentThreadRef = currentChat.threadRef;
   const currentSubmit = await fetch(
     `${coreBase}/api/turn`,
-    asUser("project-owner", {
+    asUser("chat-owner", {
       method: "POST",
       body: JSON.stringify({
-        text: "current project work",
+        text: "current shared-chat work",
         threadRef: currentThreadRef,
-        scopeId: project.scopeId,
-        channelName: project.name,
+        scopeId: sharedChatScope(currentThreadRef),
       }),
     }),
   );
@@ -946,31 +967,27 @@ test("web: Project roster revisions revoke pending run status, signals, and even
   const current = (await currentSubmit.json()) as { runId?: string };
   assert.ok(current.runId);
   const currentDiscovery = (await (
-    await fetch(
-      `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`,
-      asUser("project-member"),
-    )
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`, asUser("chat-member"))
   ).json()) as { runId?: string | null; runToken?: string };
   assert.equal(currentDiscovery.runId, current.runId);
   assert.equal(currentDiscovery.runToken, undefined);
 
   const statusPath = `/api/runs/${encodeURIComponent(current.runId!)}`;
-  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("project-member"))).status, 200);
+  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("chat-member"))).status, 200);
 
-  assert.equal((await built.app.removeProjectMember(project.id, "project-owner", "project-member")).status, "ok");
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-member")).status, "ok");
+  assert.equal(
+    (await built.app.removeSessionParticipant(testTenant, currentChat.id, "chat-owner", "chat-member")).status,
+    "ok",
+  );
   const active = (await (
-    await fetch(
-      `${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`,
-      asUser("project-member"),
-    )
+    await fetch(`${coreBase}/api/runs/active?threadRef=${encodeURIComponent(currentThreadRef)}`, asUser("chat-member"))
   ).json()) as { runId?: string | null };
   assert.equal(active.runId, null);
-  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("project-member"))).status, 404);
+  assert.equal((await fetch(`${coreBase}${statusPath}`, asUser("chat-member"))).status, 404);
 
   const signal = await fetch(
     `${coreBase}/api/runs/${encodeURIComponent(current.runId!)}/signal`,
-    asUser("project-member", {
+    asUser("chat-member", {
       method: "POST",
       body: JSON.stringify({ kind: "abort" }),
     }),
@@ -979,23 +996,32 @@ test("web: Project roster revisions revoke pending run status, signals, and even
 
   const events = await fetch(
     `${coreBase}/api/runs/${encodeURIComponent(current.runId!)}/events`,
-    asUser("project-member"),
+    asUser("chat-member"),
   );
   assert.equal(events.status, 404);
 });
 
-test("web: a Project member can resolve their own approval in another member's thread", async () => {
+test("web: a shared-chat member can resolve their own approval in another member's thread", async () => {
   await built.app.upsertDirectory([
     { principalId: "approval-owner", displayName: "Approval Owner", type: "internal" },
     { principalId: "approval-member", displayName: "Approval Member", type: "internal" },
   ]);
-  const project = await built.app.createProject("approval-owner", "Shared approvals");
-  assert.ok(project);
-  await configureCommandRules(built.config, project.scopeId);
-  assert.equal((await built.app.addProjectMember(project.id, "approval-owner", "approval-member")).status, "ok");
-  const threadRef = `web:approval-owner:${crypto.randomUUID()}`;
-  const channelRef = project.scopeId.slice("group:".length);
-  const conversation = { kind: "group" as const, channelRef, channelName: project.name, threadRef, audience: [] };
+  const chat = (await built.app.spawnSession("approval-owner", { scopeId: personalScope("approval-owner") }))!.session;
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        testTenant,
+        chat.id,
+        "approval-owner",
+        ["approval-member"],
+        ["approval-member"],
+      )
+    ).status,
+    "ok",
+  );
+  await configureCommandRules(built.config, sharedChatScope(chat.threadRef));
+  const threadRef = chat.threadRef;
+  const conversation = { kind: "group" as const, channelRef: threadRef, threadRef, audience: [] };
 
   assert.equal(
     (await built.app.turn({ surface: "web", actor: { externalId: "approval-owner" }, conversation, text: "start" }))

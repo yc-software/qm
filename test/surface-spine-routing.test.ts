@@ -6,7 +6,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { personalScope, scopeId, type TurnRequest } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
@@ -719,25 +720,32 @@ test("addressed channel turn paused on approval → the approval card reaches th
   }
 });
 
-test("a shared web project turn answers with its final text, not surface tools", async () => {
+test("a shared web chat turn answers with its final text, not surface tools", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
-    const project = await built.app.createProject("U1", "Launch");
-    assert.ok(project);
-    const ref = project.scopeId.slice("group:".length);
+    await built.app.upsertDirectory([
+      { principalId: "U1", displayName: "One", type: "internal" },
+      { principalId: "U2", displayName: "Two", type: "internal" },
+    ]);
+    const chat = (await built.app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
+    assert.equal((await built.app.addSessionParticipants(testTenant, chat.id, "U1", ["U2"], ["U2"])).status, "ok");
     const result = await built.app.turn({
       surface: "web",
       actor,
-      conversation: { kind: "group", threadRef: `web:U1:${crypto.randomUUID()}`, channelRef: ref, audience: [actor] },
-      text: "hello project",
+      conversation: { kind: "group", threadRef: chat.threadRef, channelRef: chat.threadRef, audience: [actor] },
+      text: "hello shared chat",
       origin: { kind: "human" },
     });
     assert.equal(result.status, "ok", result.reason);
     assert.ok(result.reply, "the final text is the reply");
-    const run = (await built.runs.list()).find((r) => r.request.text === "hello project");
+    const run = (await built.runs.list()).find((r) => r.request.text === "hello shared chat");
     assert.ok(run);
-    assert.notEqual(run.request.surfaceTools, true, "web project turns do not get the Slack surface-tools protocol");
+    assert.notEqual(
+      run.request.surfaceTools,
+      true,
+      "web shared-chat turns do not get the Slack surface-tools protocol",
+    );
     assert.equal(((await built.deliveries.pending("slack")) as unknown[]).length, 0);
   } finally {
     await built.runtime.stop();

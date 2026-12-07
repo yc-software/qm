@@ -343,7 +343,6 @@ test("removing a connection, a saved login or a persona needs a person's authori
   const srv = await start();
   try {
     await srv.built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U9", { accessToken: "kept" });
-    await srv.built.featureFlags.setEnabled("personas", personalScope("U1"), true, "test");
     const { value } = (await srv.built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } };
     const exp = Date.now() + CAPABILITY_TTL_MS;
     const run = { ...liveRunClaims("U1"), sessionId: "consent-session" };

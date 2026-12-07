@@ -1,7 +1,5 @@
 # Personas
 
-> Behind the `personas` feature flag (per person or org, off by default).
-
 A persona is a reusable agent — a name, icon, description and instructions, plus
 [what it holds](#what-a-persona-holds) — that people can use in any conversation. The conversation still
 decides **who is in the room and where writes land**, except memory in a room that pins the
@@ -12,8 +10,8 @@ _wears_ rather than one it _lives in_.
 
 The tables are defined in `db/schema.sql`, with foreign keys to `users(id)`. In short:
 
-- `personas`: `id`, `name`, `description`, `instructions`, `icon` (JSONB, the project icon
-  shape), `created_by UUID REFERENCES users(id)`, timestamps.
+- `personas`: `id`, `name`, `description`, `instructions`, `icon` (JSONB, emoji,
+  custom emoji, or https image URL), `created_by UUID REFERENCES users(id)`, timestamps.
 - `persona_access`: one row per `(persona_id, grantee_scope_id)` with `role` owner, write
   or read, `granted_by UUID REFERENCES users(id)`, `granted_at`. Deleting the persona
   deletes its rows.
@@ -100,7 +98,7 @@ A session's `persona_id` is set from the Personas page ("Chat") or by the agent
 (`PUT /v1/sessions/:id/persona`). A conversation in a channel or group with a pinned persona
 and no persona of its own wears the pinned one; the `## Persona` block then says it was pinned
 and how to change that.
-A turn without a persona, from a person with personas enabled, gets a short `## Personas`
+A turn without a persona gets a short `## Personas`
 context block saying what personas do and where the API is, so the agent can offer one. There is no lock: the channel's own instructions and skills
 still apply, and anyone may still pick another persona for one conversation. On each turn,
 if the sender holds a role on the persona (counting the conversation's channel), the turn:
@@ -137,7 +135,7 @@ not read by those turns. Every conversation that uses the persona reads the pers
 notebook, so what one pinned room remembers is shown in the others and to everyone who can
 use the persona, including people who are not in that room. A turn in a pinned room keeps
 to the room's own notebook when its member list is missing or names anyone from outside
-the organization, when the `personas` flag does not reach its sender, and when its
+the organization, and when its
 conversation picked a different persona. A person's message in a Slack channel with a
 guest carries no member list, and neither does a web conversation opened in a Slack
 channel. A cron or other automation fire takes its member list from the stored roster,
@@ -215,7 +213,7 @@ deployment's apps to join the channel or see a message in it. A message never mo
 the default app leaves, the app that sees it leave becomes the default. When nobody is
 addressed, the deployment answers to the default app's name.
 
-Unlike a project, a persona is not a place conversations live. A conversation with a
+A persona is not a place conversations live. A conversation with a
 persona stays in the scope it started in (your DM, a channel, a group), so only the
 people who could already see that conversation can see it. Holding a role on a persona,
 even owner, shows you nothing of other people's chats with it, apart from what a room that
@@ -237,9 +235,7 @@ add control for people whose role allows it:
 - **Who has access**: each person, team or org grant with its role. Owners add people or
   everyone in the org ("Add people", or Share on the page or the Personas list opens the same
   search), and change or remove a role from its row; each change saves at once. The last owner's
-  row can't be demoted or removed. Others see who the owners are. A grantee the `personas` flag
-  doesn't reach (the person, or the whole org for org, team and channel grants) is marked, with
-  where an admin turns it on.
+  row can't be demoted or removed. Others see who the owners are.
 - **History**: loads on first open, 20 versions at a time with "Show older" for the rest,
   each saying who saved it and when. Opening one shows it as it was. Writers can roll back to
   any of them; a rollback is saved as a new version, so nothing is lost.
@@ -253,13 +249,12 @@ access are never copied.
 
 ## API
 
-`GET|POST /v1/personas`, `GET|PATCH|DELETE /v1/personas/:id` (each access entry carries
-`personasEnabled`, whether the flag reaches that grantee),
+`GET|POST /v1/personas`, `GET|PATCH|DELETE /v1/personas/:id`,
 `PUT /v1/personas/:id/access`, `POST /v1/personas/:id/credentials`,
 `DELETE /v1/personas/:id/credentials/:grantId`, `GET /v1/personas/:id/versions` (newest first, 20 a page by default,
 `?before=&limit=`; who and when, with content only on `&full=1`),
 `POST /v1/personas/:id/versions/:version/restore`, `PUT /v1/sessions/:id/persona`. Listed in
-`/v1/apis` when the flag is on.
+`/v1/apis`.
 
 ## Default model
 

@@ -28,7 +28,9 @@ import {
   type CapabilityClaims,
 } from "../src/auth/capability-token.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
-import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { personalScope, scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { materializeGrant } from "./support/materialize-grant.ts";
 import { testMap, testDatabaseUrl } from "./support/test-database.ts";
@@ -392,32 +394,55 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     );
   });
 
-  it("a Project roster change refuses an unredeemed drop on every attempt", async () => {
+  it("a shared-chat roster change refuses an unredeemed drop on every attempt", async () => {
     await built.app.upsertDirectory([
-      { principalId: "U_PROJECT_OWNER", displayName: "Owner", type: "internal" },
-      { principalId: "U_PROJECT_MEMBER", displayName: "Member", type: "internal" },
+      { principalId: "U_CHAT_OWNER", displayName: "Owner", type: "internal" },
+      { principalId: "U_CHAT_MEMBER", displayName: "Member", type: "internal" },
+      { principalId: "U_CHAT_EXTRA", displayName: "Extra", type: "internal" },
     ]);
-    const project = await built.app.createProject("U_PROJECT_OWNER", "Drop fence");
-    assert.ok(project);
-    const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
+    const spawned = await built.app.spawnSession("U_CHAT_OWNER", { scopeId: personalScope("U_CHAT_OWNER") });
+    assert.ok(spawned);
+    assert.equal(
+      (
+        await built.app.addSessionParticipants(
+          testTenant,
+          spawned.session.id,
+          "U_CHAT_OWNER",
+          ["U_CHAT_MEMBER"],
+          ["U_CHAT_MEMBER"],
+        )
+      ).status,
+      "ok",
+    );
+    const chatScope = sharedChatScope(spawned.session.threadRef);
+    const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
     assert.ok(scopeVersion);
-    const cap = await capFor("U_PROJECT_OWNER", project.scopeId, { scopeVersion });
-    const minted = await post("/v1/keychain/drops", { service: "project-stale", purpose: "test the fence" }, cap);
+    const cap = await capFor("U_CHAT_OWNER", chatScope, { scopeVersion });
+    const minted = await post("/v1/keychain/drops", { service: "chat-stale", purpose: "test the fence" }, cap);
     assert.equal(minted.status, 200);
     const { dropId, formPath } = (await minted.json()) as { dropId: string; formPath: string };
 
-    assert.equal((await built.app.addProjectMember(project.id, "U_PROJECT_OWNER", "U_PROJECT_MEMBER")).status, "ok");
+    assert.equal(
+      (
+        await built.app.addSessionParticipants(
+          testTenant,
+          spawned.session.id,
+          "U_CHAT_OWNER",
+          ["U_CHAT_EXTRA"],
+          ["U_CHAT_EXTRA"],
+        )
+      ).status,
+      "ok",
+    );
     for (let attempt = 0; attempt < 2; attempt++)
       assert.equal(
-        (await redeem(dropId, { secret: "must-not-save" }, "U_PROJECT_OWNER", linkToken(formPath))).status,
+        (await redeem(dropId, { secret: "must-not-save" }, "U_CHAT_OWNER", linkToken(formPath))).status,
         409,
       );
     assert.ok((await built.secretDrops.peek(dropId)).ok);
 
     assert.ok(
-      !(await built.keychain!.listByOwner("U_PROJECT_OWNER")).some(
-        (credential) => credential.service === "project-stale",
-      ),
+      !(await built.keychain!.listByOwner("U_CHAT_OWNER")).some((credential) => credential.service === "chat-stale"),
     );
   });
 

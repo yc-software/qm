@@ -197,7 +197,7 @@ import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
-import { openProjectPage, sessionTopbarTpl } from "./session-scope";
+import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
 import { membersButtonTpl } from "./members";
 import { mentionName } from "./mention-card";
@@ -449,8 +449,9 @@ export function createChatSurface(
   function speakerMember(message: AgentMessage): { principalId: string; avatarUrl?: string } | undefined {
     const speakerId = (message as { speakerId?: string }).speakerId;
     if (!speakerId) return undefined;
-    const project = contextsState.list.find((c) => c.scopeId === chatState.scopeId)?.project;
-    const member = project?.members.find((m) => m.principalId === speakerId);
+    const member = contextsState.list
+      .find((c) => c.scopeId === chatState.scopeId)
+      ?.groupMembers?.find((m) => m.principalId === speakerId);
     if (member?.avatarUrl) return member;
     return { principalId: speakerId, avatarUrl: speakerAvatar(speakerId) };
   }
@@ -1962,7 +1963,7 @@ export function createChatSurface(
         : null,
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
-      onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
+      onCrumb: crumb && scope ? () => openContextPage(scope) : null,
       members: membersButtonTpl(scope, { sessionId: chatState.sessionId ?? session?.id ?? null, title }),
     });
   }

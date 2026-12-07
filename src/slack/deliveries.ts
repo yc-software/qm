@@ -125,7 +125,7 @@ export function createSlackDeliverer(deps: {
     ];
     const continues = await personaContinues(core.readSurfaceMessages?.bind(core), at, d.destination.persona);
     const origin = originContext({
-      ...(continues ? {} : { persona: d.destination.persona, project: d.destination.project }),
+      ...(continues ? {} : { persona: d.destination.persona }),
       appPersonaId: appPersonaOf(d),
       webUiPublicUrl: deps.webUiPublicUrl,
       ...(source ? { source } : {}),

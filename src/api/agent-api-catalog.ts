@@ -15,7 +15,6 @@ interface AgentApiView {
   role?: string;
   developer?: true;
   swarmsEnabled: boolean;
-  personasEnabled: boolean;
 }
 
 interface AgentApiFamily {
@@ -90,7 +89,6 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
-    when: (view) => view.personasEnabled,
     guidance:
       "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). People hold owner, write or read on a persona through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
@@ -286,45 +284,6 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/channel-header-pin",
         summary:
           "override the pinned Slack header for this channel scope with {on: boolean}; {on: null} reverts to the org default",
-      },
-    ],
-  },
-  {
-    guidance:
-      "These act as the ASKING PERSON across every project they belong to, matching the web UI. Do not send principalId; the capability token always determines the person, and inaccessible projects return 404.",
-    routes: [
-      { method: "GET", path: "/v1/projects", summary: "list every project the asking person belongs to" },
-      {
-        method: "POST",
-        path: "/v1/projects",
-        summary: "create a project owned by the asking person — body {name}",
-      },
-      {
-        method: "PATCH",
-        path: "/v1/projects/:id",
-        summary:
-          'update a project — body {name} renames it (owner only); body {icon} sets its sidebar icon — {kind:"emoji",value} with one emoji, {kind:"custom",name} with a workspace custom emoji, {kind:"image",url} with an https image URL, or null to clear (any member)',
-      },
-      {
-        method: "POST",
-        path: "/v1/projects/:id/members",
-        summary: "add an internal directory member to a project the asking person belongs to — body {memberId}",
-      },
-      {
-        method: "DELETE",
-        path: "/v1/projects/:id/members/:memberId",
-        summary: "remove a member from a project the asking person owns",
-      },
-      {
-        method: "PUT",
-        path: "/v1/projects/:id/slack-channel",
-        summary:
-          "link a project to its Slack home channel — body {channel} (name or id; the asking person must be in the project and able to see the channel — public, or a private one they belong to; a channel that already has its own agent workspace is rejected with 409). Everyone in the channel joins the project, and the roster follows the channel from then on; the channel becomes the project's default delivery audience for crons and report-outs.",
-      },
-      {
-        method: "DELETE",
-        path: "/v1/projects/:id/slack-channel",
-        summary: "unlink a project's Slack home channel — members who joined via the channel leave the project",
       },
     ],
   },
@@ -1064,7 +1023,7 @@ export interface AgentApiListing {
 export function renderAgentApis(
   claims: CapabilityClaims,
   admin: { isAdmin: boolean; role?: string; developer?: true },
-  features: { swarmsEnabled: boolean; personasEnabled: boolean },
+  features: { swarmsEnabled: boolean },
   query = "",
 ): AgentApiListing {
   const view: AgentApiView = {
@@ -1073,7 +1032,6 @@ export function renderAgentApis(
     ...(admin.role ? { role: admin.role } : {}),
     ...(admin.developer ? { developer: true } : {}),
     swarmsEnabled: features.swarmsEnabled,
-    personasEnabled: features.personasEnabled,
   };
   const terms = searchTerms(query);
   const visible = [...FAMILIES, WHOAMI_FOR_ALL]

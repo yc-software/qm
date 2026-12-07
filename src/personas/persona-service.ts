@@ -1,7 +1,6 @@
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { personIds } from "../directory/person.ts";
-import { validProjectIcon } from "../projects/project-store.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
+import { ICON_HINT, validIcon } from "../util/icon.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
 import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
@@ -32,14 +31,12 @@ interface PersonaView extends Persona {
 }
 
 interface PersonaDetail extends PersonaView {
-  access: Array<PersonaAccess & { personasEnabled: boolean }>;
+  access: PersonaAccess[];
   credentials: Array<{ grantId: string; service: string; ownerId: string }>;
 }
 
 export type PersonaResult<T> =
-  | { status: "ok"; value: T }
-  | { status: "not_found" | "forbidden" | "disabled" }
-  | { status: "invalid"; message: string };
+  { status: "ok"; value: T } | { status: "not_found" | "forbidden" } | { status: "invalid"; message: string };
 
 export interface PersonaForTurn {
   persona: Persona;
@@ -50,7 +47,6 @@ export interface PersonaForTurn {
 }
 
 export interface PersonaService {
-  enabledFor(principalId: string): Promise<boolean>;
   roles(principalId: string): Promise<Map<string, PersonaRole>>;
   role(principalId: string, personaId: string, contextScope?: ScopeId): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
@@ -120,8 +116,7 @@ function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | strin
   if (fields.name !== undefined && !fields.name.trim()) return "name must not be empty";
   if (requireName && !fields.name) return "name required";
   if (body.icon !== undefined) {
-    if (!validProjectIcon(body.icon))
-      return 'icon must be {kind:"emoji",value:<one emoji>}, {kind:"custom",name:<custom emoji name>}, {kind:"image",url:<https image URL>}, or null';
+    if (!validIcon(body.icon)) return ICON_HINT;
     fields.icon = body.icon;
   }
   return fields;
@@ -129,7 +124,6 @@ function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | strin
 
 export function createPersonaService(deps: {
   store: PersonaStore;
-  flags: Pick<FeatureFlagStore, "enabled">;
   orgScope: ScopeId;
   teams?: Pick<TeamStore, "forTurn">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
@@ -142,7 +136,6 @@ export function createPersonaService(deps: {
   hasApp?: (personaId: string) => Promise<boolean>;
 }): PersonaService {
   const { store } = deps;
-  const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
   const pickIcon = async (fields: Pick<Persona, "name" | "description" | "instructions">) =>
     (await suggestPersona(deps.suggestModel, [fields.name, fields.description, fields.instructions].join("\n").trim()))
       .icon;
@@ -169,7 +162,6 @@ export function createPersonaService(deps: {
     floor: PersonaRole,
     fn: (persona: Persona, role: PersonaRole) => Promise<PersonaResult<T>>,
   ): Promise<PersonaResult<T>> {
-    if (!(await enabledFor(principalId))) return { status: "disabled" };
     const persona = await store.get(id);
     const held = persona ? await role(principalId, id) : null;
     if (!persona || !held) return { status: "not_found" };
@@ -212,31 +204,21 @@ export function createPersonaService(deps: {
 
   return {
     get: (id) => store.get(id),
-    enabledFor,
     role,
     roles: async (principalId) => store.roles(await granteeScopes(principalId)),
     async list(principalId) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
       return { status: "ok", value: await store.listFor(await granteeScopes(principalId)) };
     },
     async summaries(tenant, principalId, contextScope) {
-      if (!(await enabledFor(principalId))) return [];
       return store.summariesFor(tenant, await granteeScopes(principalId, contextScope, tenant));
     },
     detail(principalId, id) {
-      return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
-        const orgEnabled = await deps.flags.enabled("personas", deps.orgScope);
-        const access = await Promise.all(
-          (await store.access(id)).map(async (grant) => {
-            const { kind, ref } = parseScopeId(grant.scopeId);
-            return { ...grant, personasEnabled: kind === "personal" ? await enabledFor(ref) : orgEnabled };
-          }),
-        );
-        return { status: "ok", value: { ...persona, role: held, access, credentials: await credentialsOf(id) } };
-      });
+      return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => ({
+        status: "ok",
+        value: { ...persona, role: held, access: await store.access(id), credentials: await credentialsOf(id) },
+      }));
     },
     async create(principalId, input) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
       const fields = fieldsFrom(input, true);
       if (typeof fields === "string") return { status: "invalid", message: fields };
       const named = { description: "", instructions: "", ...fields, name: fields.name! };
@@ -248,7 +230,6 @@ export function createPersonaService(deps: {
       return { status: "ok", value: { ...persona, role: "owner" } };
     },
     async suggest(principalId, brief) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
       if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
       if (brief.length > MAX_BRIEF_CHARS)
         return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
@@ -266,7 +247,6 @@ export function createPersonaService(deps: {
       };
     },
     async route(tenant, principalId, draft) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
       if (typeof draft !== "string" || !draft.trim()) return { status: "invalid", message: "draft required" };
       const bots = await store.summariesFor(tenant, await granteeScopes(principalId, undefined, tenant));
       return { status: "ok", value: { personaId: await routePersona(deps.routeModel, draft, bots) } };
@@ -374,7 +354,6 @@ export function createPersonaService(deps: {
       });
     },
     async assign(principalId, session, personaId) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
       if (personaId === null) {
         await deps.sessions.setPersona(session.id, null);
         return { status: "ok", value: null };
@@ -393,8 +372,6 @@ export function createPersonaService(deps: {
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope) {
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
-      if (!own && !(await enabledFor(actorId)))
-        return personaId ? "Personas are turned off for this person, so this turn runs without one." : null;
       const pinnedHere = isSharedScope(contextScope)
         ? (await store.pinnedIn([contextScope])).get(contextScope)
         : undefined;

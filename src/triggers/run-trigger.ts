@@ -21,7 +21,7 @@ import { isVisible, type VisibilityDirectory } from "../directory/visibility.ts"
 import type { DirectoryMember, DirectoryStore, RecipientResolution } from "../directory/directory-store.ts";
 import { samePerson } from "../directory/person.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
-import { isProjectGroupRef } from "../projects/project-store.ts";
+import { isWebThread } from "../sessions/session-store.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
@@ -196,7 +196,7 @@ function homeRoster(
   if (kind === "channel" && isPrivate !== true) return undefined;
   const ids =
     roster?.map((m) => [m.principalId, ...(m.slackId ? [m.slackId] : [])]) ??
-    (kind === "group" && isProjectGroupRef(ref) ? currentMembers?.map((m) => [m.id]) : undefined);
+    (kind === "group" && isWebThread(ref) ? currentMembers?.map((m) => [m.id]) : undefined);
   return ids?.length ? ids : undefined;
 }
 

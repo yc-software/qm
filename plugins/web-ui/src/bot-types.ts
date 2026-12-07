@@ -30,7 +30,6 @@ export interface PersonaGrant {
   grantedBy?: string;
   grantedAt?: number | string;
   label?: string;
-  personasEnabled: boolean;
   pinned?: boolean;
 }
 

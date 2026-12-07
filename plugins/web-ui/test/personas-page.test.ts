@@ -36,16 +36,14 @@ interface Grant {
   scopeId: string;
   role: string;
   label?: string;
-  personasEnabled: boolean;
 }
 
 const defaultAccess = (): Grant[] => [
-  { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-  { scopeId: "channel:C9", role: "read", label: "#design", personasEnabled: true },
+  { scopeId: "personal:tester", role: "owner" },
+  { scopeId: "channel:C9", role: "read", label: "#design" },
 ];
 
 let calls: Call[] = [];
-let disabled = false;
 let accessError = false;
 let access = defaultAccess();
 let personaGate: Promise<unknown> = Promise.resolve();
@@ -59,10 +57,7 @@ const { vite, dom, close } = await browserEnv({
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/ui-state")) return json({});
     calls.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
-    if (path === "/api/personas" && method === "GET")
-      return disabled
-        ? json({ error: "personas_disabled", message: "personas are not enabled for you" }, 404)
-        : json({ personas });
+    if (path === "/api/personas" && method === "GET") return json({ personas });
     if (path === "/api/personas" && method === "POST")
       return json({ persona: { ...persona("p-fork", String(calls.at(-1)!.body!.name), "owner") } }, 201);
     if (path.startsWith("/api/skills")) return json({ skills: [] });
@@ -173,7 +168,6 @@ function button(root: ParentNode, text: string, within?: string): HTMLButtonElem
 
 beforeEach(() => {
   calls = [];
-  disabled = false;
   accessError = false;
   access = defaultAccess();
   dom.window.confirm = () => true;
@@ -250,19 +244,19 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
   }
 });
 
-test("when personas are off for the person, Browse has no Bots entry and the page offers nothing", async () => {
-  disabled = true;
+test("Browse always offers Bots and the Bots page renders actions without feature gating", async () => {
   const { main } = await mountPage();
   const { destinations } = await vite.ssrLoadModule("/src/browse.ts");
-  const offersBots = () => destinations().some((d: { label: string }) => d.label === "Bots");
-  assert.equal(offersBots(), false);
-  assert.equal(main.querySelector(".list-page-action"), null);
-  assert.equal(main.querySelectorAll(".bot-row").length, 0);
-  assert.match(main.textContent ?? "", /Bots aren't turned on for you/);
-
-  disabled = false;
-  await mountPage();
-  assert.equal(offersBots(), true);
+  assert.equal(
+    destinations().some((d: { label: string }) => d.label === "Bots"),
+    true,
+  );
+  assert.equal(
+    destinations().some((d: { label: string }) => d.label === "Projects"),
+    false,
+  );
+  assert.ok(main.querySelector(".list-page-action"));
+  assert.equal(main.querySelectorAll(".bot-row").length, 3);
 });
 
 test("Chat starts a conversation, sets its persona before anything is sent, and opens on the model core started it on", async () => {
@@ -365,9 +359,9 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
 
 test("a channel or group with no name and no conversation here is named as the rest of the UI names it", async () => {
   access = [
-    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-    { scopeId: "channel:C7", role: "read", personasEnabled: true },
-    { scopeId: "group:G7", role: "read", personasEnabled: true },
+    { scopeId: "personal:tester", role: "owner" },
+    { scopeId: "channel:C7", role: "read" },
+    { scopeId: "group:G7", role: "read" },
   ];
   const { main } = await openPersonaPage("Ada");
   assert.deepEqual(sections(main)["Channels and groups"]!.items, ["Shared channel", "Group"]);
@@ -530,8 +524,8 @@ test("an owner opens the share dialog from Add people", async () => {
 
 test("an owner changes a person's role and removes them from the row", async () => {
   access = [
-    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-    { scopeId: "personal:bo@acme.com", role: "read", label: "Bo Person", personasEnabled: true },
+    { scopeId: "personal:tester", role: "owner" },
+    { scopeId: "personal:bo@acme.com", role: "read", label: "Bo Person" },
   ];
   const { main } = await openPersonaPage("Ada");
   calls = [];
@@ -588,8 +582,8 @@ test("the only owner's row renders a static Owner label with no role menu, until
   assert.equal(row.querySelector(".permission-control"), null);
 
   access = [
-    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-    { scopeId: "personal:bo@acme.com", role: "owner", label: "Bo Person", personasEnabled: true },
+    { scopeId: "personal:tester", role: "owner" },
+    { scopeId: "personal:bo@acme.com", role: "owner", label: "Bo Person" },
   ];
   const again = await openPersonaPage("Ada");
   assert.equal(
@@ -600,9 +594,9 @@ test("the only owner's row renders a static Owner label with no role menu, until
 
 test("a reader sees their role, the owners to ask, and no controls", async () => {
   access = [
-    { scopeId: "personal:u-alice", role: "owner", label: "Alice Smith", personasEnabled: true },
-    { scopeId: "personal:u-bob", role: "owner", label: "Bob Jones", personasEnabled: true },
-    { scopeId: "personal:tester", role: "read", personasEnabled: true },
+    { scopeId: "personal:u-alice", role: "owner", label: "Alice Smith" },
+    { scopeId: "personal:u-bob", role: "owner", label: "Bob Jones" },
+    { scopeId: "personal:tester", role: "read" },
   ];
   const { main } = await openPersonaPage("Cy");
   const section = main.querySelector(".persona-access-list")!.closest(".persona-section")!;
