@@ -2990,7 +2990,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             stopped: true,
           };
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
-        const cancelStopped = result.interrupted === true;
+        const cancelStopped = result.interrupted === true && input.cancel?.aborted === true;
 
         const outcome = deriveTurnOutcome({
           ...(reply !== undefined ? { reply } : {}),
