@@ -89,6 +89,20 @@ test("opening To-dos sets up one nightly job, serves its list, and refreshes onc
   assert.deepEqual((await f.service.get("alice")).todos, todos);
 });
 
+test("an unedited nightly job picks up the current task when To-dos is opened", async () => {
+  const f = fixture();
+  await f.service.get("alice");
+  await f.service.get("bob");
+  await f.settle();
+  const all = await f.crons.list();
+  const alice = all.find((cron) => cron.owner === "alice")!;
+  const current = all.find((cron) => cron.owner === "bob")!.action;
+  await f.crons.update(alice.id, { action: "An older task" });
+  await f.deps.store.merge("alice", { managedAction: "An older task" });
+  await f.service.get("alice");
+  assert.equal((await f.crons.get(alice.id))!.action, current);
+});
+
 test("done and dismissed to-dos stay hidden and reach the next run's task, only for their owner", async () => {
   const f = fixture();
   await f.service.get("alice");
