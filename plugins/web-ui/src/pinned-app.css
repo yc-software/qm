@@ -127,6 +127,9 @@
 .navrow.pinned-unavailable > span {
   opacity: 0.5;
 }
+.pinned-app-row {
+  isolation: isolate;
+}
 .pinned-app-row.pin-drop-before,
 .pinned-app-row.pin-drop-after {
   position: relative;
