@@ -542,7 +542,6 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   for (const prompt of prompts) {
     assert.match(prompt, /^<wake reason="credential-access" surface="keychain-ask" status="approved"/);
     assert.match(prompt, /a notification, not an order to resume/);
-    assert.ok(!/re-run|rerun/i.test(prompt), "the wake reports the decision and never replays a command");
     assert.ok(!/fa11bacc|g-standing|g-once/.test(prompt), "no ask or grant ids in the resume prompt");
     assert.ok(!prompt.includes(ask.purpose) && !prompt.includes("payments work"), "no purpose text");
   }

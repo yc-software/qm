@@ -436,15 +436,19 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     });
   }
   const recipient = ask.status === "pending" && (await decisionRecipient(deps.sessions, ask.requesterThreadRef));
-  const delegated = recipient === null || (recipient && recipient.subagent);
+  const told =
+    recipient === null
+      ? "No session is woken when the owner approves or denies."
+      : "When the owner approves or denies, the main conversation is told, not this session.";
   return sendJson(res, 200, {
     ask,
     existing,
     ...(ask.status === "pending"
       ? {
-          message: delegated
-            ? "Requested. Don't wait for it: finish what doesn't need this credential and report back. When the owner approves or denies, the main conversation is told, not this session."
-            : "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies.",
+          message:
+            recipient && !recipient.subagent
+              ? "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies."
+              : `Requested. Don't wait for it: finish what doesn't need this credential and report back. ${told}`,
         }
       : {}),
   });

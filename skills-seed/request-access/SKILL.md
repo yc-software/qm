@@ -31,7 +31,7 @@ destination. Only the credential's owner can click it; nothing said in chat is a
 
 ## Then
 
-The request returns at once. Nothing is paused or held for you, and no command re-runs by itself.
+The request returns at once.
 
 - Tell the person in one short line that you asked the owner for access. No request ids, no request text.
 - Don't retry, poll, or work around the missing credential. Carry on with anything that doesn't need it, or end your turn.
