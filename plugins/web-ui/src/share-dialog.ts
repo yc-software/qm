@@ -25,8 +25,8 @@ import {
   type DirectoryMatch,
   type TeamMatch,
 } from "./people-results";
-import { credentialExposureMessage, exposureConfirmTpl } from "./bot-pickers";
-import { ROLE_LABELS, ROLE_ORDER, type PersonaRole } from "./bot-types";
+import { credentialExposureMessage, exposureConfirmTpl, updatePersonaAccess } from "./bot-pickers";
+import { ROLE_LABELS, ROLE_ORDER, type PersonaAccessInput, type PersonaRole } from "./bot-types";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
 
@@ -45,16 +45,9 @@ interface Shareable {
   owner: string;
 }
 
-interface PersonaAccessEntry {
-  scopeId: string;
-  role: PersonaRole;
-  label?: string;
-  pinned?: boolean;
-}
-
 const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot" };
 
-function personaGrantsOf(access: PersonaAccessEntry[], owner: string): Grant[] {
+function personaGrantsOf(access: PersonaAccessInput[], owner: string): Grant[] {
   return access
     .filter((entry) => entry.scopeId !== owner)
     .map((entry) => ({ scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" }));
@@ -109,43 +102,41 @@ export async function openShare(
     if (closeFormMenus()) return;
     close();
   });
-  let botAccess: PersonaAccessEntry[] = [];
-  const resolveBotScope = (scope: string): string => {
-    if (scope !== "org") return scope;
-    const existing = botAccess.find((e) => isOrgScope(e.scopeId));
-    if (existing) return existing.scopeId;
-    return `org:${appState.me?.org ?? "default"}`;
+  let botAccess: PersonaAccessInput[] = [];
+  const fetchBot = async (personaId: string) => {
+    const { persona } = await api<{ persona: { access?: PersonaAccessInput[] } }>(
+      `/api/personas/${encodeURIComponent(personaId)}`,
+    );
+    return { access: persona.access ?? [] };
   };
   const botRoleOf = (scope: string): PersonaRole => botAccess.find((entry) => entry.scopeId === scope)?.role ?? "read";
   const updateBotShare = async (scope: string, value: string, confirmed = false): Promise<Grant[]> => {
-    const target = resolveBotScope(scope);
-    const isChannelOrGroup = target.startsWith("channel:") || target.startsWith("group:");
-    let next: PersonaAccessEntry[];
-    if (value === "none") {
-      next = botAccess.filter((entry) => entry.scopeId !== target);
-    } else {
-      let role: PersonaRole;
-      if (isChannelOrGroup) role = "read";
-      else if (value === "owner") role = "owner";
-      else if (value === "write" || value === "manage") role = "write";
-      else role = "read";
-      const prev = botAccess.find((entry) => entry.scopeId === target);
-      const updated: PersonaAccessEntry = {
-        scopeId: target,
-        role,
-        ...(prev?.label ? { label: prev.label } : {}),
-        ...(prev?.pinned ? { pinned: true } : {}),
-      };
-      next = prev ? botAccess.map((entry) => (entry.scopeId === target ? updated : entry)) : [...botAccess, updated];
-    }
-    await api(`/api/personas/${encodeURIComponent(id)}/access`, {
-      method: "PUT",
-      body: JSON.stringify({
-        access: next.map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
-        ...(confirmed ? { confirmPublicCredentialAccess: true } : {}),
-      }),
-    });
-    botAccess = next;
+    const next = await updatePersonaAccess(
+      id,
+      fetchBot,
+      (current) => {
+        const target =
+          scope !== "org"
+            ? scope
+            : (current.find((entry) => isOrgScope(entry.scopeId))?.scopeId ?? `org:${appState.me?.org ?? "default"}`);
+        if (value === "none") return current.filter((entry) => entry.scopeId !== target);
+        let role: PersonaRole;
+        if (target.startsWith("channel:") || target.startsWith("group:")) role = "read";
+        else if (value === "owner") role = "owner";
+        else if (value === "write" || value === "manage") role = "write";
+        else role = "read";
+        const prev = current.find((entry) => entry.scopeId === target);
+        const updated: PersonaAccessInput = {
+          scopeId: target,
+          role,
+          ...(prev?.label ? { label: prev.label } : {}),
+          ...(prev?.pinned ? { pinned: true } : {}),
+        };
+        return prev ? current.map((entry) => (entry.scopeId === target ? updated : entry)) : [...current, updated];
+      },
+      confirmed,
+    );
+    if (next) botAccess = next;
     return personaGrantsOf(botAccess, owner);
   };
   const change = async (scope: string, value: string, email?: string, confirmed = false) => {
@@ -559,13 +550,10 @@ export async function openShare(
   try {
     const teamsPromise = listTeams().catch(swallowAs("share dialog: teams", [] as TeamMatch[]));
     if (type === "bot") {
-      const [response, loadedTeams] = await Promise.all([
-        api<{ persona: { access?: PersonaAccessEntry[] } }>(`/api/personas/${encodeURIComponent(id)}`),
-        teamsPromise,
-      ]);
+      const [loadedBot, loadedTeams] = await Promise.all([fetchBot(id), teamsPromise]);
       teams = loadedTeams;
       for (const team of teams) names.set(team.scopeId, team.name);
-      botAccess = response.persona.access ?? [];
+      botAccess = loadedBot.access;
       for (const entry of botAccess) if (entry.label) names.set(entry.scopeId, entry.label);
       publicAccess = false;
       externalSharing = false;

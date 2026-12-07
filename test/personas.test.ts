@@ -1260,6 +1260,13 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     });
     assert.equal(nonMemberPub.status, 403);
 
+    const emptySlack = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "EmptySlack",
+      slack: {},
+    });
+    assert.equal(emptySlack.status, 400);
+
     const existingPin = await req("POST", "/v1/personas", {
       principalId: ALICE,
       name: "DupPin",

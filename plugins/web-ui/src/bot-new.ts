@@ -10,7 +10,7 @@ import { openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { stopWatchingBots } from "./bot-watch";
 import { resetContextModel } from "./context-model";
 import { resetPersonaSlack } from "./persona-slack";
-import { searchDirectoryChannels, type ChannelMatch } from "./bot-pickers";
+import { personaAccessRowTpl, searchDirectoryChannels, type ChannelMatch } from "./bot-pickers";
 import {
   listTeams,
   peopleResults,
@@ -22,8 +22,8 @@ import {
   type TeamMatch,
 } from "./people-results";
 import { appState, orgName } from "./shell-state";
-import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
-import { ROLE_LABELS, ROLE_ORDER, type PersonaRole, type PersonaView } from "./bot-types";
+import { closeFormMenus, menuSelect } from "./ui";
+import { ROLE_ORDER, type PersonaRole, type PersonaView } from "./bot-types";
 
 interface BotSuggestion {
   name: string;
@@ -34,7 +34,6 @@ interface BotSuggestion {
 interface PendingGrant {
   scopeId: string;
   label: string;
-  kind: "personal" | "team" | "org";
   role: PersonaRole;
   avatarUrl?: string;
 }
@@ -67,7 +66,6 @@ interface NewBotState {
     icon: boolean;
     slackMode: boolean;
     channelName: boolean;
-    channelPrivate: boolean;
   };
   suggesting: boolean;
   suggestedFor: string;
@@ -87,11 +85,9 @@ const selfOwnerScope = (): string => appState.me?.personalScope ?? "";
 const orgScopeId = (): string => (appState.me?.org ? `org:${appState.me.org}` : "");
 
 function syncSlackDefaults(state: NewBotState): void {
-  if (!state.touched.slackMode) {
-    if (state.grants.length > 0 && slackConfigured()) state.slackMode = "create";
-    else if (state.grants.length === 0) state.slackMode = "none";
-  }
-  if (!state.touched.channelPrivate && !state.grants.some((grant) => grant.kind === "org")) state.channelPrivate = true;
+  if (state.touched.slackMode) return;
+  if (state.grants.length > 0 && slackConfigured()) state.slackMode = "create";
+  else if (state.grants.length === 0) state.slackMode = "none";
 }
 
 async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
@@ -144,14 +140,6 @@ async function loadExistingChannels(state: NewBotState, redraw: () => void): Pro
   }
 }
 
-function grantAvatarTpl(grant: PendingGrant): TemplateResult {
-  if (grant.kind === "org")
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 15)}</span>`;
-  if (grant.kind === "team")
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 15)}</span>`;
-  return avatarTpl({ key: grant.scopeId, name: grant.label, avatarUrl: grant.avatarUrl });
-}
-
 function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () => void): TemplateResult {
   const selfName = appState.me?.displayName || appState.me?.user || "You";
   const orgScope = orgScopeId();
@@ -177,56 +165,37 @@ function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () =
     state.grants = state.grants.map((grant) => (grant.scopeId === scopeId ? { ...grant, role } : grant));
     redraw();
   };
-  const selectMatch = (match: DirectoryMatch) => {
-    let kind: PendingGrant["kind"] = "personal";
-    if (match.type === "team") kind = "team";
-    else if (match.scopeId.startsWith("org:")) kind = "org";
+  const selectMatch = (match: DirectoryMatch) =>
     addGrant({
       scopeId: match.scopeId,
       label: match.displayName,
-      kind,
       role: "read",
       ...(match.avatarUrl ? { avatarUrl: match.avatarUrl } : {}),
     });
-  };
   const quickTeams = state.teams.filter((team) => !grantedScopes.has(team.scopeId));
   return html`<div class="new-bot-section">
     <div class="new-bot-section-label">Who has access</div>
     <div class="project-member-list new-bot-access-list">
-      <div class="permission-row project-member-row">
-        ${
-          state.grants.length === 0
-            ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Lock, 15)}</span>`
-            : avatarTpl({ key: selfOwnerScope() || "self", name: selfName })
-        }
-        <span class="permission-person-label">${state.grants.length === 0 ? "Only you" : "You"}</span>
-        <span class="permission-owner">Owner</span>
-      </div>
-      ${state.grants.map(
-        (grant) =>
-          html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
-            ${grantAvatarTpl(grant)}
-            <span class="permission-person-label" dir="auto"
-              >${grant.label}${grant.kind === "team" ? html`<small>Team</small>` : nothing}</span
-            >
-            <fieldset class="permission-control" ?disabled=${state.saving}>
-              ${menuSelect({
-                value: grant.role,
-                ariaLabel: `Access for ${grant.label}`,
-                options: ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role] })),
-                onSelect: (value) => updateRole(grant.scopeId, value),
-              })}
-            </fieldset>
-            <button
-              class="chip-x persona-item-remove"
-              type="button"
-              aria-label=${`Remove ${grant.label}`}
-              ?disabled=${state.saving}
-              @click=${() => removeGrant(grant.scopeId)}
-            >
-              ${icon(X, 14)}
-            </button>
-          </div>`,
+      ${personaAccessRowTpl({
+        scopeId: selfOwnerScope() || "self",
+        label: state.grants.length === 0 ? "Only you" : "You",
+        avatarName: selfName,
+        ...(state.grants.length === 0
+          ? { avatar: html`<span class="project-member-avatar" aria-hidden="true">${icon(Lock, 16)}</span>` }
+          : {}),
+        role: "owner",
+        editable: false,
+      })}
+      ${state.grants.map((grant) =>
+        personaAccessRowTpl({
+          scopeId: grant.scopeId,
+          label: grant.label,
+          ...(grant.avatarUrl ? { avatarUrl: grant.avatarUrl } : {}),
+          role: grant.role,
+          editable: true,
+          disabled: state.saving,
+          onSelect: (value) => (value === "none" ? removeGrant(grant.scopeId) : updateRole(grant.scopeId, value)),
+        }),
       )}
     </div>
     <div class="project-member-search-row new-bot-access-search">
@@ -257,7 +226,7 @@ function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () =
                   class="new-bot-quick-chip"
                   type="button"
                   ?disabled=${state.saving}
-                  @click=${() => addGrant({ scopeId: team.scopeId, label: team.name, kind: "team", role: "read" })}
+                  @click=${() => addGrant({ scopeId: team.scopeId, label: team.name, role: "read" })}
                 >
                   ${icon(Users, 13)}<span dir="auto">${team.name}</span>${icon(Plus, 12)}
                 </button>`,
@@ -268,8 +237,7 @@ function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () =
                     class="new-bot-quick-chip"
                     type="button"
                     ?disabled=${state.saving}
-                    @click=${() =>
-                      addGrant({ scopeId: orgScope, label: `Everyone at ${orgName()}`, kind: "org", role: "read" })}
+                    @click=${() => addGrant({ scopeId: orgScope, label: `Everyone at ${orgName()}`, role: "read" })}
                   >
                     ${icon(Building2, 13)}<span dir="auto">Everyone at ${orgName()}</span>${icon(Plus, 12)}
                   </button>`
@@ -337,7 +305,6 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
                 ?disabled=${state.saving}
                 @change=${(event: Event) => {
                   state.channelPrivate = (event.currentTarget as HTMLInputElement).checked;
-                  state.touched.channelPrivate = true;
                   redraw();
                 }}
               />
@@ -608,7 +575,6 @@ export function showNewPersonaForm(
       icon: false,
       slackMode: false,
       channelName: false,
-      channelPrivate: false,
     },
     suggesting: false,
     suggestedFor: "",

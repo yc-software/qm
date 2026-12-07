@@ -24,14 +24,17 @@ export interface OwnCredential {
   accountLabel?: string;
 }
 
-export interface PersonaGrant {
+export interface PersonaAccessInput {
   scopeId: string;
   role: PersonaRole;
+  label?: string;
+  pinned?: boolean;
+}
+
+export interface PersonaGrant extends PersonaAccessInput {
   grantedBy?: string;
   grantedAt?: number | string;
-  label?: string;
   personasEnabled: boolean;
-  pinned?: boolean;
 }
 
 export interface PersonaDetail extends PersonaView {
@@ -44,6 +47,11 @@ export type Flash = string | TemplateResult;
 export type ManageField = "description" | "instructions";
 
 export const ROLE_LABELS: Record<PersonaRole, string> = { owner: "Owner", write: "Can edit", read: "Can chat" };
+export const ROLE_HINTS: Record<PersonaRole, string> = {
+  owner: "Manage access and credentials",
+  write: "Change instructions and skills",
+  read: "Chat with it",
+};
 export const ROLE_ORDER: PersonaRole[] = ["owner", "write", "read"];
 export const canEditPersona = (role: PersonaRole): boolean => role === "owner" || role === "write";
 export const canSharePersona = (role: PersonaRole): boolean => role === "owner";

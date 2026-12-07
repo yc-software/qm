@@ -18,7 +18,7 @@ interface SlackApiResponse {
 
 export interface PersonaSlackDeps {
   tenant: Tenant;
-  personas: PersonaService;
+  personas: Pick<PersonaService, "create">;
   slackInstallation: { get(): Promise<{ botToken?: string } | null> };
   slackEnvBotToken?: string;
   slackWebClient?: SlackWebClientFactory;
@@ -57,6 +57,7 @@ function mergePinnedChannel(access: readonly PersonaAccessEntry[], channelScope:
 }
 
 const INVITE_OK_ERRORS = new Set(["already_in_channel", "cant_invite_self"]);
+const SLACK_INVITE_CHUNK_SIZE = 1000;
 
 async function inviteAccessToSlackChannel(
   deps: PersonaSlackDeps,
@@ -104,11 +105,12 @@ async function inviteAccessToSlackChannel(
   const users = [...principalBySlackId.keys()];
   const invitedPrincipals: string[] = [];
   const inviteErrors: string[] = [];
-  if (users.length) {
+  for (let i = 0; i < users.length; i += SLACK_INVITE_CHUNK_SIZE) {
+    const chunk = users.slice(i, i + SLACK_INVITE_CHUNK_SIZE);
     const res = await slackApiCall<SlackApiResponse>(
       botToken,
       "conversations.invite",
-      { channel: channelId, users: users.join(","), force: true },
+      { channel: channelId, users: chunk.join(","), force: true },
       deps.slackWebClient,
     ).catch(swallowAs("persona slack invite", { ok: false, error: "request_failed" } as SlackApiResponse));
     const failedByUser = new Map<string, string>();
@@ -116,15 +118,15 @@ async function inviteAccessToSlackChannel(
       if (item.user && item.error && !INVITE_OK_ERRORS.has(item.error)) failedByUser.set(item.user, item.error);
     }
     if (res.ok === true || (res.error && INVITE_OK_ERRORS.has(res.error))) {
-      for (const user of users) {
+      for (const user of chunk) {
         const failed = failedByUser.get(user);
         if (failed) inviteErrors.push(failed);
         else invitedPrincipals.push(principalBySlackId.get(user)!);
       }
     } else if (failedByUser.size > 0) {
-      for (const err of failedByUser.values()) inviteErrors.push(err);
+      inviteErrors.push(...failedByUser.values());
     } else {
-      for (let i = 0; i < users.length; i++) inviteErrors.push(res.error ?? "invite_failed");
+      inviteErrors.push(...chunk.map(() => res.error ?? "invite_failed"));
     }
   }
   const parts: string[] = [];
@@ -150,9 +152,7 @@ export async function provisionPersonaSlackChannel(
   access: readonly PersonaAccessEntry[],
   slack: Record<string, unknown>,
 ): Promise<ProvisionSlackResult> {
-  const hasCreate = slack.createChannel !== undefined;
-  const hasExisting = slack.channelId !== undefined;
-  if (hasExisting) {
+  if (slack.channelId !== undefined) {
     if (typeof slack.channelId !== "string" || !slack.channelId.trim() || slack.channelId.includes(":"))
       return { ok: false, status: 400, error: "invalid", message: "slack.channelId must be a Slack channel id" };
     const channelId = slack.channelId.trim();
@@ -168,17 +168,9 @@ export async function provisionPersonaSlackChannel(
         error: "forbidden",
         message: "You must be a member of that Slack channel to link it.",
       };
-    const channelScope = scopeId("channel", channelId);
-    if ((await deps.personas.pinnedIn([channelScope])).has(channelScope))
-      return {
-        ok: false,
-        status: 400,
-        error: "invalid",
-        message: `${channelScope} already has another persona pinned; unpin it there first`,
-      };
     const created = await deps.personas.create(principalId, {
       ...body,
-      access: mergePinnedChannel(access, channelScope),
+      access: mergePinnedChannel(access, scopeId("channel", channelId)),
     });
     if (created.status !== "ok") return { ok: false, personaResult: created };
     return {
@@ -188,7 +180,7 @@ export async function provisionPersonaSlackChannel(
     };
   }
 
-  const spec = hasCreate ? slack.createChannel : undefined;
+  const spec = slack.createChannel;
   if (!spec || typeof spec !== "object" || Array.isArray(spec) || typeof (spec as { name?: unknown }).name !== "string")
     return { ok: false, status: 400, error: "invalid", message: "slack.createChannel.name must be a string" };
   const rawPrivate = (spec as { isPrivate?: unknown }).isPrivate;

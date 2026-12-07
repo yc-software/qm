@@ -1,18 +1,18 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { Building2, KeyRound, Pin, Plus, Trash2, Users, X } from "lucide";
+import { KeyRound, Pin, Plus, Trash2, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
-import { avatarTpl, menuSelect } from "./ui";
+
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { sendToNewChat } from "./bot-chat";
 import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
-import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
+import { openChannelPicker, openCredentialPicker, personaAccessRowTpl, updatePersonaAccess } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
 import { cronScheduleSummary } from "./cron-format";
 import { appState, can, orgName } from "./shell-state";
@@ -26,7 +26,6 @@ import {
   type ManageField,
   type PersonaDetail,
   type PersonaGrant,
-  type PersonaRole,
   type PersonaView,
 } from "./bot-types";
 
@@ -90,43 +89,17 @@ function grantLabel(grant: PersonaGrant): string {
   return grant.label ?? granteeLabel(grant.scopeId);
 }
 
-const ROLE_HINTS: Record<PersonaRole, string> = {
-  owner: "Manage access and credentials",
-  write: "Change instructions and skills",
-  read: "Chat with it",
-};
-
-function grantAvatar(scopeId: string, avatarName: string): TemplateResult {
-  if (scopeId.startsWith("org:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
-  if (scopeId.startsWith("team:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
-  return avatarTpl({ key: scopeId, name: avatarName });
-}
-
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);
-  const avatarName = isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label;
-  const editable = canSharePersona(persona.role) && !lastOwner;
-  return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
-    ${grantAvatar(grant.scopeId, avatarName)}
-    <span class="permission-person-label" dir="auto">${label}</span>
-    ${
-      editable
-        ? html`<fieldset class="permission-control" ?disabled=${md().busyId() !== null}>
-            ${menuSelect({
-              value: grant.role,
-              ariaLabel: `Access for ${label}`,
-              options: [
-                ...ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role], description: ROLE_HINTS[role] })),
-                { value: "none", label: "Remove access" },
-              ],
-              onSelect: (value) => void changeRole(persona, grant, value),
-            })}
-          </fieldset>`
-        : html`<span class="permission-owner">${ROLE_LABELS[grant.role]}</span>`
-    }
-  </div>`;
+  return personaAccessRowTpl({
+    scopeId: grant.scopeId,
+    label,
+    avatarName: isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label,
+    role: grant.role,
+    editable: canSharePersona(persona.role) && !lastOwner,
+    disabled: md().busyId() !== null,
+    onSelect: (value) => void changeRole(persona, grant, value),
+  });
 }
 
 function sectionTpl(
@@ -305,24 +278,14 @@ function accessSection(persona: PersonaDetail): TemplateResult {
 
 async function saveAccess(
   persona: PersonaDetail,
-  change: (access: PersonaGrant[]) => Array<Pick<PersonaGrant, "scopeId" | "role" | "pinned">>,
+  change: (access: PersonaGrant[]) => PersonaGrant[],
 ): Promise<boolean> {
   if (md().busyId()) return false;
   md().setBusyId(persona.id);
   md().setActionError("");
   md().redraw();
   try {
-    const { access } = await md().fetchPersona(persona.id);
-    await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-      method: "PUT",
-      body: JSON.stringify({
-        access: change(access).map(({ scopeId, role, pinned }) => ({
-          scopeId,
-          role,
-          ...(pinned ? { pinned } : {}),
-        })),
-      }),
-    });
+    await updatePersonaAccess(persona.id, md().fetchPersona, change);
     md().setBusyId(null);
     return true;
   } catch (e) {

@@ -8,6 +8,7 @@ import { errMessage } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
+import { workspaceSlackBotToken } from "../../../slack/web-client.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 import emojiData from "emoji-datasource/emoji.json" with { type: "json" };
 
@@ -151,8 +152,7 @@ export async function getSlackEmojiList(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  const managed = await ctx.deps.slackInstallation.get();
-  const botToken = managed?.botToken ?? ctx.deps.slackEnvBotToken ?? "";
+  const botToken = await workspaceSlackBotToken(ctx.deps);
   if (!botToken) {
     const cached = await ctx.deps.config.getSlackEmojiCatalogDurable(scope);
     if (cached && Object.keys(cached.emoji).length) {

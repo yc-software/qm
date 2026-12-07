@@ -3,6 +3,7 @@ import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
+import { workspaceSlackBotToken } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
@@ -609,8 +610,7 @@ export interface SlackAccountLink {
 
 async function slackStatus(ctx: ApiCtx): Promise<void> {
   ctx.res.setHeader("Cache-Control", "no-store");
-  const installation = await ctx.deps.slackInstallation.get();
-  const workspaceInstalled = Boolean(installation?.botToken || ctx.deps.slackEnvBotToken);
+  const workspaceInstalled = Boolean(await workspaceSlackBotToken(ctx.deps));
   let nativeOAuth = false;
   const signedIn = ctx.actor && !ctx.actor.imp ? ctx.actor.p : undefined;
   const principal = ctx.capability ? ctx.capability.actorId : signedIn;
@@ -731,7 +731,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       });
     const installation = await deps.slackInstallation.get();
     let teamId = installation?.teamId;
-    const botToken = installation?.botToken ?? deps.slackEnvBotToken;
+    const botToken = teamId ? "" : await workspaceSlackBotToken(deps);
     if (!teamId && botToken) {
       const response = await (deps.slackInstallationFetch ?? fetch)("https://slack.com/api/auth.test", {
         method: "POST",

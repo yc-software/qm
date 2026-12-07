@@ -177,7 +177,7 @@ function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | strin
 
 export function createPersonaService(deps: {
   store: PersonaStore;
-  flags: Pick<FeatureFlagStore, "enabled">;
+  flags: Pick<FeatureFlagStore, "enabled" | "get">;
   orgScope: ScopeId;
   teams?: Pick<TeamStore, "forTurn">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
@@ -293,14 +293,19 @@ export function createPersonaService(deps: {
     },
     detail(principalId, id) {
       return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
-        const orgEnabled = await deps.flags.enabled("personas", deps.orgScope);
-        const access = await Promise.all(
-          (await store.access(id)).map(async (grant) => {
-            const { kind, ref } = parseScopeId(grant.scopeId);
-            return { ...grant, personasEnabled: kind === "personal" ? await enabledFor(ref) : orgEnabled };
-          }),
-        );
-        return { status: "ok", value: { ...persona, role: held, access, credentials: await credentialsOf(id) } };
+        const [flag, rows, credentials] = await Promise.all([
+          deps.flags.get("personas"),
+          store.access(id),
+          credentialsOf(id),
+        ]);
+        const enabledScopes = new Set(flag?.enabledScopes ?? []);
+        const orgEnabled = enabledScopes.has(deps.orgScope);
+        const access = rows.map((grant) => ({
+          ...grant,
+          personasEnabled:
+            orgEnabled || (parseScopeId(grant.scopeId).kind === "personal" && enabledScopes.has(grant.scopeId)),
+        }));
+        return { status: "ok", value: { ...persona, role: held, access, credentials } };
       });
     },
     validateAccess: (access) => validateAccessEntries(access, deps.isActive),

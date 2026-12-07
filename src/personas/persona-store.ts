@@ -7,6 +7,7 @@ import type { ScopeId } from "../types.ts";
 import type { ProjectIcon } from "../projects/project-store.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { swallowAs } from "../util/errors.ts";
 
 export interface Persona {
   id: string;
@@ -154,6 +155,7 @@ export class PersonaOwnerRequired extends Error {
 
 async function upsertAccessRows(
   db: { query(sql: string, params?: unknown[]): Promise<unknown> },
+  q: (sql: string, params?: unknown[]) => Promise<Rows>,
   personaId: string,
   access: ReadonlyArray<PersonaAccessEntry>,
   user: string,
@@ -175,13 +177,20 @@ async function upsertAccessRows(
         user,
       ],
     )
-    .catch((e: unknown) => {
+    .catch(async (e: unknown) => {
       if ((e as { constraint?: string }).constraint === "persona_access_one_pin") {
-        const detail = String((e as { detail?: string }).detail ?? "");
-        const pinned =
-          access.find((entry) => entry.pinned === true && detail.includes(entry.scopeId)) ??
-          access.find((entry) => entry.pinned === true);
-        throw new PersonaChannelPinned(pinned?.scopeId ?? access[0]!.scopeId, e);
+        const pinnedScopes = access.filter((entry) => entry.pinned === true).map((entry) => entry.scopeId);
+        if (pinnedScopes.length === 1) throw new PersonaChannelPinned(pinnedScopes[0]!, e);
+        const rows = pinnedScopes.length
+          ? await q(
+              "SELECT grantee_scope_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned AND persona_id <> $2 LIMIT 1",
+              [pinnedScopes, personaId],
+            ).catch(swallowAs("persona access: lookup pinned conflict", []))
+          : [];
+        throw new PersonaChannelPinned(
+          (rows[0]?.grantee_scope_id as ScopeId | undefined) ?? pinnedScopes[0] ?? access[0]!.scopeId,
+          e,
+        );
       }
       throw e;
     });
@@ -203,7 +212,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
            VALUES ($1, btrim($2), $3, $4, $5, $6)`,
           [id, input.name, input.description ?? "", input.instructions ?? "", input.icon ?? null, user],
         );
-        await upsertAccessRows(db, id, access, user);
+        await upsertAccessRows(db, q, id, access, user);
         await db.query(RECORD_VERSION, [id, null, user]);
         return toPersona((await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows[0]!);
       });
@@ -285,7 +294,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
           id,
           kept,
         ]);
-        await upsertAccessRows(db, id, access, user);
+        await upsertAccessRows(db, q, id, access, user);
       });
     },
     async pinnedIn(scopes) {

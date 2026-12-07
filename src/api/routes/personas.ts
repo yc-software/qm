@@ -196,12 +196,11 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
   if (!isObj(slack)) return sendJson(ctx.res, 400, { error: "invalid", message: "slack must be an object" });
   const hasCreate = slack.createChannel !== undefined;
   const hasExisting = slack.channelId !== undefined;
-  if (hasCreate && hasExisting)
+  if (hasCreate === hasExisting)
     return sendJson(ctx.res, 400, {
       error: "invalid",
-      message: "pass either slack.createChannel or slack.channelId, not both",
+      message: "pass either slack.createChannel or slack.channelId",
     });
-  if (!hasCreate && !hasExisting) return respond(ctx, await personas.create(principalId, ctx.body), "persona", 201);
 
   const checked = await personas.validateCreate(principalId, body);
   if (checked.status !== "ok") return respond(ctx, checked, "persona");

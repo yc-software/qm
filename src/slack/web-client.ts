@@ -30,7 +30,10 @@ export async function slackApiCall<T = Record<string, unknown>>(
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === ErrorCode.PlatformError)
       return (error as WebAPIPlatformError).data as T;
-    throw new Error(createExactSecretValueMasker([token])(redactSecrets(errMessage(error))), { cause: error });
+    const sanitized = new Error(createExactSecretValueMasker([token])(redactSecrets(errMessage(error))));
+    if (error instanceof Error && "code" in error && typeof error.code === "string")
+      (sanitized as Error & { code?: string }).code = error.code;
+    throw sanitized;
   }
 }
 

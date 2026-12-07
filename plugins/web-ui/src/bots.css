@@ -1354,15 +1354,6 @@ textarea.bot-inline-instructions:focus {
 .new-bot-access-list {
   margin: 0;
 }
-.new-bot-label-line {
-  display: inline;
-}
-.new-bot-access-list .permission-row {
-  gap: 10px;
-}
-.new-bot-access-list .menu-popover {
-  min-width: 136px;
-}
 .new-bot-access-search {
   margin: 0;
 }
@@ -1510,7 +1501,6 @@ textarea.bot-inline-instructions:focus {
   }
 }
 @media (hover: none) {
-  .new-bot-access-list .persona-item-remove,
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
   }

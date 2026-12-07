@@ -1,11 +1,79 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { AlertTriangle, Hash, KeyRound, Lock, Search, X } from "lucide";
+import { AlertTriangle, Building2, Hash, KeyRound, Lock, Search, Users, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, ApiError } from "./core-bridge";
 import { icon } from "./icons";
+import { avatarTpl, menuSelect } from "./ui";
 import { appState } from "./shell-state";
-import type { OwnCredential, PersonaDetail } from "./bot-types";
+import {
+  ROLE_HINTS,
+  ROLE_LABELS,
+  ROLE_ORDER,
+  type OwnCredential,
+  type PersonaAccessInput,
+  type PersonaDetail,
+  type PersonaRole,
+} from "./bot-types";
+
+export async function updatePersonaAccess<T extends PersonaAccessInput>(
+  personaId: string,
+  fetchPersona: (id: string) => Promise<{ access: T[] }>,
+  transform: (access: T[]) => T[] | null,
+  confirmPublicCredentialAccess = false,
+): Promise<T[] | null> {
+  const { access } = await fetchPersona(personaId);
+  const next = transform(access);
+  if (!next) return null;
+  await api(`/api/personas/${encodeURIComponent(personaId)}/access`, {
+    method: "PUT",
+    body: JSON.stringify({
+      access: next.map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
+      ...(confirmPublicCredentialAccess ? { confirmPublicCredentialAccess: true } : {}),
+    }),
+  });
+  return next;
+}
+
+function personaGrantAvatar(scopeId: string, avatarName: string, avatarUrl?: string): TemplateResult {
+  if (scopeId.startsWith("org:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
+  if (scopeId.startsWith("team:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
+  return avatarTpl({ key: scopeId, name: avatarName, avatarUrl });
+}
+
+export function personaAccessRowTpl(opts: {
+  scopeId: string;
+  label: string;
+  avatarName?: string;
+  avatarUrl?: string;
+  avatar?: TemplateResult;
+  role: PersonaRole;
+  editable: boolean;
+  disabled?: boolean;
+  onSelect?: (value: string | null) => void;
+}): TemplateResult {
+  return html`<div class="permission-row project-member-row" data-scope=${opts.scopeId}>
+    ${opts.avatar ?? personaGrantAvatar(opts.scopeId, opts.avatarName ?? opts.label, opts.avatarUrl)}
+    <span class="permission-person-label" dir="auto">${opts.label}</span>
+    ${
+      opts.editable && opts.onSelect
+        ? html`<fieldset class="permission-control" ?disabled=${Boolean(opts.disabled)}>
+            ${menuSelect({
+              value: opts.role,
+              ariaLabel: `Access for ${opts.label}`,
+              options: [
+                ...ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role], description: ROLE_HINTS[role] })),
+                { value: "none", label: "Remove access" },
+              ],
+              onSelect: opts.onSelect,
+            })}
+          </fieldset>`
+        : html`<span class="permission-owner">${ROLE_LABELS[opts.role]}</span>`
+    }
+  </div>`;
+}
 
 export function credentialExposureMessage(err: unknown): string | null {
   if (!(err instanceof ApiError) || err.status !== 409) return null;
@@ -230,18 +298,15 @@ export async function openChannelPicker(
     error = "";
     draw();
     try {
-      const current = await deps.fetchPersona(persona.id);
-      if (!current.access.some((grant) => grant.scopeId === channel.scopeId)) {
-        await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-          method: "PUT",
-          body: JSON.stringify({
-            access: [...current.access, { scopeId: channel.scopeId, role: "read" as const, pinned: false }].map(
-              ({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) }),
-            ),
-            ...(confirmed ? { confirmPublicCredentialAccess: true } : {}),
-          }),
-        });
-      }
+      await updatePersonaAccess(
+        persona.id,
+        deps.fetchPersona,
+        (current) =>
+          current.some((grant) => grant.scopeId === channel.scopeId)
+            ? null
+            : [...current, { scopeId: channel.scopeId, role: "read" as const, pinned: false, personasEnabled: true }],
+        confirmed,
+      );
       close();
       await deps.onAdded(persona.id, `Added #${channel.name}.`);
     } catch (cause) {
