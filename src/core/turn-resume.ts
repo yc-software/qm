@@ -91,16 +91,24 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       workEntries += 1;
       continue;
     }
+    if (e.kind === "UserMessage") {
+      if (isOverheard(e)) continue;
+      if (isResumeNote(e)) {
+        if (silentAnswer) {
+          answer = undefined;
+          silentAnswer = false;
+        }
+        continue;
+      }
+      break;
+    }
     if (silentAnswer && e.kind !== "ToolResult") {
       answer = undefined;
       silentAnswer = false;
     }
     if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
       workEntries += 1;
-      continue;
     }
-    if (e.kind !== "UserMessage" || isOverheard(e) || isResumeNote(e)) continue;
-    break;
   }
   return { userSeq, workEntries, ...(answer ? { answer } : {}) };
 }

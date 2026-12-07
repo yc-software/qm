@@ -190,8 +190,15 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
     idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
   });
-  const destPrefix = keys.destPrefix(defaultDestination);
-  if (sessionDeliveries.some((d) => !d.failedReason && keys.ordinalOf(d.idempotencyKey, destPrefix) !== undefined))
+  if (
+    sessionDeliveries.some(
+      (d) =>
+        !d.failedReason &&
+        keys.ordinalOf(d.idempotencyKey) !== undefined &&
+        d.destination.type === defaultDestination.type &&
+        d.destination.target === defaultDestination.target,
+    )
+  )
     return "settled";
   const nextSeq = nextPostOrdinal(sessionDeliveries, keys);
   const directKey = keys.key(defaultDestination, nextSeq);

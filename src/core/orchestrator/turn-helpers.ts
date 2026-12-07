@@ -314,8 +314,7 @@ export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  destPrefix(destination: Destination): string;
-  ordinalOf(key: string, prefix?: string): number | undefined;
+  ordinalOf(key: string): number | undefined;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -323,7 +322,6 @@ export interface TurnPostKeys {
 export function turnPostKeys(turnKey: string): TurnPostKeys {
   let next = 0;
   const postPrefix = `post:${turnKey}:`;
-  const destPrefix = (destination: Destination) => `${postPrefix}${destination.type}:${destination.target}:`;
   return {
     postPrefix,
     ackKey: `ack:${turnKey}`,
@@ -331,10 +329,9 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
       next = completed;
     },
     take: () => next++,
-    destPrefix,
-    key: (destination, seq) => `${destPrefix(destination)}${seq}`,
-    ordinalOf(key, prefix = postPrefix) {
-      return key.startsWith(prefix) ? parseNonNegativeOrdinal(key.slice(key.lastIndexOf(":") + 1)) : undefined;
+    key: (destination, seq) => `${postPrefix}${destination.type}:${destination.target}:${seq}`,
+    ordinalOf(key) {
+      return key.startsWith(postPrefix) ? parseNonNegativeOrdinal(key.slice(key.lastIndexOf(":") + 1)) : undefined;
     },
   };
 }

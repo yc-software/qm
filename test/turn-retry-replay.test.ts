@@ -577,6 +577,27 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
     "the reply already sent as the fallback is not sent again",
   );
   assert.equal(turns.length, 0);
+  const chanReq = { ...slackInput("", 1), deliveryTarget: "slack:C1" };
+  const chanRun = (await runs.enqueue({ sessionId: slackThread, request: chanReq })).run;
+  await seedSlackTurn(scenario, chanRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "AgentMessage", text: ANSWER },
+  ]);
+  const threadKey = turnPostKeys(chanRun.id).key(destination, 0);
+  await deliveries.enqueue({
+    destination,
+    text: "in thread",
+    idempotencyKey: threadKey,
+    provenance: turnDeliveryProvenance({
+      origin: { kind: "direct" },
+      surface: "slack",
+      fireKey: threadKey,
+      sourceScopeId: scopeId("channel", "C1"),
+      sourceThreadRef: slackThread,
+    }),
+  });
+  assert.equal((await orchestrator.handleTurn({ ...chanReq, runId: chanRun.id, attempt: 2 })).status, "silent");
+  assert.ok((await deliveries.pending("slack")).some((d) => d.destination.target === "slack:C1" && d.text === ANSWER));
 });
 
 test("a resumed turn after a thrown enqueue seeds past settled posts and dedups unsettled ones", async () => {
@@ -663,6 +684,7 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
   const s = await replaySlack([
     { kind: "AgentMessage", text: "draft", body: { surfaceReplyPending: true } },
     { kind: "ToolResult", tool: "finish_silently", callId: "s1", body: { silent: true } },
+    { kind: "UserMessage", text: "overheard", body: { overheard: true } },
   ]);
   assert.deepEqual([s.status, (await deliveries.pending("slack")).length, turns.length], ["silent", 0, 0]);
   const g = await replaySlack([
