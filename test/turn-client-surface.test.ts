@@ -118,10 +118,11 @@ test("each message keeps the source it was sent from, and the client the person 
         environments.push(turn.environment ?? "");
         const result = await mock.runTurn(turn);
         if (turn.input === "steer from embedded")
-          await recordSteerIntake(
-            turn,
-            await turn.prepareSteer!("steer", say("steer", "embedded", turn.session.threadRef)),
-          );
+          for (const steer of [
+            say("steer", "embedded", turn.session.threadRef),
+            { ...say("cron steer", "browser", turn.session.threadRef), origin: { kind: "automation" as const } },
+          ])
+            await recordSteerIntake(turn, await turn.prepareSteer!(steer.text, steer));
         return result;
       },
     },
@@ -138,6 +139,7 @@ test("each message keeps the source it was sent from, and the client the person 
     assert.deepEqual(sources, [
       { surface: "web", client: "browser" },
       { surface: "web", client: "embedded" },
+      undefined,
       { surface: "web", client: "embedded" },
       { surface: "slack" },
     ]);
