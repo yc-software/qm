@@ -14,6 +14,8 @@ class FakeSocketModeClient {
 }
 
 class FakeSlackClient {
+  static nextBotUser = "UBOT";
+  private readonly botUser = FakeSlackClient.nextBotUser;
   readonly posts: any[] = [];
   readonly ephemerals: any[] = [];
   readonly updates: any[] = [];
@@ -38,8 +40,8 @@ class FakeSlackClient {
   readonly auth = {
     test: async () => ({
       team_id: "T1",
-      user_id: "UBOT",
-      bot_id: "BBOT",
+      user_id: this.botUser,
+      bot_id: `B${this.botUser.slice(1)}`,
       user: "qmbot",
       team: "Acme",
       url: "https://acme.slack.com/",
@@ -400,9 +402,11 @@ async function fixture(
     denyMessage?: string;
     coreSingleton?: boolean;
     personaApp?: string;
+    botUser?: string;
     externalAccess?: import("../src/slack/external-access.ts").ExternalSlackAccess;
   } = {},
 ) {
+  FakeSlackClient.nextBotUser = options.botUser ?? "UBOT";
   const core = new FakeCore();
   core.externalParticipants = options.externalParticipants ?? false;
   const started = withTenant(TENANT, () =>
@@ -1374,6 +1378,37 @@ test("a group-DM thread-follow runs unprompted yet attests its author's liveness
     assert.equal(f.core.turns[0].conversation.threadRef, "grp:G1:300.1");
   } finally {
     await f.stop();
+  }
+});
+
+test("a persona's own app follows up in threads it holds, and leaves shared ones to the other bot", async () => {
+  const shared = await fixture();
+  const ada = await fixture({ personaApp: "p1", botUser: "UADA" });
+  try {
+    ada.client.channelsById.set("G1", { id: "G1", name: "", is_member: true, is_private: true, is_mpim: true });
+    ada.client.membersByChannel.set("G1", ["U1", "U2", "UADA"]);
+    ada.client.messagesByChannel.set("G1", [
+      { channel: "G1", user: "U1", text: "<@UADA> who are you?", ts: "300.1" },
+      { channel: "G1", user: "UADA", text: "I'm Ada", ts: "300.2", thread_ts: "300.1" },
+      { channel: "G1", user: "U1", text: "<@UBOT> who is Ada?", ts: "301.1" },
+      { channel: "G1", user: "UADA", text: "I'm Ada", ts: "301.2", thread_ts: "301.1" },
+    ]);
+    for (const root of ["300.1", "301.1"])
+      await ada.app.emitMessage({
+        channel: "G1",
+        channel_type: "mpim",
+        user: "U1",
+        text: "which crons?",
+        ts: `${root}9`,
+        thread_ts: root,
+      });
+    assert.deepEqual(
+      ada.core.turns.map((t: any) => t.conversation.threadRef),
+      ["grp:G1:300.1"],
+    );
+  } finally {
+    await ada.stop();
+    await shared.stop();
   }
 });
 

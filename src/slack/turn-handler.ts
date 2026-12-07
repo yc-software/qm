@@ -118,6 +118,7 @@ function channelLocation(
 export function createTurnHandler(deps: {
   accountId?: string;
   personaId?: string;
+  siblings?(): BotIdentity[];
   externalAccess?: ExternalSlackAccess;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
@@ -163,7 +164,7 @@ export function createTurnHandler(deps: {
     before?: string,
   ): Promise<boolean> {
     const cached = threads.get(channel, threadTs);
-    if (cached !== undefined) return cached;
+    if (cached === false || (cached && !deps.personaId)) return cached;
     try {
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
@@ -175,9 +176,10 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const present = threadHasBotStake(messages, ids.botUserId, ids.ownBotId);
+      const present = cached || threadHasBotStake(messages, ids.botUserId, ids.ownBotId);
       threads.mark(channel, threadTs, present);
-      return present;
+      const deferTo = deps.personaId ? (deps.siblings?.() ?? []) : [];
+      return present && !deferTo.some((s) => threadHasBotStake(messages, s.botUserId, s.ownBotId));
     } catch {
       return false;
     }
@@ -198,7 +200,7 @@ export function createTurnHandler(deps: {
       (classified.actor.isExternalGuest || classified.actor.isBot || !inc.userId || inc.synthetic)
     )
       return;
-    if (deps.personaId && inc.unprompted) return;
+    if (deps.personaId && inc.synthetic) return;
     if (deps.externalAccess && inc.unprompted) inc = { ...inc, unprompted: false };
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
