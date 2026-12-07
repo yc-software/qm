@@ -11,6 +11,7 @@ import { scopeActor, scopeId, type Destination, type TurnRequest } from "../src/
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 import { orgId } from "../src/config.ts";
+import { provisionPersonaSlackChannel } from "../src/personas/persona-slack-channel.ts";
 import { createPostgresPersonaStore, type PersonaVersion } from "../src/personas/persona-store.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
@@ -1136,14 +1137,16 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");
   await built.teams!.apply(
     testTenant,
-    { id: "gps", name: "GPs", addMembers: ["bob@acme.test", "nols@acme.test"] },
+    { id: "gps", name: "GPs", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
     ALICE,
   );
   await built.app.upsertDirectory([
     { principalId: ALICE, displayName: "Alice", type: "internal", slackId: "U_ALICE_01" },
     { principalId: "bob@acme.test", displayName: "Bob", type: "internal", slackId: "U_BOB_0001" },
     { principalId: "nols@acme.test", displayName: "Nols", type: "internal" },
+    { principalId: "former@acme.test", displayName: "Former", type: "internal", slackId: "U_FORMER_1" },
   ]);
+  await built.identity.deactivate("former@acme.test");
   await built.app.upsertChannels(
     [
       { channelId: "C_PUB", name: "general", isPrivate: false },
@@ -1189,7 +1192,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   try {
     const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}`);
     assert.equal(listedTeams.status, 200);
-    assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 2 }]);
+    assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
 
     const badAccess = await req("POST", "/v1/personas", {
       principalId: ALICE,
@@ -1260,6 +1263,22 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     });
     assert.equal(nonMemberPub.status, 403);
 
+    const nonMemberGroup = await req("POST", "/v1/personas", {
+      principalId: BOB,
+      name: "IntruderGroup",
+      access: [{ scopeId: "group:G_SECRET", role: "read", pinned: true }],
+    });
+    assert.equal(nonMemberGroup.status, 403);
+
+    const nonMemberGroupPut = await req("PUT", `/v1/personas/${personaId}/access`, {
+      principalId: ALICE,
+      access: [
+        { scopeId: scopeId("personal", ALICE), role: "owner" },
+        { scopeId: "group:G_SECRET", role: "read", pinned: true },
+      ],
+    });
+    assert.equal(nonMemberGroupPut.status, 403);
+
     const emptySlack = await req("POST", "/v1/personas", {
       principalId: ALICE,
       name: "EmptySlack",
@@ -1273,6 +1292,16 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
       slack: { createChannel: { name: "a".repeat(81) } },
     });
     assert.equal(overlongSlug.status, 400);
+
+    const callsBeforePinConflict = slackCalls.length;
+    const existingPinWithCreate = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "DupPinCreate",
+      access: [{ scopeId: "channel:C_NEW_1", role: "read", pinned: true }],
+      slack: { createChannel: { name: "should-not-burn" } },
+    });
+    assert.equal(existingPinWithCreate.status, 400);
+    assert.equal(slackCalls.length, callsBeforePinConflict);
 
     const existingPin = await req("POST", "/v1/personas", {
       principalId: ALICE,
@@ -1402,4 +1431,35 @@ test("public Slack channel or org share with an attached personal credential req
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+test("provisionPersonaSlackChannel archives the created Slack channel when persona creation fails", async () => {
+  const calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  const res = await provisionPersonaSlackChannel(
+    {
+      tenant: testTenant,
+      personas: {
+        create: async () => ({ status: "invalid", message: "rejected" }),
+        pinnedIn: async () => new Map(),
+      },
+      slackInstallation: { get: async () => null },
+      slackEnvBotToken: "synthetic-slack-bot-token",
+      slackWebClient: () => ({
+        apiCall: async (method: string, payload?: Record<string, unknown>) => {
+          calls.push({ method, payload: payload ?? {} });
+          if (method === "conversations.create") return { ok: true, channel: { id: "C_ORPHAN", name: "temp" } };
+          return { ok: true };
+        },
+      }),
+      isActive: () => true,
+      directoryMembersFor: async () => new Map(),
+      upsertChannels: async () => true,
+    },
+    ALICE,
+    { name: "Temp" },
+    [{ scopeId: scopeId("personal", ALICE), role: "owner" }],
+    { name: "temp" },
+  );
+  assert.equal(res.ok, false);
+  assert.ok(calls.some((c) => c.method === "conversations.archive" && c.payload.channel === "C_ORPHAN"));
 });

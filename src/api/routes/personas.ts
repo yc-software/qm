@@ -12,7 +12,7 @@ import type { ProjectIcon } from "../../projects/project-store.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { parseScopeId, scopeId } from "../../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
@@ -147,26 +147,36 @@ async function granteeLabelsForAccess(
   return labels;
 }
 
-async function requirePinnedChannelMembership(
+async function requirePinnedScopeMembership(
   ctx: ApiCtx,
   principalId: string,
-  access: ReadonlyArray<{ scopeId: string; pinned?: boolean }>,
+  access: ReadonlyArray<{ scopeId: ScopeId; pinned?: boolean }>,
   alreadyPinned?: ReadonlySet<string>,
 ): Promise<boolean> {
-  const channelIds = access
-    .filter((entry) => entry.pinned === true && !alreadyPinned?.has(entry.scopeId))
-    .map((entry) => parseScopeId(entry.scopeId))
-    .filter((parsed) => parsed.kind === "channel" && parsed.ref)
-    .map((parsed) => parsed.ref);
-  if (!channelIds.length) return true;
-  const [byId, memberships] = await Promise.all([
-    ctx.deps.directory.channelsByIds(tenantOf(ctx), channelIds),
-    ctx.app.channelMemberships(channelIds, principalId),
+  const channelIds: string[] = [];
+  const groupScopes: ScopeId[] = [];
+  for (const entry of access) {
+    if (entry.pinned !== true || alreadyPinned?.has(entry.scopeId)) continue;
+    const parsed = parseScopeId(entry.scopeId);
+    if (parsed.kind === "channel" && parsed.ref) channelIds.push(parsed.ref);
+    else if (parsed.kind === "group" && parsed.ref) groupScopes.push(entry.scopeId);
+  }
+  if (!channelIds.length && !groupScopes.length) return true;
+  const [byId, memberships, groupAllowed] = await Promise.all([
+    channelIds.length ? ctx.deps.directory.channelsByIds(tenantOf(ctx), channelIds) : Promise.resolve(new Map()),
+    channelIds.length ? ctx.app.channelMemberships(channelIds, principalId) : Promise.resolve(new Map()),
+    groupScopes.length ? ctx.app.belongsToScopes(tenantOf(ctx), principalId, groupScopes) : Promise.resolve(new Map()),
   ]);
-  if (channelIds.some((channelId) => !byId.has(channelId) || memberships.get(channelId)?.member !== true)) {
+  const badChannel = channelIds.some(
+    (channelId) => !byId.has(channelId) || memberships.get(channelId)?.member !== true,
+  );
+  const badGroup = groupScopes.some((scope) => groupAllowed.get(scope) !== true);
+  if (badChannel || badGroup) {
     sendJson(ctx.res, 403, {
       error: "forbidden",
-      message: "You must be a member of that Slack channel to link it.",
+      message: badGroup
+        ? "You must be a member of that group to link it."
+        : "You must be a member of that Slack channel to link it.",
     });
     return false;
   }
@@ -175,6 +185,7 @@ async function requirePinnedChannelMembership(
 
 async function credentialExposureWarning(
   ctx: ApiCtx,
+  principalId: string,
   botName: string,
   scopes: readonly string[],
   services: readonly string[],
@@ -187,25 +198,26 @@ async function credentialExposureWarning(
     if (kind === "org") hasOrg = true;
     else if (kind === "channel" && ref) channelRefs.push(ref);
   }
-  const publicChannels: string[] = [];
+  const exposedChannels: string[] = [];
   if (channelRefs.length) {
-    const byId = await ctx.deps.directory
-      .channelsByIds(tenantOf(ctx), channelRefs)
-      .catch(swallowAs("credential guard: channels", new Map()));
+    const visible = await ctx.app
+      .directoryChannelsFor(principalId, channelRefs)
+      .catch(swallowAs("credential guard: channels", []));
+    const byId = new Map(visible.map((ch) => [ch.channelId, ch]));
     for (const ref of channelRefs) {
       const ch = byId.get(ref);
-      if (ch?.isPrivate !== true) publicChannels.push(`#${ch?.name || ref}`);
+      if (!ch || ch.isPrivate !== true || ch.isExternal === true) exposedChannels.push(`#${ch?.name || ref}`);
     }
   }
-  if (!hasOrg && !publicChannels.length) return null;
+  if (!hasOrg && !exposedChannels.length) return null;
   const branding = await resolveBranding(ctx.deps.config, orgScope(ctx.deps), ctx.deps.brandingDefault);
   const org = branding.orgName?.trim() || "your organization";
   const fmt = new Intl.ListFormat("en", { type: "conjunction" });
   const uniqueServices = [...new Set(services)];
   const ownerPrefix = allOwn ? "your" : "the attached";
   const credPhrase = `${ownerPrefix} ${fmt.format(uniqueServices)} ${uniqueServices.length === 1 ? "credential" : "credentials"}`;
-  if (publicChannels.length)
-    return `Anyone in ${org} can join ${fmt.format(publicChannels)} and use ${credPhrase} through ${botName}.`;
+  if (exposedChannels.length)
+    return `Anyone in ${org} can join ${fmt.format(exposedChannels)} and use ${credPhrase} through ${botName}.`;
   return `Anyone in ${org} can use ${credPhrase} through ${botName}.`;
 }
 
@@ -223,7 +235,7 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
 
   const checked = await personas.validateCreate(principalId, body);
   if (checked.status !== "ok") return respond(ctx, checked, "persona");
-  if (!(await requirePinnedChannelMembership(ctx, principalId, checked.value.access))) return;
+  if (!(await requirePinnedScopeMembership(ctx, principalId, checked.value.access))) return;
   if (slack === undefined) return respond(ctx, await personas.create(principalId, ctx.body), "persona", 201);
 
   const provisioned = await provisionPersonaSlackChannel(
@@ -234,6 +246,8 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
       ...(ctx.deps.slackEnvBotToken ? { slackEnvBotToken: ctx.deps.slackEnvBotToken } : {}),
       ...(ctx.deps.slackWebClient ? { slackWebClient: ctx.deps.slackWebClient } : {}),
       ...(ctx.deps.teams ? { teams: ctx.deps.teams } : {}),
+      isActive: (id) => ctx.deps.identity.isInternal(ctx.deps.identity.classify(id)),
+      refreshIdentity: () => ctx.deps.identity.refresh(),
       directoryMembersFor: (ids) => ctx.app.directoryMembersFor(ids),
       upsertChannels: (...args) => ctx.app.upsertChannels(...args),
     },
@@ -373,7 +387,7 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
       const alreadyPinned = new Set<string>(
         current.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId),
       );
-      if (!(await requirePinnedChannelMembership(ctx, principalId, validated.entries, alreadyPinned))) return;
+      if (!(await requirePinnedScopeMembership(ctx, principalId, validated.entries, alreadyPinned))) return;
       if (body.confirmPublicCredentialAccess !== true && current.value.credentials.length > 0) {
         const existing = new Set<string>(current.value.access.map((grant) => grant.scopeId));
         const addedScopes = validated.entries.map((entry) => entry.scopeId).filter((scope) => !existing.has(scope));
@@ -381,6 +395,7 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
           const allOwn = current.value.credentials.every((c) => samePerson(c.ownerId, principalId));
           const message = await credentialExposureWarning(
             ctx,
+            principalId,
             current.value.name,
             addedScopes,
             current.value.credentials.map((c) => c.service),
@@ -417,6 +432,7 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
       if (cred && samePerson(cred.ownerId, principalId)) {
         const message = await credentialExposureWarning(
           ctx,
+          principalId,
           current.value.name,
           current.value.access.map((grant) => grant.scopeId),
           [cred.service],

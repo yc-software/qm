@@ -360,16 +360,20 @@ function newBotFormTpl(
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (state.saving) return;
+    state.saving = true;
+    state.error = "";
+    redraw();
+    const failValidation = (message: string) => {
+      state.error = message;
+      state.saving = false;
+      redraw();
+    };
     if (!state.name.trim() && state.brief.trim().length >= SUGGEST_MIN_CHARS) {
       if (state.timer) clearTimeout(state.timer);
       await suggestBot(state, redraw);
     }
     const name = state.name.trim();
-    if (!name) {
-      state.error = "A name is required.";
-      redraw();
-      return;
-    }
+    if (!name) return failValidation("A name is required.");
     const body: Record<string, unknown> = {
       name,
       description: state.description.trim(),
@@ -383,23 +387,14 @@ function newBotFormTpl(
       if (state.slackMode === "create") {
         const explicit = state.touched.channelName && Boolean(state.channelName.trim());
         const slug = slackChannelSlug(explicit ? state.channelName : name, !explicit);
-        if (!slug) {
-          state.error = "Enter a valid Slack channel name.";
-          redraw();
-          return;
-        }
-        if (slug.length > SLACK_CONVERSATIONS_CREATE_NAME_MAX) {
-          state.error = `Slack channel names can be at most ${SLACK_CONVERSATIONS_CREATE_NAME_MAX} characters.`;
-          redraw();
-          return;
-        }
+        if (!slug) return failValidation("Enter a valid Slack channel name.");
+        if (slug.length > SLACK_CONVERSATIONS_CREATE_NAME_MAX)
+          return failValidation(
+            `Slack channel names can be at most ${SLACK_CONVERSATIONS_CREATE_NAME_MAX} characters.`,
+          );
         body.slack = { createChannel: { name: slug, isPrivate: state.channelPrivate } };
       } else if (state.slackMode === "existing") {
-        if (!state.existingChannel) {
-          state.error = "Pick a Slack channel or select No Slack channel.";
-          redraw();
-          return;
-        }
+        if (!state.existingChannel) return failValidation("Pick a Slack channel or select No Slack channel.");
         if (!accessEntries.some((entry) => entry.scopeId === state.existingChannel!.scopeId))
           accessEntries.push({ scopeId: state.existingChannel.scopeId, role: "read", pinned: true });
       }
@@ -408,9 +403,6 @@ function newBotFormTpl(
       const owner = selfOwnerScope();
       body.access = [...(owner ? [{ scopeId: owner, role: "owner" as const }] : []), ...accessEntries];
     }
-    state.saving = true;
-    state.error = "";
-    redraw();
     try {
       const saved = await api<{
         persona: PersonaView;
@@ -585,6 +577,7 @@ export function showNewPersonaForm(
         <div class="bot-manage-grid">
           <div class="bot-manage-col">
             ${newBotFormTpl(state, search, channels, draw, (created, flash) => {
+              if (!host.isConnected) return;
               cleanup();
               deps.onCreated(created, flash);
             })}
