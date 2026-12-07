@@ -595,6 +595,12 @@ const FAMILIES: AgentApiFamily[] = [
           "the asking person's pinned sidebar apps (web) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
       },
       {
+        method: "PUT",
+        path: "/v1/app-pins",
+        summary:
+          "reorder the asking person's sidebar pins — {order:[pinId, …]} puts those pins first in that order; returns {limit, pins}",
+      },
+      {
         method: "PUT|DELETE",
         path: "/v1/app-pins/:id",
         summary:
