@@ -411,16 +411,12 @@ test("a cancel after the model has written some text records the partial as stop
   }
 });
 
+type CancelCtx = { cancel: AbortController; shutdown: AbortController; emit: AgentTurnInput["emit"] };
+type CancelOver = Partial<AgentTurnInput> & { signals?: ReturnType<typeof createPostgresRunSignalStore> };
 async function runCancel(
   id: string,
   onFetch: (init?: RequestInit) => Response | Promise<Response>,
-  setup: (c: {
-    cancel: AbortController;
-    shutdown: AbortController;
-    emit: AgentTurnInput["emit"];
-  }) => Partial<AgentTurnInput> & {
-    signals?: ReturnType<typeof createPostgresRunSignalStore>;
-  },
+  setup: (c: CancelCtx) => CancelOver,
 ) {
   const [cancel, shutdown, sink] = [new AbortController(), new AbortController(), { entries: [] as Item[] }];
   const base = cancelTurn(id, cancel.signal, sink);
@@ -494,17 +490,16 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
     { type: t, [t]: "" },
     { type: `${t}_delta`, [t]: v },
   ];
-  const compact = (id: string) => tb(id, "context", { action: "compact", mode: "recent" });
-  const stopped5 = (r: Awaited<ReturnType<typeof runCancel>>) => [
+  const cmp = (id: string) => tb(id, "context", { action: "compact", mode: "recent" });
+  const s5 = (r: Awaited<ReturnType<typeof runCancel>>) => [
     r.result.stopped,
     r.result.runtimeHandoff,
     r.result.reply,
     r.calls,
     r.entries.at(-1)?.kind,
   ];
-
   let blocks = 0;
-  const r1 = await runCancel("cancel-reprompt-abort", draft, ({ cancel }) => ({
+  const r1 = await runCancel("c-reprompt", draft, ({ cancel }) => ({
     checkReply: retry,
     onTextBlockStart: () => {
       if (++blocks === 2) {
@@ -513,67 +508,44 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
       }
     },
   }));
-  assert.deepEqual([r1.result.stopped, r1.result.reply, r1.entries.at(-1)?.kind], [true, "", "Stop"]);
-  assert.ok(r1.entries.some((e) => e.body.retracted === "em dash"));
-
-  const r2 = await runCancel(
-    "cancel-goal-between-rounds",
-    () => sse(textReplyEvents("Checked.")),
-    ({ cancel, shutdown }) => ({
-      shutdown: shutdown.signal,
-      goal: createGoalRecord({ objective: "finish the audit" }),
-      goalInbox: { receive: async () => (shutdown.abort(), cancel.abort(), []), acknowledge: async () => {} },
-    }),
-  );
-  assert.deepEqual([r2.result.stopped, r2.calls, hasEnd(r2.entries)], [true, 1, false]);
-
-  const r3 = await runCancel(
-    "cancel-empty-reprompt",
-    () => sseOf([blk("thinking", "checking")], "end_turn"),
-    ({ cancel, emit }) => ({
-      emit: async (item) => (item.kind === "Reasoning" && cancel.abort(), emit(item)),
-    }),
-  );
-  assert.deepEqual([r3.result.stopped, r3.result.reply, r3.calls, r3.entries.at(-1)?.kind], [true, "", 1, "Stop"]);
-
-  const r4 = await runCancel("cancel-during-check-reply", draft, ({ cancel, shutdown }) => ({
+  const f2 = () => sse(textReplyEvents("Checked."));
+  const r2 = await runCancel("c-goal", f2, ({ cancel, shutdown }) => ({
+    shutdown: shutdown.signal,
+    goal: createGoalRecord({ objective: "audit" }),
+    goalInbox: { receive: async () => (shutdown.abort(), cancel.abort(), []), acknowledge: async () => {} },
+  }));
+  const f3 = () => sseOf([blk("thinking", "checking")], "end_turn");
+  const r3 = await runCancel("c-empty", f3, ({ cancel, emit }) => ({
+    emit: async (i) => (i.kind === "Reasoning" && cancel.abort(), emit(i)),
+  }));
+  const r4 = await runCancel("c-check", draft, ({ cancel, shutdown }) => ({
     shutdown: shutdown.signal,
     checkReply: async () => (shutdown.abort(), cancel.abort(), retry()),
   }));
+  const f5 = () => sseOf([blk("text", "Compacting."), cmp("c1")]);
+  const r5 = await runCancel("c-handoff", f5, ({ cancel, emit }) => ({
+    readOnly: false,
+    emit: async (i) => (i.kind === "ToolResult" && cancel.abort(), emit(i)),
+  }));
+  const f6 = () => sseOf([tb("e1", "execute", { command: "deploy", purpose: "test" }), cmp("c2")]);
+  const r6 = await runCancel("c-barrier", f6, ({ cancel }) => ({
+    readOnly: false,
+    tools: {
+      execute: async () => (cancel.abort(), Promise.reject(new NeedsApproval("deploy", "needs approval"))),
+    } as unknown as AgentTurnInput["tools"],
+  }));
+  const f7 = () => sseOf([tb("s1", "finish_silently", { reason: "nothing new" })]);
+  const r7 = await runCancel("c-silent", f7, ({ cancel }) => ({
+    replyOptional: true,
+    recordLlmRequest: () => cancel.abort(),
+  }));
+  assert.deepEqual([r1.result.stopped, r1.result.reply, r1.entries.at(-1)?.kind], [true, "", "Stop"]);
+  assert.ok(r1.entries.some((e) => e.body.retracted === "em dash"));
+  assert.deepEqual([r2.result.stopped, r2.calls, hasEnd(r2.entries)], [true, 1, false]);
+  assert.deepEqual([r3.result.stopped, r3.result.reply, r3.calls, r3.entries.at(-1)?.kind], [true, "", 1, "Stop"]);
   assert.deepEqual([r4.result.stopped, r4.result.reply, hasEnd(r4.entries)], [true, "", false]);
-
-  const r5 = await runCancel(
-    "cancel-runtime-handoff",
-    () => sseOf([blk("text", "Compacting."), compact("c1")]),
-    ({ cancel, emit }) => ({
-      readOnly: false,
-      emit: async (item) => (item.kind === "ToolResult" && cancel.abort(), emit(item)),
-    }),
-  );
-  assert.deepEqual(stopped5(r5), [true, undefined, "", 1, "Stop"]);
-
-  const exec = async (cancel: AbortController) => (
-    cancel.abort(),
-    Promise.reject(new NeedsApproval("deploy", "needs approval"))
-  );
-  const r6 = await runCancel(
-    "cancel-runtime-barrier",
-    () => sseOf([tb("e1", "execute", { command: "deploy", purpose: "test" }), compact("c2")]),
-    ({ cancel }) => ({
-      readOnly: false,
-      tools: { execute: () => exec(cancel) } as unknown as AgentTurnInput["tools"],
-    }),
-  );
-  assert.deepEqual(stopped5(r6), [true, undefined, "", 1, "Stop"]);
+  assert.deepEqual(s5(r5), [true, undefined, "", 1, "Stop"]);
+  assert.deepEqual(s5(r6), [true, undefined, "", 1, "Stop"]);
   assert.ok(r6.entries.some((e) => e.kind === "ToolResult" && e.text === "Runtime change cancelled before execution."));
-
-  const r7 = await runCancel(
-    "cancel-after-silent",
-    () => sseOf([tb("s1", "finish_silently", { reason: "nothing new" })]),
-    ({ cancel }) => ({
-      replyOptional: true,
-      recordLlmRequest: () => cancel.abort(),
-    }),
-  );
   assert.deepEqual([r7.result.stopped, r7.result.silent, r7.entries.at(-1)?.kind === "Stop"], [undefined, true, false]);
 });

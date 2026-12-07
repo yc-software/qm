@@ -1,7 +1,6 @@
 import type {
   CandidateDestination,
   CommandApprovalGrant,
-  Delivery,
   Destination,
   EgressPolicy,
   Principal,
@@ -263,15 +262,8 @@ export function surfaceEnqueues(
   items: readonly Item[],
   sinceSeq: number,
   surfaceTool: string,
-): { succeeded: number; interrupted: boolean; settledIds: Set<string> } {
-  const calls: Array<{
-    enqueues: boolean;
-    callId: string | null;
-    done: boolean;
-    succeeded: boolean;
-    interrupted: boolean;
-  }> = [];
-  const settledIds = new Set<string>();
+): { completed: number; succeeded: number } {
+  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -280,23 +272,19 @@ export function surfaceEnqueues(
         callId: e.callId,
         done: false,
         succeeded: false,
-        interrupted: false,
       });
     } else if (e.kind === "ToolResult") {
-      const interrupted = e.body.interrupted === true;
-      if (!interrupted && typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
+      if (e.body.interrupted === true) continue;
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
       if (!call) continue;
       call.done = true;
-      call.interrupted = interrupted;
-      call.succeeded = !e.isError && e.body.ok !== false && !interrupted;
+      call.succeeded = !e.isError && e.body.ok !== false;
     }
   }
   return {
+    completed: calls.filter((c) => c.enqueues && c.done).length,
     succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
-    interrupted: calls.some((c) => c.enqueues && (!c.done || c.interrupted)),
-    settledIds,
   };
 }
 
@@ -304,17 +292,11 @@ export function itemsForRun(items: readonly Item[], runId: string | undefined): 
   return runId ? items.filter((item) => item.turnId === null || item.turnId === runId) : [...items];
 }
 
-function parseNonNegativeOrdinal(tail: string): number | undefined {
-  if (!tail) return undefined;
-  const seq = Number(tail);
-  return Number.isInteger(seq) && seq >= 0 && String(seq) === tail ? seq : undefined;
-}
-
 export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  ordinalOf(key: string): number | undefined;
+  interimKey(destination: Destination): string;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -330,30 +312,8 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     },
     take: () => next++,
     key: (destination, seq) => `${postPrefix}${destination.type}:${destination.target}:${seq}`,
-    ordinalOf(key) {
-      if (!key.startsWith(postPrefix) || key.endsWith(":interim")) return undefined;
-      return parseNonNegativeOrdinal(key.slice(key.lastIndexOf(":") + 1));
-    },
+    interimKey: (destination) => `interim:${turnKey}:${destination.type}:${destination.target}`,
   };
-}
-
-export function nextPostOrdinal(
-  deliveries: readonly Pick<Delivery, "id" | "idempotencyKey" | "failedReason">[],
-  keys: Pick<TurnPostKeys, "ordinalOf">,
-  opts?: { settledIds?: ReadonlySet<string>; floor?: number },
-): number {
-  let settledNext = opts?.floor ?? 0;
-  let unsettledMin: number | undefined;
-  for (const d of deliveries) {
-    const seq = keys.ordinalOf(d.idempotencyKey);
-    if (seq === undefined) continue;
-    if (!opts?.settledIds || opts.settledIds.has(d.id) || d.failedReason) {
-      if (seq + 1 > settledNext) settledNext = seq + 1;
-    } else if (unsettledMin === undefined || seq < unsettledMin) {
-      unsettledMin = seq;
-    }
-  }
-  return unsettledMin !== undefined && unsettledMin >= settledNext ? unsettledMin : settledNext;
 }
 
 export function deliveryCandidatesFor(

@@ -51,13 +51,12 @@ test("an interruption between runtime segments leaves the turn stopped", async (
   const cancel = new AbortController();
   const { orch } = buildOrchestrator({
     ...createMockAgent(),
-    runTurn: async () => {
-      cancel.abort();
-      return { reply: "", runtimeHandoff: { context: "recent" }, modelCalls: 1 };
-    },
+    runTurn: async () => (cancel.abort(), { reply: "", runtimeHandoff: { context: "recent" }, modelCalls: 1 }),
   });
-  const result = await orch.handleTurn({ ...turn("switch"), cancel: cancel.signal, surfaceTools: false });
-  assert.equal(result.stopped, true);
+  assert.equal(
+    (await orch.handleTurn({ ...turn("switch"), cancel: cancel.signal, surfaceTools: false })).stopped,
+    true,
+  );
 });
 
 test("runtime handoff cannot restart a stopped task", async () => {

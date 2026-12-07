@@ -201,7 +201,6 @@ import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
   itemsForRun,
-  nextPostOrdinal,
   surfaceEnqueues,
   resolveTurnDelivery,
   filterConnectorSkills,
@@ -2330,13 +2329,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
             input.runId,
           );
-          const { succeeded, interrupted, settledIds } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
-          const turnDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
-            idempotencyKey: { prefix: postKeys.postPrefix },
-          });
-          postKeys.seed(
-            nextPostOrdinal(turnDeliveries, postKeys, { ...(interrupted ? { settledIds } : {}), floor: succeeded }),
-          );
+          const { completed, succeeded } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
+          postKeys.seed(completed);
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {
@@ -2509,7 +2503,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           continuation?: { history: Item[]; fullHistory?: Item[] },
         ) => {
-          if (turnAbort.signal.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
+          if (input.shutdown?.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
           const segmentHistory = continuation?.history ?? history;
           const segmentFullHistory = continuation?.fullHistory ?? segmentHistory;
           if (

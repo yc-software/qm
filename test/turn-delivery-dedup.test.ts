@@ -8,7 +8,7 @@ import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { firstAttemptFailed } from "./support/settle.ts";
-import { nextPostOrdinal, surfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
+import { surfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 
 function freshApp() {
@@ -126,29 +126,8 @@ test("surfaceEnqueues counts only completed surface enqueue calls after the inte
     call(13, "slack", "g", { action: "post" }),
     result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
-  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), {
-    succeeded: 2,
-    interrupted: true,
-    settledIds: new Set(["del-0"]),
-  });
-  assert.equal(surfaceEnqueues(entries, 5, "slack").succeeded, 0, "entries at or before sinceSeq are excluded");
-  const d = (id: string, idempotencyKey: string) => ({ id, idempotencyKey });
-  const afterRead = surfaceEnqueues(
-    [
-      entries[0]!,
-      call(1, "slack", "a", { action: "post" }),
-      result(2, "slack", "a", { interrupted: true, deliveryId: "d0" }, true),
-      call(3, "slack", "b", { action: "read_thread" }),
-      result(4, "slack", "b", { ok: true }),
-    ],
-    0,
-    "slack",
-  );
-  const r1 = turnPostKeys("r1");
-  const opts = afterRead.interrupted ? { settledIds: afterRead.settledIds } : {};
-  assert.equal(nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], r1, opts), 0);
-  assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], r1), 2);
-  assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], r1, { settledIds: new Set() }), 1);
+  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), { completed: 5, succeeded: 2 });
+  assert.deepEqual(surfaceEnqueues(entries, 5, "slack"), { completed: 3, succeeded: 0 });
 
   const noCallIds = [
     entry(0, { kind: "UserMessage", text: "!go" }),

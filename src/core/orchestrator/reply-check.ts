@@ -32,7 +32,7 @@ export function interimReplyDelivery(ctx: InterimReplyContext): (text: string) =
     if (ctx.spineTurn && (!ctx.addressed || ctx.postedSoFar() > 0)) return false;
     const interim = stripAckPrefix(text, ctx.ackText()).trim();
     if (!interim) return false;
-    const key = `${ctx.postKeys.key(ctx.destination, 0)}:interim`;
+    const key = ctx.postKeys.interimKey(ctx.destination);
     await reachEnqueue({
       deliveries: ctx.deliveries,
       destination: ctx.destination,
@@ -119,7 +119,8 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
   } = turn;
   if (replyCheck && !replyCheck.enforce && result.reply.trim() && !result.silent && !result.stopped)
     void replyCheck.check(result.reply).catch(swallowAs("orchestrator: observed reply check", undefined));
-  if (action && (!input.cancel?.aborted || input.shutdown?.aborted)) {
+  const leaseLost = input.cancel?.aborted === true && !input.shutdown?.aborted;
+  if (action && !leaseLost) {
     if (action !== "nudge" && defaultDestination) {
       try {
         await enqueueDirectReply({
