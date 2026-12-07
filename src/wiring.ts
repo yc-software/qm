@@ -368,7 +368,13 @@ import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
 import { createNoticeSender, watchReplyNotices, withMentionNotices } from "./notifications/reply-notifications.ts";
-import { createApnsPush, type ApnsDeviceRecord, type ApnsPush, type WebActivityRecord } from "./notifications/apns.ts";
+import {
+  createApnsPush,
+  type ApnsDeviceRecord,
+  type ApnsPush,
+  type HeldPushRecord,
+  type WebActivityRecord,
+} from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -2202,10 +2208,14 @@ export function buildApp(
   const promptSnapshots = artifactMap<PromptSnapshot>("prompt_snapshots");
   const inviteMailer =
     config.resendApiKey && config.emailFrom ? resendMailer(config.resendApiKey, config.emailFrom) : undefined;
+  const heldPushes = artifactMap<HeldPushRecord>("held_pushes");
   const apns = config.apns
     ? createApnsPush({
         devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
         activity: artifactMap<WebActivityRecord>("web_activity"),
+        held: heldPushes,
+        unread: async (principalId, sessionId) =>
+          (await sessions.getForParticipant(sessionId, principalId))?.unread === true,
         key: config.apns,
       })
     : undefined;
@@ -2654,6 +2664,13 @@ export function buildApp(
           held: genericChatTurns.held,
         })
       : null;
+  const heldPushSweeper =
+    apns &&
+    createSweeper(
+      () => advisoryLock.tryWithLock("held-pushes", () => claimThenBind(heldPushes.claimIds, apns.release)),
+      60_000,
+      { label: "held-pushes" },
+    );
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
     label: "web transcripts",
   });
@@ -3114,6 +3131,7 @@ export function buildApp(
       webhookRedriveSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
+      heldPushSweeper?.start();
       genericChatDelivery?.start();
     };
     if (backgroundStopping)
@@ -3153,6 +3171,7 @@ export function buildApp(
       webhookRedriveSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
+      heldPushSweeper?.stop(),
       genericChatDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),

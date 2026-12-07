@@ -19,6 +19,7 @@ export interface AddressedReplyNotice {
   principalId: string;
   threadRef: string;
   notice: ReplyNotice;
+  highSignal?: true;
 }
 
 export type SendNotices = (notices: readonly AddressedReplyNotice[]) => Promise<void>;
@@ -89,6 +90,7 @@ export function watchReplyNotices(deps: {
         principalId: claim.principalId,
         threadRef: event.threadRef,
         notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: plainMentions(claim.text).trim() },
+        ...(event.state === "awaiting_approval" ? { highSignal: true as const } : {}),
       })),
     );
   };
@@ -122,7 +124,7 @@ async function notifyMentions(
       };
       return participants
         .filter((principalId) => mentioned.includes(personKey(principalId)))
-        .map((principalId) => ({ principalId, threadRef: session.threadRef, notice }));
+        .map((principalId) => ({ principalId, threadRef: session.threadRef, notice, highSignal: true as const }));
     }),
   );
 }

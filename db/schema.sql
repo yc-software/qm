@@ -489,6 +489,16 @@ CREATE FUNCTION public.claim_fly_deploy_configs_tenants() RETURNS TABLE(tenant_i
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'fly_deploy_configs'::text FROM fly_deploy_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_held_pushes() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_held_pushes_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'held_pushes'::text FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_idempotency() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2647,6 +2657,12 @@ CREATE TABLE public.fly_peer_claims (
     json jsonb NOT NULL
 );
 
+CREATE TABLE public.held_pushes (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.idempotency (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3730,6 +3746,9 @@ ALTER TABLE ONLY public.fly_deploy_ports
 ALTER TABLE ONLY public.fly_peer_claims
     ADD CONSTRAINT fly_peer_claims_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4626,6 +4645,9 @@ ALTER TABLE ONLY public.file_uploads
 ALTER TABLE ONLY public.fly_deploy_configs
     ADD CONSTRAINT fly_deploy_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5074,6 +5096,8 @@ ALTER TABLE public.file_uploads ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.fly_deploy_configs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.held_pushes ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.idempotency ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.individual_model_auth_flag ENABLE ROW LEVEL SECURITY;
@@ -5372,6 +5396,8 @@ CREATE POLICY tenant_isolation ON public.file_uploads USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.fly_deploy_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.held_pushes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.idempotency USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.individual_model_auth_flag USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5595,3 +5621,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-held-pushes', '2aa7645feeff8ced8c7f582610bedffe4947454f6b18c88b1811ee5818bf830c');

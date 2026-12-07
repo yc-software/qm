@@ -8,6 +8,7 @@ import {
   createApnsPush,
   WEB_ACTIVE_QUIET_MS,
   type ApnsDeviceRecord,
+  type HeldPushRecord,
   type ApnsSender,
   type WebActivityRecord,
 } from "../src/notifications/apns.ts";
@@ -29,6 +30,10 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
 
 const SCOPE = personalScope("alice@example.com") as ScopeId;
+
+async function until(done: () => boolean): Promise<void> {
+  for (let tries = 0; !done() && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+}
 
 async function cronReplyInto(
   viewers: { alice?: number; bob?: number },
@@ -137,7 +142,7 @@ test("a reply soon after the person's message stays quiet, while an approval and
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(shown.length, 0);
   bus.emit({ threadRef, sessionId: session.id, state: "awaiting_approval", at: Date.now() });
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await until(() => shown.length > 0);
   assert.deepEqual(
     shown.map((event) => event.notice?.body),
     ["CI is green"],
@@ -172,14 +177,16 @@ test("a mention notifies the person mentioned once, at that message, and counts 
       body: { name: "Bob", speakerId: "bob@example.com", mentions },
     },
   );
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await until(() => pushed.length > 0);
   const notice = {
     sessionId: session.id,
     title: "Bob in Launch",
     body: "@Alice and @Bob can you look?",
     seq: item.seq,
   };
-  assert.deepEqual(pushed, [{ principalId: "alice@example.com", threadRef: session.threadRef, notice }]);
+  assert.deepEqual(pushed, [
+    { principalId: "alice@example.com", threadRef: session.threadRef, notice, highSignal: true },
+  ]);
   assert.deepEqual(
     shown.map((event) => event.notice),
     [notice],
@@ -206,6 +213,8 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
   const push = createApnsPush({
     devices,
     activity: testMap<WebActivityRecord>(),
+    held: testMap<HeldPushRecord>(),
+    unread: async () => true,
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender("development"), production: sender("production") },
   });
@@ -232,8 +241,11 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
   assert.deepEqual((await devices.all()).map((d) => d.token).sort(), ["aaaa", "cccc"]);
 });
 
-test("no iPhone push while the person is using QM on the web, and pushes resume once they go quiet", async () => {
+test("while a person uses QM on the web a plain reply skips their iPhone, and a mention or approval waits until they go quiet unless they read it first", async () => {
+  const { session, sessions } = await cronReplyInto({});
+  await sessions.append({ sessionId: session.id }, { kind: "AgentMessage", text: "Need your approval" });
   const devices = testMap<ApnsDeviceRecord>(["principalId"]);
+  const held = testMap<HeldPushRecord>();
   const sent: string[] = [];
   let clock = 1_000_000;
   const sender: ApnsSender = {
@@ -245,6 +257,9 @@ test("no iPhone push while the person is using QM on the web, and pushes resume 
   const push = createApnsPush({
     devices,
     activity: testMap<WebActivityRecord>(),
+    held,
+    unread: async (principalId, sessionId) =>
+      (await sessions.getForParticipant(sessionId, principalId))?.unread === true,
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender, production: sender },
     now: () => clock,
@@ -254,13 +269,22 @@ test("no iPhone push while the person is using QM on the web, and pushes resume 
   await push.markWebActive("Alice@example.com");
   const notices = ["alice@example.com", "bob@example.com"].map((principalId) => ({
     principalId,
-    threadRef: "web:alice@example.com:t",
-    notice: { sessionId: "s", title: "t", body: "b" },
+    threadRef: session.threadRef,
+    notice: { sessionId: session.id, title: "t", body: "b" },
   }));
+  const urgent = notices.map((notice) => ({ ...notice, highSignal: true as const }));
   clock += WEB_ACTIVE_QUIET_MS - 1;
-  await push.send(notices);
-  assert.deepEqual(sent, ["cccc"]);
+  await push.send([...notices, ...urgent, urgent[0]!]);
+  assert.deepEqual(sent, ["cccc", "cccc"]);
+  const [first, second] = (await held.entries()).map(([id]) => id);
+  await push.release(first!);
+  assert.deepEqual(sent, ["cccc", "cccc"]);
   clock += 1;
+  await push.release(first!);
+  assert.deepEqual(sent, ["cccc", "cccc", "aaaa"]);
+  await sessions.updateParticipantView(session.id, "alice@example.com", { readAt: Date.now() + 1 });
+  await push.release(second!);
+  assert.deepEqual(await held.all(), []);
   await push.send(notices);
-  assert.deepEqual(sent.sort(), ["aaaa", "cccc", "cccc"]);
+  assert.deepEqual(sent.sort(), ["aaaa", "aaaa", "cccc", "cccc", "cccc"]);
 });
