@@ -651,12 +651,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const scopeId = deps.resolution.scopeFor(conversation, actor);
       const delegatingRequest =
         sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
-      const delegatedAccount = sessionTurn
-        ? delegatingRequest?.actor.id === actor.id
-          ? (delegatingRequest.modelAccount ?? "company")
-          : "company"
-        : input.swarm
-          ? (input.modelAccount ?? "company")
+      const parentRequest = sessionTurn ? delegatingRequest : input;
+      const delegatedAccount =
+        sessionTurn || input.swarm
+          ? (parentRequest?.actor.id === actor.id && parentRequest.modelAccount) || "company"
           : undefined;
       const ownWorkTurn =
         !external &&
