@@ -48,20 +48,42 @@ export function createPostgresGrantStore(connectionString: string): GrantPersist
         );
       return rows.map(rowToGrant);
     },
-    async put(tenant, g) {
+    async put(tenant, grants) {
+      const rows = [
+        ...new Map(
+          ([] as Grant[])
+            .concat(grants)
+            .map((g) => [JSON.stringify([g.ownerScopeId, g.ref, g.granteeScopeId, g.permission]), g]),
+        ).values(),
+      ];
+      if (!rows.length) return;
+      const column = (pick: (g: Grant) => string) => rows.map(pick);
+      const params = [
+        tenant.id,
+        column((g) => g.ownerScopeId),
+        column((g) => g.ref),
+        column((g) => g.granteeScopeId),
+        column((g) => g.permission),
+        column((g) => g.grantedBy),
+      ];
       await db.forTenant(tenant).transaction(async (client) => {
-        await lockResource(client, g.ownerScopeId, g.ref);
         await client.query(
-          `DELETE FROM acl_grants
-           WHERE tenant_id = $1 AND owner_scope_id = $2 AND path = $3 AND grantee_scope_id = $4 AND permission <> $5`,
-          [tenant.id, g.ownerScopeId, g.ref, g.granteeScopeId, g.permission],
+          "SELECT pg_advisory_xact_lock(hashtext(k)) FROM (SELECT DISTINCT k FROM unnest($1::text[]) AS k ORDER BY k) locks",
+          [rows.map((g) => `acl-grants:${g.ownerScopeId}\n${g.ref}`)],
+        );
+        await client.query(
+          `DELETE FROM acl_grants a
+           USING unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS g(owner_scope_id, path, grantee_scope_id, permission)
+           WHERE a.tenant_id = $1 AND a.owner_scope_id = g.owner_scope_id AND a.path = g.path
+             AND a.grantee_scope_id = g.grantee_scope_id AND a.permission <> g.permission`,
+          params.slice(0, 5),
         );
         await client.query(
           `INSERT INTO acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
+           SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
            ON CONFLICT (tenant_id, owner_scope_id, path, grantee_scope_id, permission)
            DO UPDATE SET granted_by = EXCLUDED.granted_by`,
-          [tenant.id, g.ownerScopeId, g.ref, g.granteeScopeId, g.permission, g.grantedBy],
+          params,
         );
       });
     },

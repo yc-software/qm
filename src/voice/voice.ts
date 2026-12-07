@@ -122,10 +122,19 @@ async function openai(path: string, body: ReadableStream | string, headers: Reco
   }
 }
 
-export async function transcribe(file: string, size: number, mimeType: string, caller: Caller): Promise<string> {
+export async function transcribe(
+  file: string,
+  size: number,
+  mimeType: string,
+  caller: Caller,
+  prompt?: string,
+): Promise<string> {
   const boundary = `qm-${randomUUID()}`;
+  const field = (name: string, value: string) =>
+    `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
   const head = Buffer.from(
-    `--${boundary}\r\ncontent-disposition: form-data; name="model"\r\n\r\n${TRANSCRIBE_MODEL}\r\n` +
+    field("model", TRANSCRIBE_MODEL) +
+      (prompt ? field("prompt", prompt) : "") +
       `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="dictation.${dictationFormats[mimeType]}"\r\n` +
       `content-type: ${mimeType}\r\n\r\n`,
   );
@@ -186,10 +195,7 @@ function liveVoiceConfiguration(briefing: string | undefined, voice: string) {
     model: LIVE_MODEL,
     store: false,
     delegation: { type: "client", acknowledgement_delay_ms: 800 },
-    audio: {
-      input: { turn_detection: { type: "semantic_vad", eagerness: "high" } },
-      output: { voice },
-    },
+    audio: { output: { voice } },
     instructions:
       'You are QM, the user\'s assistant, speaking with them out loud. Speak as yourself in the first person: you are QM, so never mention handing off to, asking, or waiting on QM or any other assistant, agent, or system. Start with a brief greeting and ask what the user wants to work on. Be fast, warm, and brief: answer in a sentence or two, and keep small talk short. When a request needs reasoning, current facts, workspace information, or actions, delegate it right away; while that work runs, say something short and natural like "Let me check" or "On it", then stop talking until the result arrives. Ask for clarification when speech is unclear. Never say a task is done until a confirmed result arrives. Approvals happen in the QM conversation on screen; agreeing out loud does not grant tool permissions. Interrupting you does not cancel work already started. Explain this when relevant.' +
       (briefing?.trim() ? `\n\n${briefing.trim()}` : ""),

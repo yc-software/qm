@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
+import { conversationHeaderEvent } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
@@ -541,6 +542,31 @@ test("the situational conversationHeader rides in the <environment> block, not a
   assert.doesNotMatch(userText, /original idea that started this thread/);
   assert.equal(userText, "@agent is this possible?");
   assert.doesNotMatch(userText, /<environment>/);
+});
+
+test("a conversation header is sent again only when it differs from the last one the model can see", async () => {
+  const { app } = freshApp();
+  const long = "This conversation records a meeting. It has ended.";
+  const short = "This conversation records a meeting.";
+  const sent = async (text: string, conversationHeader?: string) => {
+    const reply = (await app.turn(channel(text, conversationHeader ? { conversationHeader } : {}))).reply ?? "";
+    return reply.slice(reply.lastIndexOf(text)).includes(short);
+  };
+  assert.deepEqual(
+    [
+      await sent("first", long),
+      await sent("second", long),
+      await sent("third", short),
+      await sent("fourth", long),
+      await sent("fifth"),
+      await sent("sixth", long),
+      await sent("seventh", long),
+    ],
+    [true, false, true, true, false, true, false],
+  );
+  const recorded = { seq: 1, kind: "UserMessage", text: "hi", body: { conversationHeader: long } } as unknown as Item;
+  assert.deepEqual(conversationHeaderEvent(long, [recorded]), { text: "" });
+  assert.deepEqual(conversationHeaderEvent(long, []), { text: long, record: long });
 });
 
 test("Slack names people set reach the screen as data, never in the trusted conversation header", async () => {

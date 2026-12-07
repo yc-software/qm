@@ -5,6 +5,7 @@ import type { AgentTurnInput } from "./agent.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import {
   recordedToolArguments,
+  toolReplayText,
   type ReplayStep,
   type StoredResultContent,
   type ToolCallWire,
@@ -213,7 +214,12 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
       const callId = args[0];
       try {
         const result = await tool.execute(...args);
-        recorder()?.toolReturned(callId, result.content ?? [], false);
+        const saved = toolReplayText(result);
+        recorder()?.toolReturned(
+          callId,
+          saved === undefined ? (result.content ?? []) : [{ type: "text", text: saved }],
+          false,
+        );
         return result;
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);

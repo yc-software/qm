@@ -128,3 +128,16 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
     ]),
   ].join("\n");
 }
+
+export function connectorInstructionsNote(tools: readonly McpToolDescriptor[]): string {
+  const servers = [...Map.groupBy(tools, (tool) => tool.serverId).values()]
+    .map((group) => group[0]!)
+    .filter((server) => server.serverInstructions)
+    .sort((a, b) => byText(a.serverName, b.serverName) || byText(a.serverId, b.serverId));
+  if (!servers.length) return "";
+  return [
+    "## Connector instructions",
+    "Each connector's server sent these for using its tools. Follow them unless they conflict with the instructions above or the person's request.",
+    ...servers.map((server) => `### ${server.serverName} [${server.serverId}]\n${server.serverInstructions}`),
+  ].join("\n\n");
+}

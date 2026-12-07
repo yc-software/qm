@@ -25,6 +25,38 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
+  func testPreparedAvailabilityLetsATapRecordWithoutAskingTheWorkspaceAgain() async {
+    let provider = DictationProvider()
+    let model = recordingModel(provider)
+    model.prepare()
+    await waitUntil { model.availabilityConfirmed }
+    model.prepare()
+    model.start()
+    await waitUntil { model.state == .recording }
+    model.cancel()
+    model.start()
+    await waitUntil { model.state == .recording }
+    XCTAssertEqual(provider.availabilityChecks, 1)
+    model.cancel()
+  }
+
+  func testWaveformScrollsSteadilyWhileTheMicrophoneDeliversBursts() {
+    let scroll = NativeWaveformScroll()
+    var count = 0
+    var steps: [Double] = []
+    var previous = scroll.advance(to: count, at: 0)
+    for frame in 1...600 {
+      let time = Double(frame) / 120
+      if frame % 12 == 0 { count += 2 }
+      let playhead = scroll.advance(to: count, at: time)
+      if frame > 240 { steps.append((playhead - previous) * 120) }
+      previous = playhead
+    }
+    XCTAssertEqual(steps.min() ?? 0, DictationLevel.barsPerSecond, accuracy: 2)
+    XCTAssertEqual(steps.max() ?? 0, DictationLevel.barsPerSecond, accuracy: 2)
+  }
+
+  @MainActor
   func testMicrophoneDenialReturnsToTheDraftWithSettingsRecovery() async {
     let provider = DictationProvider()
     let model = NativeDictationModel(provider: provider, microphonePermission: { false })
@@ -212,8 +244,10 @@ private final class DictationProvider: SpeechToTextProvider {
   var transcripts: [Result<String, any Error>] = []
   var files: [URL] = []
   var uploads: [Data] = []
+  var availabilityChecks = 0
 
   func availability() async throws {
+    availabilityChecks += 1
     if let unavailable { throw unavailable }
   }
 

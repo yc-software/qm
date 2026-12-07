@@ -415,7 +415,7 @@ test("replacing a path preserves its artifact when staged again by ID", async ()
 });
 
 test("surface edit rewrites a Slack message in place and refuses outside Slack instead of posting", async () => {
-  const edit = async (destination: Record<string, unknown>) => {
+  const edit = async (destination: Record<string, unknown>, poster?: Record<string, unknown>) => {
     const queued: Array<{ destination: Record<string, unknown>; text: string }> = [];
     const tools = createSurfaceToolDeps({
       deps: {
@@ -425,6 +425,7 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
             queued.push(d);
             return { id: `D${queued.length}` };
           },
+          posted: async () => (poster ? { destination: poster } : null),
         },
       },
       input: { surfaceTools: true },
@@ -440,6 +441,13 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
   assert.equal(slack.result.ok, true);
   assert.deepEqual(slack.queued[0]?.destination.edit, { messageTs: "1723497600.123456" });
   assert.equal(slack.queued[0]?.text, "fixed");
+  const here = { type: "slack", target: "C1", account: { id: "persona:b" } };
+  const through = async (poster?: Record<string, unknown>) => (await edit(here, poster)).queued[0]?.destination.account;
+  assert.deepEqual(
+    [await through({ account: { id: "persona:a" } }), await through({}), await through()],
+    [{ id: "persona:a" }, undefined, { id: "persona:b" }],
+    "an edit goes through the app that posted the message, and as this conversation names it when nothing is recorded",
+  );
   const web = await edit({ type: "web", target: "web:U1:S1" });
   assert.equal(web.result.ok, false);
   assert.deepEqual(web.queued, []);

@@ -127,6 +127,30 @@
 .navrow.pinned-unavailable > span {
   opacity: 0.5;
 }
+.pinned-app-row {
+  isolation: isolate;
+}
+.pinned-app-row.pin-drop-before,
+.pinned-app-row.pin-drop-after {
+  position: relative;
+}
+.pinned-app-row.pin-drop-before::before,
+.pinned-app-row.pin-drop-after::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--brand-accent, var(--foreground));
+  pointer-events: none;
+}
+.pinned-app-row.pin-drop-before::before {
+  top: -1px;
+}
+.pinned-app-row.pin-drop-after::before {
+  bottom: -1px;
+}
 .quick-nav.pin-drop-active {
   outline: 1px dashed var(--brand-accent, var(--border));
   outline-offset: 2px;
@@ -268,7 +292,7 @@
     font-size: var(--font-13);
     font-weight: 500;
   }
-  .full-bleed .pinned-app-identity > :not(:first-child) {
+  .full-bleed .pinned-app-identity > :nth-child(2) {
     max-width: min(28ch, 40vw);
   }
   .full-bleed .pane-head-actions {

@@ -505,7 +505,7 @@ private struct NativeTimelineWorkLabel: View {
   }
 }
 
-private struct NativeDisclosureChevron: View {
+struct NativeDisclosureChevron: View {
   let expanded: Bool
 
   var body: some View {

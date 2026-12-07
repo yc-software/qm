@@ -20,6 +20,7 @@ import { suggestedActivityRoutes } from "./suggested-activities.ts";
 import { runtimeConfigBody, userRuntimeConfigBody, withAppEditRuntime } from "../runtime-config.ts";
 import { canReadNotebook, searchAcrossScopes } from "../../memory/cross-scope.ts";
 import { sessionSharingRoutes } from "./session-sharing.ts";
+import { sessionParticipantRoutes } from "./session-participants.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { Grant, ScopeId, Session } from "../../types.ts";
 import { parseScopeId, scopeId as makeScopeId } from "../../types.ts";
@@ -675,7 +676,7 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
     method === "GET" ? url.searchParams.get("principalId") : (body as { principalId?: unknown }).principalId;
   if (typeof principalId !== "string" || !principalId)
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const memory = memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
+  const memory = await memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
   if (!memory) return sendJson(res, 404, { error: "not_found" });
   const scope = makeScopeId("personal", principalId);
   const by: MemoryAuthority = { actorId: principalId, context: "self" };
@@ -738,14 +739,14 @@ export function parseFacts(body: unknown): string[] | string {
 
 type AgentMemoryHandler = (
   ctx: ApiCtx,
-  memory: NonNullable<ReturnType<typeof memoryForRequest>>,
+  memory: NonNullable<Awaited<ReturnType<typeof memoryForRequest>>>,
   capability: CapabilityClaims,
 ) => Promise<void>;
 
 const agentMemory =
   (operation: "read" | "write", handle: AgentMemoryHandler) =>
   async (ctx: ApiCtx): Promise<void> => {
-    const memory = memoryForRequest(ctx, operation);
+    const memory = await memoryForRequest(ctx, operation);
     const { res, body, capability } = ctx;
     if (!capability) return sendJson(res, 401, { error: "unauthorized", message: "agent capability token required" });
     if (!memory) return sendJson(res, 404, { error: "not_found" });
@@ -783,7 +784,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
     return sendJson(res, 403, { error: "forbidden", message: "memory recall is not enabled for this conversation" });
   }
   const query = b.query;
-  const { value: results, problems } = await withProviders("search", (report) =>
+  const { value: hits, problems } = await withProviders("search", (report) =>
     searchAcrossScopes(memory, scopes, query, typeof b.limit === "number" ? b.limit : 20, {
       actorId: capability.actorId,
       ...(capability.audienceScopeId ? { audienceScopeId: capability.audienceScopeId } : {}),
@@ -791,6 +792,7 @@ const searchMemory = agentMemory("read", async (ctx, memory, capability) => {
       report,
     }),
   );
+  const results = hits?.map(({ scopeId, fact }) => ({ scopeId, fact }));
   audit(ctx, {
     principalId: capability.actorId,
     action: "memory.agent.search",
@@ -1531,6 +1533,7 @@ export async function postSoul(ctx: ApiCtx): Promise<void> {
 
 export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...sessionSharingRoutes,
+  ...sessionParticipantRoutes,
   ...suggestedActivityRoutes,
   { method: "GET", path: "/v1/conversations", auth: "either", handle: listAgentConversations },
   { method: "GET", path: "/v1/conversations/:id", auth: "either", handle: getAgentConversation },

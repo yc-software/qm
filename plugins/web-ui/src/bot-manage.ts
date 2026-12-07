@@ -15,7 +15,7 @@ import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
 import { cronScheduleSummary } from "./cron-format";
-import { appState, can } from "./shell-state";
+import { appState, can, orgName } from "./shell-state";
 import {
   canEditPersona,
   canSharePersona,
@@ -29,8 +29,6 @@ import {
   type PersonaRole,
   type PersonaView,
 } from "./bot-types";
-
-const orgName = (): string => appState.me?.companyName?.trim() || "your organization";
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
   return html`<button type="button" class="persona-link-btn" @click=${run}>

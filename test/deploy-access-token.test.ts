@@ -25,3 +25,29 @@ test("git-access tokens minted before the authorization-bound format are invalid
   const legacy = await mintSignedPayload({ deploymentId: "d1", permission: "write", exp: 10_000 }, secret);
   assert.equal(await verifyDeployGitAccess(secret, legacy, 5_000), null);
 });
+test("room-binding claims round-trip and malformed combinations fail closed", async () => {
+  const base = { deploymentId: "d1", permission: "read" as const, exp: 10_000 };
+  const room = {
+    principalId: "B1",
+    scopeId: "channel:C1",
+    scopeVersion: "v1",
+    botActor: true as const,
+    attestedRoomActor: true as const,
+  };
+  const check = (tok: Promise<string>) => tok.then((t) => verifyDeployGitAccess(secret, t, 5_000));
+  assert.deepEqual(await check(mintDeployGitAccess(secret, { ...base, ...room })), { ...base, ...room, version: 1 });
+  const bad: Array<Record<string, unknown>> = [
+    { principalId: "" },
+    { scopeId: "channel:C1" },
+    { principalId: "U1", scopeId: "personal:U1" },
+    { principalId: "U1", scopeId: "org:default-org" },
+    { principalId: "U1", scopeId: "channel:" },
+    { principalId: "U1", scopeVersion: "v1" },
+    { botActor: true },
+    { principalId: "B1", scopeId: "channel:C1", attestedRoomActor: true },
+    { principalId: "B1", botActor: true, attestedRoomActor: true },
+    { principalId: "U1", exp: Number.NaN },
+  ];
+  for (const extra of bad)
+    assert.equal(await check(mintSignedPayload({ ...base, ...extra, version: 1 }, secret)), null);
+});

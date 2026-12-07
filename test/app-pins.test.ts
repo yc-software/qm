@@ -40,8 +40,8 @@ function fixture(defaultSeeds: string[] = []) {
     seeded: async (seed) => [...apps.values()].find((a) => a.seed === seed && a.createdBy === person) ?? null,
     allowEmbedding: async (app, embedAncestors) => void Object.assign(app, { embedAncestors }),
   });
-  const pins = createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds });
-  return { pins, apps, readers, add, access };
+  const withSeeds = (seeds: string[]) => createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds: seeds });
+  return { pins: withSeeds(defaultSeeds), withSeeds, apps, readers, add, access };
 }
 
 test("Calendar is pinned once by default, resolves to the seeded app, and unpinning sticks", async () => {
@@ -56,6 +56,33 @@ test("Calendar is pinned once by default, resolves to the seeded app, and unpinn
   assert.deepEqual([cal!.id, cal!.seed, cal!.state, cal!.embeddable], ["cal-1", "calendar", "ok", true]);
   assert.deepEqual(await pins.unpin("ada@example.com", "cal-1", ada), []);
   assert.deepEqual(await pins.list("ada@example.com", ada), []);
+});
+
+test("a default pin added below existing ones can be moved up, and the order sticks", async () => {
+  const { pins, withSeeds, add, access } = fixture(["calendar"]);
+  const ada = access("ada@example.com");
+  add("board", "ada@example.com");
+  add("todo-1", "ada@example.com", { seed: "todos" });
+  await pins.list("ada@example.com", ada);
+  await pins.pin("ada@example.com", "board", ada);
+  const later = withSeeds(["todos", "calendar"]);
+  assert.deepEqual(
+    (await later.list("ada@example.com", ada)).map((p) => p.id),
+    ["seed:calendar", "board", "todo-1"],
+  );
+  assert.deepEqual(
+    (await later.reorder("ada@example.com", ["todo-1", "seed:calendar", "ghost"], ada)).map((p) => [p.id, p.position]),
+    [
+      ["todo-1", 0],
+      ["seed:calendar", 1],
+      ["board", 2],
+    ],
+  );
+  add("cal-1", "ada@example.com", { seed: "calendar" });
+  assert.deepEqual(
+    (await later.list("ada@example.com", ada)).map((p) => p.id),
+    ["todo-1", "cal-1", "board"],
+  );
 });
 
 test("pins are personal, capped at four, and idempotent; archived and unreadable apps are refused", async () => {

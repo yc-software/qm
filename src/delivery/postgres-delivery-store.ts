@@ -217,6 +217,16 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
         [id, at, slackApiMs ?? null, messageTs ?? null],
       );
     },
+    async posted(tenant, target, messageTs) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT * FROM deliveries
+          WHERE tenant_id = $1 AND message_ts = $3 AND delivered_at IS NOT NULL
+            AND split_part(destination ->> 'target', ':', 1) = split_part($2, ':', 1)
+          ORDER BY created_at, seq LIMIT 1`,
+        [tenant.id, target, messageTs],
+      );
+      return rows[0] ? rowToDelivery(rows[0]) : null;
+    },
     async fail(id, reason, at) {
       const rows = await q(
         `UPDATE deliveries

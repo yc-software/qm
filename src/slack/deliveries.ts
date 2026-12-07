@@ -7,7 +7,6 @@ import { deliverKeychainCard } from "./keychain-approvals.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 import { performance } from "node:perf_hooks";
 import {
-  botIdentityArgs,
   originContext,
   personaContinues,
   slackPersonaReplyArgs,
@@ -53,6 +52,7 @@ const PERMANENT_POST_ERRORS = new Set([
 ]);
 
 const TERMINAL_POST_ERRORS = new Set([
+  "not_in_channel",
   "cannot_dm_bot",
   "cant_update_message",
   "edit_window_closed",
@@ -83,7 +83,14 @@ function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
 
 export function createSlackDeliverer(deps: {
   clientForAccount?: (accountId: string, teamId?: string) => any;
-  inFlightRunsForAccount?: (accountId: string) => Pick<TurnFlow["inFlightRuns"], "has"> | undefined;
+  forAccount?: (accountId: string) =>
+    | {
+        inFlightRuns?: Pick<TurnFlow["inFlightRuns"], "has">;
+        threads?: ReturnType<typeof createThreadTracker>;
+        card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
+        personaId?: string;
+      }
+    | undefined;
   externalNamespace?: (accountId: string) => string | undefined;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
@@ -93,7 +100,7 @@ export function createSlackDeliverer(deps: {
   clientForIdentity(identity: string): any;
   card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
 }): { deliver(client: any, d: Delivery): Promise<void> } {
-  const { core, flow, threads, clientForIdentity } = deps;
+  const { core, flow, clientForIdentity } = deps;
   const recoveredRow = (d: Delivery): boolean =>
     typeof d.createdAt === "number" && Date.now() - d.createdAt > SLACK_DELIVERY_CLAIM_MS;
   const { inFlightRuns } = flow;
@@ -119,6 +126,7 @@ export function createSlackDeliverer(deps: {
     const continues = await personaContinues(core.readSurfaceMessages?.bind(core), at, d.destination.persona);
     const origin = originContext({
       ...(continues ? {} : { persona: d.destination.persona, project: d.destination.project }),
+      appPersonaId: appPersonaOf(d),
       webUiPublicUrl: deps.webUiPublicUrl,
       ...(source ? { source } : {}),
     });
@@ -151,6 +159,9 @@ export function createSlackDeliverer(deps: {
       console.error(`[slack-plugin] delivery ${id} ${stage} failed${gaveUp ? " (giving up)" : ""}:`, errMessage(err));
     };
 
+  const appPersonaOf = (d: Delivery): string | undefined =>
+    deps.forAccount?.(d.destination.account?.id ?? "default")?.personaId;
+
   function deliveryClient(defaultClient: any, destination: Delivery["destination"]): any {
     const account = destination.account;
     if (deps.clientForAccount) return deps.clientForAccount(account?.id ?? "default", account?.workspace);
@@ -173,7 +184,10 @@ export function createSlackDeliverer(deps: {
       await ackDelivery(d.id);
       return;
     }
-    if (liveRunHoldsDelivery(deps.inFlightRunsForAccount?.(account?.id ?? "default") ?? inFlightRuns, d)) return;
+    const posting = deps.forAccount?.(account?.id ?? "default");
+    const threads = posting?.threads ?? deps.threads;
+    const card = posting?.card ?? deps.card;
+    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,
@@ -194,7 +208,7 @@ export function createSlackDeliverer(deps: {
           const postClient = d.destination.identity ? clientForIdentity(d.destination.identity) : client;
           const { channel, threadTs } = parseDeliveryTarget(d.destination.target);
           if (d.destination.keychainAskId) {
-            await deliverKeychainCard(core, client, d, channel, threadTs, deps.webUiPublicUrl);
+            await deliverKeychainCard(core, client, d, channel, threadTs, appPersonaOf(d), deps.webUiPublicUrl);
             return undefined;
           }
           if (d.destination.react) {
@@ -246,7 +260,7 @@ export function createSlackDeliverer(deps: {
               ...(d.destination.debugFooter ? [{ type: "mrkdwn", text: d.destination.debugFooter }] : []),
             ];
             const unfurlLinks = d.destination.unfurlLinks;
-            if (threadTs) await deps.card?.(channel, threadTs)?.release(d.destination.edit.messageTs);
+            if (threadTs) await card?.(channel, threadTs)?.release(d.destination.edit.messageTs);
             await client.chat
               .update({
                 channel,
@@ -256,7 +270,6 @@ export function createSlackDeliverer(deps: {
                   ...slackSectionBlocks(text),
                   ...(footer.length ? [{ type: "context", elements: footer }] : []),
                 ],
-                ...botIdentityArgs(d.destination.persona),
                 ...(unfurlLinks !== undefined ? { unfurl_links: unfurlLinks, unfurl_media: unfurlLinks } : {}),
               })
               .catch((err: unknown) => {
@@ -292,6 +305,7 @@ export function createSlackDeliverer(deps: {
                 .postMessage(
                   slackPersonaReplyArgs(channel, uploadFailureNote(err), root, {
                     persona: d.destination.persona,
+                    appPersonaId: appPersonaOf(d),
                     webUiPublicUrl: deps.webUiPublicUrl,
                   }),
                 )
@@ -327,13 +341,12 @@ export function createSlackDeliverer(deps: {
             const unfurlLinks = runId ? false : d.destination.unfurlLinks;
             try {
               const alreadyDelivered = d.attachments?.length ? await deliveredMarker() : undefined;
-              if (threadTs) await deps.card?.(channel, threadTs)?.release(editRef);
+              if (threadTs) await card?.(channel, threadTs)?.release(editRef);
               await client.chat.update({
                 channel,
                 ts: editRef,
                 text,
                 ...(footerBlocks ? { blocks: footerBlocks } : {}),
-                ...botIdentityArgs(d.destination.persona),
                 metadata: deliveryMetadata(d.idempotencyKey ?? d.id),
                 ...(unfurlLinks !== undefined ? { unfurl_links: unfurlLinks, unfurl_media: unfurlLinks } : {}),
               });
@@ -351,6 +364,7 @@ export function createSlackDeliverer(deps: {
               ...slackReplyArgs(channel, text, threadTs, {
                 unfurlLinks: runId ? false : d.destination.unfurlLinks,
                 persona: d.destination.persona,
+                appPersonaId: appPersonaOf(d),
               }),
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
@@ -361,9 +375,11 @@ export function createSlackDeliverer(deps: {
           if (root) threads.mark(channel, root, true);
           const by = d.provenance?.sourceRunId;
           if (by && threadTs && res.ts && !res.parts)
-            void deps
-              .card?.(channel, threadTs)
-              ?.posted({ text, ...(footerBlocks ? { blocks: footerBlocks } : {}) }, res.ts, by);
+            void card?.(channel, threadTs)?.posted(
+              { text, ...(footerBlocks ? { blocks: footerBlocks } : {}) },
+              res.ts,
+              by,
+            );
           if (!res.reused) await replayAttachments(root);
           return res.ts === undefined ? undefined : { messageTs: String(res.ts) };
         } finally {
@@ -391,7 +407,15 @@ export function createSlackDeliverer(deps: {
         try {
           if (d.destination.keychainAskId) {
             const dm = await openConversationFor(client, [d.destination.target]);
-            await deliverKeychainCard(core, client, d, dm, d.destination.threadTs, deps.webUiPublicUrl);
+            await deliverKeychainCard(
+              core,
+              client,
+              d,
+              dm,
+              d.destination.threadTs,
+              appPersonaOf(d),
+              deps.webUiPublicUrl,
+            );
             return undefined;
           }
           const commandApproval = d.destination.commandApprovalId
@@ -435,7 +459,8 @@ export function createSlackDeliverer(deps: {
               {
                 ...slackReplyArgs(channel, text, threadTs, {
                   unfurlLinks: d.destination.unfurlLinks,
-                  persona: d.destination.persona,
+                  ...(card ? {} : { persona: d.destination.persona }),
+                  appPersonaId: appPersonaOf(d),
                 }),
                 ...(blocks ? { blocks } : {}),
               },
@@ -458,6 +483,7 @@ export function createSlackDeliverer(deps: {
               .postMessage(
                 slackPersonaReplyArgs(channel, uploadFailureNote(uploadError), threadTs, {
                   persona: d.destination.persona,
+                  appPersonaId: appPersonaOf(d),
                   webUiPublicUrl: deps.webUiPublicUrl,
                 }),
               )

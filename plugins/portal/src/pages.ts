@@ -126,6 +126,11 @@ function providerLabel(provider: string): string {
   return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : "this app";
 }
 
+export const OTHER_WORKSPACE = {
+  title: "This link belongs to a different workspace",
+  body: "Sign in to the workspace where the agent asked for it, then open the link again.",
+};
+
 export function connectErrorHtml(detail: string): string {
   return connectPage({ title: "Can't connect", body: detail });
 }

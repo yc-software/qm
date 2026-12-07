@@ -237,7 +237,7 @@ test("write creates a file and delete removes one, each as a save, and unchanged
   ]);
   assert.equal(await chat.call({ action: "list" }), `about.html (12 bytes)\nindex.html (${INDEX.length} bytes)`);
   assert.match(await chat.call({ action: "delete", path: "styles.css" }), /no such file: styles\.css/);
-  assert.match(await chat.call({ action: "write", path: "../outside.txt", data: "x" }), /invalid deploy path/);
+  assert.match(await chat.call({ action: "write", path: "../outside.txt", data: "x" }), /invalid app path/);
   assert.equal(h.writes.length, 2);
 });
 

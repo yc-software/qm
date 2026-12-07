@@ -3,6 +3,7 @@ import { ftsAnyWordSql } from "../persistence/full-text.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
+import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
@@ -64,8 +65,31 @@ function isValidPriorTs(ts: string): boolean {
   return ts.length > 0 && !ts.includes("\u0000") && ts.toWellFormed() === ts;
 }
 
-const MESSAGE_COLUMNS =
-  "container, ts, sub, subtype, broadcast, bot_id, author_id, author_name, text, mentions, self, bot, mentions_self, edited_at, deleted, deleted_at, handled, ambient_claimed, created_at, surface, account";
+const MESSAGE_COLUMN_LIST = [
+  "container",
+  "ts",
+  "sub",
+  "subtype",
+  "broadcast",
+  "bot_id",
+  "author_id",
+  "author_name",
+  "text",
+  "mentions",
+  "self",
+  "bot",
+  "mentions_self",
+  "edited_at",
+  "deleted",
+  "deleted_at",
+  "handled",
+  "ambient_claimed",
+  "created_at",
+  "surface",
+  "account",
+] as const;
+const MESSAGE_COLUMNS = MESSAGE_COLUMN_LIST.join(", ");
+const ALIASED_MESSAGE_COLUMNS = MESSAGE_COLUMN_LIST.map((col) => `m.${col}`).join(", ");
 
 export function createPostgresSurfaceCache(
   connectionString: string,
@@ -106,11 +130,19 @@ export function createPostgresSurfaceCache(
   }
 
   return {
-    async ingest(events) {
-      if (!events.length) return { upserted: 0 };
+    async ingest(events, { rooms = [] } = {}) {
+      if (!events.length && !rooms.length) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
       await withPgTransaction(await pool(), async (client) => {
+        for (const room of rooms)
+          await client.query(
+            `INSERT INTO channel_state(org_id, container, updated_at, surface, account, source)
+             VALUES ($1,$2,$3,$4,$5,$6::jsonb)
+             ON CONFLICT (tenant_id, org_id, surface, account, container) DO UPDATE SET source = EXCLUDED.source
+             WHERE channel_state.source IS NULL OR channel_state.source->>'assistant' = $7`,
+            [orgId, room.container, now, ...keyOf(undefined), JSON.stringify(room.source), room.left ?? null],
+          );
         for (const event of events) {
           const e = normalizeEvent(event);
           if (!e.container || !e.ts) continue;
@@ -204,7 +236,7 @@ export function createPostgresSurfaceCache(
                name = COALESCE(EXCLUDED.name, channel_state.name),
                kind = COALESCE(EXCLUDED.kind, channel_state.kind),
                members = CASE WHEN EXCLUDED.members = '[]'::jsonb THEN channel_state.members ELSE EXCLUDED.members END,
-               source = COALESCE(EXCLUDED.source, channel_state.source),
+               source = COALESCE(channel_state.source, EXCLUDED.source),
                updated_at = EXCLUDED.updated_at`,
             [
               orgId,
@@ -324,21 +356,50 @@ export function createPostgresSurfaceCache(
       if (!term) return [];
       const limit = clampLimit(opts.limit, DEFAULT_SEARCH_LIMIT);
       const conds = [
-        "org_id = $1",
-        "deleted = FALSE",
-        "tsv @@ plainto_tsquery('english', $2)",
-        "surface = $3",
-        "account = $4",
+        "m.org_id = $1",
+        "m.deleted = FALSE",
+        "m.tsv @@ plainto_tsquery('english', $2)",
+        "m.surface = $3",
+        "m.account = $4",
       ];
       const args: unknown[] = [orgId, term, ...keyOf(opts)];
       if (opts.container) {
         args.push(opts.container);
-        conds.push(`container = $${args.length}`);
+        conds.push(`m.container = $${args.length}`);
+      }
+      let join = "";
+      if (opts.visibility) {
+        const { channels, groups, dmMemberRosters } = opts.visibility;
+        const dmRosters = dmMemberRosters?.length ? dmMemberRosters : undefined;
+        if (!channels.length && !groups.length && !dmRosters) return [];
+        join =
+          " JOIN channel_state s ON s.tenant_id = m.tenant_id AND s.org_id = m.org_id AND s.surface = m.surface AND s.account = m.account AND s.container = m.container";
+        const visible: string[] = [];
+        if (channels.length) {
+          args.push([...channels]);
+          visible.push(`((s.kind IS NULL OR s.kind = 'channel') AND m.container = ANY($${args.length}::text[]))`);
+        }
+        if (groups.length) {
+          args.push([...groups]);
+          visible.push(`(s.kind = 'group' AND m.container = ANY($${args.length}::text[]))`);
+        }
+        if (dmRosters) {
+          args.push(JSON.stringify(dmRosters));
+          visible.push(
+            `(s.kind = 'dm' AND jsonb_typeof(s.members) = 'array' AND NOT EXISTS (` +
+              `SELECT 1 FROM jsonb_array_elements($${args.length}::jsonb) AS req ` +
+              `WHERE NOT EXISTS (` +
+              `SELECT 1 FROM jsonb_array_elements_text(s.members) AS elem ` +
+              `WHERE (${fold("elem")}) IN (SELECT jsonb_array_elements_text(req))` +
+              `)))`,
+          );
+        }
+        conds.push(`(${visible.join(" OR ")})`);
       }
       args.push(limit);
       const rows = await q(
-        `SELECT ${MESSAGE_COLUMNS} FROM channel_messages WHERE ${conds.join(" AND ")}
-         ORDER BY ts_rank(tsv, plainto_tsquery('english', $2)) DESC, ts DESC LIMIT $${args.length}`,
+        `SELECT ${ALIASED_MESSAGE_COLUMNS} FROM channel_messages m${join} WHERE ${conds.join(" AND ")}
+         ORDER BY ts_rank(m.tsv, plainto_tsquery('english', $2)) DESC, m.ts DESC LIMIT $${args.length}`,
         args,
       );
       return rows.map(rowToMessage);

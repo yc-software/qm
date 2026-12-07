@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mentionToken, toSlackWire } from "../src/mention-wire.ts";
+import { mentionToken, mentionWire, plainMentions, toSlackWire } from "../src/mention-wire.ts";
 
 test("mention tokens start at a word boundary", () => {
   assert.deepEqual(mentionToken("hi @ali", 7), { start: 3, end: 7, query: "ali" });
@@ -18,4 +18,13 @@ test("picked mentions become Slack wire tokens", () => {
     "<@U1234567> and <!here>, see (<@U1234567>)",
   );
   assert.equal(toSlackWire("mail alice@here.com @Alice Smithers", wires), "mail alice@here.com @Alice Smithers");
+});
+
+test("picked people are stored as id mentions and read back as names", () => {
+  assert.equal(mentionWire("carol@example.com", "Carol <Demo>"), "<@carol@example.com|Carol Demo>");
+  assert.equal(plainMentions("hi <@carol@example.com|Carol Demo> and <@bob@example.com>"), "hi @Carol Demo and @bob");
+  assert.equal(
+    plainMentions("<@carol@example.com|Carol Demo>", (id, label) => (id.startsWith("carol") ? "Carol D." : label)),
+    "@Carol D.",
+  );
 });

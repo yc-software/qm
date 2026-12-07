@@ -53,14 +53,17 @@ test("mcp client lists every page of tools and calls one over JSON and SSE respo
   }
 });
 
-test("mcp client keeps the server's own description, else its instructions", async (t) => {
-  const both = await startMcpTestServer(t, { description: "Track orders.", instructions: "Call search first." });
-  const listed = await createMcpClient({ fetch: loopbackFetch, url: both.url, auth: { mode: "none" } }).listTools();
-  assert.equal(listed.about, "Track orders.");
-  const told = await startMcpTestServer(t, { instructions: "  Call search first.\nThen update.  " });
-  const about = (await createMcpClient({ fetch: loopbackFetch, url: told.url, auth: { mode: "none" } }).listTools())
-    .about;
-  assert.equal(about, "Call search first.\nThen update.");
+test("mcp client reads the server's description and its instructions apart", async (t) => {
+  const both = await startMcpTestServer(t, {
+    description: "Track orders.",
+    instructions: "  Call search first.\nThen update.  ",
+  });
+  const client = createMcpClient({ fetch: loopbackFetch, url: both.url, auth: { mode: "none" } });
+  const { about, instructions } = await client.listTools();
+  assert.deepEqual(
+    { about, instructions },
+    { about: "Track orders.", instructions: "Call search first.\nThen update." },
+  );
 });
 
 test("mcp client reads up to 5,000 tools a server pages through and says when it keeps the first 5,000", async (t) => {
@@ -313,6 +316,27 @@ test("destructive annotations mark MCP tools for approval unless the server over
   service.close();
 });
 
+test("a catalog server's instructions reach a person's turn from their own listing, and a failed listing is not retried every turn", async (t) => {
+  const mcp = await startMcpTestServer(t, { instructions: "Search before invoking." });
+  const store = createMcpServerStore(testMap<McpServer>());
+  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
+  t.after(() => service.close());
+  await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true }));
+  await service.refresh();
+  assert.equal((await service.toolDefs())[0]!.serverInstructions, undefined);
+  const [records] = await service.toolDefsFor("U1", personalScope("U1"));
+  assert.equal(records!.serverInstructions, "Search before invoking.");
+  assert.deepEqual(new Set(mcp.requests.map((r) => r.actor)), new Set(["U1"]));
+  const down = await startMcpTestServer(t, { status: 503 });
+  await store.put(server({ id: "down", name: "Down", url: down.url, catalog: true, attestActor: true }));
+  await service.refresh();
+  await service.toolDefsFor("U1", personalScope("U1"));
+  const tried = down.requests.length;
+  await service.toolDefsFor("U1", personalScope("U1"));
+  assert.ok(tried > 0);
+  assert.equal(down.requests.length, tried, "a failed listing is not retried by the next turn");
+});
+
 test("a catalog server is one tool that searches, describes, and invokes as the attested person", async (t) => {
   const mcp = await startMcpTestServer(t, {
     tools: [
@@ -328,7 +352,8 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
   });
   const store = createMcpServerStore(testMap<McpServer>());
   const service = createMcpToolService({ fetch: loopbackFetch, servers: store, refreshIntervalMs: 3600_000 });
-  await store.put(server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true }));
+  const records = server({ id: "records", name: "Records", url: mcp.url, catalog: true, attestActor: true });
+  await store.put(records);
   await service.refresh();
   assert.deepEqual(
     (await service.toolDefs()).map((d) => [d.name, d.catalog]),
@@ -411,6 +436,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
     service.call("records", { operation: "search" }),
     /answers only to them in their own private conversation/,
   );
+  await store.put({ ...records, updatedAt: 1 });
   await service.refresh();
   const lists = mcp.requests.filter((r) => r.rpc === "tools/list").length;
   await Promise.all([
@@ -432,7 +458,7 @@ test("a catalog server is one tool that searches, describes, and invokes as the 
   assert.equal(
     mcp.requests.filter((r) => r.rpc === "tools/list").length,
     lists + 1,
-    "refresh drops the cache and parallel lookups share one listing",
+    "editing the server drops its cached catalog and parallel lookups share one listing",
   );
   service.close();
 });
@@ -470,13 +496,14 @@ test("an attested connector refuses a call outside its person's own conversation
     (await service.toolDefsFor("U1", "channel:C1")).map((d) => d.serverId),
     ["records"],
   );
+  const listedBeforeAttesting = mcp.requests.length;
   await otherInstance.put({ ...records, attestActor: true, updatedAt: 1 });
   const invoke = { operation: "invoke", tool: "find-record", arguments: {} };
   const privateOnly = /answers only to them in their own private conversation/;
   await assert.rejects(service.needsApproval("records", invoke, "U1", "channel:C1"), privateOnly);
   await assert.rejects(service.call("records", invoke, "U1", undefined, "channel:C1"), privateOnly);
   await assert.rejects(service.call("records", invoke, "U2", undefined, personalScope("U1")), privateOnly);
-  assert.equal(mcp.requests.length, 0);
+  assert.equal(mcp.requests.length, listedBeforeAttesting);
   assert.deepEqual(
     (await audit.tail(testTenant, { limit: 10, action: "mcp.call", resourceContains: "records" }))
       .filter((event) => privateOnly.test(event.status ?? ""))

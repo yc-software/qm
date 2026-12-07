@@ -40,8 +40,9 @@ import type { PersonaService } from "../personas/persona-service.ts";
 import { isSharedScope, parseScopeId, scopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
-import type { CurrentScopeMembers } from "./scope-membership.ts";
+import { createMembershipControlsScope, type CurrentScopeMembers } from "./scope-membership.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { TeamStore } from "../teams/teams.ts";
 
 type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture"> & {
   tenant: Tenant;
@@ -49,6 +50,8 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   audienceScopeId?: ScopeId;
   external?: boolean;
   audience: Principal[];
+  publishMembers?: Principal[];
+  teams?: TeamStore;
   sessionParticipantIds?: readonly string[];
   acl: Pick<AclStore, "sharedOfKindForAudience">;
   memoryPolicy: MemoryPolicy;
@@ -82,7 +85,7 @@ export function withBrainTools(
       brain.tools.map((tool) => ({
         ...connectorTool(
           { id: `brain.${brain.id}`, name: recallLabel(brain.label), readOnly: true },
-          index === 0 ? BRAIN_ABOUT : undefined,
+          index === 0 ? { about: BRAIN_ABOUT } : {},
           tool,
         ),
         brain: brain.id,
@@ -149,6 +152,14 @@ export async function resolveTurnContext(input: ContextInput) {
     nativeScopes: read,
     audience: input.audience,
     open: resolution.sharingPosture === "open" && input.personAuthority,
+    sharedRead:
+      input.personAuthority && !input.external && input.publishMembers
+        ? {
+            members: input.publishMembers,
+            membershipControlsScope: createMembershipControlsScope({ directory: input.directory }),
+            teams: (ids) => input.teams?.forTurn(input.tenant, input.targetScope, ids),
+          }
+        : undefined,
     ...(input.notebookOnly ? { notebookOnly: true } : {}),
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
@@ -227,7 +238,7 @@ export async function resolveTurnContext(input: ContextInput) {
         async () => {
           const context = {
             query,
-            ...(text ? { input: text } : {}),
+            ...(text !== undefined ? { input: text } : {}),
             ...reader,
             maxChars: RECALL_MAX_CHARS,
             ...(disclosedFacts ? { disclosedFacts } : {}),
@@ -287,7 +298,7 @@ export async function resolveTurnContext(input: ContextInput) {
       scope?: ScopeId,
       report?: MemoryRecallContext["report"],
       sessionId?: string,
-    ): Promise<string[] | null> => {
+    ) => {
       const rooms = await freshRooms();
       if (scope !== undefined && !read.includes(scope) && !rooms.has(scope)) return null;
       const context = {
@@ -319,13 +330,15 @@ export async function resolveTurnContext(input: ContextInput) {
           tool: "search",
         }),
       ]);
-      const hits = base ?? [];
+      const hits = base?.hits ?? [];
       for (const row of roomHits.slice(0, count - hits.length)) {
         remember(row.scope, row.sources);
-        hits.push(`[${row.scope}] ${row.text}`);
+        const line = `[${row.scope}] ${row.text}`;
+        hits.push(line);
+        base?.replayHits?.push(line);
       }
       if (scope && hits.length && (rooms.has(scope) || sharingSources.includes(scope))) recordRead(scope, "memory");
-      return hits.length || read.length || rooms.size ? hits : null;
+      return hits.length || read.length || rooms.size ? (base ?? { hits }) : null;
     },
     readMemory: async (scope: ScopeId): Promise<string | null> => {
       const rooms = await freshRooms();

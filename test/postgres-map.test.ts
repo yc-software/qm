@@ -1,7 +1,7 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { createPostgresMap, createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createWebhookStore, type WebhookHistory } from "../src/webhooks/webhook-store.ts";
 import { scopeId } from "../src/types.ts";
@@ -177,6 +177,21 @@ test("pg map: a caller mutating an all() result cannot poison the cache", { skip
   const again = (await m.all()).find((w) => w.name === "mut")!;
   assert.deepEqual(again.tags, ["a"]);
   assert.equal(again.nested.n, 1);
+});
+
+test("pg map: versioned: false skips durable_map_versions bumps", { skip }, async () => {
+  const { pool } = createPostgresMapFactory(URL!);
+  const m = createPostgresMap<Widget>(pool, "map_wide_widgets", [], { versioned: false });
+  const ver = async () =>
+    (await pool.q("SELECT v::text FROM durable_map_versions WHERE tbl = $1", ["map_wide_widgets"]))[0]?.v;
+  const before = await ver();
+  try {
+    await m.put("uv1", { name: "uv1", tags: [], nested: { n: 1 } });
+    assert.equal(await ver(), before);
+  } finally {
+    await m.delete("uv1");
+    await pool.close();
+  }
 });
 
 test("pg map: update transforms a row under a lock", { skip }, async () => {
