@@ -2329,18 +2329,24 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
             input.runId,
           );
-          const { completed, succeeded, settledIds } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
-          postKeys.seed(completed);
           const runDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
             idempotencyKey: { prefix: postKeys.postPrefix },
           });
+          const runPosts = runDeliveries.filter((d) => d.idempotencyKey.startsWith(postKeys.postPrefix));
+          const unsentIds = new Set(
+            runPosts
+              .filter((d) => Boolean(d.failedReason) || (d.deliveredAt === null && d.expiredAt !== undefined))
+              .map((d) => d.id),
+          );
+          const { completed, succeeded, settledIds } = surfaceEnqueues(
+            turnItems,
+            partial.userSeq,
+            surfaceName,
+            unsentIds,
+          );
+          postKeys.seed(completed);
           spine.occupiedPostKeys = new Set(
-            runDeliveries
-              .filter(
-                (d) =>
-                  d.idempotencyKey.startsWith(postKeys.postPrefix) && (Boolean(d.failedReason) || settledIds.has(d.id)),
-              )
-              .map((d) => d.idempotencyKey),
+            runPosts.filter((d) => Boolean(d.failedReason) || settledIds.has(d.id)).map((d) => d.idempotencyKey),
           );
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }

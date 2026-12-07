@@ -685,11 +685,11 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
     };
     assert.deepEqual(texts, expected[mode]);
   }
-  for (const fallback of [false, true]) {
+  for (const variant of ["direct", "fallback", "acked_failed"] as const) {
     let calls = 0;
     const scenario = buildScenario(false, async (turn) => {
       calls += 1;
-      const reply = fallback && calls === 1 ? "" : "plain continuation";
+      const reply = variant === "fallback" && calls === 1 ? "" : "plain continuation";
       await turn.emit({ kind: "AgentMessage", text: reply });
       return { reply, modelCalls: 1 };
     });
@@ -706,6 +706,9 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
     await seedSlackTurn(scenario, run.id, [
       { kind: "UserMessage", text: ASK },
       { kind: "ToolCall", tool: "slack", callId: "f0", body: { action: "post" } },
+      ...(variant === "acked_failed"
+        ? [{ kind: "ToolResult" as const, tool: "slack", callId: "f0", body: { ok: true, deliveryId: failed.id } }]
+        : []),
     ]);
     await orchestrator.handleTurn(slackInput(run.id, 2));
     assert.deepEqual(
