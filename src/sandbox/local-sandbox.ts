@@ -207,6 +207,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       : `http://127.0.0.1:${await resolvePort(name)}${path}`;
     const signals = [AbortSignal.timeout(timeoutMs ?? 30_000), ...(signal ? [signal] : [])];
     const res = await fetchImpl(base, {
+      redirect: "error",
       method: body === undefined ? "GET" : "POST",
       ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
       signal: AbortSignal.any(signals),
