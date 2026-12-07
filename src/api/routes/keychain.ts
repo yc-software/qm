@@ -435,7 +435,8 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       scopeLabel: capability.scopeId,
     });
   }
-  const delegated = ask.status === "pending" && (await decisionRecipient(deps.sessions, capability.threadRef)).subagent;
+  const recipient = ask.status === "pending" && (await decisionRecipient(deps.sessions, ask.requesterThreadRef));
+  const delegated = recipient === null || (recipient && recipient.subagent);
   return sendJson(res, 200, {
     ask,
     existing,

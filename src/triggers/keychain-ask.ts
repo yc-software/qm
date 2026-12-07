@@ -12,19 +12,24 @@ import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
 import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
-import { stoppableRoot } from "../sessions/session-syscalls.ts";
-
 export type SessionTree = Pick<SessionStore, "getByThread" | "sameScopeAncestors">;
 
 export async function decisionRecipient(
   sessions: SessionTree,
   threadRef: string | undefined,
-): Promise<{ threadRef?: string; subagent?: Session }> {
+): Promise<{ threadRef?: string; subagent?: Session } | null> {
   if (!threadRef) return {};
   const session = await sessions.getByThread(threadRef);
-  const root = session?.parentSessionId ? await stoppableRoot(sessions, session) : undefined;
-  return root && session ? { threadRef: root.threadRef, subagent: session } : { threadRef };
+  if (!session?.parentSessionId) return { threadRef };
+  const top = (await sessions.sameScopeAncestors([threadRef])).at(-1);
+  return top ? { threadRef: top.threadRef, subagent: session } : null;
 }
+
+const UNREACHABLE: TriggerOutcome = {
+  ran: false,
+  authzFailed: false,
+  note: "the requesting subagent has no ancestor in its scope to tell",
+};
 
 const NOTIFICATION =
   "This is a notification, not an order to resume or repeat anything. Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
@@ -81,7 +86,8 @@ export async function fireAskResolution(
   if (!grant && ask.status === "approved" && ask.grantId) {
     grant = (await deps.getGrant?.(ask.grantId)) ?? undefined;
   }
-  const cronId = cronIdOf(ask.requesterThreadRef);
+  const recipient = await decisionRecipient(deps.sessionTree, ask.requesterThreadRef);
+  const cronId = cronIdOf(recipient?.threadRef);
   const cron = cronId ? await deps.getCron?.(cronId) : undefined;
   if (
     cronId &&
@@ -97,23 +103,24 @@ export async function fireAskResolution(
       note: "the originating cron is unavailable or no longer authorizes this request",
     };
   }
-  const recipient = await decisionRecipient(deps.sessionTree, ask.requesterThreadRef);
   const destination = cron ? cron.destination : ask.requesterDestination;
-  const outcome = await runTrigger(deps, {
-    ...cronTriggerAuthority(
-      cron ?? {
-        owner: ask.requesterId,
-        ownerScopeId: ask.requesterScopeId,
-        ...(ask.botActor ? { botActor: true } : {}),
-      },
-    ),
-    input: resolutionInput(ask, grant, recipient.subagent),
-    fireKey: `ask:${ask.id}:${ask.status}`,
-    surface: "keychain-ask",
-    ...(cron?.runtime ? { runtime: cron.runtime } : {}),
-    ...(destination ? { destination } : {}),
-    ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
-  });
+  const outcome = !recipient
+    ? UNREACHABLE
+    : await runTrigger(deps, {
+        ...cronTriggerAuthority(
+          cron ?? {
+            owner: ask.requesterId,
+            ownerScopeId: ask.requesterScopeId,
+            ...(ask.botActor ? { botActor: true } : {}),
+          },
+        ),
+        input: resolutionInput(ask, grant, recipient.subagent),
+        fireKey: `ask:${ask.id}:${ask.status}`,
+        surface: "keychain-ask",
+        ...(cron?.runtime ? { runtime: cron.runtime } : {}),
+        ...(destination ? { destination } : {}),
+        ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
+      });
   if (outcome.inFlight) throw new Error("the credential decision wake is already running for this request");
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
   if (cronId && (!outcome.ran || outcome.status === "refused")) return outcome;
@@ -172,20 +179,22 @@ export async function fireDropResolution(
   drop: DropResolution,
 ): Promise<TriggerOutcome> {
   const recipient = await decisionRecipient(deps.sessionTree, drop.threadRef);
-  const outcome = await runTrigger(deps, {
-    owner: drop.ownerId,
-    ownerScopeId: drop.audienceScopeId,
-    input: dropResolutionInput(drop, recipient.subagent),
-    fireKey: `drop:${drop.id}`,
-    surface: "secret-drop",
-    ...(drop.botActor ? { botActor: true } : {}),
-    ...(drop.destination ? { destination: drop.destination } : {}),
-    ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
-  }).catch((error: unknown): TriggerOutcome => {
-    if (!isTransientFailure(error)) throw error;
-    swallow("secret-drop: resolution resume cut off", error);
-    return { authzFailed: false, ran: false, note: errMessage(error) };
-  });
+  const outcome = !recipient
+    ? UNREACHABLE
+    : await runTrigger(deps, {
+        owner: drop.ownerId,
+        ownerScopeId: drop.audienceScopeId,
+        input: dropResolutionInput(drop, recipient.subagent),
+        fireKey: `drop:${drop.id}`,
+        surface: "secret-drop",
+        ...(drop.botActor ? { botActor: true } : {}),
+        ...(drop.destination ? { destination: drop.destination } : {}),
+        ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
+      }).catch((error: unknown): TriggerOutcome => {
+        if (!isTransientFailure(error)) throw error;
+        swallow("secret-drop: resolution resume cut off", error);
+        return { authzFailed: false, ran: false, note: errMessage(error) };
+      });
   if (outcome.inFlight) return outcome;
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
   if (drop.destination && (await destinationVisible(deps, drop.ownerId, drop.destination))) {

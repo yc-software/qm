@@ -484,19 +484,19 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,
       getAsk: async () => current,
-      sessionTree: { getByThread: async () => null, sameScopeAncestors: async () => [] },
+      sessionTree: {
+        getByThread: async (_: string): Promise<Session | null> => null,
+        sameScopeAncestors: async () => [] as Session[],
+      },
     };
   };
+  const fallback = "Access approved. Nothing has run with it yet; it's there when the work needs it.";
   const texts = async (deps: ReturnType<typeof mkDeps>) => (await deps.deliveries.pending("slack")).map((d) => d.text);
 
   const refused = mkDeps(async () => ({ status: "refused", reason: "rate limit exceeded" }) as TurnResult);
   await fireAskResolution(refused, ask);
   await fireAskResolution(refused, ask);
-  assert.deepEqual(
-    await texts(refused),
-    ["Access approved. Nothing has run with it yet; it's there when the work needs it."],
-    "fallback is plain and at-most-once",
-  );
+  assert.deepEqual(await texts(refused), [fallback], "fallback is plain and at-most-once");
   for (const status of ["declined", "expired"] as const) {
     const other = { ...ask, id: `fa11bacc${status}`, status };
     const deps = mkDeps(async () => ({ status: "refused" }) as TurnResult, other);
@@ -558,22 +558,21 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   });
   const subagent = { ...ask, requesterThreadRef: sub.threadRef };
   const root = { id: "s0", threadRef: "ch:C1-t" } as Session;
-  for (const [chain, thread] of [
-    [[{ ...root, id: "s1", parentSessionId: "s0" }, root], root.threadRef],
-    [[], sub.threadRef],
-  ] as const) {
+  for (const chain of [[{ ...root, id: "s1", parentSessionId: "s0" }, root], []]) {
     const seen: TurnRequest[] = [];
     const deps = {
       ...mkDeps(async (req) => (seen.push(req), { status: "ok", reply: "ok" }), subagent),
-      sessionTree: tree([...chain]),
+      sessionTree: tree(chain),
     };
     await fireAskResolution(deps, subagent);
-    assert.equal(seen[0]!.conversation.threadRef, thread, "the top of the chain wakes, never the subagent");
-    assert.ok((seen[0]!.origin as { destination?: unknown }).destination, "its reply lands in the conversation");
-    assert.equal(
-      seen[0]!.text.includes('subagent "Push fix" asked for it (purpose: "clone the payments repo")'),
-      !!chain.length,
+    assert.deepEqual(
+      seen.map((req) => req.conversation.threadRef),
+      chain.length ? [root.threadRef] : [],
+      "the top of the chain in the ask's scope wakes, never the subagent",
     );
+    assert.deepEqual(await texts(deps), chain.length ? ["ok"] : [fallback], "the conversation hears it either way");
+    if (chain.length)
+      assert.match(seen[0]!.text, /subagent "Push fix" asked for it \(purpose: "clone the payments repo"\)/);
   }
 });
 
