@@ -8,8 +8,8 @@ const tess = { id: "tester", name: "Tess Ter" };
 const maya = { id: "maya", name: "Maya Chen" };
 const daniel = { id: "daniel", name: "Daniel Okafor" };
 
-const said = (seq: number, who: typeof tess, text: string) =>
-  item("UserMessage", { seq, createdAt: 1000 + seq, text, body: { speakerId: who.id, name: who.name } });
+const said = (seq: number, who: typeof tess, text: string, kind: "UserMessage" | "SteeringMessage" = "UserMessage") =>
+  item(kind, { seq, createdAt: 1000 + seq, text, body: { speakerId: who.id, name: who.name } });
 const roster = (seq: number, action: "added" | "removed", by: typeof tess, members: Array<typeof tess>) =>
   item("Wake", {
     seq,
@@ -39,6 +39,11 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
       item("AgentMessage", { seq: 5, createdAt: 1005, text: "Second reply." }),
       roster(6, "removed", daniel, [daniel]),
       roster(7, "added", maya, [daniel, tess]),
+      said(8, tess, "Go"),
+      item("ToolCall", { seq: 9, createdAt: 1009, tool: "execute", callId: "9", body: { command: "echo one" } }),
+      item("ToolResult", { seq: 10, createdAt: 1010, tool: "execute", callId: "9", text: "one", body: { code: 0 } }),
+      said(11, maya, "Wait", "SteeringMessage"),
+      item("AgentMessage", { seq: 12, createdAt: 1012, text: "Done." }),
     ],
   });
   try {
@@ -54,7 +59,10 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
       [false, null],
       [true, "Maya Chen"],
       [true, null],
+      [false, null],
+      [true, "Maya Chen"],
     ]);
+    assert.equal(document.querySelector(".inline-steer + .speaker-label")?.textContent?.trim(), "QM");
     assert.deepEqual(
       [...document.querySelectorAll(".members-note > span:last-child")].map((note) => note.textContent?.trim()),
       ["You added Maya Chen and Daniel Okafor", "Daniel Okafor left", "Maya Chen added you and Daniel Okafor"],

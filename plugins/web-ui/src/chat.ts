@@ -452,10 +452,22 @@ export function createChatSurface(
     return speakerId && speakerId !== appState.me?.user ? speakerId.split("@")[0] : undefined;
   }
 
+  function namesWebChatSenders(): boolean {
+    return chatState.labelSpeakers && !ctx.inbox && !isSideChatSurface() && !isReadOnlySlackView();
+  }
+
   function sentByViewer(message: AgentMessage): boolean {
     const speakerId = (message as { speakerId?: string }).speakerId;
-    if (ctx.inbox || isSideChatSurface() || isReadOnlySlackView()) return false;
-    return Boolean(speakerId) && speakerId === appState.me?.user;
+    return namesWebChatSenders() && Boolean(speakerId) && speakerId === appState.me?.user;
+  }
+
+  function assistantLabelTpl(
+    speaker: { name: string; icon: string | undefined },
+    message?: AgentMessage,
+  ): TemplateResult {
+    return html`<div class="speaker-label">
+      ${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}${message ? speakerTime(message) : nothing}
+    </div>`;
   }
 
   function speakerMember(message: AgentMessage): { principalId: string; avatarUrl?: string } | undefined {
@@ -2345,13 +2357,7 @@ export function createChatSurface(
             messageEntrySeqs(message).filter((seq) => !inlineSteers.has(seq)),
           )}
         >
-          ${
-            labeled && !continuedSpeakerRows.has(message)
-              ? html`<div class="speaker-label">
-                  ${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}${speakerTime(msg)}
-                </div>`
-              : nothing
-          }
+          ${labeled && !continuedSpeakerRows.has(message) ? assistantLabelTpl(speaker, msg) : nothing}
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
             ${workBelow ? nothing : workView} ${assistantContent(msg, isStreaming, showWork)}
@@ -3480,8 +3486,9 @@ export function createChatSurface(
     if (item.kind === "steer") {
       const steer = inlineSteers.get(item.item.seq);
       return html`<div class="inline-steer">
-        ${steer ? chatMessage(steer.message, steer.index, false, true) : nothing}
-      </div>`;
+          ${steer ? chatMessage(steer.message, steer.index, false, true) : nothing}
+        </div>
+        ${namesWebChatSenders() ? assistantLabelTpl({ name: chatState.assistantSpeakerLabel, icon: undefined }) : nothing}`;
     }
     if (item.kind === "thinking") {
       const key = timelineKey(item);

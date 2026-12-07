@@ -1769,7 +1769,8 @@ a.navrow {
 }
 
 .named-user-row > .speaker-label,
-.named-assistant-row > .speaker-label {
+.named-assistant-row > .speaker-label,
+.named-assistant-row > .assistant-body > .speaker-label {
   margin: 0 0 4px;
   min-height: 20px;
   gap: 6px;
@@ -1782,6 +1783,10 @@ a.navrow {
 .named-user-row > .speaker-label {
   max-width: 72%;
   margin-right: 12px;
+}
+.named-assistant-row:has(> .assistant-body > .inline-steer:first-child) > .speaker-label,
+.assistant-body > .speaker-label:is(:last-child, :has(+ :is(.inline-steer, .message-meta))) {
+  display: none;
 }
 .user-row.others-row {
   align-items: flex-start;
@@ -1833,7 +1838,8 @@ a.navrow {
   }
 }
 .named-user-row > .speaker-label > .inbox-avatar,
-.named-assistant-row > .speaker-label > .brand-mark {
+.named-assistant-row > .speaker-label > .brand-mark,
+.named-assistant-row > .assistant-body > .speaker-label > .brand-mark {
   width: 20px;
   height: 20px;
   flex: 0 0 20px;
