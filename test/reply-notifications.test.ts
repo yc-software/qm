@@ -12,10 +12,13 @@ import {
   type WebActivityRecord,
 } from "../src/notifications/apns.ts";
 import {
+  createNoticeSender,
   fitReplyNotice,
   watchReplyNotices,
+  withMentionNotices,
   type AddressedReplyNotice,
 } from "../src/notifications/reply-notifications.ts";
+import { mentionedPeople } from "../src/sessions/mention-text.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import type { SessionStateBus, SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { encodeWirePayload } from "../src/runs/postgres-session-state-bus.ts";
@@ -46,9 +49,12 @@ async function cronReplyInto(
     await sessions.updateParticipantView(session.id, `${who}@example.com`, { readAt });
   const shown: SessionStateEvent[] = [];
   bus.subscribe((event) => void (event.state === "notify" && shown.push(event)));
-  const notifiable = async () => ["Alice@example.com"];
-  for (let instance = 0; instance < 2; instance++)
-    watchReplyNotices({ bus, sessions, notifiable, ...(send ? { send } : {}) });
+  const sendNotices = createNoticeSender({
+    bus,
+    desktop: async () => ["Alice@example.com"],
+    ...(send ? { push: send } : {}),
+  });
+  for (let instance = 0; instance < 2; instance++) watchReplyNotices({ bus, sessions, send: sendNotices });
   const reply = async (text: string) => {
     await deliveries.enqueue({
       destination: { type: "web", target: threadRef, audienceScopeId: SCOPE },
@@ -65,7 +71,7 @@ async function cronReplyInto(
     await deliveries.pending("web");
     await new Promise((resolve) => setTimeout(resolve, 200));
   };
-  return { session, sessions, shown, reply, threadRef };
+  return { session, sessions, shown, reply, threadRef, bus, sendNotices };
 }
 
 test("a reply landing in a web chat notifies each unread participant with notifications on once, across instances", async () => {
@@ -121,6 +127,72 @@ test("long replies are cut to fit one session-state event on the Postgres bus", 
   assert.ok(notice.body.endsWith("…") && notice.body.length > 3000);
 });
 
+test("a reply soon after the person's message stays quiet, while an approval and a long run notify", async () => {
+  const { session, sessions, shown, bus, threadRef } = await cronReplyInto({});
+  const writer = { sessionId: session.id };
+  await sessions.append(writer, { kind: "UserMessage", text: "check CI", body: { speakerId: "alice@example.com" } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await sessions.append(writer, { kind: "AgentMessage", text: "CI is green" });
+  bus.emit({ threadRef, sessionId: session.id, state: "idle", at: Date.now() });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(shown.length, 0);
+  bus.emit({ threadRef, sessionId: session.id, state: "awaiting_approval", at: Date.now() });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(
+    shown.map((event) => event.notice?.body),
+    ["CI is green"],
+  );
+  await sessions.append(writer, { kind: "AgentMessage", text: "deployed" });
+  assert.deepEqual(await sessions.claimReplyNotifications(session.id, 60_000), []);
+  assert.deepEqual(
+    (await sessions.claimReplyNotifications(session.id, 40)).map((claim) => [claim.principalId, claim.text]).sort(),
+    [
+      ["alice@example.com", "deployed"],
+      ["bob@example.com", "deployed"],
+    ],
+  );
+});
+
+test("a mention notifies the person mentioned once, at that message, and counts on their chat until read", async () => {
+  const { session, sessions, shown, sendNotices } = await cronReplyInto({});
+  const pushed: AddressedReplyNotice[] = [];
+  const send = async (notices: readonly AddressedReplyNotice[]) => {
+    pushed.push(...notices);
+    await sendNotices(notices);
+  };
+  await sessions.updateTitle(session.id, "Launch");
+  const text = "<@Alice@example.com|Alice> and <@bob@example.com|Bob> can you look?";
+  const mentions = mentionedPeople(text, "bob@example.com");
+  const item = await withMentionNotices(sessions, send).append(
+    { sessionId: session.id },
+    {
+      kind: "UserMessage",
+      author: "bob@example.com",
+      text,
+      body: { name: "Bob", speakerId: "bob@example.com", mentions },
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const notice = {
+    sessionId: session.id,
+    title: "Bob in Launch",
+    body: "@Alice and @Bob can you look?",
+    seq: item.seq,
+  };
+  assert.deepEqual(pushed, [{ principalId: "alice@example.com", threadRef: session.threadRef, notice }]);
+  assert.deepEqual(
+    shown.map((event) => event.notice),
+    [notice],
+  );
+  const view = (who: string) => sessions.getForParticipant(session.id, who);
+  assert.deepEqual(
+    [(await view("alice@example.com"))?.mentions, (await view("bob@example.com"))?.mentions],
+    [1, undefined],
+  );
+  await sessions.updateParticipantView(session.id, "alice@example.com", { readAt: Date.now() + 1 });
+  assert.equal((await view("alice@example.com"))?.mentions, undefined);
+});
+
 test("a claimed reply is pushed to the person's iPhones over APNs, and a dead device token is forgotten", async () => {
   const devices = testMap<ApnsDeviceRecord>(["principalId"]);
   const sent: { environment: string; notification: Notification }[] = [];
@@ -149,6 +221,7 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
     [
       ["development", "bbbb", "org.example.qm"],
       ["production", "aaaa", "org.example.qm"],
+      ["production", "cccc", "org.example.qm"],
     ],
   );
   assert.deepEqual(sent[0]?.notification.buildApnsOptions(), {

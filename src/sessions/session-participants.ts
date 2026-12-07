@@ -1,4 +1,4 @@
-import { foldPrincipalId, hasAllPeople, rosterIds } from "../directory/person.ts";
+import { hasAllPeople, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
 import type { ScopeId, Session } from "../types.ts";
@@ -10,7 +10,7 @@ import type {
   ReplyNotificationClaim,
   SessionStore,
 } from "./session-store.ts";
-import { AGENT_REPLY_ITEM, msOf, TENANT } from "./items.ts";
+import { AGENT_REPLY_ITEM, msOf, TENANT, USER_KINDS } from "./items.ts";
 import {
   BOT_VISIBLE,
   LIST_COLUMNS,
@@ -36,6 +36,10 @@ export const preferredParticipant = (alias: string, param: string): string =>
 export const participantSessionsSql = (extraWhere: string, columns = PARTICIPANT_SESSION_COLUMNS): string =>
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
           p.read_at AS p_read_at,
+          (SELECT count(*) FROM items m
+            WHERE m.tenant_id = ${TENANT} AND m.session_id = s.id AND m.kind IN ${USER_KINDS}
+              AND m.created_at > to_timestamp(COALESCE(p.read_at, 0) / 1000.0)
+              AND m.body->'mentions' ?| $1::text[]) AS p_mentions,
           (SELECT ${msOf("MAX(e.created_at)")} FROM items e
             WHERE e.tenant_id = ${TENANT} AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
           ${USER_ACTIVITY} AS user_last_activity,
@@ -301,23 +305,27 @@ export function createSessionParticipants(
       return rows.map((r) => r.principal_id as string);
     },
 
-    async claimReplyNotifications(sessionId, people): Promise<ReplyNotificationClaim[]> {
-      const audience = people === "everyone" ? null : [...new Set(people.flatMap((id) => [id, foldPrincipalId(id)]))];
+    async claimReplyNotifications(sessionId, minWorkMs): Promise<ReplyNotificationClaim[]> {
       const rows = await q(
         `WITH reply AS (
-           SELECT e.text, ${msOf("e.created_at")} AS at FROM items e
+           SELECT e.text, e.seq, ${msOf("e.created_at")} AS at FROM items e
             WHERE e.tenant_id = ${TENANT} AND e.session_id = $1 AND ${AGENT_REPLY_ITEM("e")}
             ORDER BY e.seq DESC LIMIT 1
+         ), asked AS (
+           SELECT ${msOf("MAX(u.created_at)")} AS at FROM items u, reply
+            WHERE u.tenant_id = ${TENANT} AND u.session_id = $1 AND u.seq < reply.seq
+              AND u.kind = 'UserMessage' AND u.hidden IS DISTINCT FROM true
+              AND NOT (u.body @> '{"overheard":true}') AND u.body->>'speakerId' IS NOT NULL
          )
          UPDATE participants p SET notified_at = reply.at
-           FROM sessions s, reply
+           FROM sessions s, reply, asked
           WHERE p.session_id = $1 AND s.id = p.session_id AND s.parent_session_id IS NULL AND s.surface = 'web' AND ${LISTED_SIDE_CHAT}
             AND NOT starts_with(s.thread_ref, 'web:' || p.principal_id || ':app-edit:')
             AND NOT (s.fire_and_forget AND p.archived)
-            AND ($2::text[] IS NULL OR p.principal_id = ANY($2::text[]) OR lower(p.principal_id) = ANY($2::text[]))
+            AND reply.at - COALESCE(asked.at, 0) >= $2
             AND reply.at > COALESCE(p.read_at, 0) AND reply.at > COALESCE(p.notified_at, 0)
          RETURNING p.principal_id, COALESCE(p.title, s.title) AS title, COALESCE(reply.text, '') AS text`,
-        [sessionId, audience],
+        [sessionId, minWorkMs],
       );
       return rows.map((r) => ({
         principalId: r.principal_id as string,

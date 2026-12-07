@@ -26,9 +26,9 @@ export const FEATURES = {
     hint: "Lets the agent read the selected people's whole web UI and place live HTML/CSS/JS panels in their conversations. Canvas code runs unsandboxed in their page with their full session: it can do anything they can, including answering approvals. Personal scopes only. Turning it off stops canvases from loading on the next page load.",
   },
   web_notifications: {
-    label: "Reply notifications (experimental)",
+    label: "Desktop notifications (experimental)",
     personalOnly: true,
-    hint: "Offers the selected people desktop app and iPhone app notifications for replies in web conversations they aren't viewing. Turning it off stops their notifications at the next reply; the prompt and setting disappear on their next page load.",
+    hint: "Offers the selected people desktop app notifications in web conversations they aren't viewing: mentions, approvals, and replies after long work. iPhone app notifications don't need this flag. Turning it off stops their desktop notifications at the next one; the prompt and setting disappear on their next page load.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

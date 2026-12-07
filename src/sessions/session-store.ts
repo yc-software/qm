@@ -580,7 +580,7 @@ export interface SessionStore {
 
   unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
 
-  claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
+  claimReplyNotifications(sessionId: string, minWorkMs: number): Promise<ReplyNotificationClaim[]>;
 }
 
 export interface ReplyNotificationClaim {
