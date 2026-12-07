@@ -146,7 +146,7 @@ test("each message keeps the source it was sent from, and the client the person 
   }
 });
 
-test("a conversation summary takes its source from the first message, or its surface for older conversations", async () => {
+test("a conversation takes the source of its first person-sent message, and an older one takes it on its next message", async () => {
   const { app, sessions } = built;
   await app.turn(say("first", "embedded", "web:U1:summary-source"));
   await app.turn(say("second", "ios", "web:U1:summary-source"));
@@ -164,4 +164,6 @@ test("a conversation summary takes its source from the first message, or its sur
     rows.map((row) => row?.firstUserSource),
     [{ surface: "web", client: "embedded" }, undefined, { surface: "web", client: "embedded" }],
   );
+  await app.turn(say("back again", "ios", "web:U1:summary-older"));
+  assert.deepEqual((await sessions.get(older.id))?.firstUserSource, { surface: "web", client: "ios" });
 });
