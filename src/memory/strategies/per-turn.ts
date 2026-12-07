@@ -162,11 +162,13 @@ export async function extractChannelMessages(
   agent: ModelUtilities,
   scopeId: ScopeId,
   messages: readonly MemoryChannelMessage[],
-): Promise<ExtractedFact[]> {
+  signal?: AbortSignal,
+): Promise<ExtractedFact[] | undefined> {
   if (!agent.oneShot || !messages.length) return [];
   const transcript = `Channel messages:\n${formatChannelMessages(messages)}`;
-  const out = await agent.oneShot(memoryExtractionPrompt(scopeId), transcript, "memory_capture");
-  return parseExtractedFactsStrict(out ?? "");
+  const out = await agent.oneShot(memoryExtractionPrompt(scopeId), transcript, "memory_capture", signal);
+  if (out === undefined) return undefined;
+  return parseExtractedFactsStrict(out);
 }
 
 interface Burst extends MemoryCaptureMetadata {

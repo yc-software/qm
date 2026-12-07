@@ -14,7 +14,24 @@ import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT } from "../src/memory/s
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresSurfaceCache, type IngestEvent } from "../src/surface-cache/surface-cache.ts";
 import { GENERIC_CHAT, chatContainer } from "../src/surfaces/generic-chat/protocol.ts";
-import { withTenant } from "../src/tenants/context.ts";
+import { createOrchestrator, type OrchestratorDeps } from "../src/core/orchestrator.ts";
+import { createIdentityService } from "../src/identity/identity-service.ts";
+import { createAclStore } from "../src/acl/acl-store.ts";
+import { createResolutionService } from "../src/resolution/resolution-service.ts";
+import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createSurfaceRegistry } from "../src/surfaces/registry.ts";
+import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import type { Sandbox } from "../src/sandbox/sandbox.ts";
+import type { ConnectorTokenStore } from "../src/credentials/keychain.ts";
+import type { SkillStore } from "../src/skills/skill-store.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
+import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
+import { testSurfaces } from "./support/single-process.ts";
+import { testConfigStore, testMap } from "./support/test-database.ts";
+import { boundTenant, withTenant } from "../src/tenants/context.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { appUrl, ownerUrl, testTenant } from "./support/test-tenant.ts";
@@ -574,4 +591,230 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
   assert.doesNotMatch(memA, /Polaris/);
   assert.match(memB, /Beta codename is Polaris/);
   assert.doesNotMatch(memB, /Orion/);
+});
+
+test("passive capture binds tenant in onError, bounds batch size, advances past 400 poison pills, and enforces Slack lifecycle coverage", async () => {
+  const url = appUrl(testDatabaseUrl());
+  const surfaceCache = createPostgresSurfaceCache(url);
+  const directory = createPostgresDirectoryStore(url);
+  const memory = createPostgresMemoryService(url);
+
+  await withTenant(testTenant.id, async () => {
+    await directory.replace(
+      [{ principalId: "alice@example.com", displayName: "Alice", type: "internal", slackId: "U07ALICE7" }],
+      1000,
+    );
+    await directory.replaceChannels(
+      [
+        { channelId: "C_SIZE", name: "size", isPrivate: false },
+        { channelId: "C_POISON", name: "poison", isPrivate: false },
+        { channelId: "C_OVERLAP", name: "overlap", isPrivate: true, isExternal: true },
+        { channelId: "C_PENDING_ROSTER", name: "pending", isPrivate: false },
+      ],
+      [
+        { channelId: "C_SIZE", principalId: "alice@example.com" },
+        { channelId: "C_POISON", principalId: "alice@example.com" },
+      ],
+      1000,
+      ["C_SIZE", "C_POISON"],
+    );
+    await directory.replaceGroups(
+      [
+        { groupId: "C_OVERLAP", principalId: "alice@example.com" },
+        { groupId: "G_OTHER_SURF", principalId: "alice@example.com" },
+      ],
+      1000,
+      ["C_OVERLAP"],
+      ["C_OVERLAP"],
+    );
+    await directory.upsertGroup("G_NON_SLACK", ["alice@example.com"], "partner-chat", 1000);
+  });
+
+  const cov = await directory.rosterCoverage(testTenant, [
+    { id: "C_OVERLAP" },
+    { id: "G_NON_SLACK" },
+    { id: "C_PENDING_ROSTER" },
+  ]);
+  assert.equal(cov.get("C_OVERLAP")?.kind, "channel");
+  assert.equal(cov.get("C_OVERLAP")?.covers, false);
+  assert.equal(cov.get("C_OVERLAP")?.isExternal, true);
+  assert.equal(cov.get("G_NON_SLACK"), undefined);
+  assert.equal(cov.get("C_PENDING_ROSTER")?.covers, false);
+  assert.equal(cov.get("C_PENDING_ROSTER")?.isExternal, false);
+
+  await withTenant(testTenant.id, async () => {
+    await surfaceCache.ingest([
+      msg("D09DMNOSTATE", "1.1", "Direct message without kind", { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_PENDING_ROSTER", "2.1", "Temporary sync lag", { authorId: "U07ALICE7", createdAt: 9_000 }),
+      msg("C_SIZE", "10.1", "A".repeat(12_000), { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_SIZE", "10.2", "B".repeat(12_000), { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_SIZE", "10.3", "C".repeat(12_000), { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_SIZE", "10.4", "D".repeat(12_000), { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_SIZE", "10.5", "E".repeat(12_000), { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_POISON", "20.1", "Trigger content filter 400", { authorId: "U07ALICE7", createdAt: 100 }),
+      msg("C_POISON", "20.2", "Deploy stays Fridays", { authorId: "U07ALICE7", createdAt: 100 }),
+    ]);
+  });
+
+  const errorTenants: Array<string | undefined> = [];
+  const prompts: string[] = [];
+  let poisonMode: "undef" | "400" | "500" = "undef";
+  const agent: ModelUtilities = {
+    oneShot: async (_sys, prompt) => {
+      prompts.push(prompt);
+      if (poisonMode === "undef") return undefined;
+      if (prompt.includes("Trigger content filter 400")) {
+        const err = Object.assign(new Error("content policy"), { status: 400 });
+        throw err;
+      }
+      if (poisonMode === "500") throw new Error("upstream 500");
+      return "[]";
+    },
+  };
+
+  const capture = createPassiveChannelCapture({
+    agent,
+    memory,
+    surfaceCache,
+    directory,
+    leaderLease: createNoopLeaderLease(),
+    quietMs: 5_000,
+    now: () => 10_000,
+    onError: () => errorTenants.push(boundTenant()),
+  });
+
+  await capture.tick();
+  assert.equal(errorTenants.length, 0);
+  await withTenant(testTenant.id, async () => {
+    assert.equal((await surfaceCache.readMessages("D09DMNOSTATE"))[0]!.memoryClaimed, true);
+    assert.equal((await surfaceCache.readMessages("C_PENDING_ROSTER"))[0]!.memoryClaimed, undefined);
+    assert.equal((await surfaceCache.readMessages("C_SIZE"))[0]!.memoryClaimed, undefined);
+  });
+
+  poisonMode = "400";
+  await capture.tick();
+  assert.equal(errorTenants.length, 1);
+  assert.equal(errorTenants[0], testTenant.id);
+  const sizePrompt = prompts.find((p) => p.includes("AAAA"))!;
+  assert.ok(sizePrompt.length <= 33_000);
+  await withTenant(testTenant.id, async () => {
+    const sizeRows = await surfaceCache.readMessages("C_SIZE");
+    assert.equal(sizeRows[0]!.memoryClaimed, true);
+    assert.equal(sizeRows[4]!.memoryClaimed, undefined);
+    assert.equal((await surfaceCache.readMessages("C_POISON"))[0]!.memoryClaimed, true);
+  });
+
+  poisonMode = "500";
+  await capture.tick();
+  assert.equal(errorTenants.at(-1), testTenant.id);
+});
+
+test("orchestrator forwards overheard only on unmirrored internal turns writing to a shared notebook scope", async () => {
+  const url = testDatabaseUrl();
+  const config = testConfigStore("default-org");
+  const acl = createAclStore(createPostgresGrantStore(url));
+  const seen: Array<{ scopeId: string; overheard: unknown }> = [];
+  const baseDeps = {
+    ...orchestratorTestDeps(),
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+    resolution: createResolutionService("default-org", config, acl),
+    sessions: createPostgresSessionStore(url),
+    files: createPostgresFileArtifactStore(url, createMemoryDurableByteStore()),
+    sandbox: {
+      profile: {
+        backend: "fake",
+        writablePersistence: "snapshot_to_workspace",
+        processSessions: false,
+        spec: { os: "Debian", tools: [], workdir: "/w", homeDir: "/r" },
+      },
+    } as unknown as Sandbox,
+    auditLog: createPostgresAuditLog(url),
+    agent: createMockAgent(),
+    memory: createPostgresMemoryService(url),
+    memoryStrategy: {
+      name: "test-strategy",
+      onTurnEnd: async (ctx: { scopeId: string; overheard?: unknown }) => {
+        seen.push({ scopeId: ctx.scopeId, overheard: ctx.overheard });
+      },
+    },
+    deploy: {} as OrchestratorDeps["deploy"],
+    acl,
+    config,
+    skills: { visibleFor: async () => [] } as unknown as SkillStore,
+    connectorTokens: {
+      listConnectorsByOwners: async () => new Map(),
+      connectorAccessToken: async () => null,
+    } as unknown as ConnectorTokenStore,
+    signingSecret: "test-signing-secret",
+    apiBaseUrl: "https://api.test",
+  };
+  const overheard = [{ ts: "1.1", role: "user" as const, name: "Maya", text: "Freeze is Thursday" }];
+  const internalActor = { id: "U1", type: "internal" as const, displayName: "Alice" };
+  const channelConv = (id: string, external = false) => ({
+    kind: "channel" as const,
+    threadRef: `${id}:t1`,
+    channelRef: id,
+    audience: external ? [internalActor, { id: "U2", type: "guest" as const, displayName: "Guest" }] : [internalActor],
+    ...(external ? {} : { publishMembers: [internalActor] }),
+  });
+
+  const slackSurface = testSurfaces().get("slack")!;
+  const orchestrator = createOrchestrator({
+    ...baseDeps,
+    surfaces: createSurfaceRegistry({ surfaces: [slackSurface] }),
+    personas: {
+      forTurn: async (_id: string | undefined, _actor: string, scope: string) =>
+        scope === "channel:C_PERSONA"
+          ? {
+              persona: { id: "p1", name: "Bot", slug: "bot", description: "", instructions: "Be helpful." },
+              scope: "persona:p1",
+              pinned: true,
+            }
+          : null,
+      adopt: async (s: unknown) => s,
+      startOnDefaultModel: async (s: unknown) => s,
+    } as unknown as OrchestratorDeps["personas"],
+  });
+
+  const origin = { kind: "human" as const };
+  await orchestrator.handleTurn({
+    surface: "api",
+    text: "ok",
+    actor: internalActor,
+    conversation: channelConv("C_OK"),
+    origin,
+    overheard,
+  });
+  await orchestrator.handleTurn({
+    surface: "slack",
+    text: "ok",
+    actor: internalActor,
+    conversation: channelConv("C_MIR"),
+    origin,
+    overheard,
+  });
+  await orchestrator.handleTurn({
+    surface: "api",
+    text: "ok",
+    actor: internalActor,
+    conversation: channelConv("C_EXT", true),
+    origin,
+    overheard,
+  });
+  await orchestrator.handleTurn({
+    surface: "api",
+    text: "ok",
+    actor: internalActor,
+    conversation: channelConv("C_PERSONA"),
+    origin,
+    overheard,
+  });
+
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0]!.scopeId, "channel:C_OK");
+  assert.equal(Array.isArray(seen[0]!.overheard) && (seen[0]!.overheard as unknown[]).length, 1);
+  assert.equal(seen[1]!.scopeId, "channel:C_MIR");
+  assert.equal(seen[1]!.overheard, undefined);
+  assert.equal(seen[2]!.scopeId, "persona:p1");
+  assert.equal(seen[2]!.overheard, undefined);
 });

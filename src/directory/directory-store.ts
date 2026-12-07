@@ -94,7 +94,7 @@ export interface DirectoryStore {
   rosterCoverage(
     tenant: Tenant,
     rooms: readonly { id: string; kind?: "channel" | "group" }[],
-  ): Promise<Map<string, { kind: "channel" | "group"; covers: boolean }>>;
+  ): Promise<Map<string, { kind: "channel" | "group"; covers: boolean; isExternal: boolean }>>;
   replaceGroups(
     groupMembers: GroupMembership[],
     syncedAt?: number,

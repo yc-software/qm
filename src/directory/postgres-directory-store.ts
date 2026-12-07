@@ -278,7 +278,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async rosterCoverage(tenant, rooms) {
-      const out = new Map<string, { kind: "channel" | "group"; covers: boolean }>();
+      const out = new Map<string, { kind: "channel" | "group"; covers: boolean; isExternal: boolean }>();
       const channelIds = [...new Set(rooms.filter((r) => r.kind !== "group").map((r) => r.id))];
       const groupIds = [...new Set(rooms.filter((r) => r.kind !== "channel").map((r) => r.id))];
       if (!channelIds.length && !groupIds.length) return out;
@@ -289,14 +289,26 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          UNION ALL
          SELECT 'group' AS kind, group_id AS id, roster_known, FALSE AS is_external
          FROM directory_groups
-         WHERE tenant_id = $1 AND org_id = $2 AND group_id = ANY($4::text[])`,
+         WHERE tenant_id = $1 AND org_id = $2 AND surface = 'slack' AND group_id = ANY($4::text[])`,
         [tenant.id, orgId, channelIds, groupIds],
       );
       for (const row of rows) {
-        out.set(row.id as string, {
-          kind: row.kind as "channel" | "group",
-          covers: rosterCoversAudience(row),
-        });
+        const id = row.id as string;
+        const kind = row.kind as "channel" | "group";
+        const covers = rosterCoversAudience(row);
+        const isExternal = row.is_external === true;
+        const prev = out.get(id);
+        if (!prev) {
+          out.set(id, { kind, covers, isExternal });
+        } else if (prev.kind !== "channel" && kind === "channel") {
+          out.set(id, { kind, covers: prev.covers && covers, isExternal: prev.isExternal || isExternal });
+        } else {
+          out.set(id, {
+            kind: prev.kind,
+            covers: prev.covers && covers,
+            isExternal: prev.isExternal || isExternal,
+          });
+        }
       }
       return out;
     },

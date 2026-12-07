@@ -2976,7 +2976,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           turnInput,
           reply,
           ...(!external &&
-          isSharedScope(memoryScopeId) &&
+          isSharedScope(notebookScopeId) &&
           !effectiveSurface?.capabilities.mirrored &&
           importedOverheard.length
             ? { overheard: importedOverheard }
