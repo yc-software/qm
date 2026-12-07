@@ -274,12 +274,14 @@ test("a person's subagents, their completion wakes and cron fires run on that pe
       text: "check the numbers with a helper",
       origin: { kind: "human" },
     });
-    const [parent] = await built.runs.list({ threadRef, limit: 1 });
-    const session = (await built.sessions.getByThread(threadRef))!;
-    const binding = { session, scopeId: session.scopeId, request: { ...parent!.request, runId: parent!.id } };
-    const syscalls = built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) });
+    const openFrom = async (thread: string, task: { task: string; model?: string }) => {
+      const [parent] = await built.runs.list({ threadRef: thread, limit: 1 });
+      const session = (await built.sessions.getByThread(thread))!;
+      const binding = { session, scopeId: session.scopeId, request: { ...parent!.request, runId: parent!.id } };
+      return built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) }).open(task);
+    };
     const opened = await withModelRequestContext({ actorId: "U1", personalKeys: personal }, () =>
-      syscalls.open({ task: "check the numbers", model: "codex/gpt-5.6-terra" }),
+      openFrom(threadRef, { task: "check the numbers", model: "codex/gpt-5.6-terra" }),
     );
     assert.ok(opened.ok, JSON.stringify(opened));
     const fires = await Promise.all(
@@ -305,6 +307,13 @@ test("a person's subagents, their completion wakes and cron fires run on that pe
       turns.map((turn) => (turn.session.threadRef.endsWith(":company") ? undefined : personal)),
     );
     assert.ok(turns.some((turn) => turn.runtime?.modelId === "codex/gpt-5.6-terra"));
+    const fromHook = await openFrom("webhook:U1:company", { task: "check the event" });
+    assert.ok(fromHook.ok, JSON.stringify(fromHook));
+    const hookChild = (await built.sessions.get(fromHook.sessionId))!;
+    await settle(async () => (await built.runs.list({ threadRef: hookChild.threadRef }))[0]?.status === "done");
+    const [hookRun] = await built.runs.list({ threadRef: hookChild.threadRef });
+    assert.equal(hookRun!.request.modelAccount, "company");
+    assert.equal(turns.at(-1)!.providerKeys, undefined);
   } finally {
     await built.runtime.stop();
   }

@@ -605,6 +605,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !external && ownWorkTurn && deps.userModelCredentials
           ? (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
           : "company";
+      if (modelAccount !== input.modelAccount && input.runId && input.runLeaseToken)
+        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       if (
         storedSession &&
         !(swarmBinding && swarmBinding.rootSessionId !== storedSession.id) &&
