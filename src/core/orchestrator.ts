@@ -2572,8 +2572,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
               const mentions =
-                session.surface === "web" && (body.speakerId || (steered && entry.author))
-                  ? mentionedPeople(entry.text ?? "", entry.author ?? actor.id)
+                session.surface === "web" && typeof body.speakerId === "string"
+                  ? mentionedPeople(entry.text ?? "", body.speakerId)
                   : [];
               if (mentions.length) body.mentions = mentions;
               const ownWords = !steered || !entry.author || samePerson(entry.author, actor.id);

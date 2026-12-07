@@ -10,7 +10,7 @@ import type {
   ReplyNotificationClaim,
   SessionStore,
 } from "./session-store.ts";
-import { AGENT_REPLY_ITEM, msOf, TENANT, USER_KINDS } from "./items.ts";
+import { AGENT_REPLY_ITEM, msOf, TENANT, USER_KINDS, userTurn } from "./items.ts";
 import {
   BOT_VISIBLE,
   LIST_COLUMNS,
@@ -314,8 +314,7 @@ export function createSessionParticipants(
          ), asked AS (
            SELECT ${msOf("MAX(u.created_at)")} AS at FROM items u, reply
             WHERE u.tenant_id = ${TENANT} AND u.session_id = $1 AND u.seq < reply.seq
-              AND u.kind = 'UserMessage' AND u.hidden IS DISTINCT FROM true
-              AND NOT (u.body @> '{"overheard":true}') AND u.body->>'speakerId' IS NOT NULL
+              AND ${userTurn("u")} AND u.hidden IS DISTINCT FROM true AND u.body->>'speakerId' IS NOT NULL
          )
          UPDATE participants p SET notified_at = reply.at
            FROM sessions s, reply, asked

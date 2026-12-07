@@ -5,7 +5,7 @@ import type { Item } from "../sessions/items.ts";
 import { plainMentions } from "../sessions/mention-text.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
-import { scopeId, type Session } from "../types.ts";
+import { scopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
 
 export interface ReplyNotice {
@@ -100,25 +100,31 @@ export function watchReplyNotices(deps: {
 }
 
 async function notifyMentions(
-  deps: { sessions: Pick<SessionStore, "participantsOf">; send: SendNotices },
-  session: Pick<Session, "id" | "threadRef" | "title" | "parentSessionId">,
-  item: Pick<Item, "seq" | "text" | "author" | "body">,
+  deps: { sessions: Pick<SessionStore, "get" | "participantsOf">; send: SendNotices },
+  sessionId: string,
+  items: readonly Pick<Item, "seq" | "text" | "author" | "body">[],
 ): Promise<void> {
-  const mentioned = Array.isArray(item.body.mentions) ? item.body.mentions : [];
-  if (!mentioned.length || session.parentSessionId) return;
-  const people = (await deps.sessions.participantsOf(session.id)).filter((principalId) =>
-    mentioned.includes(personKey(principalId)),
-  );
-  if (!people.length) return;
-  const sender = typeof item.body.name === "string" ? item.body.name : (item.author?.split("@")[0] ?? "Someone");
+  const [session, participants] = await Promise.all([
+    deps.sessions.get(sessionId),
+    deps.sessions.participantsOf(sessionId),
+  ]);
+  if (!session || session.parentSessionId) return;
   const chat = session.title?.trim();
-  const notice = {
-    sessionId: session.id,
-    title: chat ? `${sender} in ${chat}` : sender,
-    body: plainMentions(item.text ?? "").trim(),
-    seq: item.seq,
-  };
-  await deps.send(people.map((principalId) => ({ principalId, threadRef: session.threadRef, notice })));
+  await deps.send(
+    items.flatMap((item) => {
+      const mentioned = Array.isArray(item.body.mentions) ? item.body.mentions : [];
+      const sender = typeof item.body.name === "string" ? item.body.name : (item.author?.split("@")[0] ?? "Someone");
+      const notice = {
+        sessionId,
+        title: chat ? `${sender} in ${chat}` : sender,
+        body: plainMentions(item.text ?? "").trim(),
+        seq: item.seq,
+      };
+      return participants
+        .filter((principalId) => mentioned.includes(personKey(principalId)))
+        .map((principalId) => ({ principalId, threadRef: session.threadRef, notice }));
+    }),
+  );
 }
 
 export function withMentionNotices(sessions: SessionStore, send: SendNotices): SessionStore {
@@ -128,13 +134,9 @@ export function withMentionNotices(sessions: SessionStore, send: SendNotices): S
       const appended = await sessions.appendMany(writer, items);
       const mentioning = appended.filter((item) => Array.isArray(item.body.mentions));
       if (mentioning.length)
-        void sessions
-          .get(writer.sessionId)
-          .then(async (session) => {
-            if (!session) return;
-            for (const item of mentioning) await notifyMentions({ sessions, send }, session, item);
-          })
-          .catch((error: unknown) => reportFailure("notifications: mention", error, `session=${writer.sessionId}`));
+        void notifyMentions({ sessions, send }, writer.sessionId, mentioning).catch((error: unknown) =>
+          reportFailure("notifications: mention", error, `session=${writer.sessionId}`),
+        );
       return appended;
     },
   };
