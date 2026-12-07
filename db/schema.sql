@@ -5595,3 +5595,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-clear-non-personal-public-apps', '22eb2812c8430f49a208fad260509c95cd2e10ccaa1125b665da2b12471ec594');

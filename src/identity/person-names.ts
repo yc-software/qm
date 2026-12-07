@@ -130,13 +130,3 @@ export async function resolvePersonalScopes(
   }
   return result;
 }
-
-export async function resolvePersonalScopeNames(
-  deps: { users?: Pick<UserStore, "resolve">; directory?: Pick<DirectoryStore, "getMany"> },
-  scopes: readonly string[],
-): Promise<Map<string, string>> {
-  const resolved = await resolvePersonalScopes(deps, scopes);
-  const names = new Map<string, string>();
-  for (const [scope, info] of resolved) if (info.name) names.set(scope, info.name);
-  return names;
-}

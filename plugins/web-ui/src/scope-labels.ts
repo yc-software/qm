@@ -6,7 +6,6 @@ const labels = new Map<string, string>();
 const displayNames = new Map<string, string>();
 const requested = new Set<string>();
 const pending = new Map<string, Promise<boolean>>();
-const MAX_SCOPE_QUERY_BYTES = 4096;
 let generation = 0;
 
 export function resetScopeLabels(): void {
@@ -15,6 +14,10 @@ export function resetScopeLabels(): void {
   displayNames.clear();
   requested.clear();
   pending.clear();
+}
+
+export function isOpaquePersonId(value: string): boolean {
+  return value.includes(":") || isUuid(value);
 }
 
 export function personalScopeOf(ref: string | null | undefined): string | null {
@@ -30,30 +33,12 @@ export function personalScopeOf(ref: string | null | undefined): string | null {
 export function friendlyPrincipal(principal: string | undefined): string {
   const local = (principal ?? "").split("@")[0]!.trim();
   if (!local) return "Unknown owner";
-  if (local.includes(":") || isUuid(local)) return "Unknown person";
+  if (isOpaquePersonId(local)) return "Unknown person";
   return local
     .split(/[._-]+/)
     .filter(Boolean)
     .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
     .join(" ");
-}
-
-function chunkScopes(scopes: readonly string[]): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let bytes = 0;
-  for (const scope of scopes) {
-    const partBytes = 6 + encodeURIComponent(scope).length + (current.length ? 1 : 0);
-    if (current.length && bytes + partBytes > MAX_SCOPE_QUERY_BYTES) {
-      chunks.push(current);
-      current = [];
-      bytes = 0;
-    }
-    current.push(scope);
-    bytes += 6 + encodeURIComponent(scope).length + (current.length > 1 ? 1 : 0);
-  }
-  if (current.length) chunks.push(current);
-  return chunks;
 }
 
 export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean> {
@@ -65,16 +50,16 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean
     if (inflight) waits.add(inflight);
     else if (!labels.has(scope) && !requested.has(scope)) missing.push(scope);
   }
-  const gen = generation;
-  for (const batch of chunkScopes(missing)) {
-    const query = batch.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
+  if (missing.length) {
+    const gen = generation;
+    const query = missing.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
     const request = api<{ labels: Record<string, string>; names?: Record<string, string> }>(
       `/api/scope-labels?${query}`,
     )
       .then((response) => {
         if (gen !== generation) return false;
         rememberScopeLabels(response.labels, response.names);
-        for (const scope of batch) requested.add(scope);
+        for (const scope of missing) requested.add(scope);
         return true;
       })
       .catch((error: unknown) => {
@@ -82,9 +67,9 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean
         return false;
       })
       .finally(() => {
-        for (const scope of batch) if (pending.get(scope) === request) pending.delete(scope);
+        for (const scope of missing) if (pending.get(scope) === request) pending.delete(scope);
       });
-    for (const scope of batch) pending.set(scope, request);
+    for (const scope of missing) pending.set(scope, request);
     waits.add(request);
   }
   if (!waits.size) return false;

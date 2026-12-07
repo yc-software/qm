@@ -171,7 +171,7 @@ export interface DeployStore {
   setStatus(id: string, status: AppStatus): Promise<void>;
   setEndpoint(id: string, endpoint: DeployEndpoint | null): Promise<void>;
   setName(id: string, name: string): Promise<void>;
-  setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
+  setOwnerScope(id: string, ownerScopeId: ScopeId, opts?: { clearPublic?: boolean }): Promise<void>;
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
   setIcon(id: string, icon: ProjectIcon | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
@@ -425,8 +425,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     async setName(id, name) {
       await writeNamed(name, () => backingMap.merge(id, { name }));
     },
-    async setOwnerScope(id, ownerScopeId) {
-      await backingMap.merge(id, { ownerScopeId });
+    async setOwnerScope(id, ownerScopeId, opts) {
+      await backingMap.merge(id, opts?.clearPublic ? { ownerScopeId, public: undefined } : { ownerScopeId });
     },
     async setDisplayName(id, displayName) {
       await backingMap.merge(id, { displayName: displayName || undefined });

@@ -14,9 +14,8 @@ import { api, isSharedScopeId } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
-import { rememberScopeLabels, scopePerson, scopePersonLabel } from "./scope-labels";
+import { isOpaquePersonId, rememberScopeLabels, scopePerson, scopePersonLabel } from "./scope-labels";
 import { errMessage } from "../../chassis/src/errors";
-import { isUuid } from "../../chassis/src/uuid";
 import { peopleResults, peopleSearch, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
@@ -57,44 +56,17 @@ function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
 export function disambiguateScopeLabels(
   entries: ReadonlyArray<{ scope: string; label: string }>,
 ): ReadonlyMap<string, string> {
-  const byLabel = new Map<string, string[]>();
-  for (const { scope, label } of entries) {
-    const group = byLabel.get(label) ?? [];
-    group.push(scope);
-    byLabel.set(label, group);
-  }
-  const out = new Map<string, string>();
-  for (const [label, scopes] of byLabel) {
-    if (scopes.length <= 1) {
-      for (const scope of scopes) out.set(scope, label);
-      continue;
-    }
-    const candidates = scopes.map((scope) => {
-      const person = scope.startsWith("personal:") ? scopePerson(scope) : "";
-      const readable = person && !person.includes(":") && !isUuid(person);
-      return { scope, person, readable };
-    });
-    const opaque = candidates.filter(
-      (c) => c.person && (!c.readable || c.person.toLowerCase() === label.toLowerCase()),
-    );
-    let suffixLen = 6;
-    while (
-      opaque.length > 1 &&
-      new Set(opaque.map((c) => c.person.slice(-suffixLen))).size < new Set(opaque.map((c) => c.person)).size
-    ) {
-      suffixLen += 4;
-    }
-    for (const { scope, person, readable } of candidates) {
-      if (!person) {
-        out.set(scope, label);
-      } else if (readable && person.toLowerCase() !== label.toLowerCase()) {
-        out.set(scope, `${label} (${person})`);
-      } else {
-        out.set(scope, `${label} (${person.slice(-suffixLen)})`);
-      }
-    }
-  }
-  return out;
+  const counts = new Map<string, number>();
+  for (const { label } of entries) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return new Map(
+    entries.map(({ scope, label }) => {
+      if (!scope.startsWith("personal:") || (counts.get(label) ?? 0) <= 1) return [scope, label];
+      const person = scopePerson(scope);
+      if (!person) return [scope, label];
+      const tag = !isOpaquePersonId(person) && person.toLowerCase() !== label.toLowerCase() ? person : person.slice(-6);
+      return [scope, `${label} (${tag})`];
+    }),
+  );
 }
 
 export function scopeIdentity(scope: string, fallbackLabel?: string | null): { avatar: TemplateResult; label: string } {

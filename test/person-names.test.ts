@@ -1,11 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  createPersonNames,
-  personLabel,
-  resolvePersonalScopeNames,
-  UNKNOWN_PERSON,
-} from "../src/identity/person-names.ts";
+import { createPersonNames, personLabel, resolvePersonalScopes, UNKNOWN_PERSON } from "../src/identity/person-names.ts";
 import type { UserRecord } from "../src/identity/user-store.ts";
 
 const user = (principalId: string, extra: Partial<UserRecord> = {}): UserRecord => ({
@@ -72,8 +67,8 @@ test("labels prefer the directory, then the stored name, and survive a failing s
   assert.deepEqual([...(await batched.labels([uuid]))], [[uuid, "Ada Lovelace"]]);
   assert.equal(getManyCalls, 1);
   assert.deepEqual(
-    [...(await resolvePersonalScopeNames({}, ["personal:ada@acme.test", `personal:${uuid}`, "personal:U_UNLISTED"]))],
-    [["personal:ada@acme.test", "ada@acme.test"]],
+    [...(await resolvePersonalScopes({}, ["personal:ada@acme.test", `personal:${uuid}`, "personal:U_UNLISTED"]))],
+    [["personal:ada@acme.test", { name: "ada@acme.test" }]],
   );
   assert.equal(personLabel(uuid, { displayName: "Alex: Support" }), "Alex: Support");
   assert.equal(

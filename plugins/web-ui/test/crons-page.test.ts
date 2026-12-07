@@ -235,11 +235,7 @@ test("linked copy owned by an OIDC recipient renders their resolved display name
   assert.equal(await sl.loadScopeLabels([botOnlyUuid]), false);
   assert.equal(await sl.loadScopeLabels([botOnlyUuid]), true);
   assert.equal(scopeLabelPaths.length, 2);
-  scopeLabelPaths.length = 0;
-  const many = Array.from({ length: 90 }, (_, i) => `personal:00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
-  assert.equal(await sl.loadScopeLabels(many), true);
-  assert.ok(scopeLabelPaths.length >= 2);
-  assert.ok(scopeLabelPaths.every((p) => p.length <= 4200));
+
   sl.resetScopeLabels();
   holdScopeLabels = true;
   const inflight = sl.loadScopeLabels(["channel:C_RESET"]);

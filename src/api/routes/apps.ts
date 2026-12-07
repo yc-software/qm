@@ -863,8 +863,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const externalAllowed = publishedApp
     ? await externalAppSharingAllowed(deps.featureFlags, publishedApp.ownerScopeId)
     : false;
-  const isPublic =
-    publishedApp?.public === true && parseScopeId(publishedApp.ownerScopeId).kind === "personal" && externalAllowed;
+  const isPublic = publishedApp?.public === true && externalAllowed;
   const sessionSecret = deps.deployAppsSessionSecret;
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");
