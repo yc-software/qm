@@ -4,7 +4,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { claimManagedCron, nightlyAt, personalManagedProfile, type ManagedCronClaim } from "../cron/managed.ts";
 import { isAgentReply } from "../sessions/items.ts";
 import { errMessage } from "../util/errors.ts";
 import { scopeId } from "../types.ts";
@@ -179,13 +179,12 @@ export function createTodoService(deps: {
     },
 
     async manages(cron: Cron): Promise<boolean> {
-      return cron.ownerScopeId.startsWith("personal:") && (await deps.store.get(cron.owner))?.cronId === cron.id;
+      return !!(await personalManagedProfile(deps.store, cron));
     },
 
     async skipFire(cron: Cron): Promise<string | undefined> {
-      if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
-      const profile = await deps.store.get(cron.owner);
-      if (profile?.cronId !== cron.id) return undefined;
+      const profile = await personalManagedProfile(deps.store, cron);
+      if (!profile) return undefined;
       const last = (await deps.crons.listFires(cron.id, { limit: 1 })).runs.at(-1);
       return last && profile.lastSeenAt <= last.firedAt ? "to-dos not opened since the last refresh" : undefined;
     },

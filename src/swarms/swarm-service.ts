@@ -408,6 +408,7 @@ export function createSwarmService(deps: {
       surface: "swarm",
       text: "",
       ...(source.scopeVersion ? { scopeVersion: source.scopeVersion } : {}),
+      ...(source.modelAccount ? { modelAccount: source.modelAccount } : {}),
       ...(source.readOnly ? { readOnly: true } : {}),
       ...(botLimited(run) ? { botActor: true } : {}),
       ...(source.skipMemory ? { skipMemory: true } : {}),

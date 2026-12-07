@@ -79,6 +79,7 @@ import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeL
 import {
   desktopClientForTurn,
   introducesUser,
+  isOwnWork,
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
@@ -650,19 +651,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const scopeId = deps.resolution.scopeFor(conversation, actor);
       const delegatingRequest =
         sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
+      const delegatedAccount = sessionTurn
+        ? delegatingRequest?.actor.id === actor.id
+          ? (delegatingRequest.modelAccount ?? "company")
+          : "company"
+        : input.swarm
+          ? (input.modelAccount ?? "company")
+          : undefined;
       const ownWorkTurn =
         !external &&
-        input.botActor !== true &&
-        !input.swarm &&
-        (sessionTurn
-          ? delegatingRequest?.actor.id === actor.id
-          : humanInput || (!input.personaId && scopeId === personalScope(actor.id)));
-      const modelAccount =
-        ownWorkTurn && deps.userModelCredentials
-          ? ((sessionTurn
-              ? delegatingRequest?.modelAccount
-              : (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))) ?? "company")
-          : "company";
+        !!deps.userModelCredentials &&
+        (delegatedAccount
+          ? input.botActor !== true
+          : isOwnWork({
+              actorId: actor.id,
+              scopeId,
+              typed: humanInput,
+              botActor: input.botActor,
+              personaId: input.personaId,
+            }));
+      const modelAccount = ownWorkTurn
+        ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
+        : "company";
       if (modelAccount !== input.modelAccount && input.runId && input.runLeaseToken)
         await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
