@@ -7,6 +7,9 @@ import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { resolveModel } from "../src/model/pi-models.ts";
 import { testConfig } from "./support/test-config.ts";
 import { COMPANY_CHATGPT_CREDENTIAL, saveCompanyChatGPTLogin } from "./support/company-chatgpt-login.ts";
+import { testCapability } from "./support/session-syscalls.ts";
+import { settle } from "./support/settle.ts";
+import { withModelRequestContext } from "../src/model/request-context.ts";
 
 const turns: AgentTurnInput[] = [];
 let piOptions: Parameters<typeof agentRun.createAgent>[0];
@@ -247,6 +250,75 @@ test("a company ChatGPT login feeds pi's subscription provider while personal Ch
     assert.equal(finished.status, "done", JSON.stringify(finished.result));
     assert.deepEqual(turns[0]!.providerKeys, { "openai-codex": "personal-oauth" });
     assert.equal(turns[0]!.runtime!.modelId, "codex/gpt-6.1-sol");
+  } finally {
+    await built.runtime.stop();
+  }
+});
+
+test("a person's own fires, wakes and their subagents run on that person's account; housekeeping and shared work stay on company", async () => {
+  turns.length = 0;
+  const built = buildApp(testConfig({ openaiApiKey: "company-openai", backgroundWorkEnabled: true }));
+  const personal = { "openai-codex": "personal-oauth" };
+  await built.userModelCredentials.setOAuth("U1", "openai", {
+    accessToken: "personal-oauth",
+    expiresAt: Date.now() + 3_600_000,
+  });
+  await built.config.setPersonalModelAuth("U1", true, "openai");
+  built.runtime.start();
+  try {
+    const fire = { kind: "automation", fire: true } as const;
+    const run = async (
+      surface: string,
+      conversation: { kind: "dm" | "channel"; threadRef: string; channelRef?: string },
+      origin: object,
+    ) => {
+      const { runId } = await built.app.turn({
+        surface,
+        actor: { externalId: "U1" },
+        conversation,
+        text: "can you handle the event?",
+        origin,
+        async: true,
+      } as Parameters<typeof built.app.turn>[0]);
+      return runId!;
+    };
+    const own = await Promise.all([
+      run("cron", { kind: "dm", threadRef: "cron:U1:own" }, fire),
+      run("webhook", { kind: "dm", threadRef: "webhook:U1:own" }, fire),
+      run("loop", { kind: "dm", threadRef: "loop:U1:own" }, fire),
+      run("slack", { kind: "dm", threadRef: "slack:U1:wake" }, { kind: "ambient" }),
+    ]);
+    const shared = [await run("cron", { kind: "channel", channelRef: "C1", threadRef: "cron:C1:team" }, fire)];
+    await built.todos!.get("U1");
+    const housekeeping = (await built.crons.list()).find((cron) => cron.owner === "U1")!;
+    await settle(async () => (await built.crons.listFires(housekeeping.id)).runs.at(-1)?.status === "ok");
+    const [parent] = await built.runs.list({ threadRef: "cron:U1:own", limit: 1 });
+    await built.runs.waitFor(parent!.id, 5_000);
+    const session = (await built.sessions.getByThread("cron:U1:own"))!;
+    const binding = { session, scopeId: session.scopeId, request: { ...parent!.request, runId: parent!.id } };
+    const opened = await withModelRequestContext({ actorId: "U1", personalKeys: personal }, () =>
+      built.sessionSyscalls
+        .forTurn({ ...binding, capability: testCapability(binding) })
+        .open({ task: "check the numbers", model: "codex/gpt-5.6-terra" }),
+    );
+    assert.ok(opened.ok, JSON.stringify(opened));
+    const child = (await built.sessions.get(opened.sessionId))!;
+    await settle(async () => (await built.runs.list({ threadRef: child.threadRef }))[0]?.status === "done");
+    const [subagent] = await built.runs.list({ threadRef: child.threadRef });
+    const firedRun = (await built.crons.listFires(housekeeping.id)).runs.at(-1)!;
+    const account = async (runId: string) => {
+      const finished = await built.runs.waitFor(runId, 5_000);
+      assert.equal(finished.status, "done", JSON.stringify(finished.result));
+      const turn = turns.find((t) => t.session.threadRef === finished.sessionId);
+      assert.ok(turn, finished.sessionId);
+      return { recorded: finished.request.modelAccount, keys: turn.providerKeys };
+    };
+    const housekeepingRun = (await built.runs.list({ threadRef: firedRun.threadRef, limit: 1 }))[0]!;
+    assert.deepEqual(await Promise.all([...own, subagent!.id, ...shared, housekeepingRun.id].map(account)), [
+      ...[...own, subagent].map(() => ({ recorded: "openai", keys: personal })),
+      ...[...shared, housekeepingRun].map(() => ({ recorded: "company", keys: undefined })),
+    ]);
+    assert.equal(turns.find((t) => t.session.threadRef === child.threadRef)?.runtime?.modelId, "codex/gpt-5.6-terra");
   } finally {
     await built.runtime.stop();
   }

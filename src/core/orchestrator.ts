@@ -79,6 +79,7 @@ import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeL
 import {
   desktopClientForTurn,
   introducesUser,
+  isOwnWork,
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
@@ -648,6 +649,30 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (admissionRefusal) return admissionRefusal;
 
       const scopeId = deps.resolution.scopeFor(conversation, actor);
+      const delegatingRequest =
+        sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
+      const parentRequest = sessionTurn ? delegatingRequest : input;
+      const delegatedAccount =
+        sessionTurn || input.swarm
+          ? (parentRequest?.actor.id === actor.id && parentRequest.modelAccount) || "company"
+          : undefined;
+      const ownWorkTurn =
+        !external &&
+        !!deps.userModelCredentials &&
+        (delegatedAccount
+          ? input.botActor !== true
+          : isOwnWork({
+              actorId: actor.id,
+              scopeId,
+              typed: humanInput,
+              botActor: input.botActor,
+              personaId: input.personaId,
+            }));
+      const modelAccount = ownWorkTurn
+        ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
+        : "company";
+      if (modelAccount !== (input.modelAccount ?? "company") && input.runId && input.runLeaseToken)
+        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;
@@ -945,11 +970,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 !!storedSession?.parentSessionId || !!swarmBinding?.member.parentId,
               ),
               ...(input.model ? { runtime: { modelId: input.model } } : {}),
-              runtimePinned:
-                !external &&
-                humanInput &&
-                !!deps.userModelCredentials &&
-                (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company") !== "company",
+              runtimePinned: modelAccount !== "company",
               continueTurn: (input.attempt ?? 1) > 1,
               scopeLabel: scopeId,
               conversation: conversation.kind,
@@ -1419,11 +1440,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         actor,
         session,
         scopeId,
-        external,
         strictReadOnly,
         allInternal,
         automatedTurn,
         humanInput,
+        modelAccount,
         swarmBinding,
         connectorEnv,
       });
@@ -2397,7 +2418,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           (keys ? personalModelId(requested, keys) : requested) === routed;
         const requestedModel = input.model ?? purposeDefault?.modelId;
         let { userProviderKeys, userModelOverride, personalAuth, authLabel } = await initialRuntimeAuth;
+        Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
         if (
+          humanInput &&
           (input.surface === "web" || purposeDefault) &&
           personalAuth &&
           requestedModel &&
@@ -2436,6 +2459,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           agentSwitch = lifetime;
           switchedRuntime = choice;
           ({ userProviderKeys, userModelOverride, personalAuth, authLabel } = await loadRuntimeAuth(choice));
+          Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
           requestedRuntime = userModelOverride ? { ...choice, modelId: userModelOverride } : choice;
         };
         if (restoredRuntime) await adoptRuntime(restoredRuntime.choice, restoredRuntime.lifetime);

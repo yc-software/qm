@@ -4,7 +4,7 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { isAgentReply } from "../sessions/items.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { claimManagedCron, nightlyAt, personalManagedProfile, type ManagedCronClaim } from "../cron/managed.ts";
 import { scopeId } from "../types.ts";
 import { personIds } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -217,10 +217,13 @@ export function createSuggestedActivityService(deps: {
       return true;
     },
 
+    async manages(cron: Cron): Promise<boolean> {
+      return !!(await personalManagedProfile(deps.store, cron));
+    },
+
     async skipFire(cron: Cron): Promise<string | undefined> {
-      if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
-      const profile = await deps.store.get(cron.owner);
-      if (profile?.cronId !== cron.id) return undefined;
+      const profile = await personalManagedProfile(deps.store, cron);
+      if (!profile) return undefined;
       if (!deps.enabled) return "suggested activities are turned off";
       const { runs } = await deps.crons.listFires(cron.id, { limit: 1 });
       const last = runs.at(-1);
