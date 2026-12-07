@@ -326,7 +326,9 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
       next = completed;
     },
     take: () => next++,
-    key: (destination, seq) => `${postPrefix}${destination.type}:${destination.target}:${seq}`,
+    key(destination, seq) {
+      return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
+    },
     isFinalPostKey(key) {
       if (!key.startsWith(postPrefix)) return false;
       const slot = key.slice(key.lastIndexOf(":") + 1);
