@@ -25,8 +25,6 @@ export function foldPrincipalId(id: string | null | undefined): string {
   return s.includes("@") ? s.toLowerCase() : s;
 }
 
-export { isUuid };
-
 const founded = new Map<string, string>();
 
 export function foundingUserId(alias: string): string {

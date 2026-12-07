@@ -1,5 +1,5 @@
 import { sendJson } from "../http.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
@@ -9,8 +9,8 @@ import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { parseScopeId, scopeId } from "../../types.ts";
-import { resolvePersonalScopeNames } from "../../identity/person-names.ts";
 import { actionApproved } from "../action-approval.ts";
+import { viewerScopeLabels } from "./directory.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
@@ -62,7 +62,7 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.detail(principalId, ctx.params.id!);
   if (result.status !== "ok") return respond(ctx, result, "persona");
-  const access = await labelPersonaAccess(ctx, result.value.access);
+  const access = await labelPersonaAccess(ctx, principalId, result.value.access);
   const home = `persona:${result.value.id}`;
   const skills = (await ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)))
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
@@ -116,26 +116,18 @@ type PersonaCron = Pick<
 
 async function labelPersonaAccess<T extends { scopeId: string }>(
   ctx: ApiCtx,
+  viewer: string,
   grants: readonly T[],
 ): Promise<Array<T & { label: string | undefined }>> {
-  const scopes = grants.map((grant) => grant.scopeId);
-  const hasChannel = scopes.some((scope) => scope.startsWith("channel:"));
-  const [names, channels] = await Promise.all([
-    resolvePersonalScopeNames({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
-    hasChannel
-      ? ctx.app.directoryChannels().catch(swallowAs("persona grantee labels: channels", []))
-      : Promise.resolve([]),
-  ]);
-  const channelNames = new Map(
-    channels.map((channel) => [
-      channel.channelId,
-      `#${channel.name.startsWith("#") ? channel.name.slice(1) : channel.name}`,
-    ]),
+  const { labels, names } = await viewerScopeLabels(
+    ctx,
+    viewer,
+    grants.map((grant) => grant.scopeId),
   );
   return grants.map((grant) => {
-    const { kind, ref } = parseScopeId(grant.scopeId);
-    if (kind === "channel") return { ...grant, label: channelNames.get(ref) };
-    if (kind === "personal") return { ...grant, label: names.get(grant.scopeId) };
+    const { kind } = parseScopeId(grant.scopeId);
+    if (kind === "channel") return { ...grant, label: labels[grant.scopeId] };
+    if (kind === "personal") return { ...grant, label: names[grant.scopeId] };
     return { ...grant, label: undefined };
   });
 }
