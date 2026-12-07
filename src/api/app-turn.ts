@@ -691,7 +691,7 @@ export function createTurnMethods(
         const queued = await deps.runs.enqueue({
           sessionId: conversation.threadRef,
           request,
-          maxAttempts: request.cronScriptTrial ? 1 : deps.maxAttempts,
+          maxAttempts: deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
         });
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;

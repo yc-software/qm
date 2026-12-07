@@ -1079,8 +1079,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         }
         const freshStopReason = freshAssistantStopReason();
         const endedToolLoopCleanly =
-          !entry.ref.stoppedCalls?.size &&
-          Boolean(entry.ref.silentRequested || entry.ref.pausedOnApproval || entry.ref.swarmHeld);
+          !entry.ref.stoppedCalls?.size && !entry.ref.runtimeHandoff && endedOnPurpose(entry.ref);
         const cancelStoppedCleanly =
           turn.cancel?.aborted === true &&
           (wallClock === "aborted" ||

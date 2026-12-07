@@ -91,7 +91,7 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       workEntries += 1;
       continue;
     }
-    if (e.kind === "SteeringMessage" && silentAnswer) {
+    if (silentAnswer && e.kind !== "ToolResult") {
       answer = undefined;
       silentAnswer = false;
     }

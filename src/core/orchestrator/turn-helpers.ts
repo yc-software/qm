@@ -334,9 +334,7 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     destPrefix,
     key: (destination, seq) => `${destPrefix(destination)}${seq}`,
     ordinalOf(key, prefix = postPrefix) {
-      if (!key.startsWith(prefix)) return undefined;
-      const tail = prefix === postPrefix ? key.slice(key.lastIndexOf(":") + 1) : key.slice(prefix.length);
-      return parseNonNegativeOrdinal(tail);
+      return key.startsWith(prefix) ? parseNonNegativeOrdinal(key.slice(key.lastIndexOf(":") + 1)) : undefined;
     },
   };
 }

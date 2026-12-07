@@ -325,7 +325,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           [fenceToken, run.id, run.leaseToken, now, now + FENCE_HOLD_MS],
         );
         if (!fenced.rows[0]) return;
-        const r = await retire({ ...run, leaseToken: fenceToken }, reason, !tooOld && !run.request.cronScriptTrial);
+        const r = await retire({ ...run, leaseToken: fenceToken }, reason, !tooOld);
         if (!r.applied) return;
         if (r.requeued) requeued++;
         else parked++;
