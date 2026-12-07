@@ -20,12 +20,14 @@ Back up the database before upgrading. Projects move into Bots and their web con
 
 After the last previous-version core and worker has stopped, run `SELECT public.qm_migrate_projects_to_bots();` as the migration owner and verify `SELECT count(*) FROM public.projects;` returns zero across tenants. Within 24 hours of the drain, the cleanup migration should repeat that check and remove `projects`, `claim_projects`, `claim_projects_tenants` and `qm_migrate_projects_to_bots`. The bookmark redirect reads no project data: it opens the Bots list without an ID mapping.
 
-The migration stops without changing application data if it finds any of these conditions. Its error names the affected tenant and project IDs:
+The migration stops without changing application data if it finds any of these conditions. Its error identifies the tenant and the affected project or input record:
 
 - **A project has a daily or monthly spend cap.** The cap covered all its chats together. Clear or move it on the previous version before retrying; copying it to every chat would multiply the allowance.
 - **A provider still has an unadopted project computer.** Complete the [existing computer upgrade](../docs/sandbox-resources.md#upgrade-and-rollback) on the previous version first. Do not rename or delete the provider's backing resource.
 - **A project has live or resumable swarm workers.** Finish their work, use **Stop all** on the previous version and let pending work settle before retrying. A pause or an elapsed work window is not a stop. The migration preserves completed swarm records.
 - **A project recalls from a remote memory registry binding.** Move or disable the binding before retrying. Moving a project into a Bot does not give a new conversation access to the remote source. Native Postgres memory moves with the project.
+- **An orphaned project needs an owner, but admin eligibility depends on runtime configuration.** A directory-sync removal alone cannot tell Postgres whether a sign-in allowlist keeps an admin active. If no known active admin remains, reconcile the affected admin's status on the previous release, then retry. The migration does not guess between owners.
+- **A stored access list or scope record has an invalid shape.** Repair the named field on the previous release and retry. An explicit JSON `null` is not evidence that an audience has no members.
 
 ## Adding a change
 

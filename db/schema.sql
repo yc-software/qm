@@ -1452,6 +1452,8 @@ DECLARE
   unadopted_computers text;
   live_swarms text;
   remote_bindings text;
+  orphan_projects text;
+  handover_admin boolean;
   previous_tenant text := current_setting('qm.tenant_id', true);
 BEGIN
   IF to_regclass('public.projects') IS NULL THEN RETURN; END IF;
@@ -1515,6 +1517,11 @@ BEGIN
     id text PRIMARY KEY,
     next_json jsonb NOT NULL
   ) ON COMMIT DROP;
+  CREATE FUNCTION pg_temp._pm_strings(value jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $strings$
+    SELECT CASE WHEN jsonb_typeof(value) = 'array' THEN NOT EXISTS (
+      SELECT FROM jsonb_array_elements(value) item WHERE jsonb_typeof(item) <> 'string' OR nullif(btrim(item #>> '{}'), '') IS NULL
+    ) ELSE false END
+  $strings$;
   CREATE FUNCTION pg_temp._pm_home(p_tenant uuid, d jsonb, old_scope text, p_channel text, web_home text)
   RETURNS text LANGUAGE sql STABLE AS $home$
     SELECT coalesce(web_home, CASE
@@ -1543,6 +1550,41 @@ BEGIN
       SELECT t_id, id, 'group:web-project-' || id, json
       FROM public.projects WHERE tenant_id = t_id AND id = target_project.id FOR UPDATE;
     END LOOP;
+    WITH fields(tbl, row_id, field, valid) AS (
+      SELECT 'projects', id, 'memberIds', pg_temp._pm_strings(project->'memberIds')
+      FROM _pm_seed WHERE tenant_id = t_id
+      UNION ALL SELECT 'projects', id, 'slackChannel.channelId', jsonb_typeof(project #> '{slackChannel,channelId}') = 'string'
+        AND nullif(btrim(project #>> '{slackChannel,channelId}'), '') IS NOT NULL
+      FROM _pm_seed WHERE tenant_id = t_id AND project ? 'slackChannel'
+      UNION ALL SELECT 'deployments', id, 'defaultAudience', pg_temp._pm_strings(json #> '{defaultAudience,granteeScopeIds}')
+        AND jsonb_typeof(json #> '{defaultAudience,sourceScopeId}') = 'string' AND nullif(btrim(json #>> '{defaultAudience,sourceScopeId}'), '') IS NOT NULL
+      FROM public.deployments WHERE tenant_id = t_id AND json ? 'defaultAudience'
+      UNION ALL SELECT 'memory_registry', id, 'bindings', CASE WHEN jsonb_typeof(json->'bindings') = 'array' THEN NOT EXISTS (
+        SELECT FROM jsonb_array_elements(json->'bindings') b WHERE jsonb_typeof(b->'scope') IS DISTINCT FROM 'string'
+          OR nullif(btrim(b->>'scope'),'') IS NULL OR jsonb_typeof(b->'brain') IS DISTINCT FROM 'string' OR nullif(btrim(b->>'brain'),'') IS NULL
+      ) ELSE false END FROM public.memory_registry WHERE tenant_id = t_id AND id = 'org'
+      UNION ALL SELECT 'feature_flags', id, 'enabledScopes', pg_temp._pm_strings(json->'enabledScopes')
+      FROM public.feature_flags WHERE tenant_id = t_id
+      UNION ALL SELECT 'skills', s.id, 'approvals', pg_temp._pm_strings(s.json->'approvals')
+      FROM public.skills s JOIN _pm_seed p ON p.tenant_id = s.tenant_id AND p.old_scope = s.json->>'scopeId' WHERE s.tenant_id = t_id
+      UNION ALL SELECT 'swarms', s.id, 'members', jsonb_typeof(s.json->'pending') = 'boolean' AND CASE WHEN jsonb_typeof(s.json->'members') = 'array' THEN NOT EXISTS (
+        SELECT FROM jsonb_array_elements(s.json->'members') m WHERE jsonb_typeof(m->'id') IS DISTINCT FROM 'string'
+          OR m->>'state' IS NULL OR m->>'state' NOT IN ('reserved','ready','failed')
+          OR (m->>'id' <> s.id AND jsonb_typeof(m->'parentId') IS DISTINCT FROM 'string')
+          OR (m ? 'cleanupPending' AND jsonb_typeof(m->'cleanupPending') IS DISTINCT FROM 'boolean')
+          OR (m ? 'control' AND (m->>'control' IS NULL OR m->>'control' NOT IN ('paused','stopped')))
+      ) ELSE false END FROM public.swarms s JOIN _pm_seed p ON p.tenant_id = s.tenant_id AND p.old_scope = s.json->>'scopeId' WHERE s.tenant_id = t_id
+      UNION ALL SELECT 'swarms', s.id, 'messages.notifications', CASE WHEN jsonb_typeof(s.json->'messages') = 'array' THEN NOT EXISTS (
+        SELECT FROM jsonb_array_elements(s.json->'messages') m WHERE CASE WHEN jsonb_typeof(m->'notifications') = 'object' THEN EXISTS (
+          SELECT FROM jsonb_each(m->'notifications') n WHERE n.value->>'state' IS NULL OR n.value->>'state' NOT IN ('pending','mailbox','queued','handed','failed')
+            OR (n.value->>'state' = 'queued' AND jsonb_typeof(n.value->'runId') IS DISTINCT FROM 'string')
+        ) ELSE true END
+      ) ELSE false END FROM public.swarms s JOIN _pm_seed p ON p.tenant_id = s.tenant_id AND p.old_scope = s.json->>'scopeId' WHERE s.tenant_id = t_id
+    )
+    SELECT tbl,row_id,field INTO entry FROM fields WHERE valid IS NOT TRUE ORDER BY tbl,row_id,field LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'Repair invalid %.% for tenant % row % before migrating projects', entry.tbl, entry.field, t_id, entry.row_id;
+    END IF;
     WITH raw(alias) AS (
       SELECT json->>'principalId' FROM public.deactivated_principals WHERE tenant_id = t_id
       UNION ALL SELECT json->>'email' FROM public.external_members WHERE tenant_id = t_id AND (
@@ -1580,10 +1622,11 @@ BEGIN
       UNION ALL SELECT json->>'scopeId' FROM public.connector_clients WHERE tenant_id = t_id
       UNION ALL SELECT id FROM public.sandbox_defaults WHERE tenant_id = t_id
       UNION ALL SELECT id FROM public.memory_tidy_profiles WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.sandbox_resources WHERE tenant_id = t_id AND json->>'state' <> 'retired'
+      UNION ALL SELECT json->>'ownerScopeId' FROM public.sandbox_resources WHERE tenant_id = t_id
+        AND (json->>'state' IS DISTINCT FROM 'retired' OR coalesce((json->>'cleanupPending')::boolean, false) OR json->>'error' IS NOT NULL)
       UNION ALL SELECT id FROM public.soul_configs WHERE tenant_id = t_id AND nullif(btrim(json->>'content'), '') IS NOT NULL
       UNION ALL SELECT scope_id FROM public.environment_attachments WHERE tenant_id = t_id
-      UNION ALL SELECT b->>'scope' FROM public.memory_registry, jsonb_array_elements(json->'bindings') b WHERE tenant_id = t_id
+      UNION ALL SELECT b->>'scope' FROM public.memory_registry, jsonb_array_elements(json->'bindings') b WHERE tenant_id = t_id AND id = 'org'
       UNION ALL SELECT owner_scope_id FROM public.acl_grants WHERE tenant_id = t_id
       UNION ALL SELECT grantee_scope_id FROM public.acl_grants WHERE tenant_id = t_id
       UNION ALL SELECT scope_id FROM public.admin_grants WHERE tenant_id = t_id
@@ -1747,6 +1790,32 @@ BEGIN
 
     UPDATE _pm_project x SET action = 'skip' FROM _pm_seed s WHERE s.tenant_id = t_id AND s.id = x.id
       AND NOT x.has_assets AND (x.owner_active IS NOT TRUE OR s.stale_org);
+    SELECT string_agg(x.id, ', ' ORDER BY x.id) INTO orphan_projects FROM _pm_project x
+    WHERE x.action <> 'skip' AND NOT x.owner_active AND EXISTS (SELECT FROM _pm_member m WHERE m.project_id = x.id);
+    handover_admin := false;
+    IF orphan_projects IS NOT NULL THEN
+      WITH signals(raw, flag) AS (
+        SELECT a.principal_id, 'admin' FROM public.admin_grants a WHERE a.tenant_id = t_id AND a.role = 'org_admin'
+          AND NOT EXISTS (SELECT FROM _pm_project retiring WHERE retiring.old_scope = a.scope_id)
+        UNION ALL SELECT id::text, 'inactive' FROM public.users WHERE tenant_id = t_id AND offboarded_at IS NOT NULL
+        UNION ALL SELECT json->>'principalId', CASE json->>'source' WHEN 'directory-sync' THEN 'sync' ELSE 'inactive' END
+          FROM public.deactivated_principals WHERE tenant_id = t_id
+        UNION ALL SELECT json->>'email', CASE WHEN (json->>'kind' = 'teammate' AND json->'expiresAt' = 'null'::jsonb)
+          OR CASE WHEN jsonb_typeof(json->'expiresAt') = 'number' THEN (json->>'expiresAt')::numeric > now_ms ELSE false END
+          THEN 'live_invite' ELSE 'inactive' END FROM public.external_members WHERE tenant_id = t_id
+      ), keys AS (
+        SELECT CASE WHEN strpos(raw, '@') > 0 THEN lower(btrim(raw)) ELSE btrim(raw) END AS key, flag FROM signals
+      ), admins AS (
+        SELECT CASE WHEN bool_or(k.flag = 'inactive') THEN 0
+          WHEN bool_or(k.flag = 'sync') AND NOT bool_or(k.flag = 'live_invite') THEN 1 ELSE 2 END AS eligibility
+        FROM keys k LEFT JOIN _pm_identity i ON i.alias_id = k.key
+        GROUP BY coalesce(i.user_id::text, k.key) HAVING bool_or(k.flag = 'admin')
+      )
+      SELECT CASE coalesce(max(eligibility),0) WHEN 2 THEN true WHEN 0 THEN false END INTO handover_admin FROM admins;
+      IF handover_admin IS NULL THEN
+        RAISE EXCEPTION 'Reconcile directory-sync admin eligibility on the previous release before migrating tenant % projects %', t_id, orphan_projects;
+      END IF;
+    END IF;
     INSERT INTO public.audit_log(tenant_id, at, principal_id, action, resource, scope_label, detail)
     SELECT t_id, now_ms, 'system', 'project.migration.org_id_mismatch', x.id, x.old_scope, x.project->>'orgId'
     FROM _pm_seed x WHERE x.tenant_id = t_id AND x.stale_org;
@@ -1838,10 +1907,7 @@ BEGIN
       IF target_project.action = 'create' THEN
         INSERT INTO public.persona_access(tenant_id, persona_id, grantee_scope_id, role, granted_by)
         VALUES (t_id, target_project.bot, 'personal:' || target_project.owner_id::text, 'owner', target_project.owner_id);
-        IF NOT target_project.owner_active AND NOT EXISTS (
-          SELECT FROM public.admin_grants a WHERE a.tenant_id = t_id AND a.role = 'org_admin'
-            AND NOT EXISTS (SELECT FROM _pm_project retiring WHERE retiring.old_scope = a.scope_id)
-        ) THEN
+        IF NOT target_project.owner_active AND NOT handover_admin THEN
           INSERT INTO public.persona_access(tenant_id, persona_id, grantee_scope_id, role, granted_by)
           SELECT t_id, target_project.bot, 'personal:' || user_id::text, 'owner', target_project.owner_id FROM _pm_member
           WHERE project_id = target_project.id ORDER BY position, alias LIMIT 1;
@@ -2187,7 +2253,7 @@ BEGIN
       SELECT
         l.winner_id,
         bool_or(l.source_unknown) AS any_unknown,
-        max(CASE l.sensitivity WHEN 'restricted' THEN 3 WHEN 'sensitive' THEN 2 WHEN 'unknown' THEN 1 ELSE 0 END) AS max_sens_rank,
+        max(CASE l.sensitivity WHEN 'restricted' THEN 3 WHEN 'sensitive' THEN 2 WHEN 'ordinary' THEN 0 ELSE 1 END) AS max_sens_rank,
         COALESCE(array_agg(u.elem ORDER BY l.loser_id, u.ord) FILTER (WHERE u.elem IS NOT NULL), ARRAY[]::text[]) AS added_sources
       FROM losers l
       LEFT JOIN LATERAL unnest(l.sources) WITH ORDINALITY AS u(elem, ord) ON true
@@ -2203,7 +2269,7 @@ BEGIN
         source_unknown = mf.source_unknown OR wa.any_unknown,
         sensitivity = (ARRAY['ordinary', 'unknown', 'sensitive', 'restricted'])[
           1 + GREATEST(
-            CASE mf.sensitivity WHEN 'restricted' THEN 3 WHEN 'sensitive' THEN 2 WHEN 'unknown' THEN 1 ELSE 0 END,
+            CASE mf.sensitivity WHEN 'restricted' THEN 3 WHEN 'sensitive' THEN 2 WHEN 'ordinary' THEN 0 ELSE 1 END,
             wa.max_sens_rank
           )
         ],
@@ -3080,6 +3146,7 @@ BEGIN
   PERFORM set_config('qm.tenant_id', coalesce(previous_tenant, ''), true);
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
+  DROP FUNCTION pg_temp._pm_strings(jsonb);
   DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_project;
 END
 $_$;
@@ -7252,4 +7319,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-migrate-projects-to-bots', 'b79e7adbb2d2ed517a87b9034a53103c6c9e7497b122472f33b0dda28a6ef9a3');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-migrate-projects-to-bots', 'd910649dbc4aac89c95ba8e2e83516e3e1060228800d761128bb3bad65e40058');

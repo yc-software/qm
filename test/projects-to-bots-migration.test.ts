@@ -284,7 +284,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           ('r-pend','${rRef}','pending','${pReq(A, rRef)}',NULL,NULL,NULL,NULL,${PAST},NULL,NULL),('r-run','${cRef}','running','${pReq(B, cRef)}',NULL,'l1',${FUT},'w1',${PAST},${PAST},NULL),
           ('r-done','${rRef}','done','${pReq(A, rRef)}','{"status":"ok","sessionId":"s-root","reply":"Done."}',NULL,NULL,NULL,${PAST},${PAST},${PAST});
         INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,author,created_at,updated_at) VALUES
-          ('${old}','ARR $12M','normal',ARRAY['${old}','channel:C_GEN'],false,'system:${old}',${PAST},${PAST}),('channel:C_GEN','Ref metric','normal',ARRAY['channel:C_GEN','${old}'],false,'${B}',${PAST},${PAST});
+          ('${old}','ARR $12M','ordinary',ARRAY['${old}','channel:C_GEN'],false,'system:${old}',${PAST},${PAST}),('channel:C_GEN','Ref metric','ordinary',ARRAY['channel:C_GEN','${old}'],false,'${B}',${PAST},${PAST});
         INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES
           ('f-deck','${old}','/deck.pdf','deck.pdf','text/plain',32,'inbound','system:${old}','${old}',${PAST},${PAST}),('f-col','${ps("proj-collide")}','/c.txt','c.txt','text/plain',32,'inbound','${B}','${ps("proj-collide")}',${PAST},${PAST});
         INSERT INTO public.file_uploads(id,actor_id,state,size_bytes,expires_at,data) VALUES
@@ -352,6 +352,12 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         dd | deliveries | id='d-done'
       `;
       const before = await t.hashes(byteSpec);
+      await t.kv("sharing_postures", `group:${rRef}`, { scopeId: `group:${rRef}`, posture: "open" });
+      await assert.rejects(h.migrate(), (e: Error) =>
+        [t.tid, `group:${rRef}`, "sharing_postures"].every((s) => e.message.includes(s)),
+      );
+      await t.assertSql(`SELECT id FROM public.projects WHERE tenant_id=$1 AND id='${pid}' => ${pid}`);
+      await t.q("DELETE FROM public.sharing_postures WHERE tenant_id=$1 AND id=$2", [`group:${rRef}`]);
       await h.migrate();
 
       const policyAsserts = [
@@ -538,9 +544,11 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           ('p-d1-b','${projJ("p-d1-b", A, [A, B], ch("C_JD1"))}'),('p-slack','${projJ("p-slack", A, [A, B], { ...ch("C_LAUNCH"), channelMemberIds: [A, "passive@acme.test", SPK, EXT] })}');
         ${grantSql("c-al", "g-al", "U01ALICE", "persona:bot-2a-m", "pagerduty")} ${grantSql("c-db", "g-db", D, "persona:bot-2a-d1", "github", A)} ${grantSql("c-dc", "g-dc", D, ps("p-d1-a"), "linear")}
         INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES
-          ('persona:bot-2a-m','Dup fact','normal',ARRAY['persona:bot-2a-m'],false,${PAST},${PAST}),('${m2a}','Dup fact','normal',ARRAY['${m2a}','channel:C_OPS'],false,${PAST},${PAST}),
-          ('${m2a}','Unique fact','normal',ARRAY['${m2a}'],false,${PAST},${PAST}),('${tf}','Team secret','normal',ARRAY['${tf}'],false,${PAST},${PAST}),('${ps("p-ja")}','Bob secret','normal',ARRAY['${ps("p-ja")}'],false,${PAST},${PAST}),
-          ('${ps("p-jb")}','Carol secret','normal',ARRAY['${ps("p-jb")}'],false,${PAST},${PAST}),('${ps("p-d1-b")}','Cand two','normal',ARRAY['${ps("p-d1-b")}'],false,${PAST},${PAST}),('channel:C_LAUNCH','Slack fact','normal',ARRAY['channel:C_LAUNCH'],false,${PAST},${PAST});
+          ('persona:bot-2a-m','Dup fact','legacy-value',ARRAY['persona:bot-2a-m'],false,${PAST},${PAST}),('${m2a}','Dup fact','ordinary',ARRAY['${m2a}','channel:C_OPS'],true,${PAST},${PAST}),
+          ('persona:bot-2a-m','Second duplicate','ordinary',ARRAY['persona:bot-2a-m'],false,${PAST},${PAST}),('${m2a}','Second duplicate','source_unknown',ARRAY['${m2a}'],true,${PAST},${PAST}),
+          ('persona:bot-2a-m','Restricted duplicate','unknown',ARRAY['persona:bot-2a-m'],true,${PAST},${PAST}),('${m2a}','Restricted duplicate','restricted',ARRAY['${m2a}'],false,${PAST},${PAST}),
+          ('${m2a}','Unique fact','ordinary',ARRAY['${m2a}'],false,${PAST},${PAST}),('${tf}','Team secret','ordinary',ARRAY['${tf}'],false,${PAST},${PAST}),('${ps("p-ja")}','Bob secret','ordinary',ARRAY['${ps("p-ja")}'],false,${PAST},${PAST}),
+          ('${ps("p-jb")}','Carol secret','ordinary',ARRAY['${ps("p-jb")}'],false,${PAST},${PAST}),('${ps("p-d1-b")}','Cand two','ordinary',ARRAY['${ps("p-d1-b")}'],false,${PAST},${PAST}),('channel:C_LAUNCH','Slack fact','ordinary',ARRAY['channel:C_LAUNCH'],false,${PAST},${PAST});
         INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES
           ('f-sep','${sep}','/p.pdf','p.pdf','text/plain',32,'inbound','${A}','${sep}',${PAST},${PAST}),('f-2b','${ps("p-2b-ok")}','/r.md','r.md','text/plain',32,'inbound','${A}','${ps("p-2b-ok")}',${PAST},${PAST}),
           ('f-ja','${ps("p-ja")}','/a.pdf','a.pdf','text/plain',32,'inbound','${A}','${ps("p-ja")}',${PAST},${PAST}),('f-jb','${ps("p-jb")}','/b.pdf','b.pdf','text/plain',32,'inbound','${A}','${ps("p-jb")}',${PAST},${PAST});
@@ -563,6 +571,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         SELECT replace(instructions,chr(10),'\\n')||'#'||(icon->>'value') FROM public.personas WHERE tenant_id=$1 AND id='bot-2a-m' => Existing.\\n\\n---\\n\\nEscalation.#🚨
         SELECT id FROM public.personas WHERE tenant_id=$1 AND id LIKE 'p-%' => p-2a-iw | p-2a-sep | p-2a-tf | p-ja | p-jb | p-slack
         SELECT max(version) FROM public.persona_versions WHERE tenant_id=$1 AND persona_id='bot-2a-m' => 2
+        SELECT text||':'||sensitivity||':'||source_unknown::int FROM public.memory_facts WHERE tenant_id=$1 AND deleted_at IS NULL AND text IN ('Dup fact','Second duplicate','Restricted duplicate') => Dup fact:unknown:1 | Second duplicate:unknown:1 | Restricted duplicate:restricted:1
         SELECT (deleted_at IS NULL)::int||':'||('channel:C_OPS'=ANY(sources))::int FROM public.memory_facts WHERE tenant_id=$1 AND text='Dup fact' ORDER BY (deleted_at IS NOT NULL) => 1:1 | 0:1
         SELECT (json->>'status')||'#'||(json->>'signature')||'#'||(json->'manifest'->>'name') FROM public.skills WHERE tenant_id=$1 AND id='sk-d' => archived#${dSig}#deploy-check
         SELECT (json->>'enabled')||':'||coalesce(json->>'archived','') FROM public.crons WHERE tenant_id=$1 AND id='cron-tp' => false:true
@@ -806,6 +815,76 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
     }
   });
 
+  it("keeps retired computers reachable until provider cleanup completes", async () => {
+    const h = await mkEnv();
+    const t = h.t(h.tenants[0]!);
+    try {
+      await t.tx(userSql([[A, [], true], [B]]));
+      for (const [id, state] of [
+        ["pending", { cleanupPending: true }],
+        ["error", { error: "provider unavailable" }],
+        ["clean", {}],
+      ] as const) {
+        await t.kv("projects", id, JSON.parse(projJ(id, A, [A, B])));
+        await t.kv("sandbox_resources", id, { ...sb(id, "e2b", ps(id)), state: "retired", ...state });
+      }
+      await h.migrate();
+      await t.assertSql(`
+        SELECT id FROM public.personas WHERE tenant_id=$1 => pending | error
+        SELECT p.id||':'||(s.json->>'backingScopeId') FROM public.personas p JOIN public.sandbox_resources s ON s.tenant_id=p.tenant_id AND s.json->>'ownerScopeId'='persona:'||p.id WHERE p.tenant_id=$1 => pending:${ps("pending")} | error:${ps("error")}
+        SELECT id FROM public.sandbox_resources WHERE tenant_id=$1 => pending | error
+      `);
+      await assertClean(h.owner, t.tid, { sbRes: ["pending", "error"] });
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("hands over only when no eligible admin remains", async () => {
+    const h = await mkEnv();
+    try {
+      const t = h.t(h.tenants[0]!);
+      await t.tx(`${userSql([[A, [], true], [B], [C, ["UADMIN"]]])}
+        INSERT INTO public.projects(id,json) VALUES ('orphan','${projJ("orphan", A, [A, B])}');
+        INSERT INTO public.soul_configs(id,json) VALUES ('${ps("orphan")}','{"scopeId":"${ps("orphan")}","content":"Keep notes."}');
+        INSERT INTO public.admin_grants(principal_id,scope_id,role,granted_by,created_at) VALUES ('UADMIN','org:acme','org_admin','${C}',${PAST});
+      `);
+      await t.kv("deactivated_principals", C, { principalId: C, source: "directory-sync", at: PAST });
+      await assert.rejects(h.migrate(), (e: Error) => [t.tid, "orphan", "admin"].every((s) => e.message.includes(s)));
+      await t.assertSql("SELECT id FROM public.projects WHERE tenant_id=$1 => orphan");
+      await t.kv("deactivated_principals", C, { principalId: C, source: "manual", at: PAST });
+      await h.migrate();
+      await t.assertSql(
+        `SELECT role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='orphan' AND grantee_scope_id='${personalScope(B)}' => owner`,
+      );
+      for (const [id, expiresAt, role] of [
+        ["live", FUT, "write"],
+        ["expired", PAST, "owner"],
+        ["offboarded", FUT, "owner"],
+      ] as const) {
+        await t.tx(`INSERT INTO public.projects(id,json) VALUES ('${id}','${projJ(id, A, [A, B])}');
+          INSERT INTO public.soul_configs(id,json) VALUES ('${ps(id)}','{"scopeId":"${ps(id)}","content":"Keep notes."}');`);
+        await t.kv("external_members", C, {
+          email: C,
+          expiresAt,
+          role: "org_admin",
+          invitedBy: B,
+          createdAt: PAST,
+          updatedAt: PAST,
+        });
+        await t.kv("deactivated_principals", C, { principalId: C, source: "directory-sync", at: PAST });
+        if (id === "offboarded")
+          await t.q("UPDATE public.users SET offboarded_at=now() WHERE tenant_id=$1 AND primary_alias=$2", [C]);
+        await h.migrate();
+        await t.assertSql(
+          `SELECT role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='${id}' AND grantee_scope_id='${personalScope(B)}' => ${role}`,
+        );
+      }
+    } finally {
+      await h.close();
+    }
+  });
+
   it("keeps project automations outside the original owner’s personal memory and credentials", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
@@ -815,7 +894,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false),('acme','${B}','b','${B}','internal',false);
         INSERT INTO public.projects(id,json) VALUES ('${pid}','${projJ(pid, A, [A, B], { slackChannel: { channelId: "C_TRIG", channelName: "trig", linkedBy: A, linkedAt: PAST } })}');
         INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES ('s-tw','group','${old}','${wRef}',${PAST},true,'web');
-        INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES ('${personalScope(A)}','Alice private DM salary note','normal',ARRAY['${personalScope(A)}'],false,${PAST},${PAST}),('${old}','Project release checklist','normal',ARRAY['${old}'],false,${PAST},${PAST});
+        INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES ('${personalScope(A)}','Alice private DM salary note','ordinary',ARRAY['${personalScope(A)}'],false,${PAST},${PAST}),('${old}','Project release checklist','ordinary',ARRAY['${old}'],false,${PAST},${PAST});
         ${grantSql("c-adm", "g-adm", A, personalScope(A), "alice_personal_bank")} ${grantSql("c-pt", "g-pt", A, old, "project_status_api")}
         INSERT INTO public.crons(id,json) VALUES
           ('c-sys','{"id":"c-sys","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"system:${old}","enabled":true,"schedule":{"everyMs":60000},"action":"upkeep","createdAt":${PAST}}'),
@@ -916,6 +995,59 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
     }
   });
 
+  it("refuses malformed access and lifecycle metadata without changing application data", async () => {
+    const h = await mkEnv();
+    const t = h.t(h.tenants[0]!);
+    const id = "shape-project",
+      scope = ps(id),
+      project = JSON.parse(projJ(id, A, [A]));
+    const record = swarm("sw", scope, []);
+    const cases: Array<[string, string, string, Record<string, unknown>]> = [
+      ["projects", id, "memberIds", { ...project, memberIds: null }],
+      ["projects", id, "memberIds", { ...project, memberIds: [A, {}] }],
+      ["projects", id, "memberIds", { ...project, memberIds: ["  "] }],
+      ["projects", id, "slackChannel.channelId", { ...project, slackChannel: { channelId: null } }],
+      ["deployments", "app", "defaultAudience", { ownerScopeId: scope, defaultAudience: null }],
+      [
+        "deployments",
+        "app",
+        "defaultAudience",
+        { ownerScopeId: scope, defaultAudience: { sourceScopeId: scope, granteeScopeIds: [null] } },
+      ],
+      ["memory_registry", "org", "bindings", { schema: 3, brains: [], bindings: null }],
+      ["memory_registry", "org", "bindings", { schema: 3, brains: [], bindings: [{ scope, brain: null }] }],
+      ["swarms", "sw", "members", { ...record, members: null }],
+      ["swarms", "sw", "messages.notifications", { ...record, messages: [{ notifications: null }] }],
+      [
+        "swarms",
+        "sw",
+        "messages.notifications",
+        { ...record, messages: [{ notifications: { worker: { state: "queued" } } }] },
+      ],
+      ["skills", "skill", "approvals", { scopeId: scope, approvals: [{}] }],
+      ["feature_flags", "flag", "enabledScopes", { enabledScopes: {} }],
+    ];
+    try {
+      await t.kv("projects", id, project);
+      for (const [table, row, field, json] of cases) {
+        await t.kv(table, row, json);
+        await assert.rejects(h.migrate(), (e: Error) =>
+          [t.tid, row, `${table}.${field}`].every((piece) => e.message.includes(piece)),
+        );
+        await t.assertSql(
+          `SELECT id FROM public.projects WHERE tenant_id=$1 => ${id}\nSELECT id FROM public.personas WHERE tenant_id=$1 =>`,
+        );
+        if (table === "projects") await t.kv(table, row, project);
+        else await t.q(`DELETE FROM public.${table} WHERE tenant_id=$1 AND id=$2`, [row]);
+      }
+      await t.kv("deployments", "unrelated", { ownerScopeId: personalScope(A) });
+      await h.migrate();
+      await t.assertSql(`SELECT id FROM public.personas WHERE tenant_id=$1 => ${id}`);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("isolates tenants, checks stale organizations and supports optional database tables", async () => {
     const h = await mkEnv({ tenants: 2 });
     const [tA, tB] = [h.t(h.tenants[0]!), h.t(h.tenants[1]!)];
@@ -987,7 +1119,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           INSERT INTO public.persona_versions(persona_id,version,name,description,instructions,edited_by,edited_at) VALUES ('bot-vec',1,'bot-vec','','','${aU}',now());
           INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES ('bot-vec','${personalScope(A)}','owner','${aU}',now(),false),('bot-vec','${vs}','read','${aU}',now(),true);
           INSERT INTO public.projects(id,json) VALUES ('p-vec','${projJ("p-vec", A, [A])}');
-          INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES ('persona:bot-vec','Shared vec','normal',ARRAY['persona:bot-vec'],false,${PAST},${PAST}),('${vs}','Shared vec','normal',ARRAY['${vs}'],false,${PAST},${PAST}),('${vs}','Unique vec','normal',ARRAY['${vs}'],false,${PAST},${PAST});
+          INSERT INTO public.memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES ('persona:bot-vec','Shared vec','ordinary',ARRAY['persona:bot-vec'],false,${PAST},${PAST}),('${vs}','Shared vec','ordinary',ARRAY['${vs}'],false,${PAST},${PAST}),('${vs}','Unique vec','ordinary',ARRAY['${vs}'],false,${PAST},${PAST});
           INSERT INTO public.memory_fact_vectors(scope_id,model,fact_id,fact_hash,dimensions,embedding) SELECT scope_id,'e',id,text_hash,3,'[0.1,0.2,0.3]'::vector FROM public.memory_facts WHERE tenant_id=public.qm_bound_tenant();
         `);
         await vec.migrate();
