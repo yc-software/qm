@@ -115,7 +115,9 @@ export interface SessionWatch {
   close(): void;
 }
 
-type RehomedRequest = Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion">;
+type RehomedRequest = Partial<
+  Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount">
+>;
 
 export interface RunStore {
   readonly maxClaims?: number;
