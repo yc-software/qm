@@ -57,6 +57,16 @@ export interface PersonaService {
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
+  validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
+  validateCreate(
+    principalId: string,
+    input: unknown,
+  ): Promise<
+    PersonaResult<{
+      fields: PersonaFields & { name: string; description: string; instructions: string };
+      access: PersonaAccessEntry[];
+    }>
+  >;
   create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   suggest(principalId: string, brief: unknown): Promise<PersonaResult<PersonaSuggestion>>;
   route(tenant: Tenant, principalId: string, draft: unknown): Promise<PersonaResult<{ personaId: string | null }>>;
@@ -108,6 +118,44 @@ const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";
 
 const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group"]);
+
+function validateAccessEntries(
+  access: unknown,
+  isActive: (principalId: string) => boolean,
+  defaultOwner?: ScopeId,
+): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string } {
+  if (!Array.isArray(access)) return { ok: false, message: "access must be an array" };
+  const entries: PersonaAccessEntry[] = [];
+  for (const entry of access as unknown[]) {
+    const e = (entry ?? {}) as Record<string, unknown>;
+    const target = typeof e.scopeId === "string" ? e.scopeId.trim() : "";
+    const parsed = parseScopeId(target);
+    if (!parsed.kind || !GRANTEE_KINDS.has(parsed.kind) || !parsed.ref)
+      return {
+        ok: false,
+        message: `scopeId must be personal:, team:, org:, channel: or group: (got ${target})`,
+      };
+    if (!PERSONA_ROLES.includes(e.role as PersonaRole))
+      return { ok: false, message: "role must be owner, write or read" };
+    if (isSharedScope(target) && e.role !== "read")
+      return { ok: false, message: "a channel or group can only be given read access" };
+    if (e.pinned !== undefined && typeof e.pinned !== "boolean")
+      return { ok: false, message: "pinned must be a boolean" };
+    if (e.pinned && !isSharedScope(target)) return { ok: false, message: "only a channel or group can be pinned" };
+    entries.push({ scopeId: target, role: e.role as PersonaRole, ...(e.pinned ? { pinned: true } : {}) });
+  }
+  if (new Set(entries.map((entry) => entry.scopeId)).size !== entries.length)
+    return { ok: false, message: "each scope may appear once" };
+  if (defaultOwner && !entries.some((entry) => entry.scopeId === defaultOwner))
+    entries.unshift({ scopeId: defaultOwner, role: "owner" });
+  if (!entries.some((entry) => entry.role === "owner"))
+    return { ok: false, message: "a persona needs at least one owner" };
+  const staysOwner = ({ scopeId: holder, role }: { scopeId: ScopeId; role: PersonaRole }) =>
+    role === "owner" && activeHolder(holder, isActive);
+  if (!entries.some(staysOwner)) return { ok: false, message: "a persona needs at least one active owner" };
+  return { ok: true, entries };
+}
+
 function fieldsFrom(input: unknown, requireName: boolean): PersonaFields | string {
   if (!input || typeof input !== "object") return "expected an object";
   const body = input as Record<string, unknown>;
@@ -210,6 +258,26 @@ export function createPersonaService(deps: {
     return startOnDefaultModel(session, personaId);
   }
 
+  const validateCreate: PersonaService["validateCreate"] = async (principalId, input) => {
+    if (!(await enabledFor(principalId))) return { status: "disabled" };
+    const fields = fieldsFrom(input, true);
+    if (typeof fields === "string") return { status: "invalid", message: fields };
+    const creatorScope = scopeId("personal", principalId);
+    const rawAccess = (input as Record<string, unknown>).access;
+    const checked =
+      rawAccess === undefined
+        ? { ok: true as const, entries: [{ scopeId: creatorScope, role: "owner" as const }] }
+        : validateAccessEntries(rawAccess, deps.isActive, creatorScope);
+    if (!checked.ok) return { status: "invalid", message: checked.message };
+    return {
+      status: "ok",
+      value: {
+        fields: { description: "", instructions: "", ...fields, name: fields.name! },
+        access: checked.entries,
+      },
+    };
+  };
+
   return {
     get: (id) => store.get(id),
     enabledFor,
@@ -235,17 +303,28 @@ export function createPersonaService(deps: {
         return { status: "ok", value: { ...persona, role: held, access, credentials: await credentialsOf(id) } };
       });
     },
+    validateAccess: (access) => validateAccessEntries(access, deps.isActive),
+    validateCreate,
     async create(principalId, input) {
-      if (!(await enabledFor(principalId))) return { status: "disabled" };
-      const fields = fieldsFrom(input, true);
-      if (typeof fields === "string") return { status: "invalid", message: fields };
-      const named = { description: "", instructions: "", ...fields, name: fields.name! };
-      const persona = await store.create(
-        named.icon ? named : { ...named, icon: await pickIcon(named) },
-        scopeId("personal", principalId),
-        principalId,
-      );
-      return { status: "ok", value: { ...persona, role: "owner" } };
+      const checked = await validateCreate(principalId, input);
+      if (checked.status !== "ok") return checked;
+      const { fields: named, access } = checked.value;
+      const creatorScope = scopeId("personal", principalId);
+      let persona: Persona;
+      try {
+        persona = await store.create(
+          named.icon ? named : { ...named, icon: await pickIcon(named) },
+          creatorScope,
+          principalId,
+          access,
+        );
+      } catch (e) {
+        if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)
+          return { status: "invalid", message: e.message };
+        throw e;
+      }
+      const held = (await role(principalId, persona.id)) ?? "owner";
+      return { status: "ok", value: { ...persona, role: held } };
     },
     async suggest(principalId, brief) {
       if (!(await enabledFor(principalId))) return { status: "disabled" };
@@ -313,35 +392,10 @@ export function createPersonaService(deps: {
     },
     setAccess(principalId, id, access) {
       return guarded<PersonaAccess[]>(principalId, id, "owner", async () => {
-        if (!Array.isArray(access)) return { status: "invalid", message: "access must be an array" };
-        const entries: PersonaAccessEntry[] = [];
-        for (const entry of access as unknown[]) {
-          const e = (entry ?? {}) as Record<string, unknown>;
-          const target = typeof e.scopeId === "string" ? e.scopeId.trim() : "";
-          const kind = parseScopeId(target).kind;
-          if (!kind || !GRANTEE_KINDS.has(kind) || !parseScopeId(target).ref)
-            return {
-              status: "invalid",
-              message: `scopeId must be personal:, team:, org:, channel: or group: (got ${target})`,
-            };
-          if (!PERSONA_ROLES.includes(e.role as PersonaRole))
-            return { status: "invalid", message: "role must be owner, write or read" };
-          if (isSharedScope(target) && e.role !== "read")
-            return { status: "invalid", message: "a channel or group can only be given read access" };
-          if (e.pinned !== undefined && typeof e.pinned !== "boolean")
-            return { status: "invalid", message: "pinned must be a boolean" };
-          if (e.pinned && !isSharedScope(target))
-            return { status: "invalid", message: "only a channel or group can be pinned" };
-          entries.push({ scopeId: target, role: e.role as PersonaRole, ...(e.pinned ? { pinned: true } : {}) });
-        }
-        if (new Set(entries.map((entry) => entry.scopeId)).size !== entries.length)
-          return { status: "invalid", message: "each scope may appear once" };
-        const staysOwner = ({ scopeId: holder, role }: { scopeId: ScopeId; role: PersonaRole }) =>
-          role === "owner" && activeHolder(holder, deps.isActive);
-        if (entries.some((entry) => entry.role === "owner") && !entries.some(staysOwner))
-          return { status: "invalid", message: "a persona needs at least one active owner" };
+        const checked = validateAccessEntries(access, deps.isActive);
+        if (!checked.ok) return { status: "invalid", message: checked.message };
         try {
-          await store.replaceAccess(id, entries, principalId);
+          await store.replaceAccess(id, checked.entries, principalId);
         } catch (e) {
           if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)
             return { status: "invalid", message: e.message };

@@ -66,4 +66,6 @@ test("pg teams: the feature flag gates every read", { skip }, async () => {
   assert.deepEqual(await off.list(tenant), []);
   assert.deepEqual(await off.forTurn(tenant, room, ["ann@x.com"]), []);
   assert.equal(await off.isMember(tenant, "ann@x.com", "finance"), false);
+  assert.deepEqual(await off.memberPrincipalIds(tenant, ["finance"]), []);
+  assert.deepEqual(await store(true).memberPrincipalIds(tenant, ["finance"]), ["ann@x.com"]);
 });

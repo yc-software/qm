@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { Plus, X } from "lucide";
+import { Building2, Plus, Users, X } from "lucide";
 import { api } from "./core-bridge.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
@@ -11,6 +11,38 @@ export interface DirectoryMatch {
   displayName: string;
   type: string;
   avatarUrl?: string;
+  detail?: string;
+}
+
+export interface TeamMatch {
+  id: string;
+  scopeId: string;
+  name: string;
+  memberCount: number;
+}
+
+export async function listTeams(query = ""): Promise<TeamMatch[]> {
+  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+  const response = await api<{ teams?: TeamMatch[] }>(`/api/directory/teams${suffix}`);
+  return response.teams ?? [];
+}
+
+export function teamToMatch(team: TeamMatch): DirectoryMatch {
+  return {
+    principalId: team.scopeId,
+    scopeId: team.scopeId,
+    displayName: team.name,
+    type: "team",
+    detail: team.memberCount === 1 ? "Team · 1 member" : `Team · ${team.memberCount} members`,
+  };
+}
+
+function matchAvatarTpl(person: DirectoryMatch): TemplateResult {
+  if (person.type === "team")
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 15)}</span>`;
+  if (person.type === "org")
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 15)}</span>`;
+  return avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl });
 }
 
 export function peopleResults(
@@ -23,8 +55,10 @@ export function peopleResults(
     ${matches.map(
       (person) =>
         html` <button class="project-member-result" type="button" ?disabled=${busy} @click=${() => select(person)}>
-          ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
-          <span class="project-member-name" dir="auto">${person.displayName}</span>${icon(Plus, 15)}
+          ${matchAvatarTpl(person)}
+          <span class="project-member-name" dir="auto"
+            >${person.displayName}${person.detail ? html` <small class="project-member-meta">${person.detail}</small>` : nothing}</span
+          >${icon(Plus, 15)}
         </button>`,
     )}
   </div>`;

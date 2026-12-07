@@ -40,6 +40,7 @@ export interface TeamStore {
   forTurn(tenant: Tenant, scope: ScopeId, principalIds: readonly string[]): Promise<TurnTeam[]>;
   isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean>;
   memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>>;
+  memberPrincipalIds(tenant: Tenant, teamIds: readonly string[]): Promise<string[]>;
   apply(tenant: Tenant, change: TeamChange, actorId: string): Promise<void>;
 }
 
@@ -107,6 +108,16 @@ export function createPostgresTeamStore(
       return (await memberTeams(tenant, principalId, [teamId])).has(teamId);
     },
     memberTeams,
+    async memberPrincipalIds(tenant, teamIds) {
+      if (!teamIds.length || !(await enabled())) return [];
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT DISTINCT principal_id FROM team_members WHERE tenant_id = $1 AND team_id = ANY($2)", [
+          tenant.id,
+          [...new Set(teamIds)],
+        ]);
+      return rows.map((r) => r.principal_id as string);
+    },
     async apply(tenant, c, actorId) {
       const now = Date.now();
       await pg.forTenant(tenant).transaction(async (db) => {

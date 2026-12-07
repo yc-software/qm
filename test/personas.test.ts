@@ -1124,3 +1124,237 @@ test("the icon backfill fills only personas that never had an icon, once", async
   assert.equal((await store.get(cleared.id))?.icon, undefined);
   assert.equal(await store.fillIcon(testTenant, bare.id, { kind: "emoji", value: "🎨" }), false);
 });
+
+test("POST /v1/personas creates access + private Slack channel + team invites + pin atomically, and directory lists teams", async () => {
+  const { built, enable } = setup();
+  await enable(ALICE);
+  await enable(BOB);
+  await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");
+  await built.teams!.apply(
+    testTenant,
+    { id: "gps", name: "GPs", addMembers: ["bob@acme.test", "nols@acme.test"] },
+    ALICE,
+  );
+  await built.app.upsertDirectory([
+    { principalId: ALICE, displayName: "Alice", type: "internal", slackId: "U_ALICE_01" },
+    { principalId: "bob@acme.test", displayName: "Bob", type: "internal", slackId: "U_BOB_0001" },
+    { principalId: "nols@acme.test", displayName: "Nols", type: "internal" },
+  ]);
+  await built.app.upsertChannels(
+    [
+      { channelId: "C_PUB", name: "general", isPrivate: false },
+      { channelId: "C_PRIV", name: "secret", isPrivate: true },
+    ],
+    [
+      { channelId: "C_PUB", principalId: ALICE },
+      { channelId: "C_PRIV", principalId: ALICE },
+    ],
+    Date.now(),
+  );
+
+  const slackCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  let nameTaken = false;
+  const server = createInsecureTestServer(built.app, {
+    ...testCore(built),
+    slackEnvBotToken: "xoxb-test-workspace",
+    slackWebClient: () => ({
+      apiCall: async (method: string, payload?: Record<string, unknown>) => {
+        slackCalls.push({ method, payload: payload ?? {} });
+        if (method === "conversations.create") {
+          if (nameTaken) return { ok: false, error: "name_taken" };
+          return {
+            ok: true,
+            channel: { id: "C_NEW_1", name: String(payload?.name), is_private: Boolean(payload?.is_private) },
+          };
+        }
+        if (method === "conversations.invite") return { ok: true };
+        if (method === "conversations.join") return { ok: true };
+        return { ok: true };
+      },
+    }),
+  });
+  server.listen(0);
+  const url = (path: string) => `http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`;
+  const req = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(url(path), {
+      method,
+      headers: { "content-type": "application/json" },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+  try {
+    const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}&q=gp`);
+    assert.equal(listedTeams.status, 200);
+    assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 2 }]);
+
+    const badAccess = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "Bad",
+      access: [{ scopeId: "channel:C_PUB", role: "write" }],
+    });
+    assert.equal(badAccess.status, 400);
+    assert.equal(slackCalls.length, 0);
+
+    nameTaken = true;
+    const taken = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "VC Relations",
+      access: [{ scopeId: "team:gps", role: "write" }],
+      slack: { createChannel: { name: "VC Relations" } },
+    });
+    assert.equal(taken.status, 400);
+    assert.equal(taken.json.error, "slack_channel_exists");
+    assert.equal(((await built.app.personas!.list(ALICE)) as { value: unknown[] }).value.length, 0);
+    nameTaken = false;
+
+    const created = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "VC Relations",
+      instructions: "",
+      access: [{ scopeId: "team:gps", role: "write" }],
+      slack: { createChannel: { name: "VC Relations" } },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    assert.deepEqual(created.json.slackChannel, {
+      channelId: "C_NEW_1",
+      name: "vc-relations",
+      isPrivate: true,
+      invited: 2,
+    });
+    assert.match(String(created.json.slackWarning), /1 person has no linked Slack account/);
+    const createCall = slackCalls.find((c) => c.method === "conversations.create" && c.payload.is_private === true);
+    assert.ok(createCall);
+    const inviteCall = slackCalls.find((c) => c.method === "conversations.invite");
+    assert.deepEqual(String(inviteCall?.payload.users).split(",").sort(), ["U_ALICE_01", "U_BOB_0001"]);
+
+    const personaId = (created.json.persona as { id: string }).id;
+    const detail = await req("GET", `/v1/personas/${personaId}?principalId=${ALICE}`);
+    const grants = (
+      detail.json.persona as { access: Array<{ scopeId: string; role: string; label?: string; pinned?: boolean }> }
+    ).access;
+    assert.deepEqual(
+      grants.map((g) => [g.scopeId, g.role, g.label, Boolean(g.pinned)]),
+      [
+        [scopeId("personal", ALICE), "owner", "Alice", false],
+        ["team:gps", "write", "GPs", false],
+        ["channel:C_NEW_1", "read", "#vc-relations", true],
+      ],
+    );
+
+    const nonMember = await req("POST", "/v1/personas", {
+      principalId: BOB,
+      name: "Intruder",
+      slack: { channelId: "C_PRIV" },
+    });
+    assert.equal(nonMember.status, 403);
+
+    const existingPin = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "DupPin",
+      slack: { channelId: "C_NEW_1" },
+    });
+    assert.equal(existingPin.status, 400);
+
+    const linked = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "General Helper",
+      slack: { channelId: "C_PUB" },
+    });
+    assert.equal(linked.status, 201, JSON.stringify(linked.json));
+    assert.ok(slackCalls.some((c) => c.method === "conversations.join" && c.payload.channel === "C_PUB"));
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("public Slack channel or org share with an attached personal credential requires explicit blast-radius confirmation", async () => {
+  const { built, personas, enable } = setup();
+  await enable(ALICE);
+  await built.config.setBranding(scopeId("org", orgId()), { orgName: "Acme" });
+  await built.app.upsertChannels(
+    [
+      { channelId: "C_PUB", name: "eng-launch", isPrivate: false },
+      { channelId: "C_PRIV", name: "founders-only", isPrivate: true },
+    ],
+    [
+      { channelId: "C_PUB", principalId: ALICE },
+      { channelId: "C_PRIV", principalId: ALICE },
+    ],
+    Date.now(),
+  );
+  const cred = await built.keychain!.save({ ownerId: ALICE, service: "github", secret: "tok", envKey: "GH_TOKEN" });
+  const botWithCred = ok(await personas.create(ALICE, { name: "Ops Bot" }));
+  ok(await personas.attachCredential(ALICE, botWithCred.id, cred.id));
+  const publicBot = ok(
+    await personas.create(ALICE, {
+      name: "Public Bot",
+      access: [{ scopeId: "channel:C_PUB", role: "read" }],
+    }),
+  );
+
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  const req = async (method: string, path: string, body: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+  try {
+    const privOk = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
+      principalId: ALICE,
+      access: [
+        { scopeId: scopeId("personal", ALICE), role: "owner" },
+        { scopeId: "channel:C_PRIV", role: "read" },
+      ],
+    });
+    assert.equal(privOk.status, 200);
+
+    const pubBlocked = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
+      principalId: ALICE,
+      access: [
+        { scopeId: scopeId("personal", ALICE), role: "owner" },
+        { scopeId: "channel:C_PUB", role: "read" },
+      ],
+    });
+    assert.equal(pubBlocked.status, 409);
+    assert.equal(pubBlocked.json.error, "confirm_credential_exposure");
+    assert.equal(
+      pubBlocked.json.message,
+      "Anyone in Acme can join #eng-launch and use your github credential through Ops Bot.",
+    );
+
+    const pubConfirmed = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
+      principalId: ALICE,
+      confirmPublicCredentialAccess: true,
+      access: [
+        { scopeId: scopeId("personal", ALICE), role: "owner" },
+        { scopeId: "channel:C_PUB", role: "read" },
+      ],
+    });
+    assert.equal(pubConfirmed.status, 200);
+
+    const attachBlocked = await req("POST", `/v1/personas/${publicBot.id}/credentials`, {
+      principalId: ALICE,
+      credentialId: cred.id,
+    });
+    assert.equal(attachBlocked.status, 409);
+    assert.equal(attachBlocked.json.error, "confirm_credential_exposure");
+    assert.equal(
+      attachBlocked.json.message,
+      "Anyone in Acme can join #eng-launch and use your github credential through Public Bot.",
+    );
+
+    const attachConfirmed = await req("POST", `/v1/personas/${publicBot.id}/credentials`, {
+      principalId: ALICE,
+      credentialId: cred.id,
+      confirmPublicCredentialAccess: true,
+    });
+    assert.equal(attachConfirmed.status, 200);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

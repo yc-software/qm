@@ -54,17 +54,20 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
-  const [permissions, slack, auth, branding, starters, teammate, hasSentWebMessage] = await Promise.all([
-    permissionsOf(ctx, user),
-    app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
-    modelAuthStatus(deps, user),
-    resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
-    starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
-    deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
-    deps.sessions
-      .personHasSentWebMessage(tenantOf(ctx), personIds(user))
-      .catch(swallowAs("web: /me web message history", true)),
-  ]);
+  const [permissions, slack, slackInstallation, auth, branding, starters, teammate, hasSentWebMessage] =
+    await Promise.all([
+      permissionsOf(ctx, user),
+      app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
+      deps.slackInstallation.get().catch(swallowAs("web: /me slack installation", null)),
+      modelAuthStatus(deps, user),
+      resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
+      starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
+      deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
+      deps.sessions
+        .personHasSentWebMessage(tenantOf(ctx), personIds(user))
+        .catch(swallowAs("web: /me web message history", true)),
+    ]);
+  const slackConnected = Boolean(slackInstallation?.botToken || deps.slackEnvBotToken);
   const generated = Boolean(deps.suggestedActivities);
   return sendJson(res, 200, {
     user,
@@ -77,6 +80,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     mode: "portal",
     slackWorkspaceUrl: slack.workspaceUrl,
     slackAppIconUrl: slack.appIconUrl,
+    ...(slackConnected ? { slackConnected: true } : {}),
     chatSurfaces: app.chatSurfaces(),
     individualModelAuth: auth.individualModelAuth,
     modelAuthConnected: auth.connections.some(

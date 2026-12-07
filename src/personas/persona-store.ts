@@ -70,7 +70,12 @@ export interface PersonaFields {
 
 export interface PersonaStore {
   claimTenants?(): Promise<ClaimedRow[]>;
-  create(input: PersonaFields & { name: string }, owner: ScopeId, by: string): Promise<Persona>;
+  create(
+    input: PersonaFields & { name: string },
+    owner: ScopeId,
+    by: string,
+    initialAccess?: ReadonlyArray<PersonaAccessEntry>,
+  ): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
@@ -154,7 +159,9 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
   const nextId = opts.id ?? randomUUID;
   return {
     claimTenants: () => claimRows({ q }, "claim_persona_tenants"),
-    async create(input, owner, by) {
+    async create(input, owner, by, initialAccess) {
+      const grants = initialAccess?.length ? initialAccess : [{ scopeId: owner, role: "owner" as const }];
+      if (!grants.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
       const id = nextId();
       return withPgTransaction(await pool(), async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
@@ -163,10 +170,18 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
            VALUES ($1, btrim($2), $3, $4, $5, $6)`,
           [id, input.name, input.description ?? "", input.instructions ?? "", input.icon ?? null, user],
         );
-        await db.query(
-          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by) VALUES ($1, $2, 'owner', $3)`,
-          [id, owner, user],
-        );
+        for (const entry of grants)
+          await db
+            .query(
+              `INSERT INTO persona_access (persona_id, grantee_scope_id, role, pinned, granted_by)
+               VALUES ($1, $2, $3, $4, $5)`,
+              [id, entry.scopeId, entry.role, entry.pinned === true, user],
+            )
+            .catch((e: unknown) => {
+              if ((e as { constraint?: string }).constraint === "persona_access_one_pin")
+                throw new PersonaChannelPinned(entry.scopeId, e);
+              throw e;
+            });
         await db.query(RECORD_VERSION, [id, null, user]);
         return toPersona((await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows[0]!);
       });

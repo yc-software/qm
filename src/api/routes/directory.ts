@@ -224,20 +224,23 @@ async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer:
   );
 }
 
+function rankMatch(name: string, term: string): number {
+  const lower = name.toLowerCase();
+  if (lower === term) return 0;
+  return lower.startsWith(term) ? 1 : 2;
+}
+
 async function channelsFor(ctx: ApiCtx): Promise<void> {
   const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list channels" });
   if (!access) return;
   const { principalId } = access;
   const typed = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
   const term = typed.startsWith("#") ? typed.slice(1) : typed;
-  const rank = (name: string) => {
-    const lower = name.toLowerCase();
-    if (lower === term) return 0;
-    return lower.startsWith(term) ? 1 : 2;
-  };
   const channels = (await audienceChannels(ctx, principalId))
     .filter((channel) => channel.name.toLowerCase().includes(term))
-    .sort((a, b) => rank(a.name) - rank(b.name) || Number(a.name > b.name) - Number(a.name < b.name))
+    .sort(
+      (a, b) => rankMatch(a.name, term) - rankMatch(b.name, term) || Number(a.name > b.name) - Number(a.name < b.name),
+    )
     .map((channel) => ({
       scopeId: `channel:${channel.channelId}`,
       channelId: channel.channelId,
@@ -247,18 +250,48 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { channels });
 }
 
+async function teamsFor(ctx: ApiCtx): Promise<void> {
+  const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list teams" });
+  if (!access) return;
+  const term = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
+  const all = (await ctx.deps.teams?.list(tenantOf(ctx))) ?? [];
+  const teams = all
+    .filter((team) => !term || team.name.toLowerCase().includes(term) || team.id.toLowerCase().includes(term))
+    .sort((a, b) => rankMatch(a.name, term) - rankMatch(b.name, term) || a.name.localeCompare(b.name))
+    .map((team) => ({
+      id: team.id,
+      scopeId: scopeId("team", team.id),
+      name: team.name,
+      memberCount: team.memberCount,
+    }));
+  return sendJson(ctx.res, 200, { teams });
+}
+
 export async function viewerScopeLabels(
-  ctx: Pick<ApiCtx, "app" | "capability">,
+  ctx: Pick<ApiCtx, "app" | "capability" | "deps" | "tenant">,
   viewer: string | undefined,
   scopes: string[],
 ): Promise<Record<string, string>> {
   const labels: Record<string, string> = {};
   for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
-  if (!viewer || !scopes.some((scope) => scope.startsWith("channel:"))) return labels;
-  const visible = await audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []));
+  const needChannels = Boolean(viewer && scopes.some((scope) => scope.startsWith("channel:")));
+  const needTeams = Boolean(ctx.deps.teams && scopes.some((scope) => scope.startsWith("team:")));
+  if (!needChannels && !needTeams) return labels;
+  const [visible, teams] = await Promise.all([
+    needChannels
+      ? audienceChannels(ctx, viewer!).catch(swallowAs("scope labels: channel names", []))
+      : Promise.resolve([]),
+    needTeams
+      ? ctx.deps.teams!.list(tenantOf(ctx as ApiCtx)).catch(swallowAs("scope labels: team names", []))
+      : Promise.resolve([]),
+  ]);
   for (const channel of visible) {
     const scope = scopeId("channel", channel.channelId);
     if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
+  }
+  for (const team of teams) {
+    const scope = scopeId("team", team.id);
+    if (scopes.includes(scope)) labels[scope] = team.name;
   }
   return labels;
 }
@@ -286,6 +319,14 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "query.principalId",
     auth: "either",
     handle: channelsFor,
+  },
+  {
+    method: "GET",
+    path: "/v1/directory/teams",
+    browser: true,
+    actor: "query.principalId",
+    auth: "either",
+    handle: teamsFor,
   },
   {
     method: "GET",

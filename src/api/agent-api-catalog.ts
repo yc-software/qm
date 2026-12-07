@@ -103,7 +103,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas",
-        summary: "{name,description?,instructions?,icon?} creates one you own; without an icon it picks an emoji",
+        summary:
+          "{name,description?,instructions?,icon?,access?,slack?} creates one you own with optional initial access grants and Slack channel create/pin",
       },
       {
         method: "POST",

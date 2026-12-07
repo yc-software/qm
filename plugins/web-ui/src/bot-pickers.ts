@@ -1,11 +1,36 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { Hash, KeyRound, Lock, Search, X } from "lucide";
+import { AlertTriangle, Hash, KeyRound, Lock, Search, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { api } from "./core-bridge";
+import { api, ApiError } from "./core-bridge";
 import { icon } from "./icons";
 import { appState } from "./shell-state";
 import type { OwnCredential, PersonaDetail } from "./bot-types";
+
+export function credentialExposureMessage(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const body = err.body as { error?: unknown; message?: unknown } | null;
+  return body?.error === "confirm_credential_exposure" && typeof body.message === "string" ? body.message : null;
+}
+
+export function exposureConfirmTpl(
+  message: string,
+  busy: boolean,
+  confirmLabel: string,
+  onConfirm: () => void,
+  onCancel: () => void,
+): TemplateResult {
+  return html`<div class="bot-exposure-confirm" role="alertdialog" aria-label="Confirm credential access">
+    <div class="bot-exposure-confirm-body">
+      <span class="bot-exposure-confirm-glyph" aria-hidden="true">${icon(AlertTriangle, 16)}</span>
+      <p>${message}</p>
+    </div>
+    <div class="bot-exposure-confirm-actions">
+      <button class="btn" type="button" ?disabled=${busy} @click=${onCancel}>Cancel</button>
+      <button class="btn primary" type="button" ?disabled=${busy} @click=${onConfirm}>${confirmLabel}</button>
+    </div>
+  </div>`;
+}
 
 export async function openCredentialPicker(persona: PersonaDetail, reload: (flash: string) => void): Promise<void> {
   const opener = document.activeElement as HTMLElement | null;
@@ -17,6 +42,7 @@ export async function openCredentialPicker(persona: PersonaDetail, reload: (flas
   let query = "";
   let error = "";
   let busyNow = false;
+  let pendingConfirm: { credential: OwnCredential; message: string } | null = null;
   const close = () => {
     dialog.close();
     dialog.remove();
@@ -30,19 +56,25 @@ export async function openCredentialPicker(persona: PersonaDetail, reload: (flas
     if (event.target === dialog && !busyNow) close();
   });
   const attached = new Set(persona.credentials.filter((c) => c.ownerId === appState.me?.user).map((c) => c.service));
-  const attach = async (credential: OwnCredential) => {
+  const attach = async (credential: OwnCredential, confirmed = false) => {
     if (busyNow) return;
     busyNow = true;
+    error = "";
     draw();
     try {
       await api(`/api/personas/${encodeURIComponent(persona.id)}/credentials`, {
         method: "POST",
-        body: JSON.stringify({ credentialId: credential.id }),
+        body: JSON.stringify({
+          credentialId: credential.id,
+          ...(confirmed ? { confirmPublicCredentialAccess: true } : {}),
+        }),
       });
       close();
       reload(`Attached ${credential.service}.`);
     } catch (e) {
-      error = errMessage(e, "Couldn't attach that credential.");
+      const warning = credentialExposureMessage(e);
+      if (warning) pendingConfirm = { credential, message: warning };
+      else error = errMessage(e, "Couldn't attach that credential.");
       busyNow = false;
       if (dialog.isConnected) draw();
     }
@@ -92,6 +124,20 @@ export async function openCredentialPicker(persona: PersonaDetail, reload: (flas
             }}
           />
         </label>
+        ${
+          pendingConfirm
+            ? exposureConfirmTpl(
+                pendingConfirm.message,
+                busyNow,
+                "Attach anyway",
+                () => void attach(pendingConfirm!.credential, true),
+                () => {
+                  pendingConfirm = null;
+                  draw();
+                },
+              )
+            : nothing
+        }
         <div class="bot-pick-list">${rows()}</div>
         ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
         <p class="bot-pick-foot">${persona.name} uses it when it runs. You can detach it any time.</p>`,
@@ -110,11 +156,18 @@ export async function openCredentialPicker(persona: PersonaDetail, reload: (flas
   if (dialog.isConnected) draw();
 }
 
-interface ChannelMatch {
+export interface ChannelMatch {
   scopeId: string;
   channelId: string;
   name: string;
   isPrivate: boolean;
+}
+
+export async function searchDirectoryChannels(query = ""): Promise<ChannelMatch[]> {
+  const response = await api<{ channels?: ChannelMatch[] }>(
+    `/api/directory/channels?q=${encodeURIComponent(query.trim())}`,
+  );
+  return response.channels ?? [];
 }
 
 export async function openChannelPicker(
@@ -134,6 +187,7 @@ export async function openChannelPicker(
   let searching = false;
   let saving = false;
   let error = "";
+  let pendingConfirm: { channel: ChannelMatch; message: string } | null = null;
   let sequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const granted = new Set(persona.access.map((grant) => grant.scopeId));
@@ -157,11 +211,9 @@ export async function openChannelPicker(
     error = "";
     draw();
     try {
-      const response = await api<{ channels?: ChannelMatch[] }>(
-        `/api/directory/channels?q=${encodeURIComponent(query.trim())}`,
-      );
+      const found = await searchDirectoryChannels(query);
       if (request !== sequence || !dialog.isConnected) return;
-      channels = (response.channels ?? []).filter((channel) => !granted.has(channel.scopeId));
+      channels = found.filter((channel) => !granted.has(channel.scopeId));
     } catch (cause) {
       if (request !== sequence || !dialog.isConnected) return;
       error = errMessage(cause, "Couldn't load channels.");
@@ -172,7 +224,7 @@ export async function openChannelPicker(
       }
     }
   };
-  const add = async (channel: ChannelMatch) => {
+  const add = async (channel: ChannelMatch, confirmed = false) => {
     if (saving) return;
     saving = true;
     error = "";
@@ -186,13 +238,16 @@ export async function openChannelPicker(
             access: [...current.access, { scopeId: channel.scopeId, role: "read" as const, pinned: false }].map(
               ({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) }),
             ),
+            ...(confirmed ? { confirmPublicCredentialAccess: true } : {}),
           }),
         });
       }
       close();
       await deps.onAdded(persona.id, `Added #${channel.name}.`);
     } catch (cause) {
-      error = errMessage(cause, "Couldn't add that channel.");
+      const warning = credentialExposureMessage(cause);
+      if (warning) pendingConfirm = { channel, message: warning };
+      else error = errMessage(cause, "Couldn't add that channel.");
       saving = false;
       if (dialog.isConnected) draw();
     }
@@ -222,6 +277,20 @@ export async function openChannelPicker(
             }}
           />
         </label>
+        ${
+          pendingConfirm
+            ? exposureConfirmTpl(
+                pendingConfirm.message,
+                saving,
+                "Add channel",
+                () => void add(pendingConfirm!.channel, true),
+                () => {
+                  pendingConfirm = null;
+                  draw();
+                },
+              )
+            : nothing
+        }
         <div class="bot-pick-list" aria-busy=${searching ? "true" : "false"}>
           ${channels.map(
             (channel) =>

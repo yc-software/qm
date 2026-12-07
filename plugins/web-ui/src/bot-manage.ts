@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { Building2, KeyRound, Pin, Plus, Trash2, X } from "lucide";
+import { Building2, KeyRound, Pin, Plus, Trash2, Users, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { listBackLink } from "./list-page";
@@ -12,7 +12,7 @@ import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./pers
 import { sendToNewChat } from "./bot-chat";
 import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
-import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
+import { credentialExposureMessage, openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
 import { cronScheduleSummary } from "./cron-format";
 import { appState, can, orgName } from "./shell-state";
@@ -96,16 +96,20 @@ const ROLE_HINTS: Record<PersonaRole, string> = {
   read: "Chat with it",
 };
 
+function grantAvatar(scopeId: string, avatarName: string): TemplateResult {
+  if (scopeId.startsWith("org:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
+  if (scopeId.startsWith("team:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
+  return avatarTpl({ key: scopeId, name: avatarName });
+}
+
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
   const label = grantLabel(grant);
   const avatarName = isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label;
   const editable = canSharePersona(persona.role) && !lastOwner;
   return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
-    ${
-      grant.scopeId.startsWith("org:")
-        ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`
-        : avatarTpl({ key: grant.scopeId, name: avatarName })
-    }
+    ${grantAvatar(grant.scopeId, avatarName)}
     <span class="permission-person-label" dir="auto">${label}</span>
     ${
       editable
@@ -309,12 +313,29 @@ async function saveAccess(
   md().redraw();
   try {
     const { access } = await md().fetchPersona(persona.id);
-    await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-      method: "PUT",
-      body: JSON.stringify({
-        access: change(access).map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
-      }),
-    });
+    const payload = change(access).map(({ scopeId, role, pinned }) => ({
+      scopeId,
+      role,
+      ...(pinned ? { pinned } : {}),
+    }));
+    try {
+      await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
+        method: "PUT",
+        body: JSON.stringify({ access: payload }),
+      });
+    } catch (firstErr) {
+      const warning = credentialExposureMessage(firstErr);
+      if (!warning) throw firstErr;
+      if (!window.confirm(warning)) {
+        md().setBusyId(null);
+        md().redraw();
+        return false;
+      }
+      await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
+        method: "PUT",
+        body: JSON.stringify({ access: payload, confirmPublicCredentialAccess: true }),
+      });
+    }
     md().setBusyId(null);
     return true;
   } catch (e) {

@@ -314,6 +314,7 @@ test("a teamed owner's swarm worker can start its default computer mid-turn", as
     forTurn: async () => [team],
     isMember: async (_tenant, id) => id === "alice",
     memberTeams: async (_tenant, id, ids) => new Set(id === "alice" ? ids : []),
+    memberPrincipalIds: async () => ["alice"],
     apply: async () => {},
   };
   const base = createMockAgent();
