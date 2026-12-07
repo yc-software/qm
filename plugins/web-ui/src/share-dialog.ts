@@ -14,7 +14,7 @@ import { api, isSharedScopeId } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
-import { rememberScopeLabels, scopeName, scopePerson, scopePersonLabel } from "./scope-labels";
+import { rememberScopeLabels, scopePerson, scopePersonLabel } from "./scope-labels";
 import { errMessage } from "../../chassis/src/errors";
 import { peopleResults, peopleSearch, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
@@ -53,38 +53,32 @@ function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
   return access.filter((entry) => entry.role !== "owner").map(grantOf);
 }
 
-export function scopeIdentity(
-  scope: string,
-  fallbackLabel?: string | null,
-): { avatar: TemplateResult; label: string; ariaTarget: string } {
+export function scopeIdentity(scope: string, fallbackLabel?: string | null): { avatar: TemplateResult; label: string } {
   if (isOrgScope(scope)) {
     const name = orgDisplayName(appState.me?.companyName);
     return {
       avatar: html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`,
       label: name,
-      ariaTarget: name,
     };
   }
   if (scope.startsWith("personal:")) {
     const name = fallbackLabel?.trim() || scopePersonLabel(scope);
-    return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
+    return { avatar: avatarTpl({ key: scope, name }), label: name };
   }
   if (scope.startsWith("team:")) {
     const name = fallbackLabel?.trim() || `Team ${scope.slice("team:".length)}`;
-    return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
+    return { avatar: avatarTpl({ key: scope, name }), label: name };
   }
   if (isSharedScopeId(scope)) {
-    const title = scopeTitle(scope, fallbackLabel ?? null);
     return {
       avatar: html`<span class="project-member-avatar" aria-hidden="true"
         >${icon(scopeGlyph(scope, fallbackLabel ?? null), 16)}</span
       >`,
-      label: title,
-      ariaTarget: scopeName(scope) ?? fallbackLabel ?? scope,
+      label: scopeTitle(scope, fallbackLabel ?? null),
     };
   }
   const name = fallbackLabel?.trim() || scope;
-  return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
+  return { avatar: avatarTpl({ key: scope, name }), label: name };
 }
 
 export async function openShare(
@@ -240,8 +234,8 @@ export async function openShare(
   const changeGeneral = async (next: GeneralAccess) => {
     if (
       busy ||
+      orgOwned() ||
       next === generalAccess() ||
-      (next === "restricted" && orgOwned()) ||
       (next === "public" && (!offers.public || !externalSharing)) ||
       (publicAccess && !offers.public)
     )
@@ -255,7 +249,7 @@ export async function openShare(
       else {
         if (publicAccess) await post({ public: false });
         const grant = orgGrant();
-        if (next === "org" && !grant && !orgOwned()) await post({ scope: "org", access: "view" });
+        if (next === "org" && !grant) await post({ scope: "org", access: "view" });
         if (next === "restricted" && grant) await post({ scope: grant.scope, access: "none" });
       }
     } catch (e) {
@@ -455,12 +449,12 @@ export async function openShare(
           ${grantees
             .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
             .map((grant) => {
-              const { avatar, label, ariaTarget } = scopeIdentity(grant.scope);
+              const { avatar, label } = scopeIdentity(grant.scope);
               return html`<div class="permission-row">
                 ${avatar}<span class="permission-person-label" dir="auto">${label}</span
                 >${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(
                   grant.permission === "write" ? "manage" : "view",
-                  `Access for ${ariaTarget}`,
+                  `Access for ${label}`,
                   (value) => void change(grant.scope, value),
                   true,
                 )}
@@ -478,18 +472,14 @@ export async function openShare(
                     <span class="permission-person-label">
                       <fieldset
                         class="permission-control general-access-control"
-                        ?disabled=${busy || (publicAccess && !offers.public) || (orgOwned() && !offers.public)}
+                        ?disabled=${busy || orgOwned() || (publicAccess && !offers.public)}
                       >
                         ${menuSelect({
                           value: generalAccess(),
                           ariaLabel: "General access",
                           className: "general-access-menu",
                           options: [
-                            {
-                              value: "restricted",
-                              label: "Restricted",
-                              ...(orgOwned() ? { disabledHint: "Owned by your organization." } : {}),
-                            },
+                            { value: "restricted", label: "Restricted" },
                             { value: "org", label: orgName() },
                             ...(offers.public || publicAccess
                               ? [

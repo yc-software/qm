@@ -88,8 +88,8 @@ const ROLE_HINTS: Record<PersonaRole, string> = {
 };
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
-  const { avatar, label: resolved } = scopeIdentity(grant.scopeId, grant.label);
-  const label = isMe(grant) ? "You" : resolved;
+  const { avatar } = scopeIdentity(grant.scopeId, grant.label);
+  const label = grantLabel(grant);
   const editable = canSharePersona(persona.role) && !lastOwner;
   return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
     ${avatar}

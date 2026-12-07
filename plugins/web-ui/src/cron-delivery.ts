@@ -4,7 +4,7 @@ import type { CronView } from "./crons";
 import { avatarTpl } from "./ui";
 import { icon } from "./icons";
 import { scopeChip } from "./contexts";
-import { friendlyPrincipal, scopePersonLabel } from "./scope-labels";
+import { scopePersonLabel } from "./scope-labels";
 import { sessionsState, sessionTitle } from "./sessions";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 
@@ -17,7 +17,7 @@ function destinationLabel(c: CronView, mine: boolean): TemplateResult | string {
     const link = html`<a href=${deepLinkPath(UI_BASE, "chats", session.id)}>${sessionTitle(session)}</a>`;
     return mine ? html`Your chat: ${link}` : link;
   }
-  if (d.type === "principal") return `${friendlyPrincipal(d.target)}'s DM`;
+  if (d.type === "principal") return `${personName(d.target)}'s DM`;
   if (d.audienceScopeId) return scopeChip(d.audienceScopeId);
   if (d.type === "slack") return d.target.startsWith("D") ? "A Slack DM" : "A Slack channel";
   return d.type === "group" ? "A group DM" : "Somewhere else";
@@ -49,6 +49,10 @@ function copyDestinationLabel(type: string | undefined): string {
   return "Nowhere yet";
 }
 
+function personName(ref: string): string {
+  return scopePersonLabel(ref.startsWith("personal:") ? ref : `personal:${ref}`);
+}
+
 function granteeName(scope: string): TemplateResult | string {
   return scope.startsWith("personal:") ? scopePersonLabel(scope) : scopeChip(scope);
 }
@@ -63,9 +67,9 @@ export function cronDeliveryList(
   if (c.archived) ownStatus = { label: "Archived", tone: "" };
   else if (c.enabled) ownStatus = { label: "On", tone: "on" };
   return html`<div class="cron-card cron-delivery-list">
-    ${deliveryRow(mine ? "You" : friendlyPrincipal(c.owner), destinationLabel(c, mine), ownStatus)}
+    ${deliveryRow(mine ? "You" : personName(c.owner), destinationLabel(c, mine), ownStatus)}
     ${(c.copies ?? []).map((copy) =>
-      deliveryRow(friendlyPrincipal(copy.owner), copyDestinationLabel(copy.deliversTo), COPY_STATUS[copy.status]),
+      deliveryRow(personName(copy.owner), copyDestinationLabel(copy.deliversTo), COPY_STATUS[copy.status]),
     )}
     ${shares.map((g) => deliveryRow(granteeName(g.scope), g.permission === "write" ? "Can view and edit" : "Can view"))}
     ${

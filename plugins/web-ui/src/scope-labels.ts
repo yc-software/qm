@@ -16,18 +16,27 @@ export function friendlyPrincipal(principal: string | undefined): string {
     .join(" ");
 }
 
-export async function loadScopeLabels(scopes: Iterable<string>): Promise<void> {
+export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean> {
   const missing = [...new Set(scopes)].filter(
     (scope) =>
-      (scope.startsWith("personal:") || scope.startsWith("channel:")) && !labels.has(scope) && !requested.has(scope),
+      (scope.startsWith("personal:") || scope.startsWith("channel:")) &&
+      !labels.has(scope) &&
+      !displayNames.has(scope) &&
+      !requested.has(scope),
   );
-  if (!missing.length) return;
-  const query = missing.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
-  const response = await api<{ labels: Record<string, string>; names?: Record<string, string> }>(
-    `/api/scope-labels?${query}`,
-  );
-  rememberScopeLabels(response.labels, response.names);
+  if (!missing.length) return false;
   for (const scope of missing) requested.add(scope);
+  try {
+    const query = missing.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
+    const response = await api<{ labels: Record<string, string>; names?: Record<string, string> }>(
+      `/api/scope-labels?${query}`,
+    );
+    rememberScopeLabels(response.labels, response.names);
+    return true;
+  } catch (e) {
+    for (const scope of missing) requested.delete(scope);
+    throw e;
+  }
 }
 
 export function scopePerson(scope: string): string {
@@ -49,6 +58,9 @@ export function rememberScopeLabels(
   for (const [scope, label] of Object.entries(found ?? {})) labels.set(scope, label);
   for (const [scope, name] of Object.entries(names ?? {})) {
     const trimmed = name.trim();
-    if (trimmed) displayNames.set(scope, trimmed);
+    if (!trimmed) continue;
+    displayNames.set(scope, trimmed);
+    const alias = labels.get(scope);
+    if (alias?.startsWith("personal:")) displayNames.set(alias, trimmed);
   }
 }

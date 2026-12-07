@@ -843,13 +843,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     async canSetAppPublic(idOrName, actor) {
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       if (!d || !(await isAppOwner(d, actor))) return false;
       return d.public === true || publicLinkBlocker(d) === null;
     },
 
     async setAppPublic(idOrName, isPublic, actor) {
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
       await this.assertAppOwner(d, actor);
       if (isPublic && !(await externalSharingAllowed(d.ownerScopeId)))

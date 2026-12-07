@@ -53,6 +53,14 @@ const { vite, close } = await browserEnv({
     }
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
     if (path === "/api/crons") return Promise.resolve(Response.json({ crons }));
+    if (path.startsWith("/api/scope-labels")) {
+      return Promise.resolve(
+        Response.json({
+          labels: { "personal:oidc:auth0|blair-sub": "personal:oidc:auth0|blair-sub" },
+          names: { "personal:oidc:auth0|blair-sub": "Blair Reeves" },
+        }),
+      );
+    }
     return Promise.resolve(Response.json({}));
   },
 });
@@ -133,4 +141,35 @@ test("cron detail menu, delete dialog Escape/reset, failed notice, unsaved edit,
   main.querySelector<HTMLButtonElement>('.cron-row-actions button[aria-label="Disable cron"]')!.click();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(main.querySelector(".cron-detail"), null);
+});
+
+test("linked copy owned by an OIDC recipient renders their resolved display name", async () => {
+  crons.push({
+    id: "c4",
+    ownerScopeId: "personal:tester",
+    owner: "tester",
+    title: "Copied cron",
+    message: "daily digest",
+    schedule: { cron: "0 10 * * *" },
+    enabled: true,
+    createdAt: 3,
+    copies: [{ id: "c4-copy", owner: "oidc:auth0|blair-sub", status: "paused", deliversTo: "principal" }],
+  } as (typeof crons)[number]);
+  try {
+    document.body.innerHTML = '<div id="app"></div><main></main>';
+    const main = document.querySelector("main")!;
+    const { appState } = await vite.ssrLoadModule("/src/shell.ts");
+    const { openCronById, renderCronsPage, resetActiveCron } = await vite.ssrLoadModule("/src/crons.ts");
+    appState.currentView = "crons";
+    appState.mainEl = main;
+    appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
+    resetActiveCron();
+    openCronById("c4");
+    await renderCronsPage();
+    await new Promise((r) => setTimeout(r, 20));
+    const names = [...main.querySelectorAll(".cron-delivery-who")].map((el) => el.textContent?.trim());
+    assert.deepEqual(names, ["You", "Blair Reeves"]);
+  } finally {
+    crons.pop();
+  }
 });

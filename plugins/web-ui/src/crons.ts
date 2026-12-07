@@ -23,7 +23,7 @@ import {
 } from "./cron-format";
 import { tip } from "./tooltip";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
-import { friendlyPrincipal, rememberScopeLabels } from "./scope-labels";
+import { loadScopeLabels, rememberScopeLabels, scopePersonLabel } from "./scope-labels";
 
 export interface CronView {
   id: string;
@@ -186,7 +186,7 @@ function cronScopeLabel(c: CronView): string {
   if (kind === "channel") return c.scopeName ? `#${c.scopeName}` : "a Slack channel";
   if (kind === "org") return "org-wide";
   if (kind === "group") return "group";
-  return c.owner;
+  return scopePersonLabel(`personal:${c.owner}`);
 }
 
 function isPersonalScope(c: CronView): boolean {
@@ -517,13 +517,14 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
           cronDeliveryList(c, mine, mine && !c.copies ? (cronShares.get(c.id) ?? []) : [], () =>
             openShare(
               { type: "cron", id: c.id, title: cronTitle(c), owner: c.ownerScopeId },
-              { onChange: () => void loadCronShares(c.id) },
+              { onChange: () => void loadCronShares(c.id, true) },
             ),
           ),
         )}
         ${manageable ? cronRunHistory(c) : nothing}
         <div class="cron-details">
-          ${scopeChip(c.ownerScopeId, c.scopeName ?? null)} ${mine ? nothing : html`<span>Owner ${c.owner}</span>`}
+          ${scopeChip(c.ownerScopeId, c.scopeName ?? null)}
+          ${mine ? nothing : html`<span>Owner ${scopePersonLabel(`personal:${c.owner}`)}</span>`}
           <span>Created ${new Date(c.createdAt).toLocaleDateString()}</span>
           <span class="cron-id">${c.id}</span>
         </div>
@@ -534,6 +535,19 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
   );
   if (manageable && (shouldRefreshRuns || !cronRuns.has(c.id)) && !cronRunsLoading.has(c.id)) void loadCronRuns(c.id);
   if (mine && (shouldRefreshRuns || !cronShares.has(c.id))) void loadCronShares(c.id);
+  const refs = [
+    ...(!mine && c.owner ? [`personal:${c.owner}`] : []),
+    ...(c.sharedBy ? [`personal:${c.sharedBy}`] : []),
+    ...(c.destination?.type === "principal" ? [`personal:${c.destination.target}`] : []),
+    ...(c.copies ?? []).map((copy) => `personal:${copy.owner}`),
+  ];
+  if (refs.length) {
+    void loadScopeLabels(refs).then((loaded) => {
+      if (!loaded || activeCronId !== c.id || appState.currentView !== "crons") return;
+      const current = cronList.find((x) => x.id === c.id) ?? visibleCronList.find((x) => x.id === c.id) ?? c;
+      openCron(current);
+    });
+  }
 }
 
 function cronSection(title: string, body: TemplateResult, aside: TemplateResult | typeof nothing = nothing) {
@@ -595,7 +609,7 @@ function cronTitleTpl(c: CronView, manageable: boolean): TemplateResult {
 
 function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
   if (!c.sharedFrom) return nothing;
-  const from = c.sharedBy ? friendlyPrincipal(c.sharedBy) : "a teammate";
+  const from = c.sharedBy ? scopePersonLabel(`personal:${c.sharedBy}`) : "a teammate";
   if (c.forkedAt || c.enabled)
     return html`<div class="cron-banner">
       <span>Shared by <strong>${from}</strong>${c.forkedAt ? " · your edited copy" : " · linked to their cron"}</span>
@@ -755,13 +769,16 @@ function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
   );
 }
 
-async function loadCronShares(id: string): Promise<void> {
+async function loadCronShares(id: string, refresh = false): Promise<void> {
   try {
-    const r = await api<{
-      grantees: Array<{ scope: string; permission: "read" | "write" }>;
-      labels?: Record<string, string>;
-      names?: Record<string, string>;
-    }>(`/api/shares/cron/${encodeURIComponent(id)}`);
+    const [r] = await Promise.all([
+      api<{
+        grantees: Array<{ scope: string; permission: "read" | "write" }>;
+        labels?: Record<string, string>;
+        names?: Record<string, string>;
+      }>(`/api/shares/cron/${encodeURIComponent(id)}`),
+      refresh ? refreshCrons() : Promise.resolve(true),
+    ]);
     rememberScopeLabels(r.labels, r.names);
     cronShares.set(id, r.grantees ?? []);
   } catch {
