@@ -84,14 +84,6 @@ function claimTargetsOf(
 const TERMINAL_PROVIDER_CODES = new Set(["bad_request", "context_too_long", "refusal"]);
 const TERMINAL_HTTP_STATUSES = new Set([400, 413, 422]);
 
-function isContextTooLongError(error: unknown): boolean {
-  if (error instanceof ProviderTurnError) return error.code === "context_too_long";
-  if (!error || typeof error !== "object") return false;
-  const record = error as { status?: unknown; statusCode?: unknown };
-  const status = typeof record.status === "number" ? record.status : record.statusCode;
-  return status === 413;
-}
-
 function isTerminalExtractionError(error: unknown): boolean {
   if (error instanceof MalformedExtractionError) return true;
   if (error instanceof ProviderTurnError) return TERMINAL_PROVIDER_CODES.has(error.code);
@@ -276,7 +268,11 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         break;
       } catch (error) {
         if (signal.aborted) return;
-        if (isContextTooLongError(error) && extractable.length > 1) {
+        if (
+          isTerminalExtractionError(error) &&
+          !(error instanceof MalformedExtractionError) &&
+          extractable.length > 1
+        ) {
           const keep = Math.floor(extractable.length / 2);
           let seen = 0;
           end = slice.findIndex((entry) => entry.item !== undefined && ++seen === keep) + 1;

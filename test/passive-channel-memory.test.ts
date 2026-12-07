@@ -755,11 +755,11 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
           raw: "402",
         });
       if (prompt.includes("batch-1") && prompt.includes("batch-3"))
-        throw new ProviderTurnError("context exceeded", {
-          code: "context_too_long",
+        throw new ProviderTurnError("prompt is too long", {
+          code: "bad_request",
           retryable: false,
-          status: 413,
-          raw: "413",
+          status: 400,
+          raw: "400",
         });
       if (prompt.includes("Trigger safety refusal"))
         throw new ProviderTurnError("policy refusal", { code: "refusal", retryable: false, raw: "refusal" });
