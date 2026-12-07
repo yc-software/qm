@@ -255,7 +255,10 @@ export function createNotebookMemory(store: FactStore): MemoryService {
       });
       if (!entries.length && !context?.beforeCommit) return 0;
       return store.transact(scopeId, async (tx) => {
-        if (context?.beforeCommit && tx.client && !(await context.beforeCommit(tx.client))) return 0;
+        if (context?.beforeCommit) {
+          if (!tx.client) throw new Error("beforeCommit requires transactional FactStore client");
+          if (!(await context.beforeCommit(tx.client))) return 0;
+        }
         if (!entries.length) return 0;
         const existing = new Map((await tx.list()).map((fact) => [normalizeClaim(fact.text), fact]));
         let added = 0;

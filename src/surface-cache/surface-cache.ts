@@ -455,6 +455,7 @@ export function createPostgresSurfaceCache(
             AND m.container = r.container AND m.ts = r.ts
            WHERE ${PASSIVE_MEMORY_PREDICATE}
              AND COALESCE(m.edited_at, 0) = r.edited_at
+           ORDER BY m.surface ASC, m.account ASC, m.container ASC, m.ts ASC
            FOR UPDATE OF m
          )
          UPDATE channel_messages m

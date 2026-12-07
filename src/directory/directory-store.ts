@@ -31,6 +31,29 @@ export interface ChannelMembershipFacts extends ScopeMembershipFacts {
   isPrivate: boolean | undefined;
 }
 
+export interface RosterCoverageRoom {
+  surface: string;
+  id: string;
+  kind?: "channel" | "group";
+}
+
+export interface RosterCoverageInfo {
+  kind: "channel" | "group";
+  covers: boolean;
+  isExternal: boolean;
+  observed: boolean;
+}
+
+export interface RosterCoverageResult {
+  rooms: Map<string, RosterCoverageInfo>;
+  channelsSyncedAt?: number;
+  groupsSyncedAt?: number;
+}
+
+export function rosterCoverageKey(surface: string, id: string): string {
+  return `${surface}\0${id}`;
+}
+
 export interface ChannelMembership {
   channelId: string;
   principalId: string;
@@ -91,10 +114,7 @@ export interface DirectoryStore {
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
-  rosterCoverage(
-    tenant: Tenant,
-    rooms: readonly { id: string; kind?: "channel" | "group" }[],
-  ): Promise<Map<string, { kind: "channel" | "group"; covers: boolean; isExternal: boolean }>>;
+  rosterCoverage(tenant: Tenant, rooms: readonly RosterCoverageRoom[]): Promise<RosterCoverageResult>;
   replaceGroups(
     groupMembers: GroupMembership[],
     syncedAt?: number,

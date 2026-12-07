@@ -7,10 +7,12 @@ import {
   MAX_CANDIDATES,
   groupParticipantsKey,
   normDirectoryQuery,
+  rosterCoverageKey,
   type ChannelMembershipFacts,
   type DirectoryChannel,
   type DirectoryMember,
   type DirectoryStore,
+  type RosterCoverageInfo,
   type ScopeMembershipFacts,
 } from "./directory-store.ts";
 import { createDirectorySync } from "./directory-sync.ts";
@@ -278,39 +280,69 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async rosterCoverage(tenant, rooms) {
-      const out = new Map<string, { kind: "channel" | "group"; covers: boolean; isExternal: boolean }>();
-      const channelIds = [...new Set(rooms.filter((r) => r.kind !== "group").map((r) => r.id))];
-      const groupIds = [...new Set(rooms.filter((r) => r.kind !== "channel").map((r) => r.id))];
-      if (!channelIds.length && !groupIds.length) return out;
-      const rows = await pg.forTenant(tenant).q(
-        `SELECT 'channel' AS kind, channel_id AS id, roster_known, is_external
-         FROM directory_channels
-         WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])
-         UNION ALL
-         SELECT 'group' AS kind, group_id AS id, roster_known, FALSE AS is_external
-         FROM directory_groups
-         WHERE tenant_id = $1 AND org_id = $2 AND surface = 'slack' AND group_id = ANY($4::text[])`,
-        [tenant.id, orgId, channelIds, groupIds],
-      );
+      const out = new Map<string, RosterCoverageInfo>();
+      const channelIds = [
+        ...new Set(rooms.filter((r) => r.surface === "slack" && r.kind !== "group").map((r) => r.id)),
+      ];
+      const groupMap = new Map<string, { surface: string; id: string }>();
+      for (const r of rooms) {
+        if (r.kind !== "channel") groupMap.set(rosterCoverageKey(r.surface, r.id), { surface: r.surface, id: r.id });
+      }
+      const groupRooms = [...groupMap.values()];
+      if (!channelIds.length && !groupRooms.length) return { rooms: out };
+      const hasSlack = rooms.some((r) => r.surface === "slack");
+      const [rows, syncRows] = await Promise.all([
+        pg.forTenant(tenant).q(
+          `SELECT 'channel' AS kind, 'slack' AS surface, channel_id AS id, roster_known, is_external, observed_at
+           FROM directory_channels
+           WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])
+           UNION ALL
+           SELECT 'group' AS kind, g.surface, g.group_id AS id, g.roster_known, FALSE AS is_external, g.observed_at
+           FROM unnest($4::text[], $5::text[]) AS req(surface, group_id)
+           JOIN directory_groups g
+             ON g.tenant_id = $1 AND g.org_id = $2 AND g.surface = req.surface AND g.group_id = req.group_id`,
+          [tenant.id, orgId, channelIds, groupRooms.map((g) => g.surface), groupRooms.map((g) => g.id)],
+        ),
+        hasSlack
+          ? pg
+              .forTenant(tenant)
+              .q(
+                `SELECT channels_synced_at, groups_synced_at FROM directory_sync WHERE tenant_id = $1 AND org_id = $2`,
+                [tenant.id, orgId],
+              )
+          : Promise.resolve([]),
+      ]);
       for (const row of rows) {
-        const id = row.id as string;
+        const key = rosterCoverageKey(row.surface as string, row.id as string);
         const kind = row.kind as "channel" | "group";
         const covers = rosterCoversAudience(row);
         const isExternal = row.is_external === true;
-        const prev = out.get(id);
+        const observed = row.observed_at != null;
+        const prev = out.get(key);
         if (!prev) {
-          out.set(id, { kind, covers, isExternal });
+          out.set(key, { kind, covers, isExternal, observed });
         } else if (prev.kind !== "channel" && kind === "channel") {
-          out.set(id, { kind, covers: prev.covers && covers, isExternal: prev.isExternal || isExternal });
+          out.set(key, {
+            kind,
+            covers: prev.covers && covers,
+            isExternal: prev.isExternal || isExternal,
+            observed: prev.observed || observed,
+          });
         } else {
-          out.set(id, {
+          out.set(key, {
             kind: prev.kind,
             covers: prev.covers && covers,
             isExternal: prev.isExternal || isExternal,
+            observed: prev.observed || observed,
           });
         }
       }
-      return out;
+      const sync = syncRows[0];
+      return {
+        rooms: out,
+        ...(sync?.channels_synced_at != null ? { channelsSyncedAt: Number(sync.channels_synced_at) } : {}),
+        ...(sync?.groups_synced_at != null ? { groupsSyncedAt: Number(sync.groups_synced_at) } : {}),
+      };
     },
 
     async channelMemberIds(channelId) {

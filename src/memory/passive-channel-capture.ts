@@ -1,5 +1,12 @@
 import type { ModelUtilities } from "../agent/agent.ts";
-import type { DirectoryMember, DirectoryStore } from "../directory/directory-store.ts";
+import { ProviderTurnError } from "../core/turn-error.ts";
+import {
+  rosterCoverageKey,
+  type DirectoryMember,
+  type DirectoryStore,
+  type RosterCoverageResult,
+  type RosterCoverageRoom,
+} from "../directory/directory-store.ts";
 import { withModelRequestContext } from "../model/request-context.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { mentionedUserIds, resolveMentions } from "../slack/mrkdwn.ts";
@@ -17,8 +24,9 @@ import type { Tenant } from "../tenants/context.ts";
 import { scopeActor, scopeId, type ScopeId } from "../types.ts";
 import { forEachConcurrent } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
+import { headSlice } from "../util/text.ts";
 import type { MemoryService } from "./memory-service.ts";
-import { extractChannelMessages, formatChannelMessages } from "./strategies/per-turn.ts";
+import { MalformedExtractionError, extractChannelMessages, formatChannelMessages } from "./strategies/per-turn.ts";
 import type { MemoryChannelMessage } from "./strategy.ts";
 
 const PASSIVE_PAGE_SIZE = 100;
@@ -76,34 +84,47 @@ function claimTargetsOf(
   }));
 }
 
-function isNonRetryableClientError(error: unknown): boolean {
+const TERMINAL_PROVIDER_CODES = new Set(["bad_request", "context_too_long", "refusal"]);
+const TERMINAL_HTTP_STATUSES = new Set([400, 413, 422]);
+
+function isTerminalExtractionError(error: unknown): boolean {
+  if (error instanceof MalformedExtractionError) return true;
+  if (error instanceof ProviderTurnError) return TERMINAL_PROVIDER_CODES.has(error.code);
   if (!error || typeof error !== "object") return false;
   const record = error as { status?: unknown; statusCode?: unknown };
   const status = typeof record.status === "number" ? record.status : record.statusCode;
-  return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
+  return typeof status === "number" && TERMINAL_HTTP_STATUSES.has(status);
 }
 
 function roomKey(room: PassiveMemoryCursor): string {
   return `${room.surface}\0${room.account}\0${room.container}`;
 }
 
-function roomEligibility(
-  room: PassiveMemoryRoom,
-  coverage: ReadonlyMap<string, { kind: "channel" | "group"; covers: boolean; isExternal: boolean }>,
-  quietElapsed: boolean,
-): RoomEligibility {
+function slackSyncCovers(kind: PassiveMemoryRoom["kind"], latestAt: number, coverage: RosterCoverageResult): boolean {
+  const channelsSynced = coverage.channelsSyncedAt !== undefined && coverage.channelsSyncedAt > latestAt;
+  const groupsSynced = coverage.groupsSyncedAt !== undefined && coverage.groupsSyncedAt > latestAt;
+  if (kind === "channel") return channelsSynced;
+  if (kind === "group") return groupsSynced;
+  return channelsSynced && groupsSynced;
+}
+
+function roomEligibility(room: PassiveMemoryRoom, coverage: RosterCoverageResult): RoomEligibility {
   if (room.kind === "dm") return { status: "ineligible" };
   if (room.surface === "slack") {
     if (room.container.startsWith("D")) return { status: "ineligible" };
-    const info = coverage.get(room.container);
-    if (!info) return { status: "defer" };
+    const info = coverage.rooms.get(rosterCoverageKey("slack", room.container));
+    if (!info) {
+      return slackSyncCovers(room.kind, room.latestAt, coverage) ? { status: "ineligible" } : { status: "defer" };
+    }
     if (info.covers) return { status: "eligible", scope: scopeId(info.kind, room.container) };
-    if (!info.isExternal && !quietElapsed) return { status: "defer" };
+    if (!info.isExternal && !info.observed) return { status: "defer" };
     return { status: "ineligible" };
   }
   if (room.surface === GENERIC_CHAT) {
     const parsed = parseGenericChatRef(room.container);
-    if (!parsed || parsed.kind !== "group") return { status: "ineligible" };
+    if (!parsed || parsed.kind !== "group" || parsed.thread !== undefined) return { status: "ineligible" };
+    const info = coverage.rooms.get(rosterCoverageKey(GENERIC_CHAT, room.container));
+    if (!info || !info.covers) return { status: "ineligible" };
     return { status: "eligible", scope: scopeId("group", room.container) };
   }
   return { status: "ineligible" };
@@ -189,6 +210,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
   let running: Promise<void> | undefined;
   let active: AbortController | undefined;
   let rotation = 0;
+  const unconfiguredTenants = new Set<string>();
 
   interface ReadyRoomWork {
     tenantId: string;
@@ -224,7 +246,10 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         processed.push(message);
         continue;
       }
-      const text = rawText.length > MAX_PASSIVE_MESSAGE_CHARS ? rawText.slice(0, MAX_PASSIVE_MESSAGE_CHARS) : rawText;
+      const text =
+        rawText.length > MAX_PASSIVE_MESSAGE_CHARS
+          ? headSlice(rawText, MAX_PASSIVE_MESSAGE_CHARS).toWellFormed()
+          : rawText.toWellFormed();
       const author = message.authorName || member?.displayName || message.authorId || "someone";
       const lineChars = author.length + text.length + 3;
       if (extractable.length > 0 && batchChars + lineChars > MAX_PASSIVE_BATCH_CHARS) break;
@@ -246,14 +271,21 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
       );
     } catch (error) {
       if (signal.aborted) return;
-      if (isNonRetryableClientError(error)) {
+      if (isTerminalExtractionError(error)) {
         onError(error, scope);
         await deps.surfaceCache.claimMemoryBatch(tenant, targets, { allOrNothing: true });
         return;
       }
       throw error;
     }
-    if (signal.aborted || extracted === undefined) return;
+    if (signal.aborted) return;
+    if (extracted === undefined) {
+      if (!unconfiguredTenants.has(tenant.id)) {
+        unconfiguredTenants.add(tenant.id);
+        onError(new Error("passive channel capture skipped: no utility model route configured"), scope);
+      }
+      return;
+    }
 
     if (!extracted.length) {
       await deps.surfaceCache.claimMemoryBatch(tenant, targets, { allOrNothing: true });
@@ -303,15 +335,25 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     });
     if (!rooms.length || signal.aborted) return { work: [] };
 
-    const slackRooms = rooms
-      .filter((r) => r.surface === "slack" && r.kind !== "dm")
-      .map((r) => ({
-        id: r.container,
-        ...(r.kind === "channel" || r.kind === "group" ? { kind: r.kind } : {}),
-      }));
-    const coverage = slackRooms.length
-      ? await deps.directory.rosterCoverage(tenant, slackRooms)
-      : new Map<string, { kind: "channel" | "group"; covers: boolean; isExternal: boolean }>();
+    const coverageRooms: RosterCoverageRoom[] = [];
+    for (const r of rooms) {
+      if (r.kind === "dm") continue;
+      if (r.surface === "slack" && !r.container.startsWith("D")) {
+        coverageRooms.push({
+          surface: "slack",
+          id: r.container,
+          ...(r.kind === "channel" || r.kind === "group" ? { kind: r.kind } : {}),
+        });
+      } else if (r.surface === GENERIC_CHAT) {
+        const parsed = parseGenericChatRef(r.container);
+        if (parsed && parsed.kind === "group" && parsed.thread === undefined) {
+          coverageRooms.push({ surface: GENERIC_CHAT, id: r.container, kind: "group" });
+        }
+      }
+    }
+    const coverage: RosterCoverageResult = coverageRooms.length
+      ? await deps.directory.rosterCoverage(tenant, coverageRooms)
+      : { rooms: new Map() };
 
     const ineligibleRooms: PassiveMemoryCursor[] = [];
     const quietCandidates: Array<{ room: PassiveMemoryRoom; scope: ScopeId }> = [];
@@ -319,7 +361,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
 
     for (const room of rooms) {
       const quietElapsed = deps.quietMs <= 0 || clock() - room.latestAt >= deps.quietMs;
-      const eligibility = roomEligibility(room, coverage, quietElapsed);
+      const eligibility = roomEligibility(room, coverage);
       if (eligibility.status === "defer") continue;
       if (eligibility.status === "ineligible") {
         ineligibleRooms.push(room);
@@ -398,6 +440,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
 
   async function run(): Promise<void> {
     if (!deps.agent.oneShot) return;
+    unconfiguredTenants.clear();
     const controller = (active = new AbortController());
     try {
       await deps.leaderLease.hold(LEADER_LEASE_KEY, async (lost) => {
