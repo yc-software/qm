@@ -79,7 +79,6 @@ import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeL
 import {
   desktopClientForTurn,
   introducesUser,
-  isCronFire,
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
@@ -597,16 +596,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personSpoke = !sessionTurn && (humanTurn || authoredDetection);
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
-      const ownWorkTurn =
-        humanInput ||
-        (personFireTurn && isCronFire(input)) ||
-        (input.botActor !== true && delegatedOrigin?.kind === "human");
-      const modelAccount =
-        !external && ownWorkTurn && deps.userModelCredentials
-          ? (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
-          : "company";
-      if (modelAccount !== input.modelAccount && input.runId && input.runLeaseToken)
-        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       if (
         storedSession &&
         !(swarmBinding && swarmBinding.rootSessionId !== storedSession.id) &&
@@ -659,6 +648,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (admissionRefusal) return admissionRefusal;
 
       const scopeId = deps.resolution.scopeFor(conversation, actor);
+      const delegatingRequest =
+        sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
+      const ownWorkTurn =
+        !external &&
+        input.botActor !== true &&
+        !input.swarm &&
+        (sessionTurn
+          ? delegatingRequest?.actor.id === actor.id
+          : humanInput || (!input.personaId && scopeId === personalScope(actor.id)));
+      const modelAccount =
+        ownWorkTurn && deps.userModelCredentials
+          ? ((sessionTurn
+              ? delegatingRequest?.modelAccount
+              : (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))) ?? "company")
+          : "company";
+      if (modelAccount !== input.modelAccount && input.runId && input.runLeaseToken)
+        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;

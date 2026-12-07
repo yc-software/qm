@@ -178,6 +178,10 @@ export function createTodoService(deps: {
       return Boolean(updated);
     },
 
+    async manages(cron: Cron): Promise<boolean> {
+      return cron.ownerScopeId.startsWith("personal:") && (await deps.store.get(cron.owner))?.cronId === cron.id;
+    },
+
     async skipFire(cron: Cron): Promise<string | undefined> {
       if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
       const profile = await deps.store.get(cron.owner);
