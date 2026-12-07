@@ -308,7 +308,8 @@ export function createPostgresSurfaceCache(
       const after = opts.after;
       const rows = await pg.forTenant(tenant).q(
         `WITH pending_containers AS (
-           SELECT surface, account, container, MIN(ts) AS oldest_ts
+           SELECT surface, account, container, MIN(ts) AS oldest_ts,
+                  MAX(GREATEST(COALESCE(edited_at, 0), created_at)) AS latest_at
            FROM channel_messages
            WHERE tenant_id = $1 AND org_id = $2 AND ${PASSIVE_MEMORY_PREDICATE}
            GROUP BY surface, account, container
@@ -321,6 +322,7 @@ export function createPostgresSurfaceCache(
                 p.account AS batch_account,
                 p.container AS batch_container,
                 p.oldest_ts AS batch_oldest_ts,
+                p.latest_at AS batch_latest_at,
                 s.kind AS batch_kind,
                 ${ALIASED_MESSAGE_COLUMNS}
          FROM pending_containers p
@@ -355,6 +357,7 @@ export function createPostgresSurfaceCache(
           account: r.batch_account as string,
           container: r.batch_container as string,
           oldestTs: r.batch_oldest_ts as string,
+          latestAt: Number(r.batch_latest_at),
           ...(r.batch_kind === "channel" || r.batch_kind === "dm" || r.batch_kind === "group"
             ? { kind: r.batch_kind as "channel" | "dm" | "group" }
             : {}),

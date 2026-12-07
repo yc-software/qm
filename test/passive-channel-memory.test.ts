@@ -326,13 +326,14 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
     ...Array.from({ length: 50 }, (_, i) =>
       msg("C_QUIET50", `300.${String(i).padStart(2, "0")}`, `Note ${i}`, { authorName: "Maya", createdAt: 10_000 }),
     ),
+    msg("C_QUIET50", "300.50", "Fresh 51st message", { authorName: "Maya", createdAt: 18_000 }),
   ]);
 
   let now = 12_000;
   let mode: "malformed" | "fail" | "edit-midflight" | "normal" = "malformed";
   const errors: unknown[] = [];
   const { agent, calls } = recordingAgent(async (_system, prompt) => {
-    if (prompt.includes("Note 0")) return "[]";
+    if (prompt.includes("Note 0") || prompt.includes("Fresh 51st message")) return "[]";
     if (mode === "malformed") return "not valid json";
     if (mode === "fail") throw new Error("provider 503");
     if (mode === "edit-midflight") {
@@ -365,19 +366,20 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
 
   now = 20_000;
   await capture.tick();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.equal(errors.length, 1);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
+  assert.equal((await surfaceCache.readMessages("C_QUIET50"))[0]!.memoryClaimed, undefined);
 
   mode = "fail";
   await capture.tick();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   assert.equal(errors.length, 2);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
   mode = "edit-midflight";
   await capture.tick();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   assert.equal(await memory.read(scopeId("channel", "C_CAS")), "");
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
@@ -396,6 +398,7 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
     assert.equal(errors.length, 3);
     assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
     assert.equal(await memory.read(scopeId("channel", "C_CAS")), "");
+    assert.equal((await surfaceCache.readMessages("C_QUIET50"))[0]!.memoryClaimed, true);
   } finally {
     await admin.query(
       "DROP TRIGGER IF EXISTS test_fail_insert ON memory_facts; DROP FUNCTION IF EXISTS fail_memory_facts_insert();",
@@ -404,7 +407,7 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
   }
 
   await capture.tick();
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, true);
   assert.match(await memory.read(scopeId("channel", "C_CAS")), /Launch moved to Wednesday/);
   assert.doesNotMatch(await memory.read(scopeId("channel", "C_CAS")), /Tuesday/);
@@ -415,7 +418,7 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
   now = 60_000;
   await capture.tick();
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 8);
   assert.match(await memory.read(scopeId("channel", "C_CAS")), /Launch moved to Thursday/);
 });
 

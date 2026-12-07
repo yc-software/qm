@@ -1,9 +1,8 @@
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { DirectoryMember, DirectoryStore } from "../directory/directory-store.ts";
-import { foldPrincipalId } from "../directory/person.ts";
 import { withModelRequestContext } from "../model/request-context.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
-import { resolveMentions } from "../slack/mrkdwn.ts";
+import { mentionedUserIds, resolveMentions } from "../slack/mrkdwn.ts";
 import type {
   CachedMessage,
   MemoryClaimTarget,
@@ -35,7 +34,7 @@ export interface PassiveChannelCaptureDeps {
     SurfaceCache,
     "claimPassiveMemoryTenants" | "readPendingPassiveMemoryBatches" | "claimMemoryBatch"
   >;
-  directory: Pick<DirectoryStore, "list" | "rosterCoverage">;
+  directory: Pick<DirectoryStore, "getMany" | "getBySlackIds" | "rosterCoverage">;
   leaderLease: LeaderLease;
   quietMs: number;
   onError?: (error: unknown, scopeId?: ScopeId) => void;
@@ -47,6 +46,12 @@ type RoomEligibility = { status: "eligible"; scope: ScopeId } | { status: "ineli
 interface TenantSweepState {
   tenantId: string;
   cursor?: PassiveMemoryCursor;
+}
+
+interface TenantMemberCache {
+  bySlackId: Map<string, DirectoryMember | null>;
+  byPrincipalId: Map<string, DirectoryMember | null>;
+  namesBySlackId: Map<string, string>;
 }
 
 function claimTargetsOf(batch: PassiveMemoryBatch): MemoryClaimTarget[] {
@@ -77,21 +82,67 @@ function roomEligibility(
   return { status: "ineligible" };
 }
 
-function buildMemberLookup(roster: readonly DirectoryMember[]): {
-  byId: Map<string, DirectoryMember>;
-  namesBySlackId: Map<string, string>;
-} {
-  const byId = new Map<string, DirectoryMember>();
-  const namesBySlackId = new Map<string, string>();
-  for (const member of roster) {
-    byId.set(member.principalId, member);
-    byId.set(foldPrincipalId(member.principalId), member);
-    if (member.slackId) {
-      byId.set(member.slackId, member);
-      if (member.displayName) namesBySlackId.set(member.slackId, member.displayName);
+function emptyMemberCache(): TenantMemberCache {
+  return { bySlackId: new Map(), byPrincipalId: new Map(), namesBySlackId: new Map() };
+}
+
+async function hydratePageMembers(
+  ready: ReadonlyArray<{ batch: PassiveMemoryBatch; scope: ScopeId }>,
+  directory: Pick<DirectoryStore, "getMany" | "getBySlackIds">,
+  cache: TenantMemberCache,
+): Promise<void> {
+  const missingSlack = new Set<string>();
+  const missingPrincipal = new Set<string>();
+  for (const { batch } of ready) {
+    for (const message of batch.messages) {
+      if (batch.surface === "slack") {
+        if (message.authorId) {
+          if (message.authorId.includes("@")) {
+            if (!cache.byPrincipalId.has(message.authorId)) missingPrincipal.add(message.authorId);
+          } else if (!cache.bySlackId.has(message.authorId)) {
+            missingSlack.add(message.authorId);
+          }
+        }
+        if (message.text.includes("<@")) {
+          for (const id of mentionedUserIds(message.text)) {
+            if (!message.mentions?.[id] && !cache.bySlackId.has(id)) missingSlack.add(id);
+          }
+        }
+      } else if (message.authorId && !cache.byPrincipalId.has(message.authorId)) {
+        missingPrincipal.add(message.authorId);
+      }
     }
   }
-  return { byId, namesBySlackId };
+  const [slackMembers, principalMembers] = await Promise.all([
+    missingSlack.size
+      ? directory.getBySlackIds([...missingSlack])
+      : Promise.resolve(new Map<string, DirectoryMember>()),
+    missingPrincipal.size
+      ? directory.getMany([...missingPrincipal])
+      : Promise.resolve(new Map<string, DirectoryMember>()),
+  ]);
+  for (const id of missingSlack) {
+    const member = slackMembers.get(id) ?? null;
+    cache.bySlackId.set(id, member);
+    if (member?.displayName) cache.namesBySlackId.set(id, member.displayName);
+  }
+  for (const id of missingPrincipal) {
+    const member = principalMembers.get(id) ?? null;
+    cache.byPrincipalId.set(id, member);
+    if (member?.slackId && member.displayName) cache.namesBySlackId.set(member.slackId, member.displayName);
+  }
+}
+
+function memberForMessage(
+  surface: string,
+  authorId: string | undefined,
+  cache: TenantMemberCache,
+): DirectoryMember | undefined {
+  if (!authorId) return undefined;
+  if (surface === "slack" && !authorId.includes("@")) {
+    return cache.bySlackId.get(authorId) ?? undefined;
+  }
+  return cache.byPrincipalId.get(authorId) ?? undefined;
 }
 
 function formatMessageText(
@@ -99,14 +150,10 @@ function formatMessageText(
   surface: string,
   namesBySlackId: ReadonlyMap<string, string>,
 ): string {
-  if (surface !== "slack") return message.text;
-  if (!namesBySlackId.size && !message.mentions) return message.text;
-  if (!message.mentions) return resolveMentions(message.text, namesBySlackId);
-  const combined = new Map(namesBySlackId);
-  for (const [id, name] of Object.entries(message.mentions)) {
-    if (name) combined.set(id, name);
-  }
-  return resolveMentions(message.text, combined);
+  if (surface !== "slack" || !message.text.includes("<@")) return message.text;
+  const local = message.mentions;
+  if (!local) return namesBySlackId.size ? resolveMentions(message.text, namesBySlackId) : message.text;
+  return resolveMentions(message.text, { get: (id) => local[id] || namesBySlackId.get(id) });
 }
 
 export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): PassiveChannelCapture {
@@ -120,22 +167,20 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     tenant: Tenant,
     batch: PassiveMemoryBatch,
     scope: ScopeId,
-    lookup: ReturnType<typeof buildMemberLookup>,
+    cache: TenantMemberCache,
     signal: AbortSignal,
   ): Promise<void> {
     const { messages } = batch;
     const targets = claimTargetsOf(batch);
     const extractable: MemoryChannelMessage[] = [];
     for (const message of messages) {
-      const member = message.authorId
-        ? (lookup.byId.get(message.authorId) ?? lookup.byId.get(foldPrincipalId(message.authorId)))
-        : undefined;
+      const member = memberForMessage(batch.surface, message.authorId, cache);
       if (batch.surface === "slack") {
         if (!member || member.isBot || member.type !== "internal") continue;
       } else if (member && (member.isBot || member.type !== "internal")) {
         continue;
       }
-      const text = formatMessageText(message, batch.surface, lookup.namesBySlackId).trim();
+      const text = formatMessageText(message, batch.surface, cache.namesBySlackId).trim();
       if (!text) continue;
       extractable.push({
         author: message.authorName || member?.displayName || message.authorId || "someone",
@@ -192,7 +237,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
   async function sweepTenantPage(
     tenant: Tenant,
     cursor: PassiveMemoryCursor | undefined,
-    lookupCache: Map<string, ReturnType<typeof buildMemberLookup>>,
+    memberCaches: Map<string, TenantMemberCache>,
     signal: AbortSignal,
   ): Promise<PassiveMemoryCursor | undefined> {
     const batches = await deps.surfaceCache.readPendingPassiveMemoryBatches(
@@ -221,8 +266,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         ineligibleTargets.push(...claimTargetsOf(batch));
         continue;
       }
-      const latestAt = batch.messages.reduce((max, m) => Math.max(max, m.editedAt ?? m.createdAt), 0);
-      if (deps.quietMs > 0 && clock() - latestAt < deps.quietMs) continue;
+      if (deps.quietMs > 0 && clock() - batch.latestAt < deps.quietMs) continue;
       ready.push({ batch, scope: eligibility.scope });
     }
 
@@ -231,15 +275,16 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     }
 
     if (ready.length && !signal.aborted) {
-      let lookup = lookupCache.get(tenant.id);
-      if (!lookup) {
-        lookup = buildMemberLookup(await deps.directory.list());
-        lookupCache.set(tenant.id, lookup);
+      let cache = memberCaches.get(tenant.id);
+      if (!cache) {
+        cache = emptyMemberCache();
+        memberCaches.set(tenant.id, cache);
       }
+      await hydratePageMembers(ready, deps.directory, cache);
       for (const { batch, scope } of ready) {
         if (signal.aborted) return undefined;
         try {
-          await processBatch(tenant, batch, scope, lookup, signal);
+          await processBatch(tenant, batch, scope, cache, signal);
         } catch (error) {
           if (signal.aborted) return undefined;
           onError(error, scope);
@@ -270,14 +315,14 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         if (!claimed.length || controller.signal.aborted) return;
         const start = rotation++ % claimed.length;
         const ordered = [...claimed.slice(start), ...claimed.slice(0, start)];
-        const lookupCache = new Map<string, ReturnType<typeof buildMemberLookup>>();
+        const memberCaches = new Map<string, TenantMemberCache>();
         let activeTenants: TenantSweepState[] = ordered.map(({ tenantId }) => ({ tenantId }));
         while (activeTenants.length && !controller.signal.aborted) {
           const nextRound: TenantSweepState[] = [];
           for (const state of activeTenants) {
             if (controller.signal.aborted) return;
             const nextCursor = await inTenant(state.tenantId, (tenant) =>
-              sweepTenantPage(tenant, state.cursor, lookupCache, controller.signal),
+              sweepTenantPage(tenant, state.cursor, memberCaches, controller.signal),
             ).catch((error) => {
               if (!controller.signal.aborted) onError(error);
               return undefined;

@@ -149,6 +149,7 @@ export interface PassiveMemoryBatch {
   account: string;
   container: string;
   oldestTs: string;
+  latestAt: number;
   kind?: "channel" | "dm" | "group";
   messages: CachedMessage[];
 }
