@@ -34,6 +34,7 @@ async function conversation(built: ReturnType<typeof buildApp>, threadRef: strin
 test("a subagent shows its delegated tasks while the parent's completion wake stays hidden", async () => {
   const built = buildApp(testConfig({ memoryCapture: "off" }));
   const { syscalls } = await conversation(built, "dm:U1:subagent-visibility", { surfaceTools: true });
+  await built.userModelCredentials.setApiKey("U1", "openai", "personal-openai");
   await built.config.setPersonalModelAuth("U1", true, "openai");
   const finished = async (lookup: () => Promise<Run | null | undefined>) => {
     let run: Run | null | undefined;
@@ -248,6 +249,7 @@ for (const fork of [false, true]) {
       surface: "web",
       text: "start another task",
     });
+    await built.userModelCredentials.setApiKey("U1", "openai", "personal-openai");
     await built.config.setPersonalModelAuth("U1", true, "openai");
     const out = await startSession(built.app, built.sessions, "U1", {
       scopeId: session.scopeId,
@@ -259,7 +261,7 @@ for (const fork of [false, true]) {
     });
     assert.ok("session" in out);
     const queued = (await built.runs.list({ threadRef: out.session.threadRef, limit: 1 }).then(([run]) => run))!;
-    assert.equal(queued.request.modelAccount, "company");
+    assert.equal(queued.request.modelAccount, "openai");
     built.runtime.start();
     await settle(async () => (await built.runs.get(queued.id))!.status === "done");
     const run = (await built.runs.get(queued.id))!;

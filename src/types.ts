@@ -472,6 +472,7 @@ export interface TurnRequest {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
+  modelAccount?: "company";
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;

@@ -74,7 +74,7 @@ import type { Tenant } from "../../tenants/context.ts";
 
 export interface OrchestratorInput extends Omit<
   TurnRequest,
-  "surface" | "actor" | "conversation" | "spawned" | "async"
+  "surface" | "actor" | "conversation" | "spawned" | "async" | "modelAccount"
 > {
   modelAccount?: ModelAccount;
   surface?: string;
