@@ -216,11 +216,7 @@ export async function openShare(
   };
   const orgOwned = (): boolean => ownerScopes().some(isOrgScope);
   const orgGrant = (): Grant | undefined => grantees.find(isOrgGrant);
-  const generalAccess = (): GeneralAccess =>
-    generalAccessOf({
-      public: publicAccess,
-      grantees: orgOwned() ? [{ scope: "org" }, ...grantees] : grantees,
-    });
+  const generalAccess = (): GeneralAccess => generalAccessOf({ public: publicAccess, grantees, owners: ownerScopes() });
   const post = async (body: Record<string, unknown>) => {
     if (type === "bot") {
       grantees = await updateBotShare(String(body.scope ?? "org"), String(body.access ?? "view"));

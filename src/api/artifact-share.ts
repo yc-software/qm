@@ -145,7 +145,7 @@ export function shareOffers(type: ArtifactType, home: ArtifactHome): ShareOffers
     org: type !== "skill",
     manage: type !== "cron" || !home.ownerScopeId.startsWith("personal:"),
     email: type === "deploy",
-    public: type === "deploy",
+    public: type === "deploy" && home.ownerScopeId.startsWith("personal:"),
   };
 }
 
