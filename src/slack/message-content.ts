@@ -11,6 +11,71 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 
 const textObject = (value: unknown): string => (isNode(value) ? str(value.text) : str(value));
 
+function richTextInline(el: SlackNode): string {
+  switch (el.type) {
+    case "text":
+      return str(el.text);
+    case "link": {
+      const url = str(el.url);
+      const label = str(el.text);
+      if (url && label && label !== url) return `<${url}|${label}>`;
+      return url ? `<${url}>` : label;
+    }
+    case "user":
+      return str(el.user_id) ? `<@${str(el.user_id)}>` : "";
+    case "channel":
+      return str(el.channel_id) ? `<#${str(el.channel_id)}>` : "";
+    case "usergroup":
+      return str(el.usergroup_id) ? `<!subteam^${str(el.usergroup_id)}>` : "";
+    case "broadcast":
+      return str(el.range) ? `<!${str(el.range)}>` : "";
+    case "emoji":
+      return str(el.name) ? `:${str(el.name)}:` : str(el.unicode);
+    case "date":
+      return str(el.fallback) || (el.timestamp !== undefined ? String(el.timestamp) : "");
+    case "color":
+      return str(el.value);
+    default:
+      return str(el.text) || str(el.fallback);
+  }
+}
+
+function richTextElement(el: SlackNode): string {
+  switch (el.type) {
+    case "rich_text_section":
+      return nodes(el.elements).map(richTextInline).join("");
+    case "rich_text_quote": {
+      const body = nodes(el.elements).map(richTextInline).join("");
+      return body
+        ? body
+            .split("\n")
+            .map((line) => `> ${line}`)
+            .join("\n")
+        : "";
+    }
+    case "rich_text_preformatted": {
+      const body = nodes(el.elements).map(richTextInline).join("");
+      return body ? `\`\`\`\n${body}\n\`\`\`` : "";
+    }
+    case "rich_text_list": {
+      const indent = typeof el.indent === "number" && el.indent > 0 ? Math.floor(el.indent) : 0;
+      const offset = typeof el.offset === "number" && el.offset > 0 ? Math.floor(el.offset) : 0;
+      const pad = "  ".repeat(indent);
+      const ordered = el.style === "ordered";
+      return nodes(el.elements)
+        .map((item, idx) => {
+          if (item.type === "rich_text_list") return richTextElement(item);
+          const line = richTextElement(item).trim();
+          return line ? `${pad}${ordered ? `${offset + idx + 1}. ` : "- "}${line}` : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+    }
+    default:
+      return str(el.text) || nodes(el.elements).map(richTextInline).join("");
+  }
+}
+
 function blockText(block: SlackNode): string {
   switch (block.type) {
     case "section":
@@ -20,6 +85,11 @@ function blockText(block: SlackNode): string {
     case "header":
     case "markdown":
       return textObject(block.text);
+    case "rich_text":
+      return nodes(block.elements)
+        .map((el) => richTextElement(el).trimEnd())
+        .filter(Boolean)
+        .join("\n");
     default:
       return "";
   }
