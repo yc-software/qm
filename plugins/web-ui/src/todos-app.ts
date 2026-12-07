@@ -52,7 +52,10 @@ async function closeTodo(frame: HTMLIFrameElement, id: string, status: unknown, 
   await api(`/api/todos/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) }).catch(
     failed("Couldn't update this to-do."),
   );
-  await sendTodos(frame).catch(failed("Couldn't load your to-dos."));
+  const { src } = frame;
+  await fetchTodos()
+    .then((result) => post(frame, src, result))
+    .catch(failed("Couldn't load your to-dos."));
 }
 
 async function openTodo(id: string): Promise<void> {
