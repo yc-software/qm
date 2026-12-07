@@ -791,17 +791,10 @@ test("out-of-order parallel posts reuse slot 0 interrupted delivery when slot 1 
   });
   const { orchestrator, runs, deliveries } = scenario;
   const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-  const dest = { type: "slack", target: "slack:C1:100.1" };
-  const d0 = await deliveries.enqueue({
-    destination: dest,
-    text: "first",
-    idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:0`,
-  });
-  const d1 = await deliveries.enqueue({
-    destination: dest,
-    text: "second",
-    idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:1`,
-  });
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  const key = (i: number) => `post:${run.id}:slack:slack:C1:100.1:${i}`;
+  const d0 = await deliveries.enqueue({ destination, text: "first", idempotencyKey: key(0) });
+  const d1 = await deliveries.enqueue({ destination, text: "second", idempotencyKey: key(1) });
   await seedSlackTurn(scenario, run.id, [
     { kind: "UserMessage", text: ASK },
     { kind: "ToolCall", tool: "slack", callId: "c0", body: { action: "post" } },
@@ -809,12 +802,11 @@ test("out-of-order parallel posts reuse slot 0 interrupted delivery when slot 1 
     { kind: "ToolResult", tool: "slack", callId: "c1", body: { ok: true, deliveryId: d1.id } },
     { kind: "ToolResult", tool: "slack", callId: "c0", isError: true, body: { interrupted: true, deliveryId: d0.id } },
   ]);
-  const res = await orchestrator.handleTurn(slackInput(run.id, 2));
-  assert.equal(res.status, "silent", res.reason);
+  assert.equal((await orchestrator.handleTurn(slackInput(run.id, 2))).status, "silent");
   assert.deepEqual((await deliveries.pending("slack")).map((d) => [d.idempotencyKey, d.text]).sort(), [
-    [`post:${run.id}:slack:slack:C1:100.1:0`, "first"],
-    [`post:${run.id}:slack:slack:C1:100.1:1`, "second"],
-    [`post:${run.id}:slack:slack:C1:100.1:2`, "third"],
+    [key(0), "first"],
+    [key(1), "second"],
+    [key(2), "third"],
   ]);
 });
 
@@ -831,21 +823,21 @@ test("retrying an interrupted file post reuses identical uploads while distinct 
     return { reply: "", modelCalls: 1 };
   });
   const { orchestrator, runs, files, deliveries, sandbox } = scenario;
+  const noop = async () => {};
   Object.assign(sandbox, {
     provision: async () => ({ id: "sb-1", rootDir: "/root/workspace" }),
     readFileBytes: async (_h: unknown, p: string) => bytesMap[p] ?? null,
     listDir: async () => [],
-    removeDir: async () => {},
-    writeFile: async () => {},
-    writeFileBytes: async () => {},
     readFile: async () => null,
-    teardown: async () => {},
+    removeDir: noop,
+    writeFile: noop,
+    writeFileBytes: noop,
+    teardown: noop,
   });
-  const owner = scopeId("personal", "U1");
   for (const id of ["file-same", "file-other"])
     await files.put({
       id,
-      ownerScopeId: owner,
+      ownerScopeId: scopeId("personal", "U1"),
       createdBy: "U1",
       name: "report.txt",
       path: `artifacts/${id}/report.txt`,
@@ -854,38 +846,24 @@ test("retrying an interrupted file post reuses identical uploads while distinct 
       direction: "out",
     });
   const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-  const dest = { type: "slack", target: "slack:C1:100.1" };
-  const sameDigest = createHash("sha256").update("same-bytes").digest("hex");
-  const diffDigest = createHash("sha256").update("diff-bytes").digest("hex");
-  const samePathId = fileArtifactId(`${run.id}:${sameDigest}`, "out", 0);
-  const diffPathId = fileArtifactId(`${run.id}:${diffDigest}`, "out", 0);
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  const key = (i: number) => `post:${run.id}:slack:slack:C1:100.1:${i}`;
+  const pathId = (s: string) => fileArtifactId(`${run.id}:${createHash("sha256").update(s).digest("hex")}`, "out", 0);
+  const [samePathId, diffPathId] = [pathId("same-bytes"), pathId("diff-bytes")];
+  const att = (n: string, artifactId: string) => [
+    { name: "report.txt", mimetype: "text/plain", sizeBytes: 10, blobId: "0".repeat(31) + n, artifactId },
+  ];
   const d0 = await deliveries.enqueue({
-    destination: dest,
+    destination,
     text: "same stored",
-    attachments: [
-      {
-        name: "report.txt",
-        mimetype: "text/plain",
-        sizeBytes: 10,
-        blobId: "0".repeat(31) + "1",
-        artifactId: "file-same",
-      },
-    ],
-    idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:0`,
+    attachments: att("1", "file-same"),
+    idempotencyKey: key(0),
   });
   const d1 = await deliveries.enqueue({
-    destination: dest,
+    destination,
     text: "same path",
-    attachments: [
-      {
-        name: "report.txt",
-        mimetype: "text/plain",
-        sizeBytes: 10,
-        blobId: "0".repeat(31) + "2",
-        artifactId: samePathId,
-      },
-    ],
-    idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:1`,
+    attachments: att("2", samePathId),
+    idempotencyKey: key(1),
   });
   await seedSlackTurn(scenario, run.id, [
     { kind: "UserMessage", text: ASK },
@@ -894,8 +872,7 @@ test("retrying an interrupted file post reuses identical uploads while distinct 
     { kind: "ToolCall", tool: "slack", callId: "c1", body: { action: "post" } },
     { kind: "ToolResult", tool: "slack", callId: "c1", isError: true, body: { interrupted: true, deliveryId: d1.id } },
   ]);
-  const res = await orchestrator.handleTurn(slackInput(run.id, 2));
-  assert.equal(res.status, "silent", res.reason);
+  assert.equal((await orchestrator.handleTurn(slackInput(run.id, 2))).status, "silent");
   const rows = await deliveries.pending("slack");
   assert.equal(new Set(rows.map((d) => d.idempotencyKey)).size, 4);
   assert.deepEqual(
