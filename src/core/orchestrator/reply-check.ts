@@ -32,7 +32,7 @@ export function interimReplyDelivery(ctx: InterimReplyContext): (text: string) =
     if (ctx.spineTurn && (!ctx.addressed || ctx.postedSoFar() > 0)) return false;
     const interim = stripAckPrefix(text, ctx.ackText()).trim();
     if (!interim) return false;
-    const key = ctx.postKeys.interimKey(ctx.destination);
+    const key = `${ctx.postKeys.key(ctx.destination, 0)}:interim`;
     await reachEnqueue({
       deliveries: ctx.deliveries,
       destination: ctx.destination,

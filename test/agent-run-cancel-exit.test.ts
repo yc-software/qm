@@ -573,7 +573,20 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
         e.kind === "ToolResult" && e.text === "Runtime change cancelled before execution." && e.body.stopped === true,
     ),
   );
-  assert.ok(r8.entries.some((e) => e.kind === "ToolResult" && e.callId === "c8" && e.body.interrupted === true));
-  assert.ok(r9.entries.some((e) => e.kind === "ToolResult" && e.callId === "c8" && e.body.interrupted !== true));
+  assert.ok(
+    r8.entries.some(
+      (e) =>
+        e.kind === "ToolResult" &&
+        e.callId === "c8" &&
+        e.text === "Runtime change cancelled before execution." &&
+        e.body.stopped === true &&
+        e.body.interrupted !== true,
+    ),
+  );
+  assert.ok(
+    r9.entries.some(
+      (e) => e.kind === "ToolResult" && e.callId === "c8" && e.body.stopped !== true && e.body.interrupted !== true,
+    ),
+  );
   assert.deepEqual([r7.result.stopped, r7.result.silent, r7.entries.at(-1)?.kind === "Stop"], [undefined, true, false]);
 });

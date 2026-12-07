@@ -2332,7 +2332,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const runDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
             idempotencyKey: { prefix: postKeys.postPrefix },
           });
-          const runPosts = runDeliveries.filter((d) => d.idempotencyKey.startsWith(postKeys.postPrefix));
+          const runPosts = runDeliveries.filter((d) => postKeys.isFinalPostKey(d.idempotencyKey));
           await reviveExpiredPosts(deps.deliveries, runPosts, postProvenance);
           const failedIds = new Set(runPosts.filter((d) => Boolean(d.failedReason)).map((d) => d.id));
           const { completed, succeeded, settledIds } = surfaceEnqueues(

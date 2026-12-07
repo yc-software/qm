@@ -67,7 +67,9 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
   }
   const answeredCalls = new Set(turnItems.filter((e) => e.kind === "ToolResult" && e.callId).map((e) => e.callId!));
   const settledCalls = new Set(
-    turnItems.filter((e) => e.kind === "ToolResult" && e.callId && e.body.interrupted !== true).map((e) => e.callId!),
+    turnItems
+      .filter((e) => e.kind === "ToolResult" && e.callId && e.body.interrupted !== true && e.body.stopped !== true)
+      .map((e) => e.callId!),
   );
   let workEntries = 0;
   let answer: RecordedTurn["answer"];

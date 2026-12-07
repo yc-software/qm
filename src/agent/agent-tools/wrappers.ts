@@ -295,12 +295,17 @@ export function withRuntimeBarrier(
           await withAbort(() => Promise.allSettled(ref.runtimeInFlight ?? []), ref.abortSignal).catch(() => undefined);
           if (ref.abortSignal?.aborted) {
             (ref.stoppedCalls ??= new Set()).add(args[0]);
-            await logResult({
-              tool: tool.name,
-              callId: args[0],
-              isError: true,
-              result: "Runtime change cancelled before execution.",
-            }).catch(swallowAs(`${tool.name}: record stopped result`, undefined));
+            if (ref.emit && ref.scopeLabel)
+              await ref
+                .emit({
+                  kind: "ToolResult",
+                  tool: tool.name,
+                  callId: args[0],
+                  isError: true,
+                  text: "Runtime change cancelled before execution.",
+                  body: { stopped: true },
+                })
+                .catch(swallowAs(`${tool.name}: record stopped result`, undefined));
           }
           if (ref.abortSignal?.aborted || ref.pausedOnApproval || ref.silentRequested)
             return {

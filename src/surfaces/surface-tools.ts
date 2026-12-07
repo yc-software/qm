@@ -240,7 +240,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
     idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
   });
-  const runPosts = sessionDeliveries.filter((d) => d.idempotencyKey.startsWith(keys.postPrefix));
+  const runPosts = sessionDeliveries.filter((d) => keys.isFinalPostKey(d.idempotencyKey));
   const revived = await reviveExpiredPosts(deps.deliveries, runPosts, ctx.postProvenance);
   if (revived || runPosts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined)))
     return "settled";

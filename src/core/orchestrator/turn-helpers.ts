@@ -303,7 +303,7 @@ export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  interimKey(destination: Destination): string;
+  isFinalPostKey(key: string): boolean;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -319,7 +319,12 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     },
     take: () => next++,
     key: (destination, seq) => `${postPrefix}${destination.type}:${destination.target}:${seq}`,
-    interimKey: (destination) => `interim:${turnKey}:${destination.type}:${destination.target}`,
+    isFinalPostKey(key) {
+      if (!key.startsWith(postPrefix)) return false;
+      const slot = key.slice(key.lastIndexOf(":") + 1);
+      const n = Number(slot);
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot;
+    },
   };
 }
 

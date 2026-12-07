@@ -696,6 +696,14 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
     const { orchestrator, runs, deliveries } = scenario;
     const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
     const key0 = turnPostKeys(run.id).key(destination, 0);
+    const interimKey = `${key0}:interim`;
+    const interim = await deliveries.enqueue({
+      destination,
+      text: "working on it",
+      idempotencyKey: interimKey,
+      provenance: slackProv(interimKey, run.id),
+    });
+    await deliveries.ack(interim.id, Date.now());
     const failed = await deliveries.enqueue({
       destination,
       text: "lost",
@@ -765,12 +773,18 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
     { kind: "ToolCall", tool: "execute", callId: "g1", body: stepWire("m2b") },
     { kind: "ToolResult", tool: "execute", callId: "g1", body: { interrupted: true } },
   ]);
+  const g3 = await replaySlack([
+    { kind: "ToolCall", tool: "finish_silently", callId: "s2c", body: stepWire("m2c") },
+    silent("s2c"),
+    { kind: "ToolCall", tool: "context", callId: "g2", body: stepWire("m2c") },
+    { kind: "ToolResult", tool: "context", callId: "g2", isError: true, body: { stopped: true } },
+  ]);
   const w = await replaySlack([silent("s3"), { kind: "Wake", wakeCause: "system", body: { text: "keep going" } }]);
   const sw = await replaySlack([silent("s4"), { kind: "Error", errorCode: "steer_withheld", text: "held", body: {} }]);
   const l = await replaySlack([{ kind: "Stop", body: { reason: "because the run was cancelled" } }]);
   assert.deepEqual(
-    [g.stopped, g2.stopped, w.stopped, sw.stopped, l.stopped, turns.length],
-    [undefined, undefined, undefined, undefined, undefined, 5],
+    [g.stopped, g2.stopped, g3.stopped, w.stopped, sw.stopped, l.stopped, turns.length],
+    [undefined, undefined, undefined, undefined, undefined, undefined, 6],
   );
 
   const partialRun = (await runs.enqueue({ sessionId: conversation.threadRef, request: scenario.input(ASK) })).run;
