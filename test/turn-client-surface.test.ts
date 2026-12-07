@@ -157,4 +157,11 @@ test("a conversation summary takes its source from the first message, or its sur
   const sourceOf = (id: string) => summaries.find((s) => s.id === id)?.source;
   assert.deepEqual(sourceOf(current.id), { surface: "web", client: "embedded" });
   assert.deepEqual(sourceOf(older.id), { surface: "web" });
+  const fork = await sessions.getOrCreateByThread("web:U1:summary-fork", "dm", current.scopeId, undefined, "web");
+  await sessions.appendCopies({ sessionId: fork.id }, await sessions.getItems(current.id));
+  const rows = await Promise.all([current.id, older.id, fork.id].map((id) => sessions.get(id)));
+  assert.deepEqual(
+    rows.map((row) => row?.firstUserSource),
+    [{ surface: "web", client: "embedded" }, undefined, { surface: "web", client: "embedded" }],
+  );
 });

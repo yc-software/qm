@@ -1,3 +1,4 @@
+import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
@@ -54,6 +55,7 @@ function rowToItem(r: Record<string, unknown>): Item {
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
 const ITEM_FROM = "items i";
+const FIRST_USER_ITEM = "first_user_preview IS NULL AND turns = 0 AND messages = $5";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
@@ -199,8 +201,8 @@ export function createSessionItems(deps: {
                 turns = CASE WHEN turns IS NULL OR messages IS DISTINCT FROM $5
                              THEN (SELECT COUNT(*) FROM items t WHERE t.tenant_id = ${TENANT} AND t.session_id = $1 AND ${userTurn("t")}) + $4
                              ELSE turns + $4 END,
-                first_user_preview = CASE WHEN first_user_preview IS NULL AND turns = 0 AND messages = $5
-                                          THEN $6 ELSE first_user_preview END,
+                first_user_preview = CASE WHEN ${FIRST_USER_ITEM} THEN $6 ELSE first_user_preview END,
+                first_user_source = CASE WHEN ${FIRST_USER_ITEM} THEN $10::jsonb ELSE first_user_source END,
                 last_user_preview = COALESCE($7, last_user_preview),
                 last_user_activity = CASE WHEN $8::boolean THEN GREATEST(COALESCE(last_user_activity, 0), $2::bigint)
                                           ELSE last_user_activity END
@@ -215,6 +217,7 @@ export function createSessionItems(deps: {
           lastUser ? storedPreview(lastUser, LAST_PREVIEW_LEN) : null,
           items.some(isUserItem),
           jsonbStringify(items),
+          jsonbStringify(readMessageSource(firstUser?.body.source)) ?? null,
         ],
       )
       .catch((err: unknown) => {

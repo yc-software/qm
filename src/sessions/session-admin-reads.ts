@@ -47,9 +47,7 @@ export function createSessionAdminReads(
       const rows = await q(
         `SELECT s.id, s.type, s.scope_id, s.thread_ref, s.surface, s.origin, s.created_at, s.messages, s.turns,
                 ${lastActivityExpr("s")} AS last_activity, s.first_user_preview, s.last_user_preview, s.title,
-                (SELECT i.body->'source' FROM items i
-                  WHERE i.tenant_id = s.tenant_id AND i.session_id = s.id AND i.kind = 'UserMessage'
-                  ORDER BY i.created_at LIMIT 1) AS first_source
+                s.first_user_source
            FROM sessions s
           WHERE NOT s.ephemeral AND ($1::boolean OR s.scope_id = $2)${categoryClause}${originClause}${cronClause}${keysetClause}
           ORDER BY ${lastActivityExpr("s")} DESC, s.id DESC
@@ -59,7 +57,8 @@ export function createSessionAdminReads(
       );
       return rows.map((r) => {
         const source =
-          readMessageSource(r.first_source) ?? messageSource({ surface: (r.surface as string | null) ?? undefined });
+          readMessageSource(r.first_user_source) ??
+          messageSource({ surface: (r.surface as string | null) ?? undefined });
         return {
           id: r.id as string,
           type: r.type as Session["type"],

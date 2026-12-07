@@ -1,4 +1,4 @@
-import type { SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
+import type { MessageSource, SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
@@ -195,6 +195,7 @@ export interface Session {
   scopeId: ScopeId;
   threadRef: string;
   surface?: string;
+  firstUserSource?: MessageSource;
   createdAt: number;
   channelName?: string;
   title?: string | null;

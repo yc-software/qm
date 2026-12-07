@@ -65,11 +65,8 @@ const head = (label: unknown, at: number, extra: unknown = nothing) =>
 
 const itemSource = (item: Item): string | null => messageSourceLabel(readMessageSource(item.body.source));
 
-function conversationSource(data: Row): string | null {
-  if (data.hasMore) return null;
-  const first: Item | undefined = (data.items || []).find((e: Item) => e.kind === "UserMessage");
-  return messageSourceLabel(readMessageSource(first?.body.source) ?? messageSource({ surface: data.session.surface }));
-}
+const conversationSource = (session: Row): string | null =>
+  messageSourceLabel(readMessageSource(session.firstUserSource) ?? messageSource({ surface: session.surface }));
 
 function unit(u: Row, session: Row) {
   if (u.event) {
@@ -170,7 +167,7 @@ export async function mount(page: AdminPage) {
         title: data.origin?.label || "Conversation",
         context: [
           shortName(scope),
-          conversationSource(data),
+          conversationSource(session),
           session.createdAt ? "created " + relTime(session.createdAt) : "",
         ]
           .filter(Boolean)
