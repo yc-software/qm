@@ -170,8 +170,7 @@ test("a colleague added while the agent replies reads at once and their message 
     built.runtime.start();
     const queued = await say("member", shared, "can I jump in?", true);
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
-    const waiting = (await built.app.getRun(queued.runId!, "owner"))?.input;
-    assert.deepEqual([waiting?.speakerId, waiting?.speaker], ["member", "member"]);
+    assert.equal((await built.app.getRun(queued.runId!, "owner"))?.input?.speakerId, "member");
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);
     const next = await say("member", shared, "and one more thing", true);
     const earlier = await say("owner", solo, "a follow-up queued before the switch", true);

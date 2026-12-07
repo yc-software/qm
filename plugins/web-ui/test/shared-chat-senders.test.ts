@@ -22,6 +22,7 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
   const session = {
     ...SESSION,
     type: "group" as const,
+    createdAt: 1000,
     scopeId: "group:web:tester:chat",
     threadRef: "web:tester:chat",
   };
