@@ -2329,8 +2329,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
             input.runId,
           );
-          const { completed, succeeded } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
+          const { completed, succeeded, settledIds } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
           postKeys.seed(completed);
+          spine.settledDeliveryIds = settledIds;
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {

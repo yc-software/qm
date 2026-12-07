@@ -126,8 +126,16 @@ test("surfaceEnqueues counts only completed surface enqueue calls after the inte
     call(13, "slack", "g", { action: "post" }),
     result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
-  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), { completed: 5, succeeded: 2 });
-  assert.deepEqual(surfaceEnqueues(entries, 5, "slack"), { completed: 3, succeeded: 0 });
+  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), {
+    completed: 5,
+    succeeded: 2,
+    settledIds: new Set(["del-0"]),
+  });
+  assert.deepEqual(surfaceEnqueues(entries, 5, "slack"), {
+    completed: 3,
+    succeeded: 0,
+    settledIds: new Set(["del-0"]),
+  });
 
   const noCallIds = [
     entry(0, { kind: "UserMessage", text: "!go" }),

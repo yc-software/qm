@@ -262,8 +262,9 @@ export function surfaceEnqueues(
   items: readonly Item[],
   sinceSeq: number,
   surfaceTool: string,
-): { completed: number; succeeded: number } {
+): { completed: number; succeeded: number; settledIds: Set<string> } {
   const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
+  const settledIds = new Set<string>();
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -275,6 +276,7 @@ export function surfaceEnqueues(
       });
     } else if (e.kind === "ToolResult") {
       if (e.body.interrupted === true) continue;
+      if (typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
       if (!call) continue;
@@ -285,6 +287,7 @@ export function surfaceEnqueues(
   return {
     completed: calls.filter((c) => c.enqueues && c.done).length,
     succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
+    settledIds,
   };
 }
 

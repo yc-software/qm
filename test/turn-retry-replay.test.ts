@@ -582,7 +582,15 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
     { kind: "AgentMessage", text: "reached", body: { surfaceReplyPending: true } },
   ]);
   const other = { type: "slack", target: "slack:C-OTHER:1.0" };
-  const reachKey = turnPostKeys(reachRun.id).key(other, 0);
+  const localKey = turnPostKeys(reachRun.id).key(destination, 0);
+  const local = await deliveries.enqueue({
+    destination,
+    text: "local-sent",
+    idempotencyKey: localKey,
+    provenance: slackProv(localKey, reachRun.id),
+  });
+  await deliveries.ack(local.id, Date.now());
+  const reachKey = turnPostKeys(reachRun.id).key(other, 1);
   const reached = await deliveries.enqueue({
     destination: other,
     text: "cross-room",
@@ -592,7 +600,11 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   assert.deepEqual([(await orchestrator.handleTurn(slackInput(reachRun.id, 2))).status, turns.length], ["silent", 0]);
   reached.expiredAt = Date.now() - 1000;
   assert.equal((await orchestrator.handleTurn(slackInput(reachRun.id, 3))).status, "silent");
-  assert.equal((await deliveries.get(reached.id))?.expiredAt, undefined);
+  const revived = await deliveries.get(reached.id);
+  assert.deepEqual(
+    [revived?.expiredAt, revived?.destination, (await deliveries.get(local.id))?.deliveredAt !== null],
+    [undefined, other, true],
+  );
 });
 
 const slackProv = (fireKey: string, sourceRunId?: string) =>
@@ -609,8 +621,19 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
   const destination = { type: "slack", target: "slack:C1:100.1" };
   for (const mode of ["settled", "lost", "failed"] as const) {
     const lostResult = mode !== "settled";
+    let step = 0;
     const scenario = buildScenario(false, async (turn) => {
-      await turn.tools.post!(mode === "lost" ? "sent at slot 1" : "after resume");
+      step += 1;
+      const msg = mode === "lost" ? "sent at slot 1" : { 1: "after resume", 2: "attempt 3" }[step]!;
+      const sent = await turn.tools.post!(msg);
+      await turn.emit({ kind: "ToolCall", tool: "slack", callId: `r-${step}`, body: { action: "post" } });
+      await turn.emit({
+        kind: "ToolResult",
+        tool: "slack",
+        callId: `r-${step}`,
+        body: { ok: true, deliveryId: sent.deliveryId },
+      });
+      if (mode === "failed" && step === 1) return { reply: "", stopped: true, interrupted: true, modelCalls: 1 };
       await turn.emit({ kind: "AgentMessage", text: "done" });
       return { reply: "done", modelCalls: 1 };
     });
@@ -645,12 +668,13 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
         ],
       );
     await orchestrator.handleTurn(slackInput(run.id, 2));
+    if (mode === "failed") await orchestrator.handleTurn(slackInput(run.id, 3));
     const texts = (await deliveries.pending("slack"))
       .filter((d) => d.idempotencyKey.startsWith(`post:${run.id}:`))
       .map((d) => d.text);
     const expected = {
       lost: ["sent at slot 1"],
-      failed: ["after resume"],
+      failed: ["after resume", "attempt 3"],
       settled: ["sent at slot 1", "after resume"],
     };
     assert.deepEqual(texts, expected[mode]);
