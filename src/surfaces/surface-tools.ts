@@ -171,7 +171,6 @@ function sameAttachments(
     xs.length === ys.length &&
     xs.every(
       (x, i) =>
-        x.blobId === ys[i]!.blobId &&
         x.name === ys[i]!.name &&
         x.mimetype === ys[i]!.mimetype &&
         x.sizeBytes === ys[i]!.sizeBytes &&

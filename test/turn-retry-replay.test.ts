@@ -86,6 +86,7 @@ function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTur
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
   const deliveries = createDeliveryStore();
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const baseDeps = orchestratorTestDeps();
   const orchestrator = createOrchestrator({
     ...baseDeps,
@@ -94,7 +95,7 @@ function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTur
     config: testConfigStore(ORG),
     sessions,
     runs,
-    files: createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore()),
+    files,
     sandbox,
     auditLog,
     agent,
@@ -128,6 +129,7 @@ function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTur
     orchestrator,
     sessions,
     runs,
+    files,
     signals: baseDeps.signals,
     deliveries,
     turns,
@@ -812,4 +814,64 @@ test("out-of-order parallel posts reuse slot 0 interrupted delivery when slot 1 
     [`post:${run.id}:slack:slack:C1:100.1:1`, "second"],
     [`post:${run.id}:slack:slack:C1:100.1:2`, "third"],
   ]);
+});
+
+test("retrying an interrupted file post reuses the prior delivery across fresh blob uploads while a new file allocates a new slot", async () => {
+  const scenario = buildScenario(false, async (turn) => {
+    await turn.tools.post("same file", undefined, [{ file_id: "file-same" }]);
+    await turn.tools.post("other file", undefined, [{ file_id: "file-other" }]);
+    return { reply: "", modelCalls: 1 };
+  });
+  const { orchestrator, runs, files, deliveries } = scenario;
+  const owner = scopeId("personal", "U1");
+  await files.put({
+    id: "file-same",
+    ownerScopeId: owner,
+    createdBy: "U1",
+    name: "report.txt",
+    path: "artifacts/file-same/report.txt",
+    mimetype: "text/plain",
+    data: Buffer.from("same-bytes"),
+    direction: "out",
+  });
+  await files.put({
+    id: "file-other",
+    ownerScopeId: owner,
+    createdBy: "U1",
+    name: "report.txt",
+    path: "artifacts/file-other/report.txt",
+    mimetype: "text/plain",
+    data: Buffer.from("same-bytes"),
+    direction: "out",
+  });
+  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const dest = { type: "slack", target: "slack:C1:100.1" };
+  const d0 = await deliveries.enqueue({
+    destination: dest,
+    text: "same file",
+    attachments: [
+      {
+        name: "report.txt",
+        mimetype: "text/plain",
+        sizeBytes: 10,
+        blobId: "00000000000000000000000000000001",
+        artifactId: "file-same",
+      },
+    ],
+    idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:0`,
+  });
+  await seedSlackTurn(scenario, run.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "c0", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "c0", isError: true, body: { interrupted: true, deliveryId: d0.id } },
+  ]);
+  const res = await orchestrator.handleTurn(slackInput(run.id, 2));
+  assert.equal(res.status, "silent", res.reason);
+  assert.deepEqual(
+    (await deliveries.pending("slack")).map((d) => [d.idempotencyKey, d.attachments?.[0]?.artifactId]).sort(),
+    [
+      [`post:${run.id}:slack:slack:C1:100.1:0`, "file-same"],
+      [`post:${run.id}:slack:slack:C1:100.1:1`, "file-other"],
+    ],
+  );
 });
