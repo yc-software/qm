@@ -10,6 +10,9 @@ import {
   FolderPlus,
   Hash,
   Lock,
+  MessageSquare,
+  Pin,
+  PinOff,
   Plus,
   Search,
   User,
@@ -88,6 +91,10 @@ export const contextsState = {
   resourcesScope: null as string | null,
   resourcesLoading: false,
   resourcesNotice: "",
+  pins: [] as CoreSession[],
+  pinsScope: null as string | null,
+  canPin: false,
+  pinsBusyId: null as string | null,
   createOpen: false,
   createName: "",
   createSaving: false,
@@ -147,6 +154,10 @@ export function resetContextsState(): void {
   contextsState.resourcesScope = null;
   contextsState.resourcesLoading = false;
   contextsState.resourcesNotice = "";
+  contextsState.pins = [];
+  contextsState.pinsScope = null;
+  contextsState.canPin = false;
+  contextsState.pinsBusyId = null;
   contextsState.createOpen = false;
   contextsState.createName = "";
   contextsState.createSaving = false;
@@ -196,6 +207,9 @@ export async function renderContexts(): Promise<void> {
       void loadScopeResources(contextsState.selected);
       void loadAmbientPolicy(contextsState.selected, drawContexts);
       void loadChannelHeader(contextsState.selected, drawContexts);
+    }
+    if (contextsState.pinsScope !== contextsState.selected) {
+      void loadScopePins(contextsState.selected);
     }
     void loadContextModel(contextsState.selected, drawContexts);
   }
@@ -445,7 +459,11 @@ function contextRow(c: CoreContext): TemplateResult {
 function detailTpl(c: CoreContext): TemplateResult {
   const { title, sub, glyph } = contextMeta(c);
   const sessions = sessionsIn(c.scopeId);
-  const completelyEmpty = sessions.length === 0 && scopeResourcesEmpty(c.scopeId);
+  const liveById = new Map(sessionsState.list.map((s) => [s.id, s]));
+  const pinned = (contextsState.pinsScope === c.scopeId ? contextsState.pins : []).map((s) => liveById.get(s.id) ?? s);
+  const pinnedIds = new Set(pinned.map((s) => s.id));
+  const unpinned = sessions.filter((s) => !pinnedIds.has(s.id));
+  const completelyEmpty = pinned.length === 0 && sessions.length === 0 && scopeResourcesEmpty(c.scopeId);
   return html`
     <div class="context-detail">
       <button class="context-back" type="button" @click=${() => selectContext(null)}>
@@ -483,11 +501,25 @@ function detailTpl(c: CoreContext): TemplateResult {
                 </button>`
               : nothing
           }
-          <button class="btn primary context-new-chat" type="button" @click=${() => startChatIn(c)}>
-            ${icon(Plus, 15)}<span>New chat</span>
-          </button>
+          ${
+            pinned.length
+              ? html`<button
+                    class="btn primary context-new-chat"
+                    type="button"
+                    @click=${() => void openFromContext(pinned[0]!)}
+                  >
+                    ${icon(MessageSquare, 15)}<span>Chat</span>
+                  </button>
+                  <button class="btn context-new-chat" type="button" @click=${() => startChatIn(c)}>
+                    ${icon(Plus, 15)}<span>New chat</span>
+                  </button>`
+              : html`<button class="btn primary context-new-chat" type="button" @click=${() => startChatIn(c)}>
+                  ${icon(Plus, 15)}<span>New chat</span>
+                </button>`
+          }
         </div>
       </div>
+      ${contextsNotice ? html`<div class="status" role="alert">${contextsNotice}</div>` : nothing}
       <div class="context-workspace has-settings">
         <div class="context-workspace-main">
           ${
@@ -503,17 +535,42 @@ function detailTpl(c: CoreContext): TemplateResult {
                   </section>
                 `
               : html`
-                  <section class="context-panel context-conversations" aria-labelledby="context-conversations-title">
-                    <div class="context-panel-heading">
-                      <h2 class="context-panel-title" id="context-conversations-title">Conversations</h2>
-                      ${sessions.length ? html`<span class="context-panel-count">${sessions.length}</span>` : nothing}
-                    </div>
-                    ${
-                      sessions.length
-                        ? html`<div class="context-session-list">${sessions.map((s) => contextSessionRow(s))}</div>`
-                        : html`<div class="context-inline-empty">No conversations yet.</div>`
-                    }
-                  </section>
+                  ${
+                    pinned.length
+                      ? html`<section
+                          class="context-panel context-conversations"
+                          aria-labelledby="context-pinned-title"
+                        >
+                          <div class="context-panel-heading">
+                            <h2 class="context-panel-title" id="context-pinned-title">Pinned</h2>
+                            <span class="context-panel-count">${pinned.length}</span>
+                          </div>
+                          <div class="context-session-list">
+                            ${pinned.map((s) => contextSessionRow(s, c.scopeId, true))}
+                          </div>
+                        </section>`
+                      : nothing
+                  }
+                  ${
+                    unpinned.length || !pinned.length
+                      ? html`<section
+                          class="context-panel context-conversations"
+                          aria-labelledby="context-conversations-title"
+                        >
+                          <div class="context-panel-heading">
+                            <h2 class="context-panel-title" id="context-conversations-title">Conversations</h2>
+                            ${unpinned.length ? html`<span class="context-panel-count">${unpinned.length}</span>` : nothing}
+                          </div>
+                          ${
+                            unpinned.length
+                              ? html`<div class="context-session-list">
+                                  ${unpinned.map((s) => contextSessionRow(s, c.scopeId, false))}
+                                </div>`
+                              : html`<div class="context-inline-empty">No conversations yet.</div>`
+                          }
+                        </section>`
+                      : nothing
+                  }
                   ${resourceSections(c.scopeId)}
                 `
           }
@@ -1455,17 +1512,84 @@ async function loadScopeResources(scopeId: string): Promise<void> {
   }
 }
 
-function contextSessionRow(s: CoreSession): TemplateResult {
+async function loadScopePins(scopeId: string): Promise<void> {
+  contextsState.pins = [];
+  contextsState.pinsScope = scopeId;
+  contextsState.canPin = false;
+  const seq = appState.viewRenderSeq;
+  const stale = () =>
+    seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
+  try {
+    const view = await api<{ sessions: CoreSession[]; canPin: boolean }>(
+      `/api/scope-pins?scope=${encodeURIComponent(scopeId)}`,
+    );
+    if (stale()) return;
+    contextsState.pins = view.sessions ?? [];
+    contextsState.canPin = view.canPin === true;
+  } catch (e) {
+    if (stale()) return;
+    contextsNotice = errMessage(e, "Failed to load pinned conversations.");
+  } finally {
+    if (!stale()) drawContexts();
+  }
+}
+
+async function toggleScopePin(scopeId: string, sessionId: string, pinned: boolean): Promise<void> {
+  if (contextsState.pinsBusyId) return;
+  contextsState.pinsBusyId = sessionId;
+  contextsNotice = "";
+  drawContexts();
+  try {
+    if (pinned) {
+      await api(`/api/scope-pins/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scopeId)}`, {
+        method: "DELETE",
+      });
+    } else {
+      await api(`/api/scope-pins/${encodeURIComponent(sessionId)}`, {
+        method: "PUT",
+        body: JSON.stringify({ scopeId }),
+      });
+    }
+    await loadScopePins(scopeId);
+    if (scopeId === personalScopeId()) void refreshSessions({ silent: true });
+  } catch (e) {
+    contextsNotice = errMessage(e, pinned ? "Couldn't unpin that conversation." : "Couldn't pin that conversation.");
+  } finally {
+    contextsState.pinsBusyId = null;
+    drawContexts();
+  }
+}
+
+function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): TemplateResult {
   const readOnly = !s.canContinue;
-  return html`
+  const title = groupDmTitle(s);
+  const rowBtn = html`
     <button class="context-session-row" type="button" @click=${() => void openFromContext(s)}>
-      <span class="context-session-title" dir="auto">${groupDmTitle(s)}</span>
+      <span class="context-session-title" dir="auto">${title}</span>
       <span class="context-session-meta">
         ${surfaceOf(s) === "chat" ? chatSurfaceMark(s, 13, "surface surface-mark") : html`<span class="badge">${surfaceOf(s)}</span>`}
         ${readOnly ? html`<span class="ro-lock" ${tip("Read-only. Replies happen on the original surface")}>${icon(Lock, 12)}</span>` : nothing}
         <span>${relTime(activityOf(s))}</span>
       </span>
     </button>
+  `;
+  if (!contextsState.canPin || contextsState.pinsScope !== scopeId) return rowBtn;
+  const label = pinned ? `Unpin ${title}` : `Pin ${title}`;
+  return html`
+    <div class="context-session-item${pinned ? " pinned" : ""}">
+      ${rowBtn}
+      <button
+        class="context-pin-btn${pinned ? " on" : ""}"
+        type="button"
+        aria-label=${label}
+        aria-pressed=${pinned ? "true" : "false"}
+        ${tip(pinned ? "Unpin" : "Pin")}
+        ?disabled=${contextsState.pinsBusyId === s.id}
+        @click=${() => void toggleScopePin(scopeId, s.id, pinned)}
+      >
+        ${icon(pinned ? PinOff : Pin, 14)}
+      </button>
+    </div>
   `;
 }
 
@@ -1487,6 +1611,11 @@ function selectContext(scopeId: string | null): void {
   contextsState.resourcesScope = null;
   contextsState.resourcesNotice = "";
   contextsState.resourcesLoading = false;
+  contextsState.pins = [];
+  contextsState.pinsScope = null;
+  contextsState.canPin = false;
+  contextsState.pinsBusyId = null;
+  contextsNotice = "";
   resetAmbientPolicy();
   resetContextModel();
   resetChannelHeader();
@@ -1495,6 +1624,7 @@ function selectContext(scopeId: string | null): void {
   if (scopeId) {
     void loadScopeSessions(scopeId).then(drawContexts).catch(swallowAs("web-ui: load context chats", undefined));
     void loadScopeResources(scopeId);
+    void loadScopePins(scopeId);
     void loadAmbientPolicy(scopeId, drawContexts);
     void loadContextModel(scopeId, drawContexts);
     void loadChannelHeader(scopeId, drawContexts);

@@ -308,6 +308,17 @@ interface TranscriptWindow {
   beforeSeq?: number;
 }
 
+export type ScopePinResult =
+  | { status: "ok"; scopeId: ScopeId; sessionId: string; pinned: boolean }
+  | { status: "invalid"; message: string }
+  | { status: "forbidden" | "not_found" };
+
+export interface ScopePinsView {
+  scopeId: ScopeId;
+  canPin: boolean;
+  sessions: Session[];
+}
+
 export interface SessionPinView {
   id: string;
   text?: string;
@@ -475,6 +486,19 @@ export interface App {
       readAt?: number;
     },
   ): Promise<Session | null>;
+  listScopePins(tenant: Tenant, scopeId: ScopeId, viewer: SessionViewer): Promise<ScopePinsView | null>;
+  listScopePinsBatch(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    viewer: SessionViewer,
+  ): Promise<Map<ScopeId, Session[]>>;
+  pinScopeSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, viewer: SessionViewer): Promise<ScopePinResult>;
+  unpinScopeSession(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    sessionId: string,
+    viewer: SessionViewer,
+  ): Promise<ScopePinResult>;
   regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
   suggestNextPrompt(
     tenant: Tenant,

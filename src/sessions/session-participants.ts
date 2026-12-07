@@ -1,7 +1,7 @@
 import { foldPrincipalId, hasAllPeople, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
-import type { ScopeId, Session } from "../types.ts";
+import { canonicalScopeId, personalScope, type ScopeId, type Session } from "../types.ts";
 import type {
   Participant,
   ParticipantPage,
@@ -33,9 +33,16 @@ export const preferredParticipant = (alias: string, param: string): string =>
         AND ${samePerson("p2.principal_id", param)}
         AND array_position(${param}::text[], p2.principal_id) < array_position(${param}::text[], ${alias}.principal_id)
    )`;
-export const participantSessionsSql = (extraWhere: string, columns = PARTICIPANT_SESSION_COLUMNS): string =>
-  `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
-          p.read_at AS p_read_at,
+const personalPinnedSql = (pinScopeParam: string): string =>
+  `EXISTS (SELECT 1 FROM pinned_sessions ps WHERE ps.tenant_id = ${TENANT} AND ps.scope_id = ${pinScopeParam} AND ps.session_id = s.id)`;
+
+export const participantSessionsSql = (
+  extraWhere: string,
+  columns = PARTICIPANT_SESSION_COLUMNS,
+  pinScopeParam = "$2",
+): string =>
+  `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, ${personalPinnedSql(pinScopeParam)} AS p_pinned,
+          p.color AS p_color, p.read_at AS p_read_at,
           (SELECT ${msOf("MAX(e.created_at)")} FROM items e
             WHERE e.tenant_id = ${TENANT} AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
           ${USER_ACTIVITY} AS user_last_activity,
@@ -74,6 +81,9 @@ export function createSessionParticipants(
   | "listParticipantPage"
   | "getForParticipant"
   | "updateParticipantView"
+  | "pinSession"
+  | "unpinSession"
+  | "listPinnedSessions"
   | "listParticipants"
   | "distinctParticipants"
   | "participantsOf"
@@ -83,7 +93,7 @@ export function createSessionParticipants(
 > {
   const participantSessions: SessionStore["listByParticipant"] = async (principalId, opts) => {
     const limit = opts?.limit === undefined ? undefined : Math.max(0, Math.floor(opts.limit));
-    const params: unknown[] = [rosterIds(principalId)];
+    const params: unknown[] = [rosterIds(principalId), personalScope(principalId)];
     const scopeFilter = opts?.scopeId ? ` AND s.scope_id = $${params.push(opts.scopeId)}` : "";
     const limitClause =
       limit === undefined
@@ -121,6 +131,7 @@ export function createSessionParticipants(
     }));
   };
   const participantPage = async (principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage> => {
+    const ownScope = personalScope(principalId);
     const params: unknown[] = [rosterIds(principalId)];
     const where: string[] = [
       samePerson("p.principal_id", "$1"),
@@ -134,7 +145,11 @@ export function createSessionParticipants(
       return `$${params.length}`;
     };
     where.push(query.archived === true ? "p.archived" : "NOT p.archived");
-    if (query.pinned !== undefined) where.push(query.pinned ? "p.pinned" : "NOT p.pinned");
+    if (query.pinned === true) where.push(`ps.tenant_id = ${TENANT} AND ps.scope_id = ${param(ownScope)}`);
+    else if (query.pinned === false)
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM pinned_sessions ps WHERE ps.tenant_id = ${TENANT} AND ps.scope_id = ${param(ownScope)} AND ps.session_id = p.session_id)`,
+      );
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
@@ -146,17 +161,18 @@ export function createSessionParticipants(
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
     const narrowedByParticipant =
-      query.archived === true ||
-      query.pinned === true ||
-      query.sessionIds !== undefined ||
-      Boolean(query.titleQuery?.trim());
+      query.archived === true || query.sessionIds !== undefined || Boolean(query.titleQuery?.trim());
+    const fromClause =
+      query.pinned === true
+        ? "pinned_sessions ps JOIN participants p ON p.session_id = ps.session_id JOIN sessions s ON s.id = ps.session_id"
+        : `participants p ${
+            query.scopeId === undefined && narrowedByParticipant
+              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
+              : "JOIN sessions s ON s.id = p.session_id"
+          }`;
     const page = await q(
       `SELECT s.id, ${USER_ACTIVITY} AS activity
-         FROM participants p ${
-           query.scopeId === undefined && narrowedByParticipant
-             ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
-             : "JOIN sessions s ON s.id = p.session_id"
-         }
+         FROM ${fromClause}
         WHERE ${where.join(" AND ")}
         ORDER BY ${USER_ACTIVITY} DESC, s.id DESC
         LIMIT ${param(limit + 1)}`,
@@ -165,8 +181,9 @@ export function createSessionParticipants(
     const more = page.length > limit;
     const ids = page.slice(0, limit).map((row) => row.id as string);
     if (!ids.length) return { sessions: [], next: null };
-    const rows = await q(participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS), [
+    const rows = await q(participantSessionsSql(" AND s.id = ANY($3::text[])", LIST_COLUMNS), [
       rosterIds(principalId),
+      ownScope,
       ids,
     ]);
     const byId = new Map(rows.map((row) => [row.id as string, rowToParticipantSession(row)]));
@@ -181,7 +198,11 @@ export function createSessionParticipants(
     principalId: string,
     opts?: { shared?: boolean },
   ): Promise<Session | null> => {
-    const rows = await q(participantSessionsSql(" AND s.id = $2"), [rosterIds(principalId), sessionId]);
+    const rows = await q(participantSessionsSql(" AND s.id = $3"), [
+      rosterIds(principalId),
+      personalScope(principalId),
+      sessionId,
+    ]);
     return rows[0] ? rowToParticipantSession(opts?.shared ? { ...rows[0], p_title: null } : rows[0]) : null;
   };
   const participantsOfMany: SessionStore["participantsOfMany"] = async (sessionIds) => {
@@ -217,11 +238,15 @@ export function createSessionParticipants(
   const deleteParticipants = async (sessionIds: readonly string[], principalIds: readonly string[]): Promise<void> => {
     const uniqueSessions = [...new Set(sessionIds)];
     const ids = [...new Set(principalIds.flatMap(rosterIds))];
+    const scopes = [...new Set(principalIds.map((id) => personalScope(id)))];
     if (!uniqueSessions.length || !ids.length) return;
-    await q(`DELETE FROM participants WHERE session_id = ANY($1::text[]) AND ${samePerson("principal_id", "$2")}`, [
-      uniqueSessions,
-      ids,
-    ]);
+    await q(
+      `WITH removed AS (
+         DELETE FROM participants WHERE session_id = ANY($1::text[]) AND ${samePerson("principal_id", "$2")}
+       )
+       DELETE FROM pinned_sessions WHERE session_id = ANY($1::text[]) AND scope_id = ANY($3::text[])`,
+      [uniqueSessions, ids, scopes],
+    );
   };
 
   return {
@@ -250,11 +275,22 @@ export function createSessionParticipants(
         ]);
       }
       if (patch.pinned !== undefined) {
-        await q(`UPDATE participants SET pinned = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.pinned,
-        ]);
+        await q(
+          `WITH ins AS (
+             INSERT INTO pinned_sessions(scope_id, session_id, pinned_by)
+             SELECT $1, s.id, $3
+               FROM sessions s
+              WHERE $5::boolean
+                AND s.id = $2
+                AND NOT s.ephemeral
+                AND s.parent_session_id IS NULL
+                AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = s.id AND ${samePerson("p.principal_id", "$4")})
+             ON CONFLICT (tenant_id, scope_id, session_id)
+             DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now()
+           )
+           DELETE FROM pinned_sessions WHERE NOT $5::boolean AND scope_id = $1 AND session_id = $2`,
+          [personalScope(principalId), sessionId, principalId, rosterIds(principalId), patch.pinned],
+        );
       }
       if (patch.color !== undefined) {
         await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
@@ -270,6 +306,66 @@ export function createSessionParticipants(
           patch.readAt,
         ]);
       }
+    },
+
+    async pinSession(tenant, scope, sessionId, pinnedBy): Promise<boolean> {
+      const rows = await forTenant(tenant).q(
+        `INSERT INTO pinned_sessions(tenant_id, scope_id, session_id, pinned_by)
+         SELECT $1, $2, s.id, $4
+           FROM sessions s
+          WHERE s.tenant_id = $1 AND s.id = $3 AND NOT s.ephemeral AND s.parent_session_id IS NULL
+         ON CONFLICT (tenant_id, scope_id, session_id)
+         DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now()
+         RETURNING session_id`,
+        [tenant.id, canonicalScopeId(scope), sessionId, pinnedBy],
+      );
+      return rows.length > 0;
+    },
+
+    async unpinSession(tenant, scope, sessionId): Promise<boolean> {
+      const rows = await forTenant(tenant).q(
+        "DELETE FROM pinned_sessions WHERE tenant_id = $1 AND scope_id = $2 AND session_id = $3 RETURNING session_id",
+        [tenant.id, canonicalScopeId(scope), sessionId],
+      );
+      return rows.length > 0;
+    },
+
+    async listPinnedSessions(tenant, scopes, principalId, opts): Promise<Map<ScopeId, Session[]>> {
+      const unique = [...new Set(scopes.map(canonicalScopeId))];
+      const byScope = new Map<ScopeId, Session[]>();
+      if (!unique.length) return byScope;
+      const rows = await forTenant(tenant).q(
+        `SELECT ps.scope_id AS pin_scope_id, ${LIST_COLUMNS},
+                p.title AS p_title, p.archived AS p_archived,
+                EXISTS (
+                  SELECT 1 FROM pinned_sessions pp
+                   WHERE pp.tenant_id = $1 AND pp.scope_id = $3 AND pp.session_id = s.id
+                ) AS p_pinned,
+                p.color AS p_color, p.read_at AS p_read_at,
+                (SELECT ${msOf("MAX(e.created_at)")} FROM items e
+                  WHERE e.tenant_id = $1 AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
+                ${USER_ACTIVITY} AS user_last_activity,
+                ${SEES_ITEMS} AS has_entries
+           FROM pinned_sessions ps
+           JOIN sessions s ON s.tenant_id = $1 AND s.id = ps.session_id
+           JOIN participants p ON p.tenant_id = $1 AND p.session_id = s.id
+          WHERE ps.tenant_id = $1
+            AND ps.scope_id = ANY($4::text[])
+            AND ${samePerson("p.principal_id", "$2")}
+            AND ${preferredParticipant("p", "$2")}
+            AND ${OWN_CHAT("s")}
+            AND ${LISTED_SIDE_CHAT}${BOT_VISIBLE(opts?.botActor)}
+          ORDER BY ps.pinned_at DESC, ps.session_id DESC`,
+        [tenant.id, rosterIds(principalId), personalScope(principalId), unique],
+      );
+      for (const row of rows) {
+        const scope = row.pin_scope_id as ScopeId;
+        const session = rowToParticipantSession(opts?.shared ? { ...row, p_title: null } : row);
+        const list = byScope.get(scope);
+        if (list) list.push(session);
+        else byScope.set(scope, [session]);
+      }
+      return byScope;
     },
 
     async listParticipants(): Promise<Participant[]> {

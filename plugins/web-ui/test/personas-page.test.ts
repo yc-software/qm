@@ -48,6 +48,18 @@ let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
 let access = defaultAccess();
+let personaPins: Record<
+  string,
+  Array<{
+    id: string;
+    title: string;
+    type: string;
+    scopeId: string;
+    threadRef: string;
+    createdAt: number;
+    personaId?: string;
+  }>
+> = {};
 let personaGate: Promise<unknown> = Promise.resolve();
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
@@ -62,7 +74,33 @@ const { vite, dom, close } = await browserEnv({
     if (path === "/api/personas" && method === "GET")
       return disabled
         ? json({ error: "personas_disabled", message: "personas are not enabled for you" }, 404)
-        : json({ personas });
+        : json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
+    if (path.startsWith("/api/scope-pins")) {
+      const url = new URL(path, "http://localhost");
+      const scope = url.searchParams.get("scope") ?? String(calls.at(-1)?.body?.scopeId ?? "");
+      const botId = scope.startsWith("persona:") ? scope.slice("persona:".length) : "";
+      const id = path.split("?")[0]!.split("/")[3];
+      if (method === "PUT" && id) {
+        const list = personaPins[botId] ?? [];
+        if (!list.some((s) => s.id === id))
+          list.unshift({
+            id,
+            title: "Pinned chat",
+            type: "dm",
+            scopeId: "personal:tester",
+            threadRef: `web:${id}`,
+            createdAt: 2,
+            personaId: botId,
+          });
+        personaPins[botId] = list;
+        return json({ status: "ok", scopeId: scope, sessionId: id, pinned: true });
+      }
+      if (method === "DELETE" && id) {
+        personaPins[botId] = (personaPins[botId] ?? []).filter((s) => s.id !== id);
+        return json({ status: "ok", scopeId: scope, sessionId: id, pinned: false });
+      }
+      return json({ scopeId: scope, canPin: botId !== "p-cy", sessions: personaPins[botId] ?? [] });
+    }
     if (path === "/api/personas" && method === "POST")
       return json({ persona: { ...persona("p-fork", String(calls.at(-1)!.body!.name), "owner") } }, 201);
     if (path.startsWith("/api/skills")) return json({ skills: [] });
@@ -97,6 +135,7 @@ const { vite, dom, close } = await browserEnv({
         persona: {
           ...found,
           access,
+          pinnedSessions: personaPins[found.id] ?? [],
           version: 3,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
         },
@@ -176,6 +215,7 @@ beforeEach(() => {
   disabled = false;
   accessError = false;
   access = defaultAccess();
+  personaPins = {};
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
   window.history.replaceState(null, "", "/bots");
@@ -620,4 +660,59 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
   assert.match(section.textContent ?? "", /Only owners can change who has access: ask Alice Smith or Bob Jones\./);
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
+});
+
+test("bot page shows Pinned above Chats, toggles scope pins for editors only, and Chat opens the pinned thread", async () => {
+  const pinned = {
+    id: "s-pin",
+    title: "Weekly Ops",
+    type: "dm",
+    scopeId: "personal:tester",
+    threadRef: "web:tester:pin",
+    createdAt: 10,
+    lastActivityAt: 10,
+    personaId: "p-ada",
+  };
+  const recent = {
+    id: "s-recent",
+    title: "Ad-hoc check",
+    type: "dm",
+    scopeId: "personal:tester",
+    threadRef: "web:tester:recent",
+    createdAt: 5,
+    lastActivityAt: 5,
+    personaId: "p-ada",
+  };
+  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
+  sessionsState.list = [pinned, recent];
+  personaPins = { "p-ada": [pinned], "p-cy": [{ ...pinned, personaId: "p-cy" }] };
+
+  const { main } = await mountPage();
+  calls = [];
+  button(main, "Chat", "Ada").click();
+  await settle();
+  assert.equal(
+    calls.some((c) => c.method === "POST" && c.path === "/api/sessions"),
+    false,
+  );
+  assert.ok(calls.some((c) => c.path.startsWith("/api/sessions/s-pin")));
+
+  const detail = await mountPage("p-ada");
+  const groups = [...detail.main.querySelectorAll(".list-group")].map((g) => ({
+    label: g.getAttribute("aria-label"),
+    rows: [...g.querySelectorAll(".bot-chat-row .list-row-title")].map((t) => t.textContent?.trim()),
+  }));
+  assert.deepEqual(groups, [
+    { label: "Pinned", rows: ["Weekly Ops"] },
+    { label: "Chats", rows: ["Ad-hoc check"] },
+  ]);
+
+  calls = [];
+  detail.main.querySelector<HTMLButtonElement>('button[aria-label="Unpin Weekly Ops"]')!.click();
+  await settle();
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/api/scope-pins/s-pin?scope=persona%3Ap-ada"));
+
+  const reader = await mountPage("p-cy");
+  assert.equal(reader.main.querySelector(".bot-chat-pin"), null);
+  sessionsState.list = [];
 });

@@ -298,9 +298,18 @@ interface SessionSummary {
   title: string;
   status: SessionStatus;
   current: boolean;
+  pinned?: boolean;
 }
 
 type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false; message: string };
+
+type SessionPinActionResult =
+  { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
+
+type ScopePinBackendResult =
+  | { status: "ok"; scopeId: ScopeId; sessionId: string; pinned: boolean }
+  | { status: "invalid"; message: string }
+  | { status: "forbidden" | "not_found" };
 
 type SessionReadResult =
   | { ok: true; mode: "children"; children: SessionChildSummary[] }
@@ -316,6 +325,7 @@ type SessionReadResult =
   | { ok: false; message: string };
 
 export interface SessionSyscallBinding {
+  tenant?: Tenant;
   session: Session;
   scopeId: ScopeId;
   orgScopeId?: ScopeId;
@@ -357,8 +367,10 @@ export interface SessionSyscalls {
   read(input: SessionReadInput): Promise<SessionReadResult>;
   liveSubagents?(): Promise<string>;
   search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
-  list?(): Promise<SessionListResult>;
+  list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
+  pin?(input: { target?: string; scope?: ScopeId }): Promise<SessionPinActionResult>;
+  unpin?(input: { target?: string; scope?: ScopeId }): Promise<SessionPinActionResult>;
 }
 
 export interface SessionSyscallsFactory {
@@ -416,6 +428,13 @@ export interface SessionSyscallDeps {
         delegatingRunId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
+    listPins?(
+      tenant: Tenant,
+      scope: ScopeId,
+      viewer: CapabilityClaims,
+    ): Promise<{ scopeId: ScopeId; sessions: Session[] } | null>;
+    pin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinBackendResult>;
+    unpin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinBackendResult>;
   };
 }
 
@@ -768,6 +787,34 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
 
       const visibleTitle = (target: Session) =>
         (sessionVisibleTo(binding.request, target) && target.title?.trim()) || target.id;
+
+      async function mutatePin(
+        action: "pin" | "unpin",
+        input: { target?: string; scope?: ScopeId },
+      ): Promise<SessionPinActionResult> {
+        try {
+          await currentCaller();
+        } catch (error) {
+          return { ok: false, message: errMessage(error) };
+        }
+        const conversations = deps.conversations;
+        const fn = action === "pin" ? conversations?.pin : conversations?.unpin;
+        if (!fn || !binding.tenant) return { ok: false, message: "scope pins aren't available on this deployment." };
+        const refusal = sidebarRefusal();
+        if (refusal) return { ok: false, message: refusal };
+        if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot pin or unpin sessions." };
+        if (binding.request.botActor)
+          return { ok: false, message: "a turn doing a Slack bot's work cannot pin or unpin sessions." };
+        const sessionId = input.target?.trim() || binding.session.id;
+        const scope = (input.scope?.trim() || binding.scopeId) as ScopeId;
+        const result = await fn(binding.tenant, scope, sessionId, binding.capability);
+        if (result.status === "ok")
+          return { ok: true, scopeId: result.scopeId, sessionId: result.sessionId, pinned: result.pinned };
+        if (result.status === "invalid") return { ok: false, message: result.message };
+        if (result.status === "forbidden")
+          return { ok: false, message: `you don't have permission to ${action} sessions on ${scope}.` };
+        return { ok: false, message: `scope ${scope} or session ${sessionId} was not found or is not accessible.` };
+      }
 
       function peerRefusal(target: Session): string | null {
         const refusal = sidebarRefusal();
@@ -1437,15 +1484,46 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             capability: binding.capability,
           });
         },
-        async list() {
+        async list(input) {
           await currentCaller();
           const conversations = deps.conversations;
           if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
           const refusal = sidebarRefusal();
           if (refusal) return { ok: false, message: refusal };
+          const requestedScope = input?.scope?.trim();
+          if (requestedScope) {
+            if (!conversations.listPins || !binding.tenant)
+              return { ok: false, message: "scope pins aren't available on this deployment." };
+            const view = await conversations.listPins(binding.tenant, requestedScope as ScopeId, binding.capability);
+            if (!view) return { ok: false, message: `scope "${requestedScope}" was not found or is not accessible.` };
+            const shown = view.sessions.slice(0, SESSION_LIST_LIMIT);
+            const active = await deps.runs.activeForThreads(shown.map((session) => session.threadRef));
+            return {
+              ok: true,
+              sessions: shown.map((session) => ({
+                sessionId: session.id,
+                title: session.title?.trim() || "Untitled",
+                status: runState(active.get(session.threadRef)),
+                current: session.id === binding.session.id,
+                pinned: true,
+              })),
+            };
+          }
           const audience = await liveAudience();
           if (!audience) return { ok: true, sessions: [] };
-          const candidates = (await conversations.list(binding.capability)).filter(
+          const pinScopes: ScopeId[] = [
+            binding.scopeId,
+            ...(binding.request.personaId ? [`persona:${binding.request.personaId}` as ScopeId] : []),
+          ];
+          const tenant = binding.tenant;
+          const [allListed, pinViews] = await Promise.all([
+            conversations.list(binding.capability),
+            conversations.listPins && tenant
+              ? Promise.all(pinScopes.map((scope) => conversations.listPins!(tenant, scope, binding.capability)))
+              : Promise.resolve([]),
+          ]);
+          const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
+          const candidates = allListed.filter(
             (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
           );
           const visible = await filterByParticipants(candidates, audience.members);
@@ -1458,8 +1536,15 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             title: session.title?.trim() || "Untitled",
             status: runState(active.get(session.threadRef)),
             current: session.id === binding.session.id,
+            ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
           }));
           return { ok: true, sessions };
+        },
+        async pin(input) {
+          return mutatePin("pin", input);
+        },
+        async unpin(input) {
+          return mutatePin("unpin", input);
         },
         async start(input) {
           try {

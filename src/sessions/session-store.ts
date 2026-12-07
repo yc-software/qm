@@ -502,6 +502,15 @@ export interface SessionStore {
 
   updateParticipantView(sessionId: string, principalId: string, patch: ParticipantViewPatch): Promise<void>;
 
+  pinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, pinnedBy: string): Promise<boolean>;
+  unpinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string): Promise<boolean>;
+  listPinnedSessions(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    principalId: string,
+    opts?: { shared?: boolean; botActor?: boolean },
+  ): Promise<Map<ScopeId, Session[]>>;
+
   addPin(sessionId: string, pin: NewSessionPin, maxPins?: number): Promise<SessionPin | null>;
   listPins(sessionId: string): Promise<SessionPin[]>;
   removePin(sessionId: string, pinId: string): Promise<boolean>;

@@ -445,6 +445,22 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/conversations/:id",
         summary: `${CONVERSATION_UPDATE} 404 for a conversation not on their list`,
       },
+      {
+        method: "GET",
+        path: "/v1/scope-pins?scope=<scopeId>",
+        summary:
+          "list viewer-accessible chats pinned to any scope (personal:, persona:, group:, team:, channel:, org:)",
+      },
+      {
+        method: "PUT",
+        path: "/v1/scope-pins/:id",
+        summary: "pin an accessible top-level chat to a writable scope — body { scopeId }",
+      },
+      {
+        method: "DELETE",
+        path: "/v1/scope-pins/:id?scope=<scopeId>",
+        summary: "unpin a chat from a writable scope",
+      },
     ],
   },
   {

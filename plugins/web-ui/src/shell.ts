@@ -1230,6 +1230,7 @@ function updateSidebarToggleLabels(): void {
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
   if (!appState.mainEl) return;
+  hideTooltip();
   replaceChildrenPreservingFocus(appState.mainEl, host);
 }
 
