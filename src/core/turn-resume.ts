@@ -16,6 +16,11 @@ function isResumeNote(e: Item): boolean {
   return e.body.resumeNote === true;
 }
 
+function stepMessageId(e: Item): string | undefined {
+  if (!isObj(e.body.wire) || !isObj(e.body.wire.message)) return undefined;
+  return typeof e.body.wire.message.id === "string" ? e.body.wire.message.id : undefined;
+}
+
 const isTurnStart = (e: Item): boolean => e.kind === "UserMessage" && !isOverheard(e) && !isResumeNote(e);
 
 export function findTrailingPartialTurn(items: readonly Item[], runId: string | undefined): PartialTurn | null {
@@ -58,11 +63,18 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
   let workEntries = 0;
   let answer: RecordedTurn["answer"];
   let silentAnswer = false;
+  let silentStepId: string | undefined;
+  const callStepIds = new Map<string, string>();
   for (let i = start + 1; i < items.length; i++) {
     const e = items[i]!;
     if (differentTurn(e, items[start]!)) continue;
+    if (e.kind === "ToolCall" && e.callId) {
+      const msgId = stepMessageId(e);
+      if (msgId) callStepIds.set(e.callId, msgId);
+    }
     if (e.kind === "Stop") {
       silentAnswer = false;
+      silentStepId = undefined;
       if (!answer || !answer.stopped) {
         answer = {
           seq: e.seq,
@@ -76,6 +88,7 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     }
     if (isAgentReply(e)) {
       silentAnswer = false;
+      silentStepId = undefined;
       answer = {
         seq: e.seq,
         text: (e.text ?? "").trim(),
@@ -88,6 +101,7 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     if (e.kind === "ToolResult" && !e.isError && e.body.interrupted !== true && e.body.silent === true) {
       answer = { seq: e.seq, text: "" };
       silentAnswer = true;
+      silentStepId = e.callId ? callStepIds.get(e.callId) : undefined;
       workEntries += 1;
       continue;
     }
@@ -95,9 +109,10 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       if (isOverheard(e)) continue;
       if (!isResumeNote(e)) break;
     }
+    const laterStepCall = e.kind === "ToolCall" && !(silentStepId && stepMessageId(e) === silentStepId);
     if (
       silentAnswer &&
-      (e.kind === "ToolCall" ||
+      (laterStepCall ||
         e.kind === "SteeringMessage" ||
         e.kind === "Reasoning" ||
         (e.kind === "Wake" &&
@@ -109,6 +124,7 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     ) {
       answer = undefined;
       silentAnswer = false;
+      silentStepId = undefined;
     }
     if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
       workEntries += 1;

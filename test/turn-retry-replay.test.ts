@@ -736,9 +736,12 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
   });
   const u = await replaySlack([stop], { scope: "session" });
   const n = await replaySlack([{ kind: "AgentMessage", text: "draft" }, stop], {});
+  const stepWire = (id: string) => ({ wire: { message: { id } } });
   const s = await replaySlack([
     { kind: "AgentMessage", text: "draft", body: { surfaceReplyPending: true } },
+    { kind: "ToolCall", tool: "finish_silently", callId: "s1", body: stepWire("m1") },
     silent("s1"),
+    { kind: "ToolCall", tool: "execute", callId: "s1-sib", body: stepWire("m1") },
     { kind: "UserMessage", text: "overheard", body: { overheard: true } },
     { kind: "Retraction", targetSeq: 1, body: {} },
     { kind: "ElicitationResponse", elicitId: "e1", body: {} },
@@ -750,8 +753,9 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
   );
   assert.deepEqual([(await deliveries.pending("slack")).length, turns.length], [0, 0]);
   const g = await replaySlack([
+    { kind: "ToolCall", tool: "finish_silently", callId: "s2", body: stepWire("m2") },
     silent("s2"),
-    { kind: "ToolCall", tool: "execute", callId: "g1", body: { command: "ls" } },
+    { kind: "ToolCall", tool: "execute", callId: "g1", body: stepWire("m3") },
   ]);
   const w = await replaySlack([silent("s3"), { kind: "Wake", wakeCause: "system", body: { text: "keep going" } }]);
   const l = await replaySlack([{ kind: "Stop", body: { reason: "because the run was cancelled" } }]);
