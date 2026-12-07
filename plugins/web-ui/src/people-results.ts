@@ -21,8 +21,11 @@ export interface TeamMatch {
   memberCount: number;
 }
 
-export async function listTeams(query = ""): Promise<TeamMatch[]> {
-  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+export async function listTeams(query = "", limit?: number): Promise<TeamMatch[]> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (limit !== undefined) params.set("limit", String(limit));
+  const suffix = params.size ? `?${params}` : "";
   const response = await api<{ teams?: TeamMatch[] }>(`/api/directory/teams${suffix}`);
   return response.teams ?? [];
 }

@@ -275,26 +275,49 @@ export async function viewerScopeLabels(
 ): Promise<Record<string, string>> {
   const labels: Record<string, string> = {};
   for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
-  const needChannels = Boolean(viewer && scopes.some((scope) => scope.startsWith("channel:")));
-  const teamIds = scopes
-    .filter((scope) => scope.startsWith("team:"))
-    .map((scope) => scope.slice("team:".length))
-    .filter(Boolean);
+  const channelIds = viewer
+    ? [
+        ...new Set(
+          scopes
+            .filter((scope) => scope.startsWith("channel:"))
+            .map((scope) => scope.slice("channel:".length))
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+  const teamIds = [
+    ...new Set(
+      scopes
+        .filter((scope) => scope.startsWith("team:"))
+        .map((scope) => scope.slice("team:".length))
+        .filter(Boolean),
+    ),
+  ];
+  const needChannels = Boolean(channelIds.length && ctx.deps.directory);
   const needTeams = Boolean(ctx.deps.teams && teamIds.length);
   if (!needChannels && !needTeams) return labels;
-  const [visible, teamNames] = await Promise.all([
+  const tenant = tenantOf(ctx as ApiCtx);
+  const [byId, memberships, teamNames] = await Promise.all([
     needChannels
-      ? audienceChannels(ctx, viewer!).catch(swallowAs("scope labels: channel names", []))
-      : Promise.resolve([]),
+      ? ctx.deps.directory.channelsByIds(tenant, channelIds).catch(swallowAs("scope labels: channel names", new Map()))
+      : Promise.resolve(new Map()),
+    needChannels
+      ? ctx.app.channelMemberships(channelIds, viewer!).catch(swallowAs("scope labels: channel memberships", new Map()))
+      : Promise.resolve(new Map()),
     needTeams
-      ? ctx.deps
-          .teams!.namesByIds(tenantOf(ctx as ApiCtx), teamIds)
-          .catch(swallowAs("scope labels: team names", new Map()))
+      ? ctx.deps.teams!.namesByIds(tenant, teamIds).catch(swallowAs("scope labels: team names", new Map()))
       : Promise.resolve(new Map<string, string>()),
   ]);
-  for (const channel of visible) {
-    const scope = scopeId("channel", channel.channelId);
-    if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
+  if (needChannels) {
+    const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer!);
+    for (const channelId of channelIds) {
+      const ch = byId.get(channelId);
+      if (!ch?.name) continue;
+      const scope = scopeId("channel", channelId);
+      const visible =
+        !ch.isPrivate || (memberships.get(channelId)?.member === true && (inOwnPrivate || scope === roomScope));
+      if (visible) labels[scope] = ch.name.startsWith("#") ? ch.name : `#${ch.name}`;
+    }
   }
   for (const [id, name] of teamNames) {
     const scope = scopeId("team", id);

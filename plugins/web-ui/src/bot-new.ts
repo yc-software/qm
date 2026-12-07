@@ -12,6 +12,7 @@ import { resetContextModel } from "./context-model";
 import { resetPersonaSlack } from "./persona-slack";
 import { channelSearch, personaAccessRowTpl, type ChannelMatch, type ChannelSearch } from "./bot-pickers";
 import {
+  LISTED_PEOPLE,
   listTeams,
   peopleResults,
   peopleSearch,
@@ -594,7 +595,7 @@ export function showNewPersonaForm(
   };
   draw();
   host.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')?.focus();
-  void listTeams()
+  void listTeams("", LISTED_PEOPLE)
     .catch(swallowAs("new bot: teams", [] as TeamMatch[]))
     .then((loadedTeams) => {
       if (!host.isConnected) return;

@@ -1,6 +1,7 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
+import { viewerScopeLabels } from "./directory.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
@@ -64,7 +65,7 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.detail(principalId, ctx.params.id!);
   if (result.status !== "ok") return respond(ctx, result, "persona");
-  const labels = await granteeLabelsForAccess(ctx, result.value.access);
+  const labels = await granteeLabelsForAccess(ctx, principalId, result.value.access);
   const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
   const home = `persona:${result.value.id}`;
   const skills = (await ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)))
@@ -119,45 +120,27 @@ type PersonaCron = Pick<
 
 async function granteeLabelsForAccess(
   ctx: ApiCtx,
+  principalId: string,
   access: ReadonlyArray<{ scopeId: string }>,
 ): Promise<Map<string, string>> {
-  const teamIds: string[] = [];
-  const channelIds: string[] = [];
+  const sharedScopes: string[] = [];
   const personalRefs: string[] = [];
   for (const grant of access) {
     const { kind, ref } = parseScopeId(grant.scopeId);
     if (!ref) continue;
-    if (kind === "team") teamIds.push(ref);
-    else if (kind === "channel") channelIds.push(ref);
+    if (kind === "team" || kind === "channel") sharedScopes.push(grant.scopeId);
     else if (kind === "personal") personalRefs.push(ref);
   }
-  const [teamNames, channels, members] = await Promise.all([
-    teamIds.length && ctx.deps.teams
-      ? ctx.deps.teams.namesByIds(tenantOf(ctx), teamIds).catch(swallowAs("persona grantee labels: teams", new Map()))
-      : new Map<string, string>(),
-    channelIds.length
-      ? ctx.deps.directory
-          .channelsByIds(tenantOf(ctx), channelIds)
-          .catch(swallowAs("persona grantee labels: channels", new Map()))
-      : new Map(),
+  const [sharedLabels, members] = await Promise.all([
+    sharedScopes.length ? viewerScopeLabels(ctx, principalId, sharedScopes) : Promise.resolve({}),
     personalRefs.length
       ? ctx.app.directoryMembersFor(personalRefs).catch(swallowAs("persona grantee labels: directory", new Map()))
-      : new Map(),
+      : Promise.resolve(new Map()),
   ]);
-  const labels = new Map<string, string>();
-  for (const grant of access) {
-    const { kind, ref } = parseScopeId(grant.scopeId);
-    if (!ref) continue;
-    if (kind === "team") {
-      const name = teamNames.get(ref);
-      if (name) labels.set(grant.scopeId, name);
-    } else if (kind === "channel") {
-      const ch = channels.get(ref);
-      if (ch?.name) labels.set(grant.scopeId, ch.name.startsWith("#") ? ch.name : `#${ch.name}`);
-    } else if (kind === "personal") {
-      const name = members.get(ref)?.displayName;
-      if (name) labels.set(grant.scopeId, name);
-    }
+  const labels = new Map<string, string>(Object.entries(sharedLabels));
+  for (const ref of personalRefs) {
+    const name = members.get(ref)?.displayName;
+    if (name) labels.set(scopeId("personal", ref), name);
   }
   return labels;
 }
