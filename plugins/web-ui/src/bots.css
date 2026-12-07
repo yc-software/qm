@@ -1419,10 +1419,15 @@ textarea.bot-inline-instructions:focus {
   border: 0;
   align-self: flex-start;
 }
-.resource-form.new-bot-form .new-bot-slack-select .menu-popover {
+.resource-form.new-bot-form .new-bot-slack-select .menu-popover,
+.resource-form.new-bot-form .permission-control .menu-popover {
   width: max-content;
   min-width: 100%;
   max-width: min(360px, calc(100vw - 32px));
+}
+.resource-form.new-bot-form .permission-control .menu-popover {
+  left: auto;
+  right: 0;
 }
 .new-bot-slack-panel {
   display: flex;
