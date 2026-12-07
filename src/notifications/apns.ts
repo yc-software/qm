@@ -140,10 +140,10 @@ export function createApnsPush(deps: {
         notices.map(({ principalId }) => principalId),
         now() - WEB_ACTIVE_QUIET_MS,
       );
-      await Promise.all(
+      await deps.held.mutateMany(
         notices
           .filter((n) => n.highSignal && active.has(personKey(n.principalId)))
-          .map((n) => deps.held.put(randomUUID(), { ...n, principalId: canonicalPerson(n.principalId) })),
+          .map((n) => ({ id: randomUUID(), apply: () => ({ ...n, principalId: canonicalPerson(n.principalId) }) })),
       );
       await deliverAll(notices.filter(({ principalId }) => !active.has(personKey(principalId))));
     },
@@ -154,14 +154,13 @@ export function createApnsPush(deps: {
         waiting.map(([, held]) => held.principalId),
         now() - WEB_ACTIVE_QUIET_MS,
       );
-      const taken = await deps.held.takeMany(
-        waiting.filter(([, held]) => !active.has(personKey(held.principalId))).map(([id]) => id),
-      );
-      if (!taken.length) return;
+      const due = waiting.filter(([, held]) => !active.has(personKey(held.principalId)));
+      if (!due.length) return;
       const unread = await deps.unread(
-        taken.map(({ principalId, notice }) => ({ principalId, sessionId: notice.sessionId })),
+        due.map(([, { principalId, notice }]) => ({ principalId, sessionId: notice.sessionId })),
       );
-      await deliverAll(taken.filter((_, i) => unread[i]));
+      await deliverAll(due.flatMap(([, held], i) => (unread[i] ? [held] : [])));
+      await deps.held.deleteMany(due.map(([id]) => id));
     },
   };
 }
