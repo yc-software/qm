@@ -508,12 +508,12 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
       }
     },
   }));
-  const f2 = () => sse(textReplyEvents("Checked."));
-  const r2 = await runCancel("c-goal", f2, ({ cancel, shutdown }) => ({
+  const goalShut = ({ cancel, shutdown }: CancelCtx) => ({
     shutdown: shutdown.signal,
     goal: createGoalRecord({ objective: "audit" }),
     goalInbox: { receive: async () => (shutdown.abort(), cancel.abort(), []), acknowledge: async () => {} },
-  }));
+  });
+  const r2 = await runCancel("c-goal", () => sse(textReplyEvents("Checked.")), goalShut);
   const f3 = () => sseOf([blk("thinking", "checking")], "end_turn");
   const r3 = await runCancel("c-empty", f3, ({ cancel, emit }) => ({
     emit: async (i) => (i.kind === "Reasoning" && cancel.abort(), emit(i)),
@@ -546,13 +546,10 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
   assert.deepEqual([r4.result.stopped, r4.result.reply, hasEnd(r4.entries)], [true, "", false]);
   assert.deepEqual(s5(r5), [true, undefined, "", 1, "Stop"]);
   assert.deepEqual(s5(r6), [true, undefined, "", 1, "Stop"]);
+  const r10 = await runCancel("c-silent-goal", f7, (c) => ({ replyOptional: true, ...goalShut(c) }));
   const f8 = () => sseOf([tb("s8", "finish_silently", { reason: "done" }), cmp("c8")]);
   const f8s = () =>
-    sseOf([
-      tb("e8", "execute", { command: "echo ok", purpose: "test" }),
-      tb("s8", "finish_silently", { reason: "done" }),
-      cmp("c8"),
-    ]);
+    sseOf([tb("e8", "execute", { command: "echo ok", purpose: "t" }), tb("s8", "finish_silently", {}), cmp("c8")]);
   const r8 = await runCancel("c-silent-shut", f8s, ({ cancel, shutdown }) => ({
     readOnly: false,
     replyOptional: true,
@@ -567,26 +564,21 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
     } as unknown as AgentTurnInput["tools"],
   }));
   const r9 = await runCancel("c-silent-skip", f8, () => ({ readOnly: false, replyOptional: true }));
-  assert.ok(
-    r6.entries.some(
-      (e) =>
-        e.kind === "ToolResult" && e.text === "Runtime change cancelled before execution." && e.body.stopped === true,
-    ),
+  const resOf = (r: Awaited<ReturnType<typeof runCancel>>, id: string) =>
+    r.entries.find((e) => e.kind === "ToolResult" && e.callId === id);
+  assert.deepEqual(
+    [
+      resOf(r6, "c2")?.body.stopped,
+      resOf(r8, "c8")?.text,
+      resOf(r8, "c8")?.body.stopped,
+      resOf(r8, "c8")?.body.interrupted,
+    ],
+    [true, "Runtime change cancelled before execution.", true, undefined],
   );
-  assert.ok(
-    r8.entries.some(
-      (e) =>
-        e.kind === "ToolResult" &&
-        e.callId === "c8" &&
-        e.text === "Runtime change cancelled before execution." &&
-        e.body.stopped === true &&
-        e.body.interrupted !== true,
-    ),
-  );
-  assert.ok(
-    r9.entries.some(
-      (e) => e.kind === "ToolResult" && e.callId === "c8" && e.body.stopped !== true && e.body.interrupted !== true,
-    ),
-  );
+  assert.deepEqual([resOf(r9, "c8")?.body.stopped, resOf(r9, "c8")?.body.interrupted], [undefined, undefined]);
   assert.deepEqual([r7.result.stopped, r7.result.silent, r7.entries.at(-1)?.kind === "Stop"], [undefined, true, false]);
+  assert.deepEqual(
+    [r10.result.interrupted, hasEnd(r10.entries), r10.entries.at(-1)?.kind],
+    [true, false, "ToolResult"],
+  );
 });

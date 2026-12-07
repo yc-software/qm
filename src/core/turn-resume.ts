@@ -1,7 +1,7 @@
 import type { RuntimeChoice } from "../agent/agent.ts";
 import { unrecordedToolResult } from "../agent/context-compaction.ts";
 import type { RunStop } from "../runs/run-store.ts";
-import { isAgentReply, isOverheard, stepMessage, type Item, type NewItem } from "../sessions/items.ts";
+import { isAgentReply, isOverheard, type Item, type NewItem } from "../sessions/items.ts";
 import { isObj } from "../util/objects.ts";
 
 const differentTurn = (item: Item, turn: Item): boolean =>
@@ -55,35 +55,12 @@ export interface RecordedTurn extends PartialTurn {
 export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn | null {
   const start = items.findIndex((e) => e.seq === userSeq);
   if (start < 0) return null;
-  const turnItems: Item[] = [];
+  let workEntries = 0;
+  let answer: RecordedTurn["answer"];
   for (let i = start + 1; i < items.length; i++) {
     const e = items[i]!;
     if (differentTurn(e, items[start]!)) continue;
-    if (e.kind === "UserMessage") {
-      if (isOverheard(e)) continue;
-      if (!isResumeNote(e)) break;
-    }
-    turnItems.push(e);
-  }
-  const answeredCalls = new Set(turnItems.filter((e) => e.kind === "ToolResult" && e.callId).map((e) => e.callId!));
-  const settledCalls = new Set(
-    turnItems
-      .filter((e) => e.kind === "ToolResult" && e.callId && e.body.interrupted !== true && e.body.stopped !== true)
-      .map((e) => e.callId!),
-  );
-  let workEntries = 0;
-  let answer: RecordedTurn["answer"];
-  let silentAnswer = false;
-  let silentStepId: string | undefined;
-  const callStepIds = new Map<string, string>();
-  for (const e of turnItems) {
-    if (e.kind === "ToolCall" && e.callId) {
-      const msgId = stepMessage(e)?.id;
-      if (typeof msgId === "string") callStepIds.set(e.callId, msgId);
-    }
     if (e.kind === "Stop") {
-      silentAnswer = false;
-      silentStepId = undefined;
       if (!answer || !answer.stopped) {
         answer = {
           seq: e.seq,
@@ -96,8 +73,6 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       continue;
     }
     if (isAgentReply(e)) {
-      silentAnswer = false;
-      silentStepId = undefined;
       answer = {
         seq: e.seq,
         text: (e.text ?? "").trim(),
@@ -107,52 +82,12 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       };
       continue;
     }
-    if (e.kind === "ToolResult" && !e.isError && e.body.interrupted !== true && e.body.silent === true) {
-      answer = { seq: e.seq, text: "" };
-      silentAnswer = true;
-      silentStepId = e.callId ? callStepIds.get(e.callId) : undefined;
+    if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
       workEntries += 1;
       continue;
     }
-    const sameStepSkipped =
-      e.kind === "ToolCall" &&
-      !!silentStepId &&
-      stepMessage(e)?.id === silentStepId &&
-      !!e.callId &&
-      settledCalls.has(e.callId);
-    if (
-      silentAnswer &&
-      ((e.kind === "ToolCall" && !sameStepSkipped) ||
-        e.kind === "SteeringMessage" ||
-        (e.kind === "Error" && e.errorCode === "steer_withheld") ||
-        e.kind === "Reasoning" ||
-        (e.kind === "Wake" &&
-          e.wakeCause === "system" &&
-          e.body.kind !== "goal_cancelled" &&
-          typeof e.body.text === "string" &&
-          (items[start]!.turnId === null || e.turnId === items[start]!.turnId)) ||
-        (e.kind === "UserMessage" && isResumeNote(e)))
-    ) {
-      answer = undefined;
-      silentAnswer = false;
-      silentStepId = undefined;
-    }
-    if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
-      workEntries += 1;
-    }
-  }
-  if (
-    silentAnswer &&
-    turnItems.some(
-      (e) =>
-        e.kind === "ToolCall" &&
-        !!e.callId &&
-        (silentStepId && stepMessage(e)?.id === silentStepId
-          ? !settledCalls.has(e.callId)
-          : !answeredCalls.has(e.callId)),
-    )
-  ) {
-    answer = undefined;
+    if (e.kind !== "UserMessage" || isOverheard(e) || isResumeNote(e)) continue;
+    break;
   }
   return { userSeq, workEntries, ...(answer ? { answer } : {}) };
 }
