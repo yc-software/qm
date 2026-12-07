@@ -1611,7 +1611,7 @@ a.navrow {
      as the rhythm between blocks, so reserving it costs almost no height — and because the
      footer paints inside its own row, it can never overlay the block below (most visibly a
      collapsed 'Worked for Ns' header). Revealing the footer still changes no layout. */
-  padding-bottom: var(--meta-lane);
+  padding-bottom: calc(var(--meta-lane) + 2px);
 }
 .message-row[tabindex="-1"]:focus {
   outline: none;
@@ -1669,7 +1669,8 @@ a.navrow {
 
 .message-stack .user-row.stuck > .message-meta {
   position: static;
-  margin-bottom: calc(-1 * var(--meta-lane));
+  margin-top: 2px;
+  margin-bottom: calc(-1 * var(--meta-lane) - 2px);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4398,7 +4399,7 @@ summary.stopped-head:focus-visible {
 }
 @media (hover: none) {
   .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
-    padding-bottom: var(--meta-lane);
+    padding-bottom: calc(var(--meta-lane) + 2px);
   }
 }
 @media (max-width: 860px) {
