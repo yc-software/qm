@@ -101,7 +101,7 @@ export class SlackReply extends LitElement {
       } else if (result.error === "composio_unavailable") {
         this.connected = false;
         this.linkAvailable = false;
-        this.error = "Slack linking isn’t configured for your account on this deployment.";
+        this.error = result.message ?? "Slack linking isn’t set up for this workspace yet.";
       } else if (explicit) this.error = result.message ?? "Could not check your Slack connection.";
     } catch (error) {
       reportHandledError("web:slack_reply_status", error);
