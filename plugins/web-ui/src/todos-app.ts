@@ -14,32 +14,20 @@ interface Todo {
 type TodosMessage = { type?: unknown; id?: unknown; status?: unknown } | null;
 type Failed = (message: string) => (cause: unknown) => void;
 
-interface TodoList {
-  todos: Todo[];
-  pending: boolean;
-}
-
 let todos: Todo[] = [];
-let cached: TodoList | null = null;
 let precomputed = false;
 
-async function fetchTodos(): Promise<TodoList> {
+function fetchTodos(): Promise<{ todos: Todo[]; pending: boolean }> {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const result = await api<TodoList>(`/api/todos?timezone=${encodeURIComponent(timezone)}`);
-  cached = result;
-  return result;
-}
-
-function post(frame: HTMLIFrameElement, src: string, result: TodoList): void {
-  if (!frame.isConnected || frame.src !== src) return;
-  todos = result.todos;
-  frame.contentWindow?.postMessage({ type: "qm:todos", ...result }, new URL(src).origin);
+  return api(`/api/todos?timezone=${encodeURIComponent(timezone)}`);
 }
 
 async function sendTodos(frame: HTMLIFrameElement): Promise<void> {
   const { src } = frame;
-  if (cached) post(frame, src, cached);
-  post(frame, src, await fetchTodos());
+  const result = await fetchTodos();
+  if (!frame.isConnected || frame.src !== src) return;
+  todos = result.todos;
+  frame.contentWindow?.postMessage({ type: "qm:todos", ...result }, new URL(src).origin);
 }
 
 onPinsChange(() => {
@@ -52,10 +40,7 @@ async function closeTodo(frame: HTMLIFrameElement, id: string, status: unknown, 
   await api(`/api/todos/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) }).catch(
     failed("Couldn't update this to-do."),
   );
-  const { src } = frame;
-  await fetchTodos()
-    .then((result) => post(frame, src, result))
-    .catch(failed("Couldn't load your to-dos."));
+  await sendTodos(frame).catch(failed("Couldn't load your to-dos."));
 }
 
 async function openTodo(id: string): Promise<void> {
