@@ -671,7 +671,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const modelAccount = ownWorkTurn
         ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
         : "company";
-      if (modelAccount !== input.modelAccount && input.runId && input.runLeaseToken)
+      if (modelAccount !== (input.modelAccount ?? "company") && input.runId && input.runLeaseToken)
         await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);

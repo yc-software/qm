@@ -202,6 +202,7 @@ function dispatchContract(input: OrchestratorInput) {
     thinkingLevel: input.thinkingLevel,
     fastMode: input.fastMode,
     turnWallClockMs: input.turnWallClockMs,
+    modelAccount: input.modelAccount,
     swarm: input.swarm,
     swarmGoal: input.swarmGoal,
     sessionParticipantIds: input.sessionParticipantIds,
