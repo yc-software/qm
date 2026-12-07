@@ -750,19 +750,24 @@ CREATE FUNCTION public.claim_passive_memory_tenants(p_org_id text) RETURNS TABLE
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$
-  SELECT DISTINCT cm.tenant_id, 'channel_messages'::text AS id
-  FROM public.channel_messages cm
-  WHERE cm.org_id = p_org_id
-    AND cm.memory_claimed = FALSE
-    AND cm.deleted = FALSE
-    AND cm.handled = FALSE
-    AND cm.self = FALSE
-    AND cm.bot = FALSE
-    AND cm.bot_id IS NULL
-    AND cm.mentions_self = FALSE
-    AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
-    AND length(btrim(cm.text)) > 0
-    AND cm.tenant_id IN (SELECT qm_serving_tenants());
+  SELECT t.tenant_id, 'channel_messages'::text AS id
+  FROM public.qm_serving_tenants() AS t(tenant_id)
+  CROSS JOIN LATERAL (
+    SELECT 1
+    FROM public.channel_messages cm
+    WHERE cm.tenant_id = t.tenant_id
+      AND cm.org_id = p_org_id
+      AND cm.memory_claimed = FALSE
+      AND cm.deleted = FALSE
+      AND cm.handled = FALSE
+      AND cm.self = FALSE
+      AND cm.bot = FALSE
+      AND cm.bot_id IS NULL
+      AND cm.mentions_self = FALSE
+      AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
+      AND length(btrim(cm.text)) > 0
+    LIMIT 1
+  ) AS hit;
 $$;
 
 CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now bigint) RETURNS TABLE(tenant_id uuid, id text)
@@ -5617,5 +5622,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-channel-messages-memory-claimed', '5f92c69e90fec836d4adfc6059768e2c8e2e8a4ae64f57e4a589d6feeaf54783');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-channel-messages-memory-claimed', '7239e496c803c4bf9c6df78a89339bbe0c36525d9d3dc24e1c8c7e7a5d4ffd66');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');

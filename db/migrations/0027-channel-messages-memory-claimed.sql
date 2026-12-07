@@ -9,17 +9,22 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path TO 'public', 'pg_temp'
 AS $$
-  SELECT DISTINCT cm.tenant_id, 'channel_messages'::text AS id
-  FROM public.channel_messages cm
-  WHERE cm.org_id = p_org_id
-    AND cm.memory_claimed = FALSE
-    AND cm.deleted = FALSE
-    AND cm.handled = FALSE
-    AND cm.self = FALSE
-    AND cm.bot = FALSE
-    AND cm.bot_id IS NULL
-    AND cm.mentions_self = FALSE
-    AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
-    AND length(btrim(cm.text)) > 0
-    AND cm.tenant_id IN (SELECT qm_serving_tenants());
+  SELECT t.tenant_id, 'channel_messages'::text AS id
+  FROM public.qm_serving_tenants() AS t(tenant_id)
+  CROSS JOIN LATERAL (
+    SELECT 1
+    FROM public.channel_messages cm
+    WHERE cm.tenant_id = t.tenant_id
+      AND cm.org_id = p_org_id
+      AND cm.memory_claimed = FALSE
+      AND cm.deleted = FALSE
+      AND cm.handled = FALSE
+      AND cm.self = FALSE
+      AND cm.bot = FALSE
+      AND cm.bot_id IS NULL
+      AND cm.mentions_self = FALSE
+      AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
+      AND length(btrim(cm.text)) > 0
+    LIMIT 1
+  ) AS hit;
 $$;

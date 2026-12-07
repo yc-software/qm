@@ -205,6 +205,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
 
     const maxEdit = messages.reduce((max, m) => Math.max(max, m.editedAt ?? 0), 0);
     const idempotencyKey = `passive:${batch.surface}:${batch.account}:${batch.container}:${messages[0]!.ts}:${messages[messages.length - 1]!.ts}:${maxEdit}`;
+    let beforeCommitRan = false;
     await deps.memory.capture(
       scope,
       extracted.map((fact) => fact.text),
@@ -218,6 +219,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         idempotencyKey,
         sensitivities: extracted.map((fact) => fact.sensitivity),
         beforeCommit: async (client) => {
+          beforeCommitRan = true;
           if (signal.aborted) return false;
           const claimed = await deps.surfaceCache.claimMemoryBatch(tenant, targets, {
             client,
@@ -227,6 +229,9 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         },
       },
     );
+    if (!beforeCommitRan) {
+      throw new Error("passive channel capture requires transactional notebook memory");
+    }
   }
 
   async function sweepTenantPage(
