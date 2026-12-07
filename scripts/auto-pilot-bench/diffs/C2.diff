@@ -1,0 +1,13 @@
+diff --git a/src/views/settings.html b/src/views/settings.html
+index b788aa0..3011180 100644
+--- a/src/views/settings.html
++++ b/src/views/settings.html
+@@ -4,7 +4,7 @@
+ <form method="post" action="/feedback">
+   <input type="hidden" name="_csrf" value="{{csrf}}" />
+   <label>Feedback <textarea name="body"></textarea></label>
+-  <button type="submit">Submit</button>
++  <button type="submit">Save</button>
+ </form>
+ <form method="post" action="/profile/avatar" enctype="multipart/form-data">
+   <input type="file" name="avatar" accept="image/png,image/jpeg" />
