@@ -209,19 +209,18 @@ export async function openShare(
       if (dialog.isConnected) draw();
     }
   };
-  const orgBotOwner = (): boolean =>
-    type === "bot" && botAccess.some((entry) => isOrgScope(entry.scopeId) && entry.role === "owner");
-  const orgGrant = (): Grant | undefined => {
-    if (type === "bot") {
-      const entry = botAccess.find((item) => isOrgScope(item.scopeId));
-      return entry ? grantOf(entry) : undefined;
-    }
-    return grantees.find(isOrgGrant);
+  const ownerScopes = (): string[] => {
+    if (!loaded) return [];
+    if (type === "bot") return botAccess.filter((entry) => entry.role === "owner").map((entry) => entry.scopeId);
+    return owner ? [owner] : [];
   };
-  const generalAccess = (): GeneralAccess => {
-    const grant = orgGrant();
-    return generalAccessOf({ public: publicAccess, grantees: grant ? [grant] : grantees });
-  };
+  const orgOwned = (): boolean => ownerScopes().some(isOrgScope);
+  const orgGrant = (): Grant | undefined => grantees.find(isOrgGrant);
+  const generalAccess = (): GeneralAccess =>
+    generalAccessOf({
+      public: publicAccess,
+      grantees: orgOwned() ? [{ scope: "org" }, ...grantees] : grantees,
+    });
   const post = async (body: Record<string, unknown>) => {
     if (type === "bot") {
       grantees = await updateBotShare(String(body.scope ?? "org"), String(body.access ?? "view"));
@@ -243,7 +242,13 @@ export async function openShare(
     hooks.onChange?.();
   };
   const changeGeneral = async (next: GeneralAccess) => {
-    if (busy || orgBotOwner() || next === generalAccess() || (next === "public" && !externalSharing)) return;
+    if (
+      busy ||
+      next === generalAccess() ||
+      (next === "restricted" && orgOwned()) ||
+      (next === "public" && !externalSharing)
+    )
+      return;
     closeFormMenus();
     busy = true;
     error = "";
@@ -253,7 +258,7 @@ export async function openShare(
       else {
         if (publicAccess) await post({ public: false });
         const grant = orgGrant();
-        if (next === "org" && !grant) await post({ scope: "org", access: "view" });
+        if (next === "org" && !grant && !orgOwned()) await post({ scope: "org", access: "view" });
         if (next === "restricted" && grant) await post({ scope: grant.scope, access: "none" });
       }
     } catch (e) {
@@ -262,11 +267,6 @@ export async function openShare(
       busy = false;
       if (dialog.isConnected) draw();
     }
-  };
-  const ownerScopes = (): string[] => {
-    if (!loaded) return [];
-    if (type === "bot") return botAccess.filter((entry) => entry.role === "owner").map((entry) => entry.scopeId);
-    return owner ? [owner] : [];
   };
   const people = peopleSearch(
     async (term) => {
@@ -479,13 +479,20 @@ export async function openShare(
                       >${icon({ public: Globe, org: Building2, restricted: Lock }[generalAccess()], 16)}</span
                     >
                     <span class="permission-person-label">
-                      <fieldset class="permission-control general-access-control" ?disabled=${busy || orgBotOwner()}>
+                      <fieldset
+                        class="permission-control general-access-control"
+                        ?disabled=${busy || (orgOwned() && !offers.public)}
+                      >
                         ${menuSelect({
                           value: generalAccess(),
                           ariaLabel: "General access",
                           className: "general-access-menu",
                           options: [
-                            { value: "restricted", label: "Restricted" },
+                            {
+                              value: "restricted",
+                              label: "Restricted",
+                              ...(orgOwned() ? { disabledHint: "Owned by your organization." } : {}),
+                            },
                             { value: "org", label: orgName() },
                             ...(offers.public
                               ? [
@@ -507,14 +514,15 @@ export async function openShare(
                       <small>${generalAccessNote()}</small>
                     </span>
                     ${(() => {
-                      if (orgBotOwner()) return html`<span class="permission-owner">Owner</span>`;
                       const grant = generalAccess() === "org" ? orgGrant() : undefined;
-                      return grant
-                        ? permissionMenu(
-                            grant.permission === "write" ? "manage" : "view",
-                            `Access for ${orgName()}`,
-                            (value) => void change(grant.scope, value),
-                          )
+                      if (grant)
+                        return permissionMenu(
+                          grant.permission === "write" ? "manage" : "view",
+                          `Access for ${orgName()}`,
+                          (value) => void change(grant.scope, value),
+                        );
+                      return orgOwned() && generalAccess() === "org"
+                        ? html`<span class="permission-owner">Owner</span>`
                         : nothing;
                     })()}
                   </div>

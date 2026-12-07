@@ -111,7 +111,11 @@ const { vite, dom, close } = await browserEnv({
         ],
       });
     }
-    if (path.startsWith("/api/shares/") && shareReply) return json(shareReply);
+    if (path.startsWith("/api/shares/") && shareReply) {
+      const body = calls.at(-1)?.body;
+      if (method === "POST" && typeof body?.public === "boolean") shareReply = { ...shareReply, public: body.public };
+      return json(shareReply);
+    }
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
     if (path === "/api/contexts")
@@ -689,4 +693,36 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
   ]);
   assert.doesNotMatch(appDialog.textContent ?? "", /11112222|22223333|UOWNER|blair@acme\.com/i);
   appDialog.remove();
+
+  shareReply = {
+    owner: "org:acme",
+    public: false,
+    externalSharing: true,
+    offers: { org: true, manage: true, email: true, public: true },
+    grantees: [],
+  };
+  await openShare({ type: "deploy", id: "org-app", title: "Org App", owner: "org:acme" });
+  const orgAppDialog = document.querySelector("dialog.share-dialog")!;
+  const orgGeneral = orgAppDialog.querySelectorAll(".project-member-list")[1]!;
+  assert.equal(orgGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, false);
+  assert.equal(orgGeneral.querySelector(".menu-button")?.textContent?.trim(), "Acme");
+  assert.equal(orgGeneral.querySelector(".permission-owner")?.textContent?.trim(), "Owner");
+  const generalOptions = [...orgGeneral.querySelectorAll<HTMLButtonElement>(".menu-option")];
+  assert.equal(generalOptions[0]?.getAttribute("aria-disabled"), "true");
+  assert.equal(generalOptions[2]?.getAttribute("aria-disabled"), null);
+  const beforePosts = calls.length;
+  generalOptions[2]!.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(orgGeneral.querySelector(".menu-button")?.textContent?.trim(), "Anyone with the link");
+  orgGeneral.querySelectorAll<HTMLButtonElement>(".menu-option")[1]!.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(orgGeneral.querySelector(".menu-button")?.textContent?.trim(), "Acme");
+  assert.deepEqual(
+    calls.slice(beforePosts).map((c) => [c.method, c.path, c.body]),
+    [
+      ["POST", "/api/shares/deploy/org-app", { public: true }],
+      ["POST", "/api/shares/deploy/org-app", { public: false }],
+    ],
+  );
+  orgAppDialog.remove();
 });
