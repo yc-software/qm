@@ -68,8 +68,13 @@ export function turnEndState(turn: {
   guidance?: string;
   input: string;
   reply: string;
+  toolCalls?: number;
 }): string {
   const guidance = turn.guidance?.trim();
+  const facts = [
+    ...replyFacts(turn.reply),
+    ...(turn.toolCalls !== undefined ? [`- investigative tool calls: ${turn.toolCalls}`] : []),
+  ];
   return [
     "Turn context:",
     `- surface: ${turn.surfaceName ?? "unknown"}`,
@@ -82,7 +87,7 @@ export function turnEndState(turn: {
     turn.input,
     "",
     "Measured in the draft reply:",
-    ...replyFacts(turn.reply),
+    ...facts,
     "",
     "Draft reply:",
     turn.reply,
@@ -159,7 +164,10 @@ export function createDecisionHooks(
   };
 }
 
-type ReplyCheck = (draft: string) => Promise<ReplyVerdict | undefined>;
+interface ReplyCheckMeta {
+  toolCalls?: number;
+}
+type ReplyCheck = (draft: string, meta?: ReplyCheckMeta) => Promise<ReplyVerdict | undefined>;
 export type ReplyCheckFactory = (context: {
   surfaceName?: string;
   runtimePurpose?: string;
@@ -178,9 +186,9 @@ export function createReplyCheck(
     const guidance = await context.guidance();
     return {
       enforce: rules.some((rule) => rule.mode === "enforce"),
-      check: async (draft) => {
+      check: async (draft, meta) => {
         const verdict = (
-          await decide("turn_end", turnEndState({ ...context, guidance, reply: draft }), context.turn)
+          await decide("turn_end", turnEndState({ ...context, guidance, reply: draft, ...meta }), context.turn)
         ).find((r) => r.action === "retry" || r.action === "prod");
         return (verdict?.action === "retry" || verdict?.action === "prod") && verdict.message
           ? {

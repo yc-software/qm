@@ -640,12 +640,14 @@ test("turn_end state carries the guidance, the user's message, measured facts an
     "- em dashes: 2",
     `- characters: ${reply.length}`,
   ]);
-  const state = turnEndState({ guidance: "No tables unless asked.", input: "status?", reply });
+  const state = turnEndState({ guidance: "No tables unless asked.", input: "status?", reply, toolCalls: 0 });
   assert.match(state, /Guidance for this conversation:\nNo tables unless asked\./);
   assert.match(state, /Latest message from the user:\nstatus\?/);
   assert.match(state, /- markdown tables: 1/);
+  assert.match(state, /- investigative tool calls: 0/);
   assert.ok(state.endsWith(`Draft reply:\n${reply}`));
   assert.match(turnEndState({ input: "hi", reply: "hello" }), /Guidance for this conversation:\n\(none\)/);
+  assert.doesNotMatch(turnEndState({ input: "hi", reply: "hello" }), /investigative tool calls/);
 });
 
 test("turn_end onError must name a keep option", () => {
