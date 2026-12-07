@@ -21,6 +21,7 @@ const CHAT_API_ROUTES: ReadonlyArray<{ method: string; re: RegExp }> = [
   { method: "GET", re: new RegExp(`^/api/sessions/${ID}/approvals$`) },
   { method: "POST", re: new RegExp(`^/api/approvals/${ID}$`) },
   { method: "POST", re: /^\/api\/blobs$/ },
+  { method: "GET", re: /^\/api\/runtime-config$/ },
   { method: "GET", re: new RegExp(`^/api/files/${FILE_ID}/content(?:/${ID})?$`) },
 ];
 

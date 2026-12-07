@@ -107,6 +107,12 @@ test("reads of the chat API carry the CORS grant, including a signed-out 401 the
   });
   assert.equal(session.status, 200);
   assert.equal(session.headers.get("access-control-allow-origin"), EMBEDDER);
+  const models = await fetch(`${base}/api/runtime-config`, {
+    headers: { cookie: sessionCookie("U1"), origin: EMBEDDER },
+  });
+  assert.equal(models.status, 200);
+  assert.equal(models.headers.get("access-control-allow-origin"), EMBEDDER);
+  assert.equal(models.headers.get("access-control-allow-credentials"), "true");
   const signedOut = await fetch(`${base}/me`, { headers: { origin: EMBEDDER } });
   assert.equal(signedOut.status, 401);
   assert.equal(signedOut.headers.get("access-control-allow-origin"), EMBEDDER);
@@ -119,6 +125,13 @@ test("CSRF still holds: an allowlisted origin cannot write outside the chat API,
   });
   assert.equal(outside.status, 403);
   assert.equal(outside.headers.get("access-control-allow-origin"), null);
+  const modelChoice = await fetch(`${base}/api/runtime-config`, {
+    method: "PUT",
+    headers: { cookie: sessionCookie("U1"), origin: EMBEDDER, "content-type": "application/json" },
+    body: JSON.stringify({ modelId: "m1" }),
+  });
+  assert.equal(modelChoice.status, 403);
+  assert.equal(modelChoice.headers.get("access-control-allow-origin"), null);
   const stranger = await fetch(`${base}/api/turn`, {
     method: "POST",
     headers: { cookie: sessionCookie("U1"), origin: STRANGER },
