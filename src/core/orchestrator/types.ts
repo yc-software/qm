@@ -76,7 +76,10 @@ import type { Tenant } from "../../tenants/context.ts";
 
 export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
 
-interface OrchestratorInputFields extends Omit<TurnRequestFields, "actor" | "conversation" | "spawned" | "async"> {
+interface OrchestratorInputFields extends Omit<
+  TurnRequestFields,
+  "actor" | "conversation" | "spawned" | "async" | "modelAccount"
+> {
   modelAccount?: ModelAccount;
   privateSessionMessage?: true;
   delegatingRunId?: string;

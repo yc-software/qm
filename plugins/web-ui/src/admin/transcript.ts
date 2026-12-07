@@ -3,7 +3,7 @@ import { conversationSource, messageSourceLabel, readMessageSource } from "../..
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
-import { pageHeader } from "./shared.ts";
+import { pageHeader, skeleton, skeletonCard } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { loadScopes, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
@@ -127,7 +127,7 @@ export async function mount(page: AdminPage) {
   });
   render(
     html`${back}
-      <div class="detail">Loading…</div>`,
+      <div class="detail">${skeleton("Loading transcript…", skeletonCard())}</div>`,
     page.host,
   );
   const query = "scope=" + encodeURIComponent(page.scope);

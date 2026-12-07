@@ -93,6 +93,7 @@ export interface SchedulerDeps {
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   skipFire?: (cron: Cron) => Promise<string | undefined>;
   notebookOnlyMemory?: (cron: Cron) => Promise<boolean>;
+  managedByQm?: (cron: Cron) => Promise<boolean>;
   deleteCron?: (id: string) => Promise<void>;
   fireLoop?: (
     loopId: string,
@@ -324,6 +325,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               .at(-1)?.failedReason
           : undefined;
       const notebookOnly = await deps.notebookOnlyMemory?.(cron);
+      const managedByQm = await deps.managedByQm?.(cron);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
         {
@@ -341,6 +343,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           ...(personaId ? { personaId } : {}),
           ...(cron.script ? { cronScript: cron.script } : {}),
           ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
+          ...(managedByQm ? { modelAccount: "company" as const } : {}),
           onClaimed: async () => {
             await deps.crons.beginFire(cron.id, runningEntry);
           },

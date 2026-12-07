@@ -4,6 +4,8 @@ import { isGatewayModelId } from "./gateway-models.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
 import {
   auxiliaryModelFor,
+  auxiliaryModelForProvider,
+  CODEX_SUBSCRIPTION_PROVIDER,
   DEFAULT_AGENT_MODEL_ID,
   defaultModel,
   getRequiredModel,
@@ -84,7 +86,7 @@ export interface ModelRoutes {
   companyGateway(model: { id: string; provider: unknown }): Promise<ModelGatewayTransportConfig | undefined>;
   servable(route: ModelRoute): ModelRoute | undefined;
   session(session: { runtime?: { modelId?: string }; providerKeys?: ProviderKeys }): Promise<ModelRoute>;
-  utility(modelId?: string): Promise<ModelRoute | undefined>;
+  utility(modelId?: string, personalKeys?: ProviderKeys): Promise<ModelRoute | undefined>;
   fallback(
     fromModelIds: ReadonlySet<string>,
     providerKeys?: ProviderKeys,
@@ -128,6 +130,16 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
   const servable = (r: ModelRoute): ModelRoute | undefined =>
     r.billing === "model_gateway" || r.keys[String(r.model.provider)] ? r : undefined;
   const utilityModelId = (override?: string) => override ?? auxiliaryModelFor(baseModelId());
+  const personalUtility = async (override: string | undefined, keys: ProviderKeys) => {
+    const provider = keys[CODEX_SUBSCRIPTION_PROVIDER] ? "openai" : Object.keys(keys).find((name) => keys[name]);
+    if (!provider) return undefined;
+    for (const id of [override, auxiliaryModelForProvider(provider)]) {
+      if (!id || resolveModel(id)?.provider !== provider) continue;
+      const personal = servable(await route(id, keys));
+      if (personal) return personal;
+    }
+    return undefined;
+  };
   return {
     ...(opts.modelGateway ? { gateway: opts.modelGateway } : {}),
     baseModelId,
@@ -137,7 +149,8 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     companyGateway,
     servable,
     session: (session) => route(session.runtime?.modelId ?? baseModelId(), session.providerKeys),
-    utility: async (modelId) => servable(await route(utilityModelId(modelId))),
+    utility: async (modelId, personalKeys) =>
+      personalKeys ? personalUtility(modelId, personalKeys) : servable(await route(utilityModelId(modelId))),
     async fallback(fromModelIds, providerKeys) {
       const runtime = opts.resolveFallbackRuntime?.();
       if (!runtime) return undefined;
