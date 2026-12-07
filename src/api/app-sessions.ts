@@ -296,8 +296,6 @@ export function createSessionMethods(
     if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience))
       return { status: "not_found" };
     if (shared && !(await allowedInRoomAudience(session, audience))) return { status: "not_found" };
-    if (session.ephemeral || session.parentSessionId !== undefined || isSubagentThreadRef(session.threadRef))
-      return { status: "invalid", message: "only top-level durable sessions can be pinned" };
     const pinned = await deps.sessions.pinSession(tenant, scope, session.id, viewer.actorId);
     if (!pinned) return { status: "invalid", message: "only top-level durable sessions can be pinned" };
     h.recordAudit({
@@ -1412,11 +1410,7 @@ export function createSessionMethods(
         await deps.sessions.updateParticipantView(sessionId, principalId, viewPatch);
       }
       if (pinned !== undefined) {
-        if (tenant) {
-          await (pinned ? pinScopeSession : unpinScopeSession)(tenant, personalScope(principalId), session.id, viewer);
-        } else {
-          await deps.sessions.updateParticipantView(sessionId, principalId, { pinned });
-        }
+        await (pinned ? pinScopeSession : unpinScopeSession)(tenant, personalScope(principalId), session.id, viewer);
       }
       const updated = await sessionForViewer(sessionId, principalId, shared);
       return (

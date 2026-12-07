@@ -61,6 +61,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   const db = createPgPool(connectionString);
   const { pool, q } = db;
+  const participants = createSessionParticipants(q, db.forTenant);
 
   return {
     tenantLookup: tenantLookup(db),
@@ -350,18 +351,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       );
     },
 
-    async unshareChat(tenant, sessionIds, memberId) {
-      const scoped = db.forTenant(tenant);
-      const ids = [...sessionIds];
-      await scoped.q(
-        "DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND principal_id = ANY($3::text[])",
-        [tenant.id, ids, rosterIds(memberId)],
-      );
-      await scoped.q(
-        "DELETE FROM pinned_sessions WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND scope_id = $3",
-        [tenant.id, ids, personalScope(memberId)],
-      );
-    },
+    unshareChat: (tenant, sessionIds, memberId) => participants.removeParticipants(sessionIds, [memberId], tenant),
 
     async deleteSession(sessionId): Promise<void> {
       await withPgTransaction(await pool(), async (client) => {
@@ -535,7 +525,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q, db.forTenant),
+    ...participants,
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
     ...createSessionMeetings(db),

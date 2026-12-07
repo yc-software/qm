@@ -240,58 +240,22 @@ export function createSessionParticipants(
     );
   };
 
-  const deleteParticipants = async (sessionIds: readonly string[], principalIds: readonly string[]): Promise<void> => {
+  const deleteParticipants = async (
+    sessionIds: readonly string[],
+    principalIds: readonly string[],
+    tenant?: Tenant,
+  ): Promise<void> => {
     const uniqueSessions = [...new Set(sessionIds)];
     const ids = [...new Set(principalIds.flatMap(rosterIds))];
     const scopes = [...new Set(principalIds.map((id) => personalScope(id)))];
     if (!uniqueSessions.length || !ids.length) return;
-    await q(
-      `WITH removed AS (
-         DELETE FROM participants WHERE session_id = ANY($1::text[]) AND ${samePerson("principal_id", "$2")}
+    const params: unknown[] = [uniqueSessions, ids, scopes];
+    const tenantClause = tenant ? `tenant_id = $${params.push(tenant.id)} AND ` : "";
+    const sql = `WITH removed AS (
+         DELETE FROM participants WHERE ${tenantClause}session_id = ANY($1::text[]) AND ${samePerson("principal_id", "$2")}
        )
-       DELETE FROM pinned_sessions WHERE session_id = ANY($1::text[]) AND scope_id = ANY($3::text[])`,
-      [uniqueSessions, ids, scopes],
-    );
-  };
-
-  const runPinQuery = (tenant: Tenant | undefined, sql: string, params: unknown[]) =>
-    tenant ? forTenant(tenant).q(sql, params) : q(sql, params);
-
-  const upsertPin = async (
-    scope: ScopeId,
-    sessionId: string,
-    pinnedBy: string,
-    tenant?: Tenant,
-    participantIds?: readonly string[],
-  ): Promise<boolean> => {
-    const params: unknown[] = [canonicalScopeId(scope), sessionId, pinnedBy];
-    const tenantExpr = tenant ? `$${params.push(tenant.id)}` : TENANT;
-    const memberClause = participantIds
-      ? ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = s.id AND ${samePerson("p.principal_id", `$${params.push(participantIds)}`)})`
-      : "";
-    const rows = await runPinQuery(
-      tenant,
-      `INSERT INTO pinned_sessions(tenant_id, scope_id, session_id, pinned_by)
-       SELECT ${tenantExpr}, $1, s.id, $3
-         FROM sessions s
-        WHERE s.tenant_id = ${tenantExpr} AND s.id = $2 AND ${PINNABLE_SESSION_SQL}${memberClause}
-       ON CONFLICT (tenant_id, scope_id, session_id)
-       DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now()
-       RETURNING session_id`,
-      params,
-    );
-    return rows.length > 0;
-  };
-
-  const deletePin = async (scope: ScopeId, sessionId: string, tenant?: Tenant): Promise<boolean> => {
-    const params: unknown[] = [canonicalScopeId(scope), sessionId];
-    const tenantExpr = tenant ? `$${params.push(tenant.id)}` : TENANT;
-    const rows = await runPinQuery(
-      tenant,
-      `DELETE FROM pinned_sessions WHERE tenant_id = ${tenantExpr} AND scope_id = $1 AND session_id = $2 RETURNING session_id`,
-      params,
-    );
-    return rows.length > 0;
+       DELETE FROM pinned_sessions WHERE ${tenantClause}session_id = ANY($1::text[]) AND scope_id = ANY($3::text[])`;
+    await (tenant ? forTenant(tenant).q(sql, params) : q(sql, params));
   };
 
   return {
@@ -319,11 +283,6 @@ export function createSessionParticipants(
           patch.archived,
         ]);
       }
-      if (patch.pinned === true) {
-        await upsertPin(personalScope(principalId), sessionId, principalId, undefined, rosterIds(principalId));
-      } else if (patch.pinned === false) {
-        await deletePin(personalScope(principalId), sessionId);
-      }
       if (patch.color !== undefined) {
         await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
           sessionId,
@@ -340,8 +299,27 @@ export function createSessionParticipants(
       }
     },
 
-    pinSession: (tenant, scope, sessionId, pinnedBy) => upsertPin(scope, sessionId, pinnedBy, tenant),
-    unpinSession: (tenant, scope, sessionId) => deletePin(scope, sessionId, tenant),
+    async pinSession(tenant, scope, sessionId, pinnedBy): Promise<boolean> {
+      const rows = await forTenant(tenant).q(
+        `INSERT INTO pinned_sessions(tenant_id, scope_id, session_id, pinned_by)
+         SELECT $1, $2, s.id, $4
+           FROM sessions s
+          WHERE s.tenant_id = $1 AND s.id = $3 AND ${PINNABLE_SESSION_SQL}
+         ON CONFLICT (tenant_id, scope_id, session_id)
+         DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now()
+         RETURNING session_id`,
+        [tenant.id, canonicalScopeId(scope), sessionId, pinnedBy],
+      );
+      return rows.length > 0;
+    },
+
+    async unpinSession(tenant, scope, sessionId): Promise<boolean> {
+      const rows = await forTenant(tenant).q(
+        "DELETE FROM pinned_sessions WHERE tenant_id = $1 AND scope_id = $2 AND session_id = $3 RETURNING session_id",
+        [tenant.id, canonicalScopeId(scope), sessionId],
+      );
+      return rows.length > 0;
+    },
 
     async listPinnedSessions(tenant, scopes, principalId, opts): Promise<Map<ScopeId, Session[]>> {
       const unique = [...new Set(scopes.map(canonicalScopeId))];

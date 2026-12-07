@@ -46,7 +46,6 @@ export interface StoreOptions {
 interface ParticipantViewPatch {
   title?: string | null;
   archived?: boolean;
-  pinned?: boolean;
   color?: string | null;
   readAt?: number;
 }
@@ -477,7 +476,7 @@ export interface SessionStore {
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
   addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
-  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[], tenant?: Tenant): Promise<void>;
   listByParticipant(
     principalId: string,
     opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
