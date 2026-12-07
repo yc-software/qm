@@ -8,6 +8,7 @@ const labels: Record<string, string> = {
   openai: "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
   anthropic: "Anthropic Messages",
+  ollama: "Ollama",
 };
 const provider = {
   draft: {} as Record<string, any>,
@@ -97,7 +98,7 @@ async function saveProvider() {
   if (provider.saving) return;
   const body = providerBody();
   const id = provider.draft.id.trim();
-  if (!id || !body.name || !body.baseUrl || !body.models.length) {
+  if (!id || !body.name || !body.baseUrl || (!body.models.length && body.protocol !== "ollama")) {
     return fail("Provider id, name, base URL, and at least one model are required.");
   }
   const revision = provider.revision;
@@ -155,8 +156,8 @@ export function providersCard() {
       <div class="head">
         <h2>Custom providers</h2>
         <p>
-          OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages endpoints. Their models join the pickers
-          above and below.
+          OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Ollama endpoints. Their models join the
+          pickers above and below.
         </p>
       </div>
       <div class="body">
@@ -205,6 +206,7 @@ function input(
   /></label>`;
 }
 function providerDialog() {
+  const ollama = provider.draft.protocol === "ollama";
   return html`
     <dialog
       @click=${(e: MouseEvent) => {
@@ -220,7 +222,7 @@ function providerDialog() {
           <h2 id="custom-provider-title">
             ${provider.editing ? "Edit " + provider.originalName : "Add custom provider"}
           </h2>
-          <p>Connect an OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages endpoint.</p>
+          <p>Connect an OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, or Ollama endpoint.</p>
         </div>
         <button
           class="project-icon-button"
@@ -239,14 +241,18 @@ function providerDialog() {
           >Protocol<select
             id="custom-provider-protocol"
             .value=${provider.draft.protocol || ""}
-            @input=${(e: Event) => changeProvider("protocol", (e.target as HTMLInputElement).value)}
+            @input=${(e: Event) => {
+              changeProvider("protocol", (e.target as HTMLInputElement).value);
+              redraw();
+            }}
           >
             <option value="openai">OpenAI Chat Completions</option>
             <option value="openai-responses">OpenAI Responses</option>
             <option value="anthropic">Anthropic Messages</option>
+            <option value="ollama">Ollama</option>
           </select></label
         >
-        ${input("url", "Base URL", { placeholder: "https://gateway.internal/v1" })}
+        ${input("url", "Base URL", { placeholder: ollama ? "http://ollama:11434" : "https://gateway.internal/v1" })}
         ${input("key", "API key", { placeholder: "Write-only; blank on edit keeps the stored key", type: "password", cls: "custom-provider-key" })}
         <label class="custom-provider-models"
           >Models
@@ -256,7 +262,11 @@ function providerDialog() {
             .value=${provider.draft.models || ""}
             @input=${(e: Event) => changeProvider("models", (e.target as HTMLInputElement).value)}
             rows="4"
-            placeholder="deepseek-chat | DeepSeek V3.2 | 128000 | 8192 | true"
+            placeholder=${
+              ollama
+                ? "Leave blank to add every model on the server that can call tools"
+                : "deepseek-chat | DeepSeek V3.2 | 128000 | 8192 | true"
+            }
           ></textarea>
         </label>
         <label class="inline custom-provider-validation"

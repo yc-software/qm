@@ -1,4 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { reportHandledError } from "./browser-errors";
+import { api } from "./core-bridge";
 import { inDesktopApp } from "./desktop-computer";
 import { appState, can } from "./shell-state";
 import { brandName } from "./ui";
@@ -10,6 +12,7 @@ export interface ReplyNotice {
 }
 
 const PROMPT_DISMISSED_KEY = "qm.notifications.prompt-dismissed";
+const ACTIVE_REPORT_MS = 30_000;
 
 let openConversation: (sessionId: string) => void = () => {};
 let isOpen: (sessionId: string) => boolean = () => false;
@@ -26,9 +29,26 @@ function changed(): void {
   for (const listener of listeners) listener();
 }
 
+let lastActiveReport = 0;
+
+function reportActive(): void {
+  if (!can("push") || appState.me?.impersonatedBy) return;
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+  const now = Date.now();
+  if (now - lastActiveReport < ACTIVE_REPORT_MS) return;
+  lastActiveReport = now;
+  api("/api/push/active", { method: "POST" }).catch((error: unknown) =>
+    reportHandledError("web:report_push_activity", error),
+  );
+}
+
 export function startNotifications(open: (sessionId: string) => void, opened: (sessionId: string) => boolean): void {
   openConversation = open;
   isOpen = opened;
+  for (const type of ["pointerdown", "keydown", "wheel", "focus"])
+    window.addEventListener(type, reportActive, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", reportActive);
+  reportActive();
 }
 
 async function turnOnNotifications(): Promise<void> {

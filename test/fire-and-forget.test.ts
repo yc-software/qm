@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeId } from "../src/types.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 test("a fire-and-forget web session keeps its brief on later turns and sends its approvals to the person", async () => {
   const user = "ada@example.com";
@@ -29,19 +30,22 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   assert.ok(first.reply?.includes(link), "the brief links the conversation to message the person about");
   assert.ok((await turn(fired, "!sysprompt", true)).reply?.includes(link), "a later turn is still briefed");
   assert.equal(await archived(first.sessionId!), true);
+  const handedOff = `web:${user}:handed-off`;
+  const ongoing = (await turn(handedOff, "hello")).sessionId!;
+  assert.ok((await turn(handedOff, "!sysprompt", true)).reply?.includes(`https://qm.example.com/s/${ongoing}`));
+  assert.equal(await archived(ongoing), true, "handing off a chat that has messages archives it too");
   await built.app.upsertDirectory([{ principalId: user, displayName: "Ada", type: "internal" }]);
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
-  await built.app.reachNow({ ...reach, sessionId: first.sessionId! });
+  await built.app.reachNow({ ...reach, tenant: ambientTenant(), sessionId: first.sessionId! });
   assert.equal(await archived(first.sessionId!), false, "messaging the person brings the session back");
-  await built.sessions.updateParticipantView(first.sessionId!, user, { archived: true });
-  await built.featureFlags.setEnabled("web_dm_spine", scopeId("personal", user), true, "test");
-  await turn(fired, "!reachchan @Ada need a login", true);
-  assert.equal(await archived(first.sessionId!), false, "so does messaging them with the reach tool");
   assert.ok(!(await turn(plain, "!sysprompt")).reply?.includes("## Fire-and-forget session"));
   const listed = await built.sessions.listByParticipant(user);
   assert.deepEqual(
-    listed.filter((s) => s.fireAndForget).map((s) => s.threadRef),
-    [fired],
+    listed
+      .filter((s) => s.fireAndForget)
+      .map((s) => s.threadRef)
+      .sort(),
+    [fired, handedOff].sort(),
   );
 
   const homeCards = async () =>

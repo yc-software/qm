@@ -77,7 +77,9 @@ test("a person's seeded calendar is created once, lent Google, and reset in plac
   );
   assert.ok(first.paths?.includes("server.mjs") && first.paths.includes("public/app.js"));
   assert.equal((await ensureSeededApp(deps, "ada@example.com", "calendar", { signOff })).app.id, first.id);
+  first.displayName = "My week";
   assert.equal((await ensureSeededApp(deps, "ada@example.com", "calendar", { reset: true, signOff })).app.id, first.id);
+  assert.equal(first.displayName, "My week", "a reset keeps the name its owner gave the app");
   assert.notEqual((await ensureSeededApp(deps, "bo@example.com", "calendar", { signOff })).app.id, first.id);
   assert.deepEqual(calls, ["deploy", "redeploy", "deploy"]);
   await assert.rejects(

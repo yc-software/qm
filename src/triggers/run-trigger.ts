@@ -8,7 +8,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import type { CronScript } from "./types.ts";
-import { actsAsScope, parseScopeId } from "../types.ts";
+import { actsAsScope, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
@@ -46,7 +46,14 @@ export interface TriggerDeps {
 
 export interface TriggerSpec extends Pick<
   TurnRequest,
-  "model" | "fastMode" | "attachments" | "infrequentCron" | "memoryNotebookOnly" | "botActor" | "approval"
+  | "model"
+  | "fastMode"
+  | "attachments"
+  | "infrequentCron"
+  | "memoryNotebookOnly"
+  | "botActor"
+  | "approval"
+  | "displayText"
 > {
   runtime?: import("../agent/agent.ts").RuntimeChoice | null;
   title?: string;
@@ -76,6 +83,7 @@ export interface TriggerOutcome {
   authzFailed: boolean;
   ownerLeft?: boolean;
   ran: boolean;
+  inFlight?: true;
   status?: TurnResult["status"];
   errorCode?: string;
   note?: string;
@@ -139,13 +147,9 @@ async function actorMayReadScope(
     return kind !== "group" && kind !== "channel" ? { ok: true } : { ok: false, note: MEMBERSHIP_SKIP_NOTE };
   if (kind === "group") {
     if (await isVisible(deps.directory, actorId, { kind: "group", groupId: ref })) return { ok: true };
-    if (snapshotGap) {
-      if (await participatesInScope(deps, actorId, scope)) return { ok: true };
-      return { ok: false, note: UNKNOWN_HOME_SKIP_NOTE };
-    }
     const known = await deps.directory.groupMembership?.(ref, actorId).catch(() => undefined);
     if (known === undefined && (await participatesInScope(deps, actorId, scope))) return { ok: true };
-    return { ok: false, note: MEMBERSHIP_SKIP_NOTE };
+    return { ok: false, note: snapshotGap && known === undefined ? UNKNOWN_HOME_SKIP_NOTE : MEMBERSHIP_SKIP_NOTE };
   }
   if (kind !== "channel") return { ok: true };
   const isPrivate = await deps.directory.channelPrivacy?.(ref);
@@ -194,6 +198,11 @@ function homeRoster(
     roster?.map((m) => [m.principalId, ...(m.slackId ? [m.slackId] : [])]) ??
     (kind === "group" && isProjectGroupRef(ref) ? currentMembers?.map((m) => [m.id]) : undefined);
   return ids?.length ? ids : undefined;
+}
+
+export function ownerPersona(ownerScopeId: ScopeId): Pick<TriggerSpec, "personaId"> {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "persona" ? { personaId: ref } : {};
 }
 
 export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<TriggerOutcome> {
@@ -313,6 +322,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       actor: { externalId: actorId },
       conversation,
       text: typeof spec.input === "string" ? spec.input : spec.input(roster),
+      ...(spec.displayText ? { displayText: spec.displayText } : {}),
       origin: {
         kind: "automation",
         fire: true,
@@ -368,7 +378,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       }
       await reachEnqueue({
         deliveries: deps.deliveries,
-        destination: res.persona ? { ...spec.destination, persona: res.persona } : spec.destination,
+        destination: res.persona ? wornOn(spec.destination, res.persona) : spec.destination,
         text: res.reply ?? "",
         ...(res.attachments?.length ? { attachments: res.attachments } : {}),
         idempotencyKey: spec.fireKey,
@@ -383,6 +393,11 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       userNote = userFacingFailureClause(res);
     }
   });
+
+  if (!ran) {
+    const inFlight = !(await deps.idempotency.committed(spec.fireKey));
+    return { authzFailed: false, ran: false, ...(inFlight ? { inFlight: true as const } : {}) };
+  }
 
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
   const outcome: TriggerOutcome = {

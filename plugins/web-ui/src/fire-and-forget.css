@@ -73,6 +73,7 @@
   color: var(--foreground);
   font-size: var(--font-12-5);
   font-weight: 500;
+  white-space: nowrap;
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
   pointer-events: none;
   animation: fire-sent 2s ease-out both;
@@ -84,7 +85,7 @@
   color: var(--muted-foreground);
 }
 .fire-sent.above {
-  translate: -50% -100%;
+  translate: -100% -100%;
 }
 .fire-sent.beside {
   translate: 0 -50%;
@@ -103,14 +104,6 @@
     opacity: 0;
     transform: none;
   }
-}
-.send-launch {
-  position: fixed;
-  z-index: 1000;
-  width: 16px;
-  height: 16px;
-  color: var(--cta);
-  pointer-events: none;
 }
 @keyframes send-cock {
   0% {

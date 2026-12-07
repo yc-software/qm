@@ -139,10 +139,15 @@ every posture, Dangerous included.
 
 Sharing posture is independent:
 
-- **Isolated** (default) — resources stay in their scope unless explicitly shared.
+- **Isolated** — saving this posture for an organization, person or room prevents recall from that room in the person's DM. The deployment default alone does not.
 - **Open** — on an authenticated internal turn that carries a person's authority, that
-  person's opted-in personal files, artifacts, skills, and memory may be read in an opted-in
-  shared room.
+  person's opted-in personal files, artifacts, and skills may be read in an opted-in
+  shared room. Shared rooms cannot read personal memory.
+
+Ask QM in your own DM about a room you belong to. It can recall its notes from that
+room or project, and messages it saw in a Slack channel or group DM. It never searches
+another person's DM. Once QM's roster records that you left, new searches stop finding
+the room's content; earlier replies stay in the conversation.
 
 [`SECURITY.md`](./SECURITY.md) has the threat model, the operator assumptions, and the
 known limitations.
@@ -259,6 +264,7 @@ upstream source history to merge.
 - [`.env.example`](./.env.example) — every knob, documented in place
 - [`docs/swarms.md`](./docs/swarms.md) — durable agent pools, scoped messages, and blank Modal workers
 - [`docs/model-gateway.md`](./docs/model-gateway.md) — discover and route models through a gateway
+- [`docs/ollama.md`](./docs/ollama.md) — run turns on local models with Ollama
 - [`plugins/`](./plugins) — the surfaces core hosts (web UI, portal, auth broker)
 
 ## License

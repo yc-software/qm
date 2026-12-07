@@ -25,15 +25,13 @@ const QUERY: Record<string, string> = {
 const HANDLER_REFUSALS: Record<string, unknown> = {
   "/api/sessions/:id/swarm": { error: "session access denied" },
   ...Object.fromEntries(
-    ["/api/composio/callback", "/api/composio/slack", "/api/composio/toolkits", "/api/composio/connections"].map(
-      (path) => [
-        path,
-        {
-          error: "composio_unavailable",
-          message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
-        },
-      ],
-    ),
+    ["/api/composio/callback", "/api/composio/toolkits", "/api/composio/connections"].map((path) => [
+      path,
+      {
+        error: "composio_unavailable",
+        message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
+      },
+    ]),
   ),
 };
 
@@ -85,7 +83,6 @@ test("each aliased path answers a cookie-only browser exactly as its /v1 route d
     flags = built.featureFlags;
   });
   await flags!.setEnabled("inbox_loops", personalScope("alice"), true, "test");
-  await flags!.setEnabled("pinned_apps", personalScope("alice"), true, "test");
   const cookie = browserSessionCookie("alice");
   for (const { path, target } of aliases.filter(({ method }) => method === "GET")) {
     const query = QUERY[path] ?? "";

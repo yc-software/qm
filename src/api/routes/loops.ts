@@ -1,4 +1,5 @@
 import { canAdministerLoop } from "../loop-administration.ts";
+import { personaOwner } from "../../personas/persona-owner.ts";
 import { LOOP_ICON_ERROR, validLoopIcon } from "../../loops/loop-store.ts";
 import { boundLoopCron } from "../../loops/authority.ts";
 import { actionApproved } from "../action-approval.ts";
@@ -258,7 +259,13 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
     if (!(await requireSignOff(ctx, "Create a loop that posts to a chosen destination", true))) return;
     destination = resolved.destination;
   }
-  const ownerScopeId: ScopeId = scopeId("personal", acting.actorId);
+  const home =
+    typeof b.persona === "string"
+      ? await personaOwner(ctx.app, acting.capability ?? acting, b.persona, false, "loop")
+      : undefined;
+  if (typeof home === "object")
+    return sendJson(ctx.res, home.code === "forbidden" ? 403 : 400, { error: home.code, message: home.message });
+  const ownerScopeId: ScopeId = home ?? scopeId("personal", acting.actorId);
   const input: CreateLoopInput = {
     owner: acting.actorId,
     createdBy: acting.actorId,

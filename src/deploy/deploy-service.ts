@@ -12,6 +12,7 @@ import type { AclStore } from "../acl/acl-store.ts";
 import { deployRef, encodeRef } from "../acl/resource-ref.ts";
 import { bytes, normalizeRelPath } from "./deploy-fs.ts";
 import { samePerson } from "../directory/person.ts";
+import type { ProjectIcon } from "../projects/project-store.ts";
 import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
 import { CONNECTOR_HOSTS } from "../connectors/oauth.ts";
 import { recordAuditInBinding, type AuditEvent, type AuditLog } from "../audit/audit-log.ts";
@@ -134,6 +135,7 @@ export interface DeployService {
   restoreApp(id: string, actorId?: string): Promise<PublishedApp>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
@@ -722,6 +724,20 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       });
     },
 
+    async setAppIcon(id, icon, actorId) {
+      await deps.deployStore.setIcon(id, icon ?? undefined);
+      const d = await deps.deployStore.get(id);
+      if (!d) throw new Error(`unknown app: ${id}`);
+      recordAudit({
+        at: Date.now(),
+        principalId: actorId ?? d.createdBy,
+        action: "deploy_icon",
+        resource: id,
+        scopeLabel: d.ownerScopeId,
+      });
+      return d;
+    },
+
     async setAppAlwaysOn(id, alwaysOn) {
       return withDeployLock(id, async () => {
         const d = await deps.deployStore.get(id);
@@ -1190,7 +1206,7 @@ async function snapshotFiles(deployDir: string, files: DeployFile[]): Promise<st
   for (const f of files) {
     const target = resolve(dir, normalizeRelPath(f.path));
     const rel = relative(dir, target);
-    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`deploy file escapes snapshot: ${f.path}`);
+    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`app file escapes snapshot: ${f.path}`);
     await mkdir(dirname(target), { recursive: true });
     if (typeof f.data === "string") await writeFile(target, f.data, "utf8");
     else await writeFile(target, Buffer.from(f.data));

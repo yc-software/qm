@@ -40,8 +40,8 @@ function fixture(defaultSeeds: string[] = []) {
     seeded: async (seed) => [...apps.values()].find((a) => a.seed === seed && a.createdBy === person) ?? null,
     allowEmbedding: async (app, embedAncestors) => void Object.assign(app, { embedAncestors }),
   });
-  const pins = createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds });
-  return { pins, apps, readers, add, access };
+  const withSeeds = (seeds: string[]) => createAppPins({ store, lock, origins: [ORIGIN], defaultSeeds: seeds });
+  return { pins: withSeeds(defaultSeeds), withSeeds, apps, readers, add, access };
 }
 
 test("Calendar is pinned once by default, resolves to the seeded app, and unpinning sticks", async () => {
@@ -58,9 +58,36 @@ test("Calendar is pinned once by default, resolves to the seeded app, and unpinn
   assert.deepEqual(await pins.list("ada@example.com", ada), []);
 });
 
-test("pins are personal, capped at two, and idempotent; archived and unreadable apps are refused", async () => {
+test("a default pin added below existing ones can be moved up, and the order sticks", async () => {
+  const { pins, withSeeds, add, access } = fixture(["calendar"]);
+  const ada = access("ada@example.com");
+  add("board", "ada@example.com");
+  add("todo-1", "ada@example.com", { seed: "todos" });
+  await pins.list("ada@example.com", ada);
+  await pins.pin("ada@example.com", "board", ada);
+  const later = withSeeds(["todos", "calendar"]);
+  assert.deepEqual(
+    (await later.list("ada@example.com", ada)).map((p) => p.id),
+    ["seed:calendar", "board", "todo-1"],
+  );
+  assert.deepEqual(
+    (await later.reorder("ada@example.com", ["todo-1", "seed:calendar", "ghost"], ada)).map((p) => [p.id, p.position]),
+    [
+      ["todo-1", 0],
+      ["seed:calendar", 1],
+      ["board", 2],
+    ],
+  );
+  add("cal-1", "ada@example.com", { seed: "calendar" });
+  assert.deepEqual(
+    (await later.list("ada@example.com", ada)).map((p) => p.id),
+    ["todo-1", "cal-1", "board"],
+  );
+});
+
+test("pins are personal, capped at four, and idempotent; archived and unreadable apps are refused", async () => {
   const { pins, add, readers, access } = fixture();
-  for (const id of ["a", "b", "c", "old"]) add(id, "ada@example.com");
+  for (const id of ["a", "b", "c", "d", "old"]) add(id, "ada@example.com");
   add("team", "bo@example.com");
   readers.get("team")!.add("ada@example.com");
   const ada = access("ada@example.com");
@@ -73,7 +100,9 @@ test("pins are personal, capped at two, and idempotent; archived and unreadable 
       ["a", 1, "A"],
     ],
   );
-  await assert.rejects(pins.pin("ada@example.com", "b", ada), (e: AppPinError) => e.code === "pin_limit");
+  await pins.pin("ada@example.com", "b", ada);
+  await pins.pin("ada@example.com", "c", ada);
+  await assert.rejects(pins.pin("ada@example.com", "d", ada), (e: AppPinError) => e.code === "pin_limit");
   assert.deepEqual(await pins.list("bo@example.com", access("bo@example.com")), []);
   await pins.unpin("ada@example.com", "team", ada);
   await assert.rejects(
@@ -87,11 +116,11 @@ test("pins are personal, capped at two, and idempotent; archived and unreadable 
     (e: AppPinError) => e.code === "archived",
   );
   const racing = fixture();
-  for (const id of ["x", "y", "z"]) racing.add(id, "ada@example.com");
+  for (const id of ["v", "w", "x", "y", "z"]) racing.add(id, "ada@example.com");
   const results = await Promise.allSettled(
-    ["x", "y", "z"].map((id) => racing.pins.pin("ada@example.com", id, racing.access("ada@example.com"))),
+    ["v", "w", "x", "y", "z"].map((id) => racing.pins.pin("ada@example.com", id, racing.access("ada@example.com"))),
   );
-  assert.equal(results.filter((r) => r.status === "fulfilled").length, 2);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 4);
 });
 
 test("pins grey out without leaking, and pinning opens framing only for apps the person manages", async () => {

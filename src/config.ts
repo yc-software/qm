@@ -125,6 +125,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   connectorSecretKey?: string;
   slackEventsPort?: number;
   genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  apns?: { keyId: string; teamId: string; privateKey: string };
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
@@ -249,6 +250,8 @@ export const CONFIG_DEFAULTS = {
   maxClaims: 8,
   processReaperIntervalMs: 30_000,
 } as const;
+
+export const defaultHeartbeatIntervalMs = (leaseTtlMs: number): number => Math.max(1_000, Math.floor(leaseTtlMs / 3));
 
 const SVG_PATH_MAX = 4000;
 const SVG_PATH_CHARS = new Set("MmLlHhVvCcSsQqTtAaZz0123456789.-+eE, \t\n");
@@ -567,6 +570,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   if (new Set(genericChatSet).size > 1)
     throw new Error("GENERIC_CHAT_URL, GENERIC_CHAT_SECRET and GENERIC_CHAT_ISSUER must be set together");
+  const [apnsKeyId, apnsTeamId, apnsPrivateKey] = [env.APNS_KEY_ID, env.APNS_TEAM_ID, env.APNS_PRIVATE_KEY].map((v) =>
+    v?.trim(),
+  );
+  if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
+    throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
@@ -704,6 +712,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           },
         }
       : {}),
+    ...(apnsKeyId && apnsTeamId && apnsPrivateKey
+      ? { apns: { keyId: apnsKeyId, teamId: apnsTeamId, privateKey: apnsPrivateKey } }
+      : {}),
     secretsBackend: secretsBackendEnvStrict(env.SECRETS_BACKEND, env.SECRETS_PREFIX ?? ""),
     secretsPrefix: env.SECRETS_PREFIX ?? "",
     layerEnv: { ...env },
@@ -758,7 +769,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     leaseTtlMs: numEnvStrict("LEASE_TTL_MS", env.LEASE_TTL_MS) ?? CONFIG_DEFAULTS.leaseTtlMs,
     heartbeatIntervalMs:
       numEnvStrict("HEARTBEAT_INTERVAL_MS", env.HEARTBEAT_INTERVAL_MS) ??
-      Math.max(1_000, Math.floor((numEnvStrict("LEASE_TTL_MS", env.LEASE_TTL_MS) ?? CONFIG_DEFAULTS.leaseTtlMs) / 3)),
+      defaultHeartbeatIntervalMs(numEnvStrict("LEASE_TTL_MS", env.LEASE_TTL_MS) ?? CONFIG_DEFAULTS.leaseTtlMs),
     reaperIntervalMs: numEnvStrict("REAPER_INTERVAL_MS", env.REAPER_INTERVAL_MS) ?? CONFIG_DEFAULTS.reaperIntervalMs,
     shutdownDrainMs: numEnvStrict("SHUTDOWN_DRAIN_MS", env.SHUTDOWN_DRAIN_MS) ?? CONFIG_DEFAULTS.shutdownDrainMs,
     maxAttempts: numEnvStrict("MAX_ATTEMPTS", env.MAX_ATTEMPTS) ?? CONFIG_DEFAULTS.maxAttempts,

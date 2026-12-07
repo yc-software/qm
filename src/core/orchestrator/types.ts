@@ -184,10 +184,13 @@ export interface OrchestratorDeps {
   deliveries: DeliveryStore;
   directory: DirectoryStore;
   projects?: Pick<ProjectStore, "recognizes" | "name">;
-  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt">;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
+  managedGroups?: Pick<
+    ManagedGroupDirectory,
+    "recognizes" | "members" | "membership" | "roster" | "withVersion" | "slackChannel"
+  >;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
@@ -220,6 +223,5 @@ export interface Orchestrator {
 }
 
 interface NextPromptSuggestion {
-  enabled: boolean;
   suggestion: string | null;
 }

@@ -1,12 +1,14 @@
-import { disclosedMemory, MemoryRecallWithheld } from "./disclosure.ts";
-import { isSystemActor, parseScopeId, type ScopeId, type ScopeKind } from "../types.ts";
+import { disclosedMemory, MemoryRecallWithheld, type MemoryDisclosure } from "./disclosure.ts";
+import { isSharedScope, isSystemActor, parseScopeId, type ScopeId, type ScopeKind } from "../types.ts";
 import { McpCallError, type McpEnvelope } from "../mcp/mcp-client.ts";
 import {
   brainActsAsPerson,
   changesNotebookOnly,
+  readMemoryNotebook,
   type MemoryProviderOutcome,
   type MemoryRecallContext,
   type MemoryService,
+  type RoomNotesInput,
   resolveIds,
 } from "./memory-service.ts";
 import { MemoryForgetRefused, type MemoryCandidate } from "./facts.ts";
@@ -29,6 +31,7 @@ export type MemoryCapturePolicy = "off" | "explicit" | "automatic";
 export interface MemoryProviderRoute {
   provider: string;
   scopes: readonly (ScopeKind | ScopeId)[];
+  sourceId?: string;
   recall?: boolean;
   capture?: MemoryCapturePolicy;
   manage?: boolean;
@@ -65,6 +68,7 @@ function settleChange(added: unknown, envelope: McpEnvelope): Pick<MemoryProvide
 export function createRoutedMemoryService(opts: {
   providers: Readonly<Record<string, MemoryService>>;
   routes: readonly MemoryProviderRoute[];
+  disclosure?: MemoryDisclosure;
   onError?: (error: unknown, provider: string, operation: "recall" | "query" | "capture" | "forget" | "lookup") => void;
 }): MemoryService {
   const routesFor = (scopeId: ScopeId): MemoryProviderRoute[] => opts.routes.filter((route) => matches(route, scopeId));
@@ -81,16 +85,35 @@ export function createRoutedMemoryService(opts: {
           ...(ref === undefined || !opts.providers[route.provider]?.delete
             ? {}
             : { ref: providerRef(route.provider, ref) }),
-          source: { provider: route.provider, label: route.label ?? route.provider },
+          source: {
+            provider: route.provider,
+            label: route.label ?? route.provider,
+            ...(route.sourceId ? { turnLocal: true as const } : {}),
+          },
         }));
   const recallRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     routesFor(scopeId).filter((route) => route.recall !== false);
+  const readContext = (route: MemoryProviderRoute, scopeId: ScopeId, context?: MemoryRecallContext) => {
+    if (!route.sourceId) return context;
+    const access = opts.disclosure;
+    if (
+      !access?.sharedRead ||
+      context?.actorId !== access.actor.id ||
+      isSystemActor(context.actorId) ||
+      context?.audienceScopeId !== access.targetScope ||
+      !isSharedScope(access.targetScope)
+    )
+      throw new MemoryRecallWithheld(scopeId);
+    return { ...context, sourceId: route.sourceId };
+  };
   const brainRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     recallRoutes(scopeId)
       .filter((route) => opts.providers[route.provider]?.brain)
       .filter((route, index, all) => all.findIndex((other) => other.provider === route.provider) === index);
+  const managerRoute = (scopeId: ScopeId): MemoryProviderRoute | undefined =>
+    routesFor(scopeId).find((candidate) => candidate.manage !== false);
   const managerFor = (scopeId: ScopeId): MemoryService | undefined => {
-    const route = routesFor(scopeId).find((candidate) => candidate.manage !== false);
+    const route = managerRoute(scopeId);
     return route ? providerFor(route) : undefined;
   };
   async function attempt<T>(
@@ -133,6 +156,7 @@ export function createRoutedMemoryService(opts: {
     withDisclosure(access) {
       return createRoutedMemoryService({
         ...opts,
+        disclosure: access,
         providers: Object.fromEntries(
           Object.entries(opts.providers).map(([name, provider]) => [name, disclosedMemory(provider, access)]),
         ),
@@ -151,7 +175,7 @@ export function createRoutedMemoryService(opts: {
               scopeId,
               "recall",
               context,
-              () => providerFor(route).recall(scopeId, context),
+              () => providerFor(route).recall(scopeId, readContext(route, scopeId, context)),
               (rows) => ({ outcome: rows.length ? "ok" : "empty" }),
               [],
             ),
@@ -166,7 +190,8 @@ export function createRoutedMemoryService(opts: {
       const routes = routesFor(scopeId).filter((route) => captureAllowed(route.capture, mode));
       const notebookOnly =
         changesNotebookOnly(by) ||
-        (context?.conversationScopeId !== undefined && context.conversationScopeId !== scopeId);
+        (context?.conversationScopeId !== undefined && context.conversationScopeId !== scopeId) ||
+        (context?.sources?.some((source) => source !== scopeId) ?? false);
       const counts = strict(
         await Promise.all(
           routes.map((route) => {
@@ -198,7 +223,7 @@ export function createRoutedMemoryService(opts: {
               scopeId,
               "query",
               context,
-              () => providerFor(route).query(scopeId, q, limit, context),
+              () => providerFor(route).query(scopeId, q, limit, readContext(route, scopeId, context)),
               (hits) => ({ outcome: hits.length ? "ok" : "empty" }),
               [],
             ),
@@ -268,9 +293,41 @@ export function createRoutedMemoryService(opts: {
       return manager ? manager.read(scopeId) : "";
     },
 
-    async facts(scopeId) {
-      return (await managerFor(scopeId)?.facts?.(scopeId)) ?? [];
+    async readNotebook(scopeId) {
+      const manager = managerFor(scopeId);
+      return manager ? readMemoryNotebook(manager, scopeId) : { content: "" };
     },
+
+    ...(Object.values(opts.providers).some((provider) => provider.facts)
+      ? {
+          async facts(scopeId: ScopeId) {
+            return (await managerFor(scopeId)?.facts?.(scopeId)) ?? [];
+          },
+        }
+      : {}),
+
+    ...(opts.providers.default?.roomNotes
+      ? {
+          roomNotes(input: RoomNotesInput, context?: MemoryRecallContext) {
+            if (input.readScope !== undefined) {
+              const manager = managerRoute(input.readScope);
+              if (
+                !input.scopes.includes(input.readScope) ||
+                manager?.provider !== "default" ||
+                manager.recall === false
+              )
+                return Promise.resolve([]);
+              return opts.providers.default!.roomNotes!({ ...input, scopes: [input.readScope] }, context);
+            }
+            const scopes = input.scopes.filter((scope) =>
+              recallRoutes(scope).some((route) => route.provider === "default"),
+            );
+            return scopes.length
+              ? opts.providers.default!.roomNotes!({ ...input, scopes }, context)
+              : Promise.resolve([]);
+          },
+        }
+      : {}),
 
     async edit(scopeId, edits, by, context) {
       const manager = managerFor(scopeId);

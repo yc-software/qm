@@ -41,16 +41,24 @@ function segmentForToken(inner: string): SlackWireSegment {
   return { kind: "text", text: `<${decodeSlackEntities(inner)}>` };
 }
 
+export function wireTokens(text: string): Array<{ at: number; end: number; inner: string }> {
+  return [...text.matchAll(WIRE_TOKEN)].map((match) => ({
+    at: match.index,
+    end: match.index + match[0].length,
+    inner: match[1] ?? "",
+  }));
+}
+
 export function splitSlackWire(text: string): SlackWireSegment[] {
   const segments: SlackWireSegment[] = [];
   let cursor = 0;
   const pushText = (raw: string): void => {
     if (raw) segments.push({ kind: "text", text: decodeSlackEntities(raw) });
   };
-  for (const match of text.matchAll(WIRE_TOKEN)) {
-    pushText(text.slice(cursor, match.index));
-    segments.push(segmentForToken(match[1] ?? ""));
-    cursor = match.index + match[0].length;
+  for (const token of wireTokens(text)) {
+    pushText(text.slice(cursor, token.at));
+    segments.push(segmentForToken(token.inner));
+    cursor = token.end;
   }
   pushText(text.slice(cursor));
   return segments;
@@ -67,7 +75,18 @@ export function slackWireToPlain(text: string): string {
 }
 
 const SLACK_MARKS: Record<string, string> = { "*": "**", _: "_", "~": "~~" };
-const MARKDOWN_SYNTAX = new Set("\\`*_~[]()<>#+-=.!|&");
+const MARKDOWN_SYNTAX = new Set("\\`*_~<>#+-=.!|&");
+const MATH_DELIMITER_ENTITIES: Record<string, string> = {
+  "(": "&#40;",
+  ")": "&#41;",
+  "[": "&#91;",
+  "]": "&#93;",
+  $: "&#36;",
+};
+
+function escapeMarkdownChar(c: string): string {
+  return MATH_DELIMITER_ENTITIES[c] ?? (MARKDOWN_SYNTAX.has(c) ? `\\${c}` : c);
+}
 
 function joinsWord(c: string | undefined, mark: string): boolean {
   return c !== undefined && (c === mark || (c >= "0" && c <= "9") || c.toLowerCase() !== c.toUpperCase());
@@ -104,7 +123,7 @@ function slackMarkdown(text: string, lineStart: boolean): string {
       i = close;
     } else if (c === ">" && (i ? text[i - 1] === "\n" : lineStart)) out += c;
     else if (c === " " && leading) out += "\u00a0";
-    else out += MARKDOWN_SYNTAX.has(c) ? `\\${c}` : c;
+    else out += escapeMarkdownChar(c);
     leading = code < 0 && close < 0 && (c === "\n" || (leading && c === " "));
   }
   return out;
@@ -114,7 +133,7 @@ export function slackWireToMarkdown(text: string, emojiFor: (name: string) => st
   let out = "";
   for (const seg of splitSlackWire(text)) {
     if (seg.kind === "mention") out += `<@${seg.handle}>`;
-    else if (seg.kind === "link") out += `[${seg.label.replaceAll("[", "\\[").replaceAll("]", "\\]")}](<${seg.href}>)`;
+    else if (seg.kind === "link") out += `[${[...seg.label].map(escapeMarkdownChar).join("")}](<${seg.href}>)`;
     else out += slackMarkdown(withEmoji(seg.text, emojiFor), !out || out.endsWith("\n"));
   }
   return out;

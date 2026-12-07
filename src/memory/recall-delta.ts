@@ -10,6 +10,8 @@ interface Shown {
   scope: string;
   id?: string;
   provider?: string;
+  container?: string;
+  ts?: string;
   hash: string;
 }
 
@@ -25,10 +27,14 @@ interface RecallRecord {
 
 const recordHash = (text: string) => factHash(text).slice(0, 16);
 
-const shownOf = ({ scope, id, text, source }: RecalledFact): Shown => ({
+const isMessage = (shown: Pick<Shown, "container" | "ts">): shown is { container: string; ts: string } =>
+  shown.container !== undefined && shown.ts !== undefined;
+
+const shownOf = ({ scope, id, text, source, container, ts }: RecalledFact): Shown => ({
   scope,
   ...(id !== undefined ? { id } : {}),
   ...(source ? { provider: source.provider } : {}),
+  ...(container !== undefined && ts !== undefined ? { container, ts } : {}),
   hash: recordHash(text),
 });
 
@@ -42,12 +48,21 @@ const recordOf = (item: Item) => {
 export const deliveredCards = (history: readonly Item[]): Card[] =>
   retainedSnapshot(history, recordOf).previous?.cards ?? [];
 
+export const previouslyShown = (history: readonly Item[]): readonly Shown[] =>
+  retainedSnapshot(history, recordOf).previous?.shown ?? [];
+
 export const shownFacts = (facts: readonly MemoryFact[]) => new Map(facts.map((fact) => [fact.id, fact]));
 
 const stillHeld = (fact: MemoryFact | undefined, shown: Shown) =>
   !!fact && recordHash(renderFacts([fact])) === shown.hash;
 
-const keyOf = ({ scope, id, provider, hash }: Shown) => JSON.stringify([scope, id ?? null, provider ?? null, hash]);
+const stillHeldMessage = (text: string | undefined, shown: Shown) =>
+  text !== undefined && recordHash(text) === shown.hash;
+
+export const messageKey = (container: string, ts: string) => JSON.stringify([container, ts]);
+
+const keyOf = ({ scope, id, provider, container, ts, hash }: Shown) =>
+  JSON.stringify([scope, id ?? null, provider ?? null, container ?? null, ts ?? null, hash]);
 
 const cardKey = ({ endpoint, ref }: Card) => JSON.stringify([endpoint, ref]);
 
@@ -60,7 +75,8 @@ export function memoryRecallDelta(
   labels: ReadonlyMap<string, string> = new Map(),
   outcomes: readonly MemoryProviderOutcome[] = [],
   brainCards: readonly BrainCard[] = [],
-): { text: string; record: RecallRecord } {
+  heldMessages?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): { text: string; record: RecallRecord; added: readonly RecalledFact[] } {
   const { previous, anchorSeq } = retainedSnapshot(history, recordOf);
   const current = recalled.map(shownOf);
   const record: RecallRecord = { shown: current, ...(anchorSeq !== undefined ? { anchorSeq } : {}) };
@@ -89,17 +105,16 @@ export function memoryRecallDelta(
     else cards.push(card);
   }
   if (cards.length) record.cards = cards;
-  if (!previous) return { text: [renderRecall(recalled, labels), newCards].filter(Boolean).join("\n\n"), record };
+  if (!previous)
+    return { text: [renderRecall(recalled, labels), newCards].filter(Boolean).join("\n\n"), record, added: recalled };
   const before = new Map(previous.shown.map((shown) => [keyOf(shown), shown]));
   const now = new Set(current.map(keyOf));
-  const added = renderRecall(
-    recalled.filter((_, index) => !before.has(keyOf(current[index]!))),
-    labels,
-  );
+  const added = recalled.filter((_, index) => !before.has(keyOf(current[index]!)));
   const withdrawn = new Map<string, number>();
   const answered = new Map<string, number>();
   for (const shown of current)
-    if (shown.id === undefined) answered.set(sourceOf(shown), (answered.get(sourceOf(shown)) ?? 0) + 1);
+    if (shown.id === undefined && !isMessage(shown))
+      answered.set(sourceOf(shown), (answered.get(sourceOf(shown)) ?? 0) + 1);
   const kept = new Map<string, number>();
   for (const [key, shown] of before) {
     if (now.has(key)) continue;
@@ -107,6 +122,10 @@ export function memoryRecallDelta(
       unauthorized = true;
     } else if (shown.id !== undefined) {
       if (stillHeld(held.get(shown.scope)?.get(shown.id), shown)) record.shown.push(shown);
+      else withdrawn.set(shown.scope, (withdrawn.get(shown.scope) ?? 0) + 1);
+    } else if (isMessage(shown)) {
+      if (stillHeldMessage(heldMessages?.get(shown.scope)?.get(messageKey(shown.container, shown.ts)), shown))
+        record.shown.push(shown);
       else withdrawn.set(shown.scope, (withdrawn.get(shown.scope) ?? 0) + 1);
     } else {
       const outcome = outcomeOf(shown);
@@ -121,7 +140,7 @@ export function memoryRecallDelta(
   }
   return {
     text: [
-      added ? `New or updated memory facts:\n\n${added}` : "",
+      added.length ? `New or updated memory facts:\n\n${renderRecall(added, labels)}` : "",
       newCards,
       [...withdrawn]
         .map(
@@ -136,5 +155,6 @@ export function memoryRecallDelta(
       .filter(Boolean)
       .join("\n\n"),
     record,
+    added,
   };
 }

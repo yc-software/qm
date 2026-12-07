@@ -2,8 +2,12 @@ import {
   DESKTOP_LAUNCH_SCRIPT,
   DESKTOP_LAUNCH_SCRIPT_HASH,
   desktopChallenge,
+  freshSignInFor,
+  mintDesktopConfirm,
   mintDesktopLogin,
+  openDesktopConfirm,
   openDesktopLogin,
+  sealFreshSignIn,
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
@@ -19,6 +23,7 @@ import {
   connectPage,
   connectWrongRecipientHtml,
   LOCK_ICON,
+  OTHER_WORKSPACE,
   noWorkspaceHtml,
   notConfiguredHtml,
   serveCardScene,
@@ -38,9 +43,11 @@ import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
   createTenantChoice,
+  linkWorkspace,
   verifiedEmail,
   type ExternalOrg,
   type SignInTenant,
+  type WorkspaceLink,
   type TrustedSignIn,
   type VerifiedSignIn,
 } from "./tenant-choice.ts";
@@ -393,11 +400,16 @@ function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_
     {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": csp,
+      "cross-origin-opener-policy": "same-origin",
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
     },
     html,
   );
+}
+
+function isTopLevelNavigation(req: IncomingMessage): boolean {
+  return req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
 }
 
 const sameOriginRequest = (req: IncomingMessage) => sameOriginFor(req, ORIGIN);
@@ -472,23 +484,34 @@ function storedSession(req: IncomingMessage): SessionClaims | null {
   return openSession(readCookie(req.headers.cookie, "portal_session"), sessionKey, Date.now(), ORG, SESSION_MAX_TTL_S);
 }
 
+async function linkIdentity(
+  req: IncomingMessage,
+  session: SessionClaims,
+  link: WorkspaceLink,
+): Promise<Record<string, string> | null> {
+  const signedIn = currentSession(req) ?? session;
+  const workspace = await linkWorkspace(CORE, CORE_SIGNING_SECRET, link, signedIn);
+  if (workspace === null) return null;
+  return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
+}
+
 async function handleConsentRedeem(
+  req: IncomingMessage,
   res: ServerResponse,
-  o: { corePath: string; session: SessionClaims },
+  o: { link: string; corePath: string; session: SessionClaims },
 ): Promise<void> {
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const headers = {
-    ...signedHeaders(CORE_SIGNING_SECRET, "GET", path),
-    "x-consent-clicker": o.session.sub,
-    "x-consent-clicker-org": o.session.org,
-    ...portalIdentityHeaders(o.session.sub, o.session.t),
-  };
   const errorPage = (detail: string) => connectErrorHtml(detail);
   let data: { status?: string; authorizeUrl?: string; provider?: string; clickerConnected?: boolean };
   try {
-    const r = await fetch(`${CORE}${path}`, { headers });
+    const identity = await linkIdentity(req, o.session, { kind: "consent_link", id: o.link });
+    if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    const r = await fetch(`${CORE}${path}`, {
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
+    });
     data = (await r.json().catch(() => ({}))) as typeof data;
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] connect link redeem failed: ${errMessage(error)}`);
     return sendHtml(
       res,
       502,
@@ -538,7 +561,7 @@ function readRequestBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<st
 async function handleSecretDrop(
   req: IncomingMessage,
   res: ServerResponse,
-  o: { method: string; corePath: string; session: SessionClaims },
+  o: { method: string; drop: string; corePath: string; session: SessionClaims },
 ): Promise<void> {
   const isPost = o.method === "POST";
   let rawBody = "";
@@ -550,20 +573,24 @@ async function handleSecretDrop(
     }
   }
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const headers = {
-    ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody),
-    "x-drop-owner": o.session.sub,
-    "x-drop-owner-org": o.session.org,
-    ...portalIdentityHeaders(o.session.sub, o.session.t),
-  };
   let r: Response;
   try {
+    const identity = await linkIdentity(req, o.session, { kind: "secret_drop", id: o.drop });
+    if (!identity) {
+      if (isPost)
+        return json(res, 403, {
+          error: "other_workspace",
+          message: `${OTHER_WORKSPACE.title}. ${OTHER_WORKSPACE.body}`,
+        });
+      return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    }
     r = await fetch(`${CORE}${path}`, {
       method: isPost ? "POST" : "GET",
-      headers,
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody), ...identity },
       ...(isPost ? { body: rawBody } : {}),
     });
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] secret drop ${isPost ? "submit" : "form"} failed: ${errMessage(error)}`);
     if (isPost)
       return json(res, 502, {
         error: "unreachable",
@@ -573,14 +600,21 @@ async function handleSecretDrop(
   }
   const bodyText = await r.text();
   const ct = r.headers.get("content-type") ?? (isPost ? "application/json" : "text/html; charset=utf-8");
-  res.writeHead(r.status, { "content-type": ct, "cache-control": "no-store" });
+  const csp = r.headers.get("content-security-policy");
+  const coop = r.headers.get("cross-origin-opener-policy");
+  res.writeHead(r.status, {
+    "content-type": ct,
+    "cache-control": "no-store",
+    ...(csp ? { "content-security-policy": csp } : {}),
+    ...(coop ? { "cross-origin-opener-policy": coop } : {}),
+  });
   return void res.end(bodyText);
 }
 
 async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
-  const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri, returnTo: "/connectors" });
+  const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri });
   const path = withSourceAuthNonce(
     `/v1/connectors/oauth/${encodeURIComponent(o.provider)}/start?${qs.toString()}`,
     CORE_SIGNING_SECRET,
@@ -756,6 +790,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!isDnsLabel(appLabel)) return json(res, 404, { error: "not_found" });
     if (await appHandoff.redeem(req, res, url)) return;
     return proxyToAppHost(req, res, CORE, clientIpOf(req));
+  }
+
+  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker") {
+    return json(res, 403, { error: "forbidden" });
   }
 
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
@@ -985,7 +1023,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const redeem = /^\/connect\/redeem\/([^/]+)$/.exec(pathname);
   if (method === "GET" && redeem) {
     if (!session) return consentBounce();
-    return handleConsentRedeem(res, {
+    return handleConsentRedeem(req, res, {
+      link: redeem[1]!,
       corePath: `/v1/connectors/oauth/consent/redeem/${redeem[1]}${url.search}`,
       session,
     });
@@ -1001,6 +1040,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!session) return consentBounce();
     return handleSecretDrop(req, res, {
       method,
+      drop: dropForm[1]!,
       corePath: `/v1/keychain/drops/${dropForm[1]}/form${url.search}`,
       session,
     });
@@ -1016,6 +1056,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden", message: "cross-origin request refused" });
     return handleSecretDrop(req, res, {
       method,
+      drop: dropSubmit[1]!,
       corePath: `/v1/keychain/drops/${dropSubmit[1]}${url.search}`,
       session,
     });
@@ -1172,34 +1213,75 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     ]);
     return json(res, 200, { ok: true });
   }
+  res.setHeader("cross-origin-opener-policy", "same-origin");
   if (req.method !== "GET" && req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
+  if (
+    !isTopLevelNavigation(req) ||
+    (req.method === "POST" && (req.headers["sec-fetch-site"] !== "same-origin" || !sameOriginRequest(req)))
+  )
+    return json(res, 403, { error: "forbidden" });
   const challenge = url.searchParams.get("challenge") ?? "";
   const state = url.searchParams.get("state") ?? "";
   if (!desktopChallenge(challenge) || !desktopChallenge(state))
     return json(res, 400, { error: "invalid_desktop_request" });
-  if (req.method === "POST" && !sameOriginRequest(req)) return json(res, 403, { error: "forbidden" });
-  const session = renewSessionCookie(req, res) ?? currentSession(req);
-  if (!session) {
+  const existing = currentSession(req);
+  if (!existing) {
     res.writeHead(303, {
       location: `/auth/login?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
-  if (req.method === "GET") {
+  if (req.method === "POST") {
+    let confirm: string;
+    try {
+      confirm = new URLSearchParams(await readBody(req, 8192)).get("confirm") ?? "";
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
+      throw error;
+    }
+    const confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
+    if (confirmStatus === "expired")
+      return sendHtml(
+        res,
+        410,
+        cardPage({
+          title: "Sign-in expired",
+          heading: "Sign-in request expired",
+          icon: LOCK_ICON,
+          warn: true,
+          msg: "This sign-in request has expired. Start sign-in again from the QM app.",
+          actions: "",
+          help: "",
+        }),
+      );
+    if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
+  }
+  const session = renewSessionCookie(req, res) ?? existing;
+  if (
+    req.method === "GET" &&
+    !freshSignInFor(
+      readCookie(req.headers.cookie, "portal_fresh_sign_in"),
+      session,
+      tmpKey,
+      `${url.pathname}${url.search}`,
+    )
+  ) {
+    const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state, TMP_TTL_S);
     return sendHtml(
       res,
       200,
       cardPage({
-        title: "Open QM Desktop",
-        heading: "Sign in to QM Desktop",
+        title: "Open QM",
+        heading: "Sign in to the QM app",
         icon: LOCK_ICON,
         msg: `Continue as ${session.sub}.`,
-        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><button class="btn primary" type="submit">Open QM Desktop</button></form>`,
-        help: "Only continue if you just started sign-in in the QM desktop app on this computer.",
+        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open QM</button></form>`,
+        help: "Only continue if you just started sign-in in the QM app on this device.",
       }),
     );
   }
+  setSession(res, [clearCookie("portal_fresh_sign_in", "/auth/desktop", SECURE_COOKIES)]);
   const callback = new URL("qm-desktop://auth/callback");
   callback.searchParams.set("code", mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
   callback.searchParams.set("state", state);
@@ -1208,10 +1290,10 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     200,
     cardPage({
       title: "Ready to open QM",
-      heading: "Opening QM Desktop…",
+      heading: "Opening QM…",
       icon: LOCK_ICON,
       msg: "If QM doesn’t open automatically, use the button below.",
-      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open QM Desktop</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
+      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open QM</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
       help: "This link expires in two minutes and works only for the app that requested it.",
     }),
     `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
@@ -1531,6 +1613,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
       name: typeof rawName === "string" ? rawName.trim().slice(0, 200) : "",
       claims,
       userinfo: info,
+      freshAuth: typeof claims.auth_time === "number" && claims.auth_time >= tmp.iat,
     };
     const email = verifiedEmail(info);
     if (email) tenants = (await coreEmailTenants(CORE, CORE_SIGNING_SECRET, email)).tenants;
@@ -1562,7 +1645,7 @@ async function finishTrustedSignIn(
 
 async function finishSignIn(
   res: ServerResponse,
-  { sub, name, claims, userinfo }: VerifiedSignIn,
+  { sub, name, claims, userinfo, freshAuth }: VerifiedSignIn,
   returnTo: string,
   tenant: string | undefined,
 ): Promise<void> {
@@ -1587,10 +1670,20 @@ async function finishSignIn(
   }
   if (!principal.appOnly) await signedInNames.record(principal.sub, name, tenant);
   setAuthenticatedSession(res, principal.sub, name, principal.appOnly, tenant);
-  res.writeHead(302, {
-    location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN),
-    "cache-control": "no-store",
-  });
+  const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
+  if (freshAuth && !principal.appOnly)
+    setSession(res, [
+      setCookie(
+        "portal_fresh_sign_in",
+        sealFreshSignIn(location, { sub: principal.sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
+        {
+          path: "/auth/desktop",
+          maxAge: TMP_TTL_S,
+          secure: SECURE_COOKIES,
+        },
+      ),
+    ]);
+  res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
 }
 

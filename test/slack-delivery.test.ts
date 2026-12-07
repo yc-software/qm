@@ -24,13 +24,13 @@ import {
 } from "../src/slack/lib.ts";
 
 test("slackReplyArgs keeps channel replies thread-only and never broadcasts them", () => {
-  assert.deepEqual(slackReplyArgs("C1", "reply", "123.45", { threadOnly: true }), {
+  assert.deepEqual(slackReplyArgs("C1", "reply", "123.45", { threadOnly: true, appPersonaId: undefined }), {
     channel: "C1",
     text: "reply",
     thread_ts: "123.45",
     reply_broadcast: false,
   });
-  assert.deepEqual(slackReplyArgs("D1", "reply", "123.45"), {
+  assert.deepEqual(slackReplyArgs("D1", "reply", "123.45", { appPersonaId: undefined }), {
     channel: "D1",
     text: "reply",
     thread_ts: "123.45",
@@ -53,8 +53,8 @@ test("botIdentityFromEnv reads the display-name/icon knobs and trims them", () =
 });
 
 test("botIdentityArgs/slackReplyArgs stay a no-op without an env override", () => {
-  assert.deepEqual(botIdentityArgs(), {});
-  assert.deepEqual(slackReplyArgs("C1", "reply", undefined), {
+  assert.deepEqual(botIdentityArgs(undefined, undefined), {});
+  assert.deepEqual(slackReplyArgs("C1", "reply", undefined, { appPersonaId: undefined }), {
     channel: "C1",
     text: "reply",
   });
@@ -62,24 +62,24 @@ test("botIdentityArgs/slackReplyArgs stay a no-op without an env override", () =
 
 test("a post from a persona turn goes out under the persona's name and icon", () => {
   const ada = { id: "p1", name: "Ada" };
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "🎨" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "🎨" } }, undefined), {
     username: "Ada",
     icon_emoji: ":art:",
   });
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "❤️" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "❤️" } }, undefined), {
     username: "Ada",
     icon_emoji: ":heart:",
   });
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "custom", name: "ada-face" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "custom", name: "ada-face" } }, undefined), {
     username: "Ada",
     icon_emoji: ":ada-face:",
   });
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "image", url: "https://example.com/ada.png" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "image", url: "https://e.x/a.png" } }, undefined), {
     username: "Ada",
-    icon_url: "https://example.com/ada.png",
+    icon_url: "https://e.x/a.png",
   });
-  assert.deepEqual(botIdentityArgs(ada), { username: "Ada" }, "no icon keeps the app's own");
-  assert.deepEqual(slackReplyArgs("C1", "hi", "1.2", { persona: ada }), {
+  assert.deepEqual(botIdentityArgs(ada, undefined), { username: "Ada" }, "no icon keeps the app's own");
+  assert.deepEqual(slackReplyArgs("C1", "hi", "1.2", { persona: ada, appPersonaId: undefined }), {
     channel: "C1",
     text: "hi",
     thread_ts: "1.2",
@@ -88,16 +88,14 @@ test("a post from a persona turn goes out under the persona's name and icon", ()
 });
 
 test("slackReplyArgs can suppress Slack link and media unfurls per message", () => {
-  assert.deepEqual(slackReplyArgs("C1", "see https://x.com/a/status/1", undefined, { unfurlLinks: false }), {
+  const text = "see https://x.com/a/status/1";
+  assert.deepEqual(slackReplyArgs("C1", text, undefined, { unfurlLinks: false, appPersonaId: undefined }), {
     channel: "C1",
-    text: "see https://x.com/a/status/1",
+    text,
     unfurl_links: false,
     unfurl_media: false,
   });
-  assert.deepEqual(slackReplyArgs("C1", "see https://x.com/a/status/1", undefined), {
-    channel: "C1",
-    text: "see https://x.com/a/status/1",
-  });
+  assert.deepEqual(slackReplyArgs("C1", text, undefined, { appPersonaId: undefined }), { channel: "C1", text });
 });
 
 test("delivery target round-trips channel + thread, and channel-only when not threaded", () => {

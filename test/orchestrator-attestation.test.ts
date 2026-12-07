@@ -544,7 +544,10 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
   assert.match(adminPrompt.reply ?? "", /System administration is not limited to the admin dashboard/);
   assert.match(adminPrompt.reply ?? "", /including resources owned by other users/);
   assert.match(adminPrompt.reply ?? "", /Ordinary resource-owner restrictions do not by themselves prohibit/);
-  assert.match(adminPrompt.reply ?? "", /admin grant changes and impersonation are portal-only/);
+  assert.match(
+    adminPrompt.reply ?? "",
+    /role changes wait on the admin's approval card, and impersonation is portal-only/,
+  );
   assert.doesNotMatch(
     adminPrompt.reply ?? "",
     /private-content reads work only from a DM|bulk configuration imports require/,

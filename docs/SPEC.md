@@ -108,7 +108,7 @@ Reimplementing a capability that an existing SDK, library, or supported API alre
 - **[qm#1419](https://github.com/yc-software/qm/pull/1419)** (2026-09-22): Sprites backend used raw REST fetches; moved to Sprites SDK 0.2.3 (WebSocket exec, filesystem APIs, checkpoints); sibling PRs #1420-#1422 aligned Modal/E2B/Smolmachines with provider docs. _Status:_ wound back in [qm#1419](https://github.com/yc-software/qm/pull/1419).
 - **[qm#1407](https://github.com/yc-software/qm/pull/1407)** (2026-09-22): Internal Fly transports piped data through `fly ssh console` (broke on Windows PTY); replaced with Machines exec API stdin. _Status:_ wound back in [qm#1407](https://github.com/yc-software/qm/pull/1407).
 
-### Non-durability (always reviewed, reviewed on Sonnet, 5 examples)
+### Non-durability (always reviewed, reviewed on Sonnet, 6 examples)
 
 This is a distributed system that needs work to endure through deploys and crashes without hiccups. A common agent mistake has been to store data in process memory. Postgres is effectively the core's filesystem -- think of core memory as a cache at best.
 
@@ -117,6 +117,7 @@ This is a distributed system that needs work to endure through deploys and crash
 - **Pending Slack approvals:** Run/Deny cards depended on `pendingSlackAgentRequests`, a `Map` in the Slack process. Deploys erased outstanding requests; clicks routed to another instance could report that the request had expired and leave the originating status stuck. The fix persisted the requests and approval linkage in Postgres with atomic claims. _Status:_ fixed; the Map removal and durable replacement are in [qm#963](https://github.com/yc-software/qm/pull/963).
 - **Completed runs with missing replies:** A run was durably marked complete, but enqueueing its delivery depended on an in-process `onTerminal` callback. A crash between completion and enqueue left finished work with no delivery. The fix scans persisted terminal runs and reconstructs missing deliveries. _Status:_ fixed in [qm#2053](https://github.com/yc-software/qm/pull/2053).
 - **Webhook work already in flight:** `runOnce` guarded running webhook work with a process-local `inflight` Set, while the receiver's durable idempotency check recognized only committed fires. A retry routed to another instance during a long turn could start the same work again. _Status:_ still present on main; [qm#1943](https://github.com/yc-software/qm/pull/1943) proposes shared Postgres claims and includes a two-instance regression test.
+- **Progress notes a resumed turn forgot:** a web reply marks the progress notes it replaces so the transcript folds them into its work block. The orchestrator built that list from `emittedEntries`, an array of what the current process had appended. When a long turn was interrupted (a deploy or crash) and a worker resumed it, the array started empty, so the final reply only replaced notes written after the last resume and the earlier ones stayed on screen as separate blocks. The notes were already in Postgres under the run's id. _Status:_ fixed; the resumed attempt now reads the run's stored items.
 
 ### Config-matrix expansion (always reviewed, 10 examples)
 

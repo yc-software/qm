@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import pg from "pg";
 import { pgvectorAvailable } from "../src/persistence/pg-pool.ts";
@@ -12,7 +13,7 @@ import { boundUrl, seedTestTenant } from "../test/support/test-tenant.ts";
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    jobs: { type: "string", default: process.env.PG_TEST_JOBS ?? String(Math.min(4, availableParallelism())) },
+    jobs: { type: "string", default: process.env.PG_TEST_JOBS ?? String(availableParallelism()) },
     timeout: { type: "string", default: "600" },
     record: { type: "boolean" },
   },
@@ -31,9 +32,9 @@ const files = positionals.toSorted(
   (a, b) => (timings[b] ?? 0) - (timings[a] ?? 0) || statSync(b).size - statSync(a).size,
 );
 
-const baseUrl = process.env.DATABASE_URL;
-if (!baseUrl) throw new Error("Set DATABASE_URL to a Postgres server the tests may create databases on");
+const baseUrl = process.env.DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/postgres";
 const BOOT_TENANT_ENTRY = "test/support/boot-tenant-entry.ts";
+const COMPILE_CACHE = fileURLToPath(new URL("../node_modules/.cache/node-compile-cache", import.meta.url));
 const runId = `qmt_${process.pid}_${randomBytes(4).toString("hex")}`;
 const children = new Set();
 const admin = new pg.Pool({ connectionString: baseUrl, max: jobs });
@@ -84,7 +85,7 @@ function runFile(file, env) {
     };
     const child = spawn(process.execPath, ["--experimental-test-module-mocks", "--test", BOOT_TENANT_ENTRY], {
       detached: true,
-      env: { ...process.env, ...env, QM_BOOT_TENANT_TEST_FILE: file },
+      env: { NODE_COMPILE_CACHE: COMPILE_CACHE, ...process.env, ...env, QM_BOOT_TENANT_TEST_FILE: file },
     });
     children.add(child);
     child.stdout?.on("data", (chunk) => (output += chunk));
@@ -116,7 +117,12 @@ async function runIsolated(file, index) {
 const templateName = `${runId}_template`;
 
 const started = Date.now();
-await admin.query(`CREATE DATABASE ${templateName}`);
+await admin.query(`CREATE DATABASE ${templateName}`).catch((error) => {
+  throw new Error(
+    `Postgres at ${new URL(baseUrl).host} failed (${error.message}); set DATABASE_URL to a Postgres 16+ server the tests may create databases on`,
+    { cause: error },
+  );
+});
 await seedTestTenant(databaseUrl(templateName), { vector: await pgvectorAvailable(baseUrl) });
 await admin.query(`ALTER DATABASE ${templateName} WITH ALLOW_CONNECTIONS false`);
 await admin.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1", [templateName]);

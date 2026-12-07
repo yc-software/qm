@@ -21,10 +21,9 @@ import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verif
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../auth/portal-identity.ts";
 import { audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
 import { personalScope, scopeId, type Permission, parseScopeId } from "../../types.ts";
-import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
+import { tenantOf, withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { CONFIG_DEFAULTS } from "../../config.ts";
 import { verifyDeployGitAccess, viewerIdentityKey } from "../../deploy/access-token.ts";
-import { appAnnotationAsset } from "../../deploy/app-annotate.ts";
 import { appAccess } from "../../deploy/app-access.ts";
 import { APP_SHELL_PATH_PREFIX, appShellHtml } from "../../deploy/app-shell.ts";
 import type { AppViewAuthMode } from "../../deploy/page-views.ts";
@@ -35,6 +34,7 @@ import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
+import { PROJECT_ICON_HINT, validProjectIcon } from "../../projects/project-store.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
 import { relayWebSocket } from "../../../plugins/chassis/src/websocket-relay.ts";
@@ -259,6 +259,7 @@ function gatewaySafeResponseHeaders(
   }
   delete out["clear-site-data"];
   if (sandbox) {
+    delete out["service-worker-allowed"];
     const existing = out["content-security-policy"];
     out["content-security-policy"] = existing
       ? [...(Array.isArray(existing) ? existing : [existing]), UNTRUSTED_CONTENT_SANDBOX_CSP]
@@ -965,8 +966,6 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
       .catch(reportFailureAs("app page view log", undefined, publishedApp.id));
   };
   if (ctx.method === "GET" && ((!bareApp && isTopDocument) || isShellRequest) && canManage && loginUrl) {
-    const annotationsEnabled =
-      !!sub && (await deps.featureFlags.enabled("app_annotations", scopeId("personal", sub))) === true;
     if (signInAttempted) {
       cleanUrlRedirect();
       return true;
@@ -984,17 +983,6 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
           ...servedBy(publishedApp, draft),
           access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit, orgName }),
         });
-      } else if (
-        annotationsEnabled &&
-        (pathname === "/__claw__/annotate.js" || pathname === "/__claw__/annotate.css")
-      ) {
-        const kind = pathname.endsWith(".js") ? "js" : "css";
-        res.writeHead(200, {
-          "content-type": kind === "js" ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8",
-          "cache-control": "no-cache",
-          "x-content-type-options": "nosniff",
-        });
-        res.end(appAnnotationAsset(kind));
       } else sendJson(res, 404, { error: "not_found" });
       return true;
     }
@@ -1002,7 +990,6 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(
       appShellHtml({
-        annotationsEnabled,
         slug,
         name: publishedApp?.displayName ?? slug,
         portalUrl: loginUrl,
@@ -1154,9 +1141,23 @@ function gitTokenFrom(ctx: BaseCtx): string | null {
   return ctx.url.searchParams.get("token") ?? ctx.url.searchParams.get("access_token");
 }
 
+function gitAuthError(message = "app git token required") {
+  const body = Buffer.from(JSON.stringify({ error: "unauthorized", message }));
+  return {
+    status: 401,
+    headers: {
+      "content-type": "application/json",
+      "www-authenticate": 'Basic realm="app git"',
+      "content-length": String(body.length),
+    },
+    body,
+  };
+}
+
 function rejectGitAuth(res: BaseCtx["res"], message = "app git token required"): void {
-  res.writeHead(401, { "content-type": "application/json", "www-authenticate": 'Basic realm="app git"' });
-  res.end(JSON.stringify({ error: "unauthorized", message }));
+  const r = gitAuthError(message);
+  res.writeHead(r.status, r.headers);
+  res.end(r.body);
 }
 
 async function readRequestBytes(req: BaseCtx["req"]): Promise<Buffer> {
@@ -1257,7 +1258,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git token is read-only" });
     if (
       access.principalId &&
-      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission))
+      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission, access))
     ) {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git access has been revoked" });
     }
@@ -1278,25 +1279,46 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
         contentType: typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined,
         body,
       });
-    const result = isPush
-      ? await ctx.app.runAppGitPush(parts.id, access?.principalId, async () => {
-          if (access?.principalId && !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, "write"))) {
-            const body = Buffer.from(
-              JSON.stringify({ error: "forbidden", message: "app git write access has been revoked" }),
-            );
-            return {
-              result: {
-                status: 403,
-                headers: { "content-type": "application/json", "content-length": String(body.length) },
-                body,
-              },
-              ok: false,
-            };
-          }
+    const recheckAccess = async (permission: "read" | "write") => {
+      if (!access) return null;
+      if (Date.now() >= access.exp) return gitAuthError("app git token expired");
+      if (
+        access.principalId &&
+        !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
+      ) {
+        const message =
+          permission === "write" ? "app git write access has been revoked" : "app git access has been revoked";
+        const body = Buffer.from(JSON.stringify({ error: "forbidden", message }));
+        return {
+          status: 403,
+          headers: { "content-type": "application/json", "content-length": String(body.length) },
+          body,
+        };
+      }
+      return Date.now() >= access.exp ? gitAuthError("app git token expired") : null;
+    };
+    const isPushPost = parts.tail === "git-receive-pack";
+    let result: Awaited<ReturnType<typeof runBackend>> | null;
+    if (isPushPost) {
+      result = await ctx.app.runAppGitPush(
+        parts.id,
+        access?.principalId,
+        async () => {
+          const denied = await recheckAccess("write");
+          if (denied) return { result: denied, ok: false };
           const r = await runBackend();
           return { result: r, ok: r.status >= 200 && r.status < 300 };
-        })
-      : await runBackend();
+        },
+        access ?? undefined,
+      );
+    } else {
+      let denied: Awaited<ReturnType<typeof runBackend>> | null = null;
+      if (ctx.method === "POST") denied = await recheckAccess(access?.permission ?? "read");
+      else if (access && Date.now() >= access.exp) denied = gitAuthError("app git token expired");
+      result = denied ?? (await runBackend());
+    }
+    if (!result)
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "app git write access has been revoked" });
     ctx.res.writeHead(result.status, result.headers);
     ctx.res.end(result.body);
   } catch (e) {
@@ -1348,43 +1370,50 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function listApps(ctx: ApiCtx): Promise<void> {
-  const { res, app, url, secret, capability, actor } = ctx;
-  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const viewer = capability ?? { actorId: principalId };
-  const visible = await app.listAppsForViewer(tenantOf(ctx), viewer);
-  const baseUrl = gitUrlBase(ctx);
+async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string }>(
+  ctx: ApiCtx,
+  apps: readonly T[],
+  principalId: string,
+) {
   const ownerOf = (d: { ownerScopeId?: string }) => {
     const { kind, ref } = parseScopeId(d.ownerScopeId ?? "");
     return kind === "personal" ? ref : undefined;
   };
   const names = await createPersonNames({ users: ctx.deps.users, directory: ctx.deps.directory }).labels(
-    visible.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
+    apps.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
   );
   const managed = new Map<string, Promise<boolean>>();
   const canShareFor = (ownerScopeId: string, createdBy: string) => {
     const key = `${ownerScopeId}\n${createdBy}`;
-    if (!managed.has(key)) managed.set(key, app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
+    if (!managed.has(key)) managed.set(key, ctx.app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
     return managed.get(key)!;
   };
-  const publishedApps = await Promise.all(
-    visible.map(async (d) => {
+  return Promise.all(
+    apps.map(async (d) => {
       const owner = ownerOf(d);
       const canShare = !!d.ownerScopeId && (await canShareFor(d.ownerScopeId, d.createdBy));
-      const named = {
+      return {
         ...d,
         canShare,
         ...(owner ? { ownerName: names.get(owner)! } : {}),
         ...(d.createdBy ? { createdByName: names.get(d.createdBy)! } : {}),
         ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
       };
-      if (!secret) return named;
-      const git = await app.appGitUrlFor(d.id, viewer, { secret, baseUrl });
-      return git ? { ...named, gitUrl: git.url } : named;
     }),
   );
-  return sendJson(res, 200, { apps: publishedApps });
+}
+
+async function listApps(ctx: ApiCtx): Promise<void> {
+  const { res, app, url, secret, capability, actor } = ctx;
+  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
+  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const viewer = capability ?? { actorId: principalId };
+  const visible = await app.listAppsForViewer(
+    tenantOf(ctx),
+    viewer,
+    secret ? { secret, baseUrl: gitUrlBase(ctx) } : undefined,
+  );
+  return sendJson(res, 200, { apps: await withViewerContext(ctx, visible, principalId) });
 }
 
 function textContentType(contentType: string): boolean {
@@ -1471,13 +1500,18 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const viewer = capability ?? { actorId: principalId };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
-  const draft = permission === "write" ? (await app.appLiveEdit(stored.id))?.draft : null;
+  const [manage, [view]] = await Promise.all([
+    app.canManageApp(stored.id, viewer, capability?.scopeId),
+    withViewerContext(ctx, [appView(stored)], principalId),
+  ]);
+  const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
   const publishedApp = {
-    ...appView(stored),
+    ...view!,
     permission,
+    manage,
     ...(webUrl ? { webUrl } : {}),
-    ...(permission === "write" ? { served: servedBy(stored, draft) } : {}),
+    ...(permission === "write" || manage ? { served: servedBy(stored, draft) } : {}),
     ...(draft
       ? {
           savedEdits: {
@@ -1599,6 +1633,22 @@ export async function setAppDisplayName(ctx: ApiCtx): Promise<void> {
   } catch (e) {
     return sendJson(res, 400, { error: "display_name_failed", message: errMessage(e) });
   }
+}
+
+async function setAppIcon(ctx: ApiCtx): Promise<void> {
+  const { res, app, params, body } = ctx;
+  const id = await appId(app, params.id!);
+  if (!id) return sendJson(res, 404, { error: "not_found" });
+  if (!(await callerMayManageApp(ctx, id)))
+    return sendJson(res, 403, {
+      error: "forbidden",
+      message: "only someone who manages this app can change its icon",
+    });
+  const icon = isObj(body) ? body.icon : undefined;
+  if (icon === undefined || !validProjectIcon(icon))
+    return sendJson(res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
+  const actor = ctx.capability?.actorId ?? ctx.actor?.p;
+  return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon, actor)) });
 }
 
 async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
@@ -1736,75 +1786,85 @@ export const appRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
 
 export const appRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: "/v1/apps", actor: "body.createdBy", auth: "source", handle: createPublishedApp },
-  {
-    method: "GET",
-    path: "/v1/apps",
-    browser: true,
-    actor: "query.principalId",
-    auth: "either",
-    handle: listApps,
-  },
-  {
-    method: "GET",
-    path: "/v1/apps/:id",
-    browser: true,
-    actor: "query.principalId",
-    auth: "either",
-    handle: getApp,
-  },
-  { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
-  { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
-  { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
   { method: "POST", path: "/v1/apps/:id/rollback", auth: "source", handle: rollbackApp },
   { method: "POST", path: "/v1/apps/:id/redeploy", auth: "source", handle: redeployApp },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/archive",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: archiveApp,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/restore",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: restoreApp,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/name",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: renameApp,
-  },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/display-name",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: setAppDisplayName,
-  },
-  { method: "POST", path: "/v1/apps/:id/always-on", auth: "either", handle: setAppAlwaysOn },
-  {
-    method: "POST",
-    path: "/v1/apps/:id/embed-ancestors",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: setAppEmbedAncestors,
-  },
-  {
-    method: "GET",
-    path: "/v1/apps/:id/thumbnail",
-    browser: true,
-    actor: "person",
-    auth: "either",
-    handle: getAppThumbnail,
-  },
-  { method: "POST", path: "/v1/apps/:id/thumbnail", auth: "either", handle: setAppThumbnail },
+  ...withInternalAudience([
+    {
+      method: "GET",
+      path: "/v1/apps",
+      browser: true,
+      actor: "query.principalId",
+      auth: "either",
+      handle: listApps,
+    },
+    {
+      method: "GET",
+      path: "/v1/apps/:id",
+      browser: true,
+      actor: "query.principalId",
+      auth: "either",
+      handle: getApp,
+    },
+    { method: "GET", path: "/v1/apps/:id/fetch", auth: "either", handle: fetchApp },
+    { method: "GET", path: "/v1/apps/:id/logs", auth: "either", handle: appLogs },
+    { method: "GET", path: "/v1/apps/:id/git-url", auth: "either", handle: appGitUrl },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/archive",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: archiveApp,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/restore",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: restoreApp,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/name",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: renameApp,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/display-name",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: setAppDisplayName,
+    },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/icon",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: setAppIcon,
+    },
+    { method: "POST", path: "/v1/apps/:id/always-on", auth: "either", handle: setAppAlwaysOn },
+    {
+      method: "POST",
+      path: "/v1/apps/:id/embed-ancestors",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: setAppEmbedAncestors,
+    },
+    {
+      method: "GET",
+      path: "/v1/apps/:id/thumbnail",
+      browser: true,
+      actor: "person",
+      auth: "either",
+      handle: getAppThumbnail,
+    },
+    { method: "POST", path: "/v1/apps/:id/thumbnail", auth: "either", handle: setAppThumbnail },
+  ]),
 ];

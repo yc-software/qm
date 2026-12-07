@@ -100,6 +100,7 @@ export interface MenuSelectOption {
   value: string | null;
   label: string;
   glyph?: IconNode;
+  description?: string;
   disabledHint?: string;
 }
 
@@ -141,7 +142,9 @@ export function menuSelect(props: {
         }}
       >
         <span class="menu-option-label menu-select-option"
-          >${o.glyph ? icon(o.glyph, 14) : nothing}<span>${o.label}</span></span
+          >${o.glyph ? icon(o.glyph, 14) : nothing}<span
+            >${o.label}${o.description ? html`<small class="menu-option-desc">${o.description}</small>` : nothing}</span
+          ></span
         >
         ${active ? icon(Check, 15) : nothing}
       </button>
@@ -209,6 +212,12 @@ export function initials(s: string): string {
   const parts = base.split(/[.\-_ ]+/).filter(Boolean);
   const two = parts.length >= 2 ? (parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "") : base.slice(0, 2);
   return (two || "?").toUpperCase();
+}
+
+export function hashOf(key: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+  return hash >>> 0;
 }
 
 function avatarHue(key: string): number {

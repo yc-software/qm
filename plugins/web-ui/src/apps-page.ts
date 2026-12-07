@@ -4,14 +4,13 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import { isPinned, onPinsChange, pinButton, pinnedAppsEnabled, startAppDrag } from "./app-pins";
+import { isPinned, onPinsChange, pinButton, pinsState, refreshPins, startAppDrag } from "./app-pins";
 import { api, withBase } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { withAppDetailNotice, withAppListNotice, withoutAppDetailNotice, type AppNotices } from "./app-notices";
@@ -221,7 +220,7 @@ function appCard(d: AppView, shown: boolean): TemplateResult {
 }
 
 function pinnable(d: AppView): boolean {
-  return pinnedAppsEnabled() && d.status !== "archived";
+  return d.status !== "archived";
 }
 
 function cardPin(d: AppView): TemplateResult | typeof nothing {
@@ -299,14 +298,23 @@ function drawAppsPage(): void {
     thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
   const viewer = appState.me;
+  const pinned = pinsState.pins.flatMap((pin) => (pin.appId ? [pin.appId] : []));
   const rows = filterApps(appList, {
     tab: selectedAppTab,
     scope: appScope,
     query: appQuery,
     viewer,
     sort: "newest",
+    pinned,
   });
-  const inTab = filterApps(appList, { tab: selectedAppTab, scope: appScope, query: "", viewer, sort: "newest" });
+  const inTab = filterApps(appList, {
+    tab: selectedAppTab,
+    scope: appScope,
+    query: "",
+    viewer,
+    sort: "newest",
+    pinned,
+  });
   let empty = appTabEmptyMessage(selectedAppTab);
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
@@ -324,11 +332,8 @@ function drawAppsPage(): void {
         ...appRows(inTab, rows, none),
       ]
     : [];
-  const scoped = Boolean(scopedSession.active);
-  appsPageHost.classList.toggle("scoped-view", scoped);
   render(
     html`
-      ${scopedViewTopbar("apps", drawAppsPage)}
       ${listPageTpl({
         title: "Apps",
         controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
@@ -687,6 +692,15 @@ function cancelEditApp(): void {
   else drawAppsPage();
 }
 
+export async function saveAppSetting(id: string, setting: string, body: object): Promise<AppView> {
+  const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(id)}/${setting}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (isPinned(id)) void refreshPins();
+  return saved.app;
+}
+
 async function commitEditApp(d: AppView): Promise<void> {
   if (!editingApp || appSaving) return;
   const field = editingApp.field;
@@ -709,10 +723,7 @@ async function commitEditApp(d: AppView): Promise<void> {
       embedAncestors: { embedAncestors },
     };
     const payload = payloads[field];
-    await api(`/api/apps/${encodeURIComponent(d.id)}/${endpoint}`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    await saveAppSetting(d.id, endpoint, payload);
     editingApp = null;
     appDraft = "";
     embedDraft = [];
@@ -950,10 +961,7 @@ export async function renderApps(): Promise<void> {
   archiveCandidate = null;
   restoreArchiveFocus = false;
   setAppBackgroundInert(false);
-  if (scopedSession.active) {
-    appScope = scopedSession.active.scopeId;
-    contextsState.selected = null;
-  } else if (contextsState.selected) {
+  if (contextsState.selected) {
     appScope = contextsState.selected;
     contextsState.selected = null;
   } else {

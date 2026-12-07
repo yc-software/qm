@@ -13,6 +13,8 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, personalScope } from "../src/types.ts";
+import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
+import { artifactPath } from "../src/files/file-artifact-store.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -36,6 +38,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scope,
+        audienceScopeId: scope,
         destination: { type: "slack", target: `D-${actorId}`, audienceScopeId: scope },
         exp: Date.now() + CAPABILITY_TTL_MS,
         internalAudience: true,
@@ -65,6 +68,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scopeId("channel", "C"),
+        audienceScopeId: scopeId("channel", "C"),
         destination: { type: THREAD.type, target: THREAD.target, audienceScopeId: THREAD.audienceScopeId },
         destinations: [THREAD, ROOT],
         defaultDestinationKey: THREAD.key,
@@ -85,6 +89,13 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       }),
     );
     signOff = signOffs(built.sessions);
+    await built.directory.replace(
+      ["admin-alice", "U1", "U2", "U5", "U8", "release-bot"].map((principalId) => ({
+        principalId,
+        displayName: principalId,
+        type: "internal",
+      })),
+    );
     await built.directory.replaceChannels(
       [{ channelId: "C", name: "eng", isPrivate: false }],
       ["admin-alice", "U1", "U2", "U8"].map((principalId) => ({ channelId: "C", principalId })),
@@ -138,6 +149,8 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       {
         actorId,
         scopeId: scopeId("channel", "C"),
+        audienceScopeId: scopeId("channel", "C"),
+        internalAudience: true,
         destination: { type: ROOT.type, target: ROOT.target, audienceScopeId: ROOT.audienceScopeId },
         destinations: [THREAD, ROOT],
         defaultDestinationKey: ROOT.key,
@@ -252,7 +265,13 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
 
   it("creates a destination-less cron when the token carries no destination (nullable)", async () => {
     const noDest = await mintCapabilityToken(
-      { actorId: "U9", scopeId: personalScope("U9"), exp: Date.now() + CAPABILITY_TTL_MS },
+      {
+        actorId: "U9",
+        scopeId: personalScope("U9"),
+        audienceScopeId: personalScope("U9"),
+        internalAudience: true,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+      },
       SECRET,
     );
     const res = await post(
@@ -442,16 +461,40 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     for (const caller of [bot, roomBot])
       assert.equal((await post(`/v1/skills/${mySkill}/restore`, {}, caller)).status, 404);
     assert.equal(built.config.getSoul(own), "U5 private instruction.");
+    const roomFile = "f-room-bot-share";
+    await built.files.put({
+      id: roomFile,
+      ownerScopeId: room,
+      createdBy: "U5",
+      name: "room.txt",
+      path: `artifacts/${roomFile}/room.txt`,
+      mimetype: "text/plain",
+      data: Buffer.from("room"),
+      direction: "out",
+    });
     const shared = async (from: string, to = room, type: "file" | "skill" = "file", id = mine) => {
       const share = await createControlService(built.app).shareArtifact(
         { type, id, scope: to },
-        { actorId: "U5", scopeId: from, botActor: true, exp: Date.now() + CAPABILITY_TTL_MS },
+        {
+          actorId: "U5",
+          scopeId: from,
+          audienceScopeId: from,
+          internalAudience: true,
+          botActor: true,
+          exp: Date.now() + CAPABILITY_TTL_MS,
+        },
       );
       return share.ok ? "shared" : share.code;
     };
     assert.deepEqual(
-      [await shared(own), await shared(room), await shared(room, own), await shared(room, room, "skill", mySkill)],
-      ["forbidden", "shared", "forbidden", "forbidden"],
+      [
+        await shared(own),
+        await shared(room),
+        await shared(room, room, "file", roomFile),
+        await shared(room, own, "file", roomFile),
+        await shared(room, room, "skill", mySkill),
+      ],
+      ["forbidden", "not_found", "shared", "forbidden", "forbidden"],
     );
   });
 
@@ -787,6 +830,8 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     const channelClaims = (actorId: string): CapabilityClaims => ({
       actorId,
       scopeId: scopeId("channel", "C"),
+      audienceScopeId: scopeId("channel", "C"),
+      internalAudience: true,
       destination: { type: ROOT.type, target: ROOT.target, audienceScopeId: ROOT.audienceScopeId },
       destinations: [THREAD, ROOT],
       defaultDestinationKey: ROOT.key,
@@ -1057,5 +1102,102 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
         [botActor ? 200 : 403, 403],
       );
     }
+  });
+
+  it("projects, crons, webhooks, and sharing fail closed once a guest joins a channel", async () => {
+    const members = [
+      { id: "U1", type: "internal" as const },
+      { id: "U2", type: "internal" as const },
+    ];
+    await built.directory.replace([
+      ...["admin-alice", "U1", "U2", "U5", "U8", "release-bot"].map((id) => ({
+        principalId: id,
+        displayName: id,
+        type: "internal" as const,
+      })),
+      { principalId: "G-ROOM", displayName: "Guest", type: "guest" as const },
+    ]);
+    const sync = (ids: string[]) =>
+      built.directory.replaceChannels(
+        [{ channelId: "C", name: "eng", isPrivate: true }],
+        ids.map((principalId) => ({ channelId: "C", principalId })),
+        Date.now(),
+        ["C"],
+        [],
+        true,
+      );
+    await sync(["U1", "U2"]);
+    const c = scopeId("channel", "C");
+    const own = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
+    const proj = (await built.app.createProject("U1", "AudienceProj"))!;
+    const cron = await built.app.createCron({ ...own, schedule: { everyMs: 60_000 }, action: "secret task" });
+    const hook = await built.app.createWebhook({
+      ...own,
+      action: "secret hook",
+      verification: { scheme: "github", secret: "s" },
+    });
+    const cFile = "9".repeat(32);
+    await built.files.put({
+      id: cFile,
+      ownerScopeId: c,
+      createdBy: "U1",
+      name: "room.txt",
+      path: artifactPath(cFile, "room.txt"),
+      mimetype: "text/plain",
+      data: Buffer.from("ok"),
+      direction: "in",
+    });
+    const tok = await capChannel("U1", { members, personAuthority: true });
+    const call = (method: string, path: string, cap = tok, body?: object) =>
+      fetch(`${base}${path}`, {
+        method,
+        headers: { ...(body ? { "content-type": "application/json" } : {}), "x-agent-capability": cap },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    for (const k of ["projects", "webhooks", "crons"] as const)
+      assert.ok(((await (await call("GET", `/v1/${k}`)).json()) as any)[k].length >= 1);
+    for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
+      assert.equal((await call("GET", p)).status, 200);
+    await sync(["U1", "U2", "G-ROOM"]);
+    for (const [m, p, s, b] of [
+      ["GET", "/v1/projects", 403],
+      ["GET", "/v1/webhooks", 403],
+      ["GET", "/v1/crons", 403],
+      ["GET", `/v1/shares/file/${cFile}`, 404],
+      ["GET", `/v1/shares/cron/${cron.id}`, 404],
+      ["POST", `/v1/shares/cron/${cron.id}`, 404, { scope: c }],
+      ["POST", "/v1/projects", 403, { name: "Blocked" }],
+      ["POST", "/v1/crons", 403, { schedule: { everyMs: 60_000 }, task: "dup" }],
+      ["PATCH", `/v1/crons/${cron.id}`, 403, { enabled: true }],
+      ["POST", `/v1/crons/${cron.id}/destination`, 403, { destinationKey: ROOT.key }],
+      ["POST", `/v1/crons/${cron.id}/disable`, 403],
+      ["POST", `/v1/crons/${cron.id}/run`, 403],
+      ["DELETE", `/v1/crons/${cron.id}`, 403],
+      ["POST", "/v1/webhooks", 403, { action: "dup", verification: { scheme: "github", secret: "s" } }],
+      ["GET", `/v1/webhooks/${hook.id}/events`, 403],
+      ["POST", `/v1/webhooks/${hook.id}/update`, 403, { title: "nope" }],
+      ["POST", `/v1/webhooks/${hook.id}/disable`, 403],
+      ["POST", `/v1/webhooks/${hook.id}/enable`, 403],
+    ] as const) {
+      const res = await call(m, p, tok, b);
+      assert.equal(res.status, s, `${m} ${p}`);
+      assert.doesNotMatch(await res.text(), /secret task|secret hook/);
+    }
+    assert.equal((await built.app.getCron(cron.id))?.enabled, true);
+    assert.equal((await built.app.getWebhook(hook.id))?.enabled, true);
+    const crossAuto = await capFor("U1", personalScope("U1"), {
+      audienceScopeId: undefined,
+      origin: "cron",
+      threadRef: `cron:${cron.id}:fire:1`,
+      destination: { type: "slack", target: "C", audienceScopeId: c },
+    });
+    assert.equal((await call("GET", "/v1/crons", crossAuto)).status, 403);
+    assert.equal((await call("GET", `/v1/crons/${cron.id}`, crossAuto)).status, 403);
+    assert.equal((await call("POST", `/v1/crons/${cron.id}/note`, crossAuto, { note: "done" })).status, 200);
+    const srcPath = "/v1/projects?principalId=U1";
+    const srcRes = (await (
+      await fetch(`${base}${srcPath}`, { headers: signedRequestHeaders(SECRET, "GET", srcPath, "") })
+    ).json()) as { projects: Array<{ id: string }> };
+    assert.ok(srcRes.projects.some((p) => p.id === proj.id));
   });
 });

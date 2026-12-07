@@ -9,6 +9,4 @@ deploy/stacks/.generated/
 deploy/helm/templates/
 
 .generated/
-
-src/deploy/vendor/
-test/fixtures/gbrain/qm-memory-provider-v3.json
+docs/contracts/qm-memory-provider/v5.json

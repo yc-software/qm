@@ -3,7 +3,7 @@ import type { Surface, SurfaceCapabilities, SurfacePromptHints } from "./contrac
 export const SLACK = "slack";
 
 export type SurfaceToolPrompt = Pick<Surface, "label"> &
-  Pick<SurfacePromptHints, "mentionSyntax"> & { textOnly?: boolean; transcript?: boolean };
+  Pick<SurfacePromptHints, "mentionSyntax"> & { textOnly?: boolean };
 
 export function turnCapabilities(
   surface: Surface | undefined,
@@ -35,6 +35,17 @@ export function surfaceToolPrompt(
 export interface SurfaceRegistry {
   get(kind: string): Surface | undefined;
   list(): readonly Surface[];
+}
+
+export async function threadTargetIn(
+  surfaces: SurfaceRegistry,
+  destination: { type: string; target: string },
+  messageTs: string,
+): Promise<string> {
+  const surface = surfaces.get(destination.type === "group" ? SLACK : destination.type);
+  if (surface?.threadTarget) return surface.threadTarget(destination.target, messageTs);
+  const i = destination.target.lastIndexOf(":");
+  return `${i < 0 ? destination.target : destination.target.slice(0, i)}:${messageTs}`;
 }
 
 export function createSurfaceRegistry(deps: { surfaces: readonly Surface[] }): SurfaceRegistry {

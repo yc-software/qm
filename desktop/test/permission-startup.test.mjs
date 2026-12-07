@@ -39,18 +39,32 @@ test("pending permission setup takes activation and does not open a workspace af
     },
   });
   mock.module("../updates.mjs", { namedExports: { startUpdates: () => undefined } });
+  mock.module("../meetings.mjs", {
+    namedExports: {
+      configureMeetings() {},
+      refreshMeetings: async () => {},
+      meetingMenu: () => [],
+      meetingState() {},
+      startMeeting() {},
+      stopRecording() {},
+      isRecording: () => false,
+      quitRecording() {},
+    },
+  });
   mock.module("../runtime.mjs", {
     namedExports: { stopComputer: () => stopped++, registerComputerRuntime() {}, callComputer() {} },
   });
   mock.module("electron", {
     namedExports: {
       app,
+      autoUpdater: new EventEmitter(),
       BrowserWindow: class {
         constructor() {
           created++;
           throw new Error("Workspace should not open");
         }
       },
+      clipboard: {},
       ipcMain: { handle() {} },
       Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
       powerMonitor: new EventEmitter(),

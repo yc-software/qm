@@ -1,10 +1,10 @@
 import { OWNER_ADMIN_ACTIONS, adminOperations } from "../../tools/admin.ts";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { splitToScope } from "../../api/artifact-share.ts";
+import { ARTIFACT_NOUN, splitToScope } from "../../api/artifact-share.ts";
 import { errMessage } from "../../util/errors.ts";
+import { replaceUnique } from "../../util/text.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { BOT_MODES } from "../../surface-cache/channel-policy-store.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import { NeedsApproval } from "../../tools/primitives.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -58,6 +58,11 @@ export function controlPlaneTools(kit: ToolKit) {
       destinationKey: Type.Optional(
         Type.String({ description: 'create: a key from the "Where scheduled tasks post" menu.' }),
       ),
+      persona: Type.Optional(
+        Type.Union([Type.Null(), Type.String()], {
+          description: "create: persona (name, id or persona:<id>) that owns it.",
+        }),
+      ),
       limit: Type.Optional(Type.Integer({ minimum: 1, description: "list: page size (default 25, max 100)." })),
       offset: Type.Optional(Type.Integer({ minimum: 0, description: "list: page offset from the previous footer." })),
     }),
@@ -84,6 +89,7 @@ export function controlPlaneTools(kit: ToolKit) {
               verification: params.verification,
               ...(params.filters?.length ? { filters: params.filters } : {}),
               ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
+              ...(params.persona !== undefined ? { persona: params.persona } : {}),
             })
             .catch((e: unknown) => {
               if (e instanceof NeedsApproval) return e;
@@ -186,17 +192,10 @@ export function controlPlaneTools(kit: ToolKit) {
         }),
       ),
       bots: Type.Optional(
-        Type.Record(
-          Type.String(),
-          Type.Object({
-            mode: Type.Union(BOT_MODES.map((m) => Type.Literal(m))),
-            rollupHours: Type.Optional(Type.Number()),
-          }),
-          {
-            description:
-              "Channel only, per bot author name: ignore, rollup (judge at most every rollupHours), action (posts are triggers), user (treat like a person).",
-          },
-        ),
+        Type.Record(Type.String(), Type.Boolean(), {
+          description:
+            "Channel only, keyed by Slack bot ID (read lists bots seen here): true lets that bot's posts wake you, false stops it. Other bots' posts are only context when a person speaks.",
+        }),
       ),
     }),
     async execute(callId, params) {
@@ -218,16 +217,15 @@ export function controlPlaneTools(kit: ToolKit) {
       const applyEdit = (current: string): { ok: true; next: string } | { ok: false; message: string } => {
         if (typeof params.old !== "string" || !params.old || typeof params.new !== "string")
           return { ok: false, message: "requires `old` (an exact passage of the current guidance) and `new`" };
-        const at = current.indexOf(params.old);
-        if (at < 0)
-          return {
-            ok: false,
-            message:
-              "found no exact match for `old` in this scope's own guidance; org policy layered above it cannot be edited",
-          };
-        if (current.indexOf(params.old, at + 1) >= 0)
-          return { ok: false, message: "found `old` more than once; include more surrounding text so it is unique" };
-        return { ok: true, next: current.slice(0, at) + params.new + current.slice(at + params.old.length) };
+        const replaced = replaceUnique(current, params.old, params.new);
+        if (replaced.ok) return { ok: true, next: replaced.text };
+        return replaced.reason === "missing"
+          ? {
+              ok: false,
+              message:
+                "found no exact match for `old` in this scope's own guidance; org policy layered above it cannot be edited",
+            }
+          : { ok: false, message: "found `old` more than once; include more surrounding text so it is unique" };
       };
 
       let scope = params.scope;
@@ -249,13 +247,16 @@ export function controlPlaneTools(kit: ToolKit) {
         if (params.action === "read") {
           const soul = tc.soulRead();
           const convoExists = !isUnavailable(soul) && !!soul.soul && soul.soul.trim().length > 0;
+          const triggers = channel!.bots ?? {};
+          const botLine = (id: string, name?: string) => `- ${id}${name ? ` (${name})` : ""}`;
+          const enabled = Object.entries(triggers).map(([id, b]) => botLine(id, b.name));
+          const others = channel!.otherBots ?? [];
           const ledger =
-            channel!.bots && Object.keys(channel!.bots).length
-              ? "\n\nBot ledger:\n" +
-                Object.entries(channel!.bots)
-                  .map(([n, b]) => `- ${n}: ${b.mode}${b.rollupHours ? ` (every ${b.rollupHours}h)` : ""}`)
-                  .join("\n")
-              : "";
+            (enabled.length ? "\n\nTrigger bots (their posts can wake you here):\n" + enabled.join("\n") : "") +
+            (others.length
+              ? "\n\nOther bots posting here recently (context only; enable with `bots`):\n" +
+                others.map((b) => botLine(b.id, b.name)).join("\n")
+              : "");
           const note = convoExists
             ? "\n\n(conversation-scope guidance also exists — read with scope=conversation)"
             : "";
@@ -367,11 +368,11 @@ export function controlPlaneTools(kit: ToolKit) {
           type === "deploy"
             ? Type.Optional(
                 Type.String({
-                  description: '"org", channel:<id>, team:<id>, personal:<id>, or a teammate name.',
+                  description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
                 }),
               )
             : Type.String({
-                description: '"org", channel:<id>, team:<id>, personal:<id>, or a teammate name.',
+                description: '"org", channel:<id>, team:<id>, personal:<id>, persona:<id>, or a teammate name.',
               }),
         ...(type === "deploy"
           ? {
@@ -397,6 +398,11 @@ export function controlPlaneTools(kit: ToolKit) {
             description: "read (default), write (manage), or none (remove their access).",
           }),
         ),
+        ...(type === "cron"
+          ? {}
+          : {
+              move: Type.Optional(Type.Boolean({ description: "true: move it into toScope instead of sharing." })),
+            }),
       }),
       async execute(callId, args) {
         const params = args as {
@@ -406,6 +412,7 @@ export function controlPlaneTools(kit: ToolKit) {
           public?: boolean;
           permission?: "read" | "write" | "none";
           notify?: boolean;
+          move?: boolean;
         };
         const tc = ref.current;
         if (!tc) return text("[error] no active tool context");
@@ -440,6 +447,7 @@ export function controlPlaneTools(kit: ToolKit) {
           ...(params.email !== undefined ? { email: params.email } : {}),
           ...(params.permission !== undefined ? { permission: params.permission } : {}),
           ...(params.notify !== undefined ? { notify: params.notify } : {}),
+          ...(params.move ? { move: true } : {}),
         });
         if (isUnavailable(r)) return unavailable(callId, tool);
         if (!r.ok) {
@@ -468,8 +476,8 @@ export function controlPlaneTools(kit: ToolKit) {
           { tool, action: "share", verb: r.verb, type: r.type, id: r.id, target: r.target.scope },
           text(
             r.verb === "unshare"
-              ? `Removed ${r.target.label}'s access to ${r.type} ${r.id}.`
-              : `Shared ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
+              ? `Removed ${r.target.label}'s access to ${ARTIFACT_NOUN[type]} ${r.id}.`
+              : `${r.verb === "move" ? "Moved" : "Shared"} ${ARTIFACT_NOUN[type]} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
           ),
         );
       },
@@ -529,8 +537,8 @@ export function controlPlaneTools(kit: ToolKit) {
   if (ref.current === null || ref.current.admin?.operationsAvailable)
     admin.description =
       (adminRole === "owner"
-        ? "Admin API (org owner); authority is rechecked on every call and audited. Org-wide settings, org memory, models, connectors, spend, and member roster/external invites are available; reading other people's private content requires org_admin. Role changes and teammate invitations are portal-only. Confirm every mutation and report exactly what changed. Never put secrets in arguments.\n\n"
-        : "Admin API; authority is rechecked on every call and audited. Private content needs the admin in a DM or Open conversation; a cron, webhook or loop fire carries its owner's authority. Admin-role changes, impersonation, identity links and teammate invitations are portal-only. Confirm every mutation, report exactly what changed, and disclose only what this conversation needs. Never put secrets in arguments.\n\n") +
+        ? "Admin API (org owner); authority is rechecked on every call and audited. Org-wide settings, org memory, models, connectors, spend, and member roster/external invites are available; reading other people's private content requires org_admin. Teammate invitations are portal-only. Confirm every mutation and report exactly what changed. Never put secrets in arguments.\n\n"
+        : "Admin API; authority is rechecked on every call and audited. Private content needs the admin in a DM or Open conversation; a cron, webhook or loop fire carries its owner's authority. Impersonation, identity links and teammate invitations are portal-only. Confirm every mutation, report exactly what changed, and disclose only what this conversation needs. Never put secrets in arguments.\n\n") +
       admin.description;
 
   return { webhook, guidance, sharingTool, admin };

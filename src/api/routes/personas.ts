@@ -1,14 +1,14 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
 import type { ProjectIcon } from "../../projects/project-store.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { scopeId } from "../../types.ts";
+import { parseScopeId, scopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
@@ -48,7 +48,11 @@ async function listPersonas(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "query");
   if (!personas || !principalId) return;
-  respond(ctx, await personas.list(principalId), "personas");
+  const result = await personas.list(principalId);
+  if (result.status !== "ok") return respond(ctx, result, "personas");
+  const crons = await cronsByPersona(ctx, personas, principalId);
+  const value = result.value.map((persona) => ({ ...persona, crons: crons.get(persona.id) ?? [] }));
+  respond(ctx, { status: "ok", value }, "personas");
 }
 
 async function getPersona(ctx: ApiCtx): Promise<void> {
@@ -66,25 +70,50 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
     .filter((skill) => skill.scopeId === home)
     .map((skill) => ({ id: skill.id, name: skill.manifest.name, description: skill.manifest.description }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const pinned = new Set(result.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId));
-  const crons = await personaCrons(ctx, principalId, result.value.id, pinned);
+  const crons = (await cronsByPersona(ctx, personas, principalId)).get(result.value.id) ?? [];
   respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons } }, "persona");
 }
 
-async function personaCrons(ctx: ApiCtx, principalId: string, personaId: string, pinned: Set<string>) {
+async function cronsByPersona(
+  ctx: ApiCtx,
+  personas: NonNullable<ApiCtx["app"]["personas"]>,
+  principalId: string,
+): Promise<Map<string, PersonaCron[]>> {
   const { owned, visible } = await ctx.app.listCronsForViewer(principalId);
   const crons = [...new Map([...owned, ...visible].map((c) => [c.id, c])).values()].filter((c) => !c.archived);
   const refsOf = (c: Cron) => [...new Set([c.destination?.target, c.sessionRef])].filter((ref) => ref !== undefined);
-  const personaThreads = await ctx.deps.sessions.threadsWithPersona(personaId, [...new Set(crons.flatMap(refsOf))]);
-  return crons
-    .filter(
-      (c) =>
-        c.ownerScopeId === scopeId("persona", personaId) ||
-        pinned.has(c.ownerScopeId) ||
-        refsOf(c).some((ref) => personaThreads.has(ref)),
-    )
-    .map(({ id, title, action, message, schedule, enabled }) => ({ id, title, action, message, schedule, enabled }));
+  const [pinned, threads] = await Promise.all([
+    personas.pinnedIn([...new Set(crons.map((c) => c.ownerScopeId))]),
+    ctx.deps.sessions.personasOfThreads([...new Set(crons.flatMap(refsOf))]),
+  ]);
+  const byPersona = new Map<string, PersonaCron[]>();
+  for (const c of crons) {
+    const owner = parseScopeId(c.ownerScopeId);
+    const ids = new Set([
+      ...(owner.kind === "persona" ? [owner.ref] : []),
+      ...(pinned.has(c.ownerScopeId) ? [pinned.get(c.ownerScopeId)!] : []),
+      ...refsOf(c).flatMap((ref) => [...(threads.get(ref) ?? [])]),
+    ]);
+    const { id, title, action, message, schedule, enabled, createdAt, nextFireAt, lastFiredAt, lastFireNote } = c;
+    const view = { id, title, action, message, schedule, enabled, createdAt, nextFireAt, lastFiredAt, lastFireNote };
+    for (const personaId of ids) byPersona.set(personaId, [...(byPersona.get(personaId) ?? []), view]);
+  }
+  return byPersona;
 }
+
+type PersonaCron = Pick<
+  Cron,
+  | "id"
+  | "title"
+  | "action"
+  | "message"
+  | "schedule"
+  | "enabled"
+  | "createdAt"
+  | "nextFireAt"
+  | "lastFiredAt"
+  | "lastFireNote"
+>;
 
 async function granteeLabel(ctx: ApiCtx, scopeId: string): Promise<string | undefined> {
   const [kind, ...rest] = scopeId.split(":");
@@ -104,6 +133,20 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
   const principalId = personas && principalOf(ctx, "body");
   if (!personas || !principalId) return;
   respond(ctx, await personas.create(principalId, ctx.body), "persona", 201);
+}
+
+async function suggestPersona(ctx: ApiCtx): Promise<void> {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, "body");
+  if (!personas || !principalId) return;
+  respond(ctx, await personas.suggest(principalId, isObj(ctx.body) ? ctx.body.brief : undefined), null);
+}
+
+async function routePersona(ctx: ApiCtx): Promise<void> {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, "body");
+  if (!personas || !principalId) return;
+  respond(ctx, await personas.route(tenantOf(ctx), principalId, isObj(ctx.body) ? ctx.body.draft : undefined), null);
 }
 
 async function resolvePersonaIconUrl(ctx: ApiCtx, icon: ProjectIcon | undefined): Promise<string | undefined> {
@@ -349,13 +392,11 @@ async function putPersonaSlack(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const botToken = typeof body.botToken === "string" ? body.botToken : "";
   const signingSecret = typeof body.signingSecret === "string" ? body.signingSecret : "";
-  const appId = typeof body.appId === "string" ? body.appId : undefined;
   try {
     const status = await ctx.deps.slackInstallation.attachHttpApp({
       personaId: persona.id,
       botToken,
       signingSecret,
-      ...(appId ? { appId } : {}),
       updatedBy: principalId,
     });
     audit(ctx, {
@@ -404,6 +445,8 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
+    { method: "POST", path: "/v1/personas/suggest", browser: true, auth: "either", handle: suggestPersona },
+    { method: "POST", path: "/v1/personas/route", browser: true, auth: "source", handle: routePersona },
     { method: "PATCH", path: "/v1/personas/:id", browser: true, auth: "either", handle: updatePersona },
     { method: "DELETE", path: "/v1/personas/:id", browser: "self", auth: "either", handle: deletePersona },
     {

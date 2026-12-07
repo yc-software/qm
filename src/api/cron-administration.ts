@@ -1,10 +1,16 @@
 import type { App, AppDeps } from "./app-types.ts";
-import { asOrgAdmin, personOrOwningBot, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  asOrgAdmin,
+  personOrOwningBot,
+  scopeAuthorizationClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import { actsAsScope, parseScopeId, type Grant, type Permission, type ScopeId } from "../types.ts";
 import { samePersonInDirectory } from "../directory/person.ts";
 import { cronRef, encodeRef } from "../acl/resource-ref.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { reportFailureAs } from "../util/errors.ts";
+import { canAdministerLoop } from "./loop-administration.ts";
 import {
   createCanManageScope,
   createCanReadScope,
@@ -16,11 +22,12 @@ import {
 import type { Cron } from "../triggers/types.ts";
 
 export async function managesPersonaCron(
-  app: Pick<App, "managesScope">,
-  cron: Pick<Cron, "ownerScopeId">,
+  app: Pick<App, "managesScope" | "membershipControlsScope" | "samePerson">,
+  cron: Pick<Cron, "owner" | "ownerScopeId" | "loopId" | "botActor">,
   actorId: string,
 ): Promise<boolean> {
-  return parseScopeId(cron.ownerScopeId).kind === "persona" && app.managesScope(actorId, cron.ownerScopeId);
+  if (parseScopeId(cron.ownerScopeId).kind !== "persona") return false;
+  return cron.loopId ? canAdministerLoop(app, cron, { actorId }) : app.managesScope(actorId, cron.ownerScopeId);
 }
 
 export async function ownsCron(
@@ -63,6 +70,18 @@ export async function administersCron(
   return (await canAdministerCron(app, cron, actor)) || asOrgAdmin(app, actor);
 }
 
+export async function retiresCron(
+  app: Parameters<typeof administersCron>[0] & Pick<App, "authorizesCapabilityScope">,
+  cron: Cron,
+  actor: Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims,
+): Promise<boolean> {
+  if (await administersCron(app, cron, actor)) return true;
+  if (actsAsScope(cron.owner, cron.ownerScopeId)) return false;
+  if ("scopeId" in actor && !(await app.authorizesCapabilityScope(scopeAuthorizationClaims(actor)))) return false;
+  const owns = () => app.samePerson(cron.owner, actor.actorId);
+  return (await personOrOwningBot(actor, owns, cron)) && owns();
+}
+
 const grantKey = (r: { ownerScopeId: ScopeId; ref: string }) => `${r.ownerScopeId}\n${r.ref}`;
 
 export async function cronAdministration(
@@ -83,7 +102,7 @@ export async function cronAdministration(
     {
       directory: deps.directory,
       identity: deps.identity,
-      ...(deps.projects ? { managedGroups: deps.projects } : {}),
+      managedGroups: deps.managedGroups,
       ...(deps.personas ? { personas: deps.personas } : {}),
       ...(deps.teams
         ? {

@@ -33,6 +33,7 @@ export interface McpServer {
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   }>;
   about?: string;
+  instructions?: string;
   approval?: McpApprovalPolicy;
   catalog?: boolean;
   attestActor?: boolean;
@@ -54,6 +55,7 @@ export interface McpServerStore {
   list(): Promise<McpServer[]>;
   get(id: string): Promise<McpServer | null>;
   put(server: McpServer): Promise<void>;
+  merge(id: string, patch: Partial<McpServer>): Promise<void>;
   delete(id: string): Promise<void>;
   onChange(listener: () => void): () => void;
   version(): Promise<string>;
@@ -69,6 +71,10 @@ export function createMcpServerStore(backing: DurableMap<McpServer>): McpServerS
     get: (id) => backing.get(id),
     put: async (server) => {
       await backing.put(server.id, server);
+      listeners.emit();
+    },
+    merge: async (id, patch) => {
+      await backing.merge(id, patch);
       listeners.emit();
     },
     delete: async (id) => {

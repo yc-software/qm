@@ -1,4 +1,4 @@
-import { desktopTurnId, webClientSurface } from "./desktop-computer.ts";
+import { desktopTurnId, desktopTurnName, webClientSurface } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
@@ -25,6 +25,7 @@ import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
 import { base64ToBytes } from "./paste-text.ts";
 import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
+import { WEB_MESSAGE_SENT_EVENT } from "./welcome-session.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
 import type { ComposerSubmission } from "./composer.ts";
@@ -177,8 +178,10 @@ export interface CoreSession {
   surface?: string;
   subagents?: { running: number; waiting: number };
   workingSince?: number;
+  workingRun?: string;
   purpose?: string;
   personaId?: string;
+  meetingId?: string;
   fireAndForget?: boolean;
 }
 
@@ -325,7 +328,9 @@ export interface CoreContext {
 }
 
 export type ProjectIcon =
-  { kind: "emoji"; value: string } | { kind: "custom"; name: string } | { kind: "image"; url: string };
+  | { kind: "emoji"; value: string; bg?: string }
+  | { kind: "custom"; name: string; bg?: string }
+  | { kind: "image"; url: string; bg?: string };
 
 export interface CoreProject {
   id: string;
@@ -397,8 +402,8 @@ export function forkCutSeq(
   floorSeq = -1,
 ): number | undefined {
   const isUser = (message: unknown): boolean => {
-    const m = message as { role?: string; opener?: boolean; resumeAnchor?: boolean } | undefined;
-    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.opener && !m.resumeAnchor;
+    const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
+    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
   };
   let base = floorSeq;
   let unsaved = 0;
@@ -442,13 +447,14 @@ export interface TranscriptPage {
 export async function fetchTranscript(
   id: string,
   window?: { tailTurns?: number; sinceSeq?: number; beforeSeq?: number },
+  signal?: AbortSignal,
 ): Promise<TranscriptPage> {
   const qs = new URLSearchParams();
   if (window?.tailTurns !== undefined) qs.set("tailTurns", String(window.tailTurns));
   if (window?.sinceSeq !== undefined) qs.set("sinceSeq", String(window.sinceSeq));
   if (window?.beforeSeq !== undefined) qs.set("beforeSeq", String(window.beforeSeq));
   const suffix = qs.size ? `?${qs.toString()}` : "";
-  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`));
+  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`, { signal }));
 }
 
 function withItems<T extends { items: Item[] }>(page: T): T {
@@ -458,12 +464,16 @@ function withItems<T extends { items: Item[] }>(page: T): T {
 
 const resolvedCredentialApprovals = new Set<string>();
 
-const decidedDuringRunApprovals = new Set<string>();
+const decidedApprovals = new Set<string>();
+
+export function hideDecidedApprovals(requestIds: string[]): () => void {
+  for (const id of requestIds) decidedApprovals.add(id);
+  return () => requestIds.forEach((id) => decidedApprovals.delete(id));
+}
 
 export function unresolvedApprovals(approvals: PendingApproval[]): PendingApproval[] {
   const pending = approvals.filter(
-    (approval) =>
-      !resolvedCredentialApprovals.has(approval.requestId) && !decidedDuringRunApprovals.has(approval.requestId),
+    (approval) => !resolvedCredentialApprovals.has(approval.requestId) && !decidedApprovals.has(approval.requestId),
   );
   return pending.length === approvals.length ? approvals : pending;
 }
@@ -488,8 +498,8 @@ export async function regenerateTitle(id: string): Promise<{ title: string | nul
   return api<{ title: string | null }>(`/api/sessions/${encodeURIComponent(id)}/title`, { method: "POST" });
 }
 
-export async function suggestNextPrompt(id: string): Promise<{ enabled: boolean; suggestion: string | null }> {
-  return api<{ enabled: boolean; suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
+export async function suggestNextPrompt(id: string): Promise<{ suggestion: string | null }> {
+  return api<{ suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
     method: "POST",
   });
 }
@@ -548,6 +558,7 @@ export function workPausedForApproval(work: WorkBlock): boolean {
 
 export interface PendingApproval {
   requestId: string;
+  sessionId?: string;
   command: string;
   reason?: string;
   purpose?: string;
@@ -567,6 +578,7 @@ export interface ApprovalDecision {
   requestId: string;
   approved: boolean;
   scope?: "once" | "session" | "always";
+  also?: string[];
 }
 export type AssistantWork = AssistantMessage & {
   persisted?: boolean;
@@ -575,7 +587,7 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval";
+  sendBlocked?: "pending_approval" | "resend";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
   continuing?: string;
@@ -584,6 +596,8 @@ export type AssistantWork = AssistantMessage & {
   viaId?: string;
   personaId?: string;
   supersedes?: number[];
+  edits?: AssistantWork[];
+  editedAt?: number;
   runId?: string;
 };
 
@@ -680,6 +694,7 @@ export function resumeAnchor(): AgentMessage {
 export function continuableMessages(
   messages: AgentMessage[],
   input?: RunPoll["input"],
+  runId = input?.runId,
 ): { messages: AgentMessage[]; popped: AgentMessage[] } {
   const kept = messages.slice();
   const popped: AgentMessage[] = [];
@@ -714,7 +729,8 @@ export function continuableMessages(
   }
   while (kept.length && (kept[kept.length - 1] as { role?: string }).role === "assistant") {
     const last = kept.at(-1) as AssistantWork;
-    if (last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
+    const earlierRun = Boolean(runId && last.runId && last.runId !== runId);
+    if (earlierRun || last.stopReason === "aborted" || (!input && last.work && workPausedForApproval(last.work))) {
       kept.push(resumeAnchor());
       break;
     }
@@ -844,6 +860,13 @@ export function servedReleaseChanged(): boolean {
   return Boolean(booted && servedRelease && servedRelease !== booted);
 }
 
+class NetworkError extends TypeError {
+  constructor(cause: TypeError) {
+    super("Couldn't reach QM. Check your connection and try again.", { cause });
+    this.name = "NetworkError";
+  }
+}
+
 export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const startMs = Date.now();
   const request = input instanceof Request ? input : null;
@@ -854,7 +877,7 @@ export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     response = await fetch(input, init);
   } catch (error) {
     reportRequestTiming(url, method, startMs, null);
-    throw error;
+    throw error instanceof TypeError ? new NetworkError(error) : error;
   }
   reportRequestTiming(url, method, startMs, response.status);
   servedRelease = response.headers.get("x-qm-release") ?? servedRelease;
@@ -896,12 +919,14 @@ export function putUiState(
 
 const PIN_LATEST_PROMPT_KEY = "pin-latest-prompt";
 const ALWAYS_STEER_KEY = "always-steer";
+const BOT_ROUTING_KEY = "bot-routing";
 
-type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY;
+type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY | typeof BOT_ROUTING_KEY;
 
 const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
   [PIN_LATEST_PROMPT_KEY]: true,
   [ALWAYS_STEER_KEY]: false,
+  [BOT_ROUTING_KEY]: true,
 };
 
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
@@ -956,12 +981,20 @@ export function alwaysSteer(): boolean {
   return readChatPref(ALWAYS_STEER_KEY);
 }
 
+export function botRouting(): boolean {
+  return readChatPref(BOT_ROUTING_KEY);
+}
+
 export function setPinLatestPrompt(value: boolean): void {
   writeChatPref(PIN_LATEST_PROMPT_KEY, value);
 }
 
 export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
+}
+
+export function setBotRouting(value: boolean): void {
+  writeChatPref(BOT_ROUTING_KEY, value);
 }
 
 export function onChatPrefsChange(listener: () => void): () => void {
@@ -1119,7 +1152,7 @@ export function makeCoreStreamFn(
     options?: { signal?: AbortSignal },
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
-    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, false, slot, onSendIssues);
+    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, slot, onSendIssues);
     return stream;
   };
   return fn as unknown as StreamFn;
@@ -1145,16 +1178,16 @@ export async function queueTurn(
   attachments: CoreAttachment[] = [],
   midTurn: "steer" | "queue" = "queue",
 ): Promise<QueuedRun & { steered?: boolean; steerTs?: string }> {
-  const submit = await api<{ status?: string; runId?: string; reason?: string; steered?: boolean; steerTs?: string }>(
-    "/api/turn",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
-        midTurn,
-      }),
-    },
-  );
+  const submit = await postTurn<{
+    status?: string;
+    runId?: string;
+    reason?: string;
+    steered?: boolean;
+    steerTs?: string;
+  }>({
+    ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
+    midTurn,
+  });
   if (submit.status === "pending_approval") throw new Error(submit.reason ?? PENDING_APPROVAL_REASON);
   if (!submit.runId && !submit.steered) throw new Error("Could not queue the message.");
   return {
@@ -1222,7 +1255,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
     `/api/approvals/${encodeURIComponent(decision.requestId)}`,
     {
       method: "POST",
-      body: JSON.stringify({ approved: decision.approved, ...(decision.scope ? { scope: decision.scope } : {}) }),
+      body: JSON.stringify({ approved: decision.approved, scope: decision.scope, also: decision.also }),
     },
   ).catch((err: unknown) => {
     if (err instanceof ApiError && err.status === 404) return null;
@@ -1231,7 +1264,7 @@ export async function resolveApproval(decision: ApprovalDecision): Promise<Appro
   if (!submit) return { status: "gone" };
   if (!submit.runId && submit.status === "queued") return { status: "queued" };
   if (!submit.runId) throw new Error("Could not continue after the approval.");
-  if (submit.steered) decidedDuringRunApprovals.add(decision.requestId);
+  if (submit.steered) decidedApprovals.add(decision.requestId);
   return { status: "resumed", runId: submit.runId };
 }
 
@@ -1313,23 +1346,10 @@ function approvalFailureMessage(e: unknown): string {
   return errMessage(e);
 }
 
-export function makeOpenerStreamFn(
-  threadRef: string,
-  agent: Agent,
-  getTurnOptions: (() => TurnOptions) | undefined,
-  onWork: WorkObserver | undefined,
-  slot?: RunSlot,
-): StreamFn {
-  const fn = (
-    model: Model<Api>,
-    _context: Context,
-    options?: { signal?: AbortSignal },
-  ): AssistantMessageEventStream => {
-    const stream = createAssistantMessageEventStream();
-    void drive(stream, model, threadRef, agent, getTurnOptions, options?.signal, onWork, true, slot);
-    return stream;
-  };
-  return fn as unknown as StreamFn;
+async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
+  window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
+  return submit;
 }
 
 function turnRequestBody(
@@ -1343,8 +1363,10 @@ function turnRequestBody(
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
+  const desktopName = desktopTurnName();
   return {
     desktopClientId: desktopTurnId(),
+    ...(desktopName ? { desktopName } : {}),
     text,
     threadRef,
     ...(thinkingLevel && model ? { model, thinkingLevel } : {}),
@@ -1366,7 +1388,7 @@ export async function fireTurn(threadRef: string, text: string, selection: Compo
     idempotencyKey: mintSendKey(),
     attachments,
   });
-  await api("/api/turn", { method: "POST", body: JSON.stringify({ ...turn, fireAndForget: true }) });
+  await postTurn({ ...turn, fireAndForget: true });
 }
 
 interface SendKeyed {
@@ -1397,7 +1419,6 @@ async function drive(
   getTurnOptions?: () => TurnOptions,
   signal?: AbortSignal,
   onWork?: WorkObserver,
-  opener?: boolean,
   slot?: RunSlot,
   onSendIssues?: SendIssueObserver,
 ): Promise<void> {
@@ -1411,17 +1432,8 @@ async function drive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
 
-    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = opener
-      ? {
-          text: "",
-          attachments: [] as CoreAttachment[],
-          idempotencyKey: undefined,
-          issues: [] as string[],
-          droppedIds: [] as string[],
-          retryable: [] as Attachment[],
-        }
-      : await latestUserTurn(agent);
-    if (!opener && ((!text.trim() && attachments.length === 0) || retryable.length > 0)) {
+    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
+    if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
       work.status = "failed";
       work.finishedAt = Date.now();
       notify();
@@ -1434,24 +1446,16 @@ async function drive(
     }
     if (issues.length) onSendIssues?.(issues, retryable);
 
-    const submit = await api<{ status?: string; runId?: string; reply?: string; reason?: string }>("/api/turn", {
-      method: "POST",
-      body: JSON.stringify({
-        ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
-        midTurn: "queue",
-        ...(opener ? { proactiveOpener: true, desktopClientId: undefined } : {}),
-      }),
+    const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
+      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      midTurn: "queue",
     });
 
     if (submit.runId) {
-      if (!opener) {
-        const userMessages = agent.state.messages.filter(
-          (message) =>
-            (message.role === "user" || message.role === "user-with-attachments") &&
-            !(message as { opener?: boolean }).opener,
-        );
-        captureMessage(submit.runId, userMessages.length === 1);
-      }
+      const userMessages = agent.state.messages.filter(
+        (message) => message.role === "user" || message.role === "user-with-attachments",
+      );
+      captureMessage(submit.runId, userMessages.length === 1);
       const message = agent.state.messages.find((message) => idempotencyKey && sendKeyOf(message) === idempotencyKey);
       if (message) (message as unknown as HistoryUserMessage).runId = submit.runId;
       await followRun(stream, partial, submit.runId, signal, notify, undefined, slot, gen);
@@ -1720,6 +1724,7 @@ function applyRun(
     return "terminal";
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
+    if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }
@@ -1751,6 +1756,10 @@ export async function pollRun(
       consecutiveFailures = 0;
     } catch (e) {
       if (signal?.aborted) return abortStream(stream, partial);
+      if (e instanceof ApiError && e.status === 404) {
+        reportHandledError("web:run_poll_hidden", e);
+        return finish(stream, partial, st, "");
+      }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();
@@ -2180,6 +2189,20 @@ function goalCancelledNote(item: Item): GoalCancelledNote | null {
   return { role: "system-note", note: "goal_cancelled", content: item.body.objective };
 }
 
+function applyMessageEdit(out: AgentMessage[], edit: Item): void {
+  const text = typeof edit.body.text === "string" ? edit.body.text : "";
+  const target = out.findLast(
+    (message) =>
+      (message as AssistantWork).role === "assistant" &&
+      (message as { entrySeqs?: number[] }).entrySeqs?.includes(edit.targetSeq!),
+  ) as AssistantWork | undefined;
+  if (!target || edit.body.action !== "edited" || !text) return;
+  const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
+  target.edits = [...(target.edits ?? []), replaced];
+  target.content = [{ type: "text", text }];
+  target.editedAt = edit.createdAt;
+}
+
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
   if (item.kind !== "Retraction") return null;
   const { action, ts, text, name, sourceRole } = item.body;
@@ -2492,6 +2515,8 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
+      applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {
       const revision = messageRevisionNote(e)!;
       spillHeldPosts();
@@ -2584,4 +2609,13 @@ function latestUserMessage(agent: Agent): WebUserMessage | undefined {
     if (message?.role === "user" || message?.role === "user-with-attachments") return message as WebUserMessage;
   }
   return undefined;
+}
+
+export async function startGoogleConnect(): Promise<void> {
+  const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
+    method: "POST",
+    body: JSON.stringify({ returnTo: location.pathname }),
+  });
+  if (!result.authorizeUrl) throw new Error("Google didn't return a sign-in page.");
+  location.href = result.authorizeUrl;
 }

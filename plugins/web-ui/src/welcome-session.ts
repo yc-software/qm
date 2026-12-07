@@ -1,50 +1,26 @@
-import type { CoreSession } from "./core-bridge";
-import { hasWelcomeScreen, type Me } from "./shell-state.ts";
+import type { Me } from "./shell-state.ts";
 
-export const welcomeThreadRef = (user: string): string => `web:${user}:welcome:${crypto.randomUUID()}`;
+const welcomePrefix = (user: string): string => `web:${user}:welcome:`;
 
-export function isWelcomeConversation(
-  sessions: readonly CoreSession[],
-  { user, personalScope }: Pick<Me, "user" | "personalScope">,
-  threadRef: string | null,
-  scopeId: string | null,
-): boolean {
-  if (threadRef?.startsWith(`web:${user}:ideas:`)) return false;
-  if (!threadRef?.startsWith(`web:${user}:`) || (scopeId && scopeId !== personalScope)) return false;
-  const personal = sessions.filter(
-    (session) =>
-      session.scopeId === personalScope &&
-      session.threadRef.startsWith(`web:${user}:`) &&
-      !session.threadRef.startsWith(`web:${user}:ideas:`),
-  );
-  const first = personal.reduce<CoreSession | undefined>(
-    (oldest, session) =>
-      !oldest ||
-      session.createdAt < oldest.createdAt ||
-      (session.createdAt === oldest.createdAt && session.threadRef < oldest.threadRef)
-        ? session
-        : oldest,
-    undefined,
-  );
-  return !first || first.threadRef === threadRef;
-}
+export const welcomeThreadRef = (user: string): string => welcomePrefix(user) + crypto.randomUUID();
 
-export function welcomeLayout(view: {
-  me: Me | null;
-  sessions: readonly CoreSession[];
-  threadRef: string | null;
-  scopeId: string | null;
-  isNewUser: boolean;
-  empty: boolean;
-  draft: boolean;
-}): { show: boolean; hideSuggestions: boolean; hideComposer: boolean } {
+export const isWelcomeThread = (user: string, threadRef: string | null): boolean =>
+  Boolean(threadRef?.startsWith(welcomePrefix(user)));
+
+export function welcomeLayout(view: { me: Me | null; threadRef: string | null; empty: boolean; draft: boolean }): {
+  show: boolean;
+  hideSuggestions: boolean;
+  hideComposer: boolean;
+} {
   const { me, threadRef, empty } = view;
-  const first = Boolean(me && isWelcomeConversation(view.sessions, me, threadRef, view.scopeId));
-  const seeded = Boolean(me?.welcome) && empty && (first || Boolean(threadRef?.startsWith(`web:${me?.user}:welcome:`)));
-  const show = me?.welcome ? seeded : view.isNewUser && empty;
-  return {
-    show,
-    hideSuggestions: (view.isNewUser && hasWelcomeScreen(me)) || seeded,
-    hideComposer: seeded && !view.draft,
-  };
+  if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
+  const show = isWelcomeThread(me.user, threadRef) && empty;
+  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
 }
+
+export const getStartedKey = (user: string): string => `qm:get-started-dismissed:${user}`;
+
+export const WEB_MESSAGE_SENT_EVENT = "webui:web-message-sent";
+
+export const offersGetStarted = (me: Pick<Me, "user" | "hasSentWebMessage">, dismissed: (key: string) => boolean) =>
+  !me.hasSentWebMessage && !dismissed(getStartedKey(me.user));

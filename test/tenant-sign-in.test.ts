@@ -156,7 +156,7 @@ test("a company admin or user is found by email or sign-in principal, directly o
     await signIn(beta, "oidc:issuer:user", "user@copied.test");
     await signIn(alpha, "oidc:issuer:leaver", "leaver@copied.test");
     await withTenant(alpha, () => users.markOffboarded("leaver@copied.test", "linked@copied.test"));
-    await withTenant(alpha, () => users.ensure("grantee@copied.test"));
+    await withTenant(alpha, () => users.ensure(["grantee@copied.test"]));
     try {
       assert.deepEqual(await directory.tenantsForEmail!("grantee@copied.test"), []);
       assert.deepEqual(await directory.tenantsForPrincipal!("grantee@copied.test"), []);
@@ -328,6 +328,17 @@ test("a company hostname no longer maps and only a workspace app host names its 
       `x.${handle}-sales-dash.apps.shared.test`,
     ])
       assert.deepEqual(await appHost(miss), { tenant: null }, miss);
+  }));
+
+test("the broker names the workspace a connect or drop link belongs to, and refuses other kinds", (t) =>
+  withoutTenant(async () => {
+    const srv = start(identityAdmitting(undefined, []), async () => []);
+    t.after(srv.close);
+    await owner.q(`INSERT INTO consent_links(tenant_id, id, json) VALUES ($1, 'in-beta', '{}')`, [beta]);
+    const lookup = (kind: string) => srv.get(`/v1/auth/broker/link-tenant?kind=${kind}&id=in-beta`);
+    assert.deepEqual((await lookup("consent_link")).body, { tenant: beta });
+    assert.deepEqual((await lookup("secret_drop")).body, { tenant: null });
+    assert.equal((await lookup("share")).status, 400);
   }));
 
 test("the portal stores a signed-in person's name in their own tenant, and the canonical lookup returns it", (t) =>

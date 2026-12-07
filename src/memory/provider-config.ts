@@ -17,6 +17,7 @@ interface McpMemoryAuthConfig {
 
 export interface McpMemoryOperationConfig {
   tool: string;
+  pagesTool?: string;
   auth: McpMemoryAuthConfig;
   queryArg?: string;
   contentArg?: string;
@@ -40,6 +41,7 @@ interface McpMemoryProviderConfig {
   forget?: McpMemoryOperationConfig;
   timeoutMs: number;
   attestActor: boolean;
+  scopeRead?: true;
 }
 
 type AnyMemoryProviderConfig = McpMemoryProviderConfig | MemorableMemoryProviderConfig;

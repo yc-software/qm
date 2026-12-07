@@ -1,7 +1,7 @@
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
-import { validProjectIcon, type ProjectIcon } from "../../projects/project-store.ts";
+import { withActor, withInternalAudience, type ApiCtx, type Route } from "./route.ts";
+import { PROJECT_ICON_HINT, validProjectIcon, type ProjectIcon } from "../../projects/project-store.ts";
 
 function capabilityPrincipal(ctx: ApiCtx, requested: string): string | null {
   if (!ctx.capability) return requested;
@@ -44,11 +44,7 @@ function mutationResponse(ctx: ApiCtx, result: Awaited<ReturnType<ApiCtx["app"][
   if (result.status === "invalid_name")
     return sendJson(ctx.res, 400, { error: "invalid_name", message: "project name required" });
   if (result.status === "invalid_icon")
-    return sendJson(ctx.res, 400, {
-      error: "invalid_icon",
-      message:
-        'icon must be {kind:"emoji",value:<one emoji>}, {kind:"custom",name:<workspace custom emoji>}, {kind:"image",url:<https image URL>}, or null',
-    });
+    return sendJson(ctx.res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
   if (result.status === "invalid_channel")
     return sendJson(ctx.res, 400, {
       error: "invalid_channel",
@@ -127,7 +123,7 @@ async function clearProjectSlackChannel(ctx: ApiCtx): Promise<void> {
   return mutationResponse(ctx, await ctx.app.setProjectSlackChannel(ctx.params.id!, principalId, null));
 }
 
-export const projectRoutes: ReadonlyArray<Route<ApiCtx>> = [
+export const projectRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
   { method: "GET", path: "/v1/projects", actor: "query.principalId", auth: "either", handle: listProjects },
   ...withActor("body.principalId", [
     {
@@ -177,4 +173,4 @@ export const projectRoutes: ReadonlyArray<Route<ApiCtx>> = [
       handle: removeProjectMember,
     },
   ]),
-];
+]);

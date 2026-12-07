@@ -338,26 +338,43 @@ test("an aud-less token never opens the admin door", async () => {
   }
 });
 
-test("grant management refuses agent tokens outright — promote/revoke stays in the portal", async () => {
+test("a role change or credential grant through the agent runs only once the admin approves that exact request", async () => {
   const s = await start();
   try {
-    const cap = await capFor("admin-alice");
-    const promote = await fetch(`${s.base}/v1/admin/grants`, {
-      method: "POST",
-      headers: { "x-agent-capability": cap, "content-type": "application/json" },
-      body: JSON.stringify({ principalId: "U9", role: "org_admin", scopeId: ORG }),
-    });
-    assert.equal(promote.status, 403);
-    assert.match(((await promote.json()) as any).message, /portal-only/);
+    const headers = { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" };
+    const call = async (method: string, path: string, body?: object, signed = {}) =>
+      (
+        await fetch(`${s.base}${path}`, {
+          method,
+          headers: { ...headers, ...signed },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        })
+      ).status;
+    const held = async (who: string) =>
+      (await s.built.admin.listGrants(tenant)).filter((g) => g.principalId === who).map((g) => g.role);
+    const grants = "/v1/admin/grants";
+    const change = { principalId: "admin-bob", role: "developer" };
+    const signed = (body: object, path = grants) => signedBy(s, "admin-alice", { method: "POST", path, body });
+    const revokePath = `${grants}/admin-bob?role=owner`;
 
-    const revoke = await fetch(`${s.base}/v1/admin/grants/admin-bob?scope=${encodeURIComponent(ORG)}&role=org_admin`, {
-      method: "DELETE",
-      headers: { "x-agent-capability": cap },
-    });
-    assert.equal(revoke.status, 403);
+    assert.equal(await call("POST", grants, { principalId: "U9", role: "admin" }), 400, "refused with no card");
+    assert.equal(await call("POST", grants, change), 202);
+    assert.equal(await call("POST", grants, change, signed({ ...change, principalId: "U8" })), 403);
+    assert.deepEqual(await held("admin-bob"), ["org_admin"]);
 
-    const u9 = await fetch(`${s.base}/v1/admin/whoami`, { headers: { "x-agent-capability": await capFor("U9") } });
-    assert.equal(((await u9.json()) as any).isAdmin, false, "the refused promote really didn't land");
+    assert.equal(await call("POST", grants, change, signed(change)), 200);
+    assert.deepEqual(await held("admin-bob"), ["developer"], "one approval moves the role");
+    assert.equal(await call("POST", grants, { principalId: "admin-alice", role: "owner" }), 400, "last org admin");
+
+    assert.equal(await call("DELETE", revokePath), 202);
+    const revoke = signedBy(s, "admin-alice", { method: "DELETE", path: revokePath, body: {} });
+    assert.equal(await call("DELETE", revokePath, undefined, revoke), 200);
+    assert.deepEqual(await held("admin-bob"), []);
+    assert.equal(await call("DELETE", revokePath), 200, "nothing left to revoke, so no card");
+    const lend = { credentialId: (await s.keychain.save({ ownerId: "U1", service: "github", secret: "s" })).id };
+    assert.equal(await call("POST", "/v1/admin/keychain/grants", lend), 202);
+    assert.equal(await call("POST", "/v1/admin/keychain/grants", lend, signed(lend, "/v1/admin/keychain/grants")), 200);
+    assert.equal((await s.keychain.listGrants({ ownerId: "U1" })).length, 1);
   } finally {
     await s.close();
   }
@@ -369,7 +386,7 @@ test("admin walls hold for every spelling of a path, and encoded params still ro
     const authorized = await capFor("admin-alice");
     const unauthorized = await capFor("admin-alice", { personAuthority: false });
     for (const [path, status] of [
-      ["/v1/admin/grants", 403],
+      ["/v1/admin/grants", 202],
       ["/v1/%61dmin/grants", 404],
       ["/v1/admin/gr%61nts", 404],
     ] as const) {
@@ -408,16 +425,18 @@ test("admin walls hold for every spelling of a path, and encoded params still ro
   }
 });
 
-test("MCP server registration refuses agent tokens — the agent cannot change which calls need approval", async () => {
+test("MCP server and custom provider changes refuse agent tokens — the agent cannot change approvals or endpoints", async () => {
   const s = await start();
   try {
-    const res = await fetch(`${s.base}/v1/admin/mcp-servers/crm`, {
-      method: "PUT",
-      headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
-      body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
-    });
-    assert.equal(res.status, 403);
-    assert.match(((await res.json()) as any).message, /portal-only/);
+    for (const path of ["mcp-servers/crm", "custom-providers/acme"]) {
+      const res = await fetch(`${s.base}/v1/admin/${path}`, {
+        method: "PUT",
+        headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
+      });
+      assert.equal(res.status, 403);
+      assert.match(((await res.json()) as any).message, /portal-only/);
+    }
   } finally {
     await s.close();
   }
@@ -577,16 +596,6 @@ for (const personAuthority of [false, true]) {
       for (const restricted of ["/v1/admin/sessions", "/v1/admin/keychain"]) {
         assert.equal((await fetch(`${s.base}${restricted}`, { headers })).status, 403);
       }
-      assert.equal(
-        (
-          await fetch(`${s.base}/v1/admin/grants`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ principalId: "U9", role: "org_admin", scopeId: ORG }),
-          })
-        ).status,
-        403,
-      );
       const memberCap = await capFor("U1");
       assert.equal(
         (
@@ -725,24 +734,18 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
           "only a person's authority may use Open",
         );
         assert.equal((await write(token)).status, personAuthority ? 200 : 403);
+        const grant = await fetch(`${s.base}/v1/admin/grants`, {
+          method: "POST",
+          headers: { ...headers, "x-agent-capability": token },
+          body: JSON.stringify({ principalId: "U9", role: "owner" }),
+        });
+        assert.equal(grant.status, personAuthority ? 202 : 403, "a role change needs a person to approve it");
       }
-      for (const [method, route] of [
-        ["POST", "/v1/admin/grants"],
-        ["DELETE", `/v1/admin/grants/admin-bob?scope=${ORG}&role=org_admin`],
-        ["POST", "/v1/admin/impersonate"],
-      ]) {
-        assert.equal(
-          (
-            await fetch(`${s.base}${route}`, {
-              method,
-              headers,
-              body: "{}",
-            })
-          ).status,
-          403,
-          `${route} retains its existing restriction`,
-        );
-      }
+      assert.equal(
+        (await fetch(`${s.base}/v1/admin/impersonate`, { method: "POST", headers, body: "{}" })).status,
+        403,
+        "impersonation retains its existing restriction",
+      );
       const nonAdmin = await capFor("U1", { scope: room });
       assert.equal(
         (

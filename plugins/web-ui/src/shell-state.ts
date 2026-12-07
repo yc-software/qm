@@ -1,3 +1,4 @@
+import type { PersonaView } from "./bot-types";
 import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 export type AuthMode = "portal" | "dev";
@@ -21,6 +22,7 @@ export interface Me {
   chatSurfaces?: { kind: string; label: string; mark?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
+  hasSentWebMessage?: boolean;
   teammate?: string;
   permissions?: string[];
 }
@@ -40,6 +42,7 @@ const VIEWS = [
   "memory",
   "skills",
   "personas",
+  "meetings",
   "settings",
 ] as const;
 export type View = (typeof VIEWS)[number];
@@ -61,6 +64,10 @@ export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
 }
 
+export function orgName(fallback = "your organization"): string {
+  return appState.me?.companyName?.trim() || fallback;
+}
+
 export function can(key: string): boolean {
   return appState.me?.permissions?.includes(key) === true;
 }
@@ -68,8 +75,7 @@ export function can(key: string): boolean {
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");
-  if (view === "app") return can("pinned_apps");
   return true;
 }
 
-export const hasWelcomeScreen = (me: Me | null | undefined): boolean => Boolean(me?.welcome);
+export const personasState = { enabled: false, list: [] as PersonaView[] };

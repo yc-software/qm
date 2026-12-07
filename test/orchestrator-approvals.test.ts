@@ -40,7 +40,7 @@ test("an approval pause persists timing on its boundary entry", async () => {
 });
 
 test("dangerous command pauses for HiLO approval, then proceeds when approved", async () => {
-  const { app } = await withCommandRules(freshApp());
+  const { app, runs } = await withCommandRules(freshApp());
   const first = await app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
   const pending = first.pendingApprovals?.[0];
@@ -53,6 +53,8 @@ test("dangerous command pauses for HiLO approval, then proceeds when approved", 
     }),
   );
   assert.equal(approved.status, "ok");
+  const [resumed, paused] = await runs.list({ threadRef: "dm:U1:t1", limit: 2 });
+  assert.deepEqual(resumed!.request.origin, paused!.request.origin, "the resumed message keeps its id");
 
   const found = await app.getSession(approved.sessionId!);
   const userEntries = found!.items.filter(isUserItem);
@@ -464,6 +466,37 @@ test("approving a declared call runs the stored call, not whatever the agent pro
     ["ToolCall", "ToolResult"],
     "the approved call is recorded as one call and its result",
   );
+});
+
+test("one decision that names several pending calls settles all of them in a single turn", async () => {
+  const { app, sessions } = freshApp();
+  const ask = (name: string) => `!declared-noted ${JSON.stringify({ to: `${name}@example.com` })}`;
+  const raise = async (name: string, extra = {}) =>
+    (await app.turn(dm(ask(name), extra))).pendingApprovals!.find((card) => card.command.includes(name))!.requestId;
+  const ids: string[] = [];
+  for (const name of ["ada", "bo", "cy", "dee", "eli"]) ids.push(await raise(name));
+  const elsewhere = await raise("zed", { conversation: { kind: "dm", threadRef: "dm:U1:t2" } });
+  const decide = (approved: boolean, [requestId, ...also]: string[]) =>
+    app.turn(dm(ask("ada"), { approval: { requestId: requestId!, approved, also } }));
+  const sent = async () =>
+    (await sessions.getItems(approved.sessionId!))
+      .filter((item) => item.kind === "ToolResult")
+      .map((item) => item.text);
+
+  const approved = await decide(true, [...ids.slice(0, 3), elsewhere]);
+  assert.equal(approved.status, "ok");
+  assert.deepEqual(
+    await sent(),
+    ["ada", "bo", "cy"].map((name) => `sent {"to":"${name}@example.com"}`),
+    "every approved call ran in that one turn",
+  );
+  const told = (await sessions.getItems(approved.sessionId!)).findLast((item) => item.kind === "UserMessage");
+  assert.match(String(told?.body.environment), /approved 3 pending calls together/, "the agent is told how many ran");
+  assert.ok(await app.getApproval(elsewhere), "a card from another conversation is left alone");
+
+  assert.equal((await decide(false, ids.slice(3))).refusalKind, "approval_denied");
+  assert.equal((await sent()).length, 3, "a declined call does not run");
+  assert.equal(await app.getApproval(ids[4]!), null, "every declined card is spent");
 });
 
 test("a withdrawn approval card can no longer be approved", async () => {

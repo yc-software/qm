@@ -2,7 +2,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { PublishedApp } from "./deploy-store.ts";
 
-export const APP_PIN_LIMIT = 2;
+export const APP_PIN_LIMIT = 4;
 
 export interface AppPin {
   appId?: string;
@@ -53,7 +53,7 @@ export class AppPinError extends Error {
   }
 }
 
-const SEED_TITLES: Readonly<Record<string, string>> = { calendar: "Calendar" };
+const SEED_TITLES: Readonly<Record<string, string>> = { calendar: "Calendar", todos: "To-dos" };
 
 const pinId = (pin: AppPin): string => pin.appId ?? `seed:${pin.seed}`;
 const titleOf = (app: PublishedApp): string => app.displayName ?? app.name ?? app.id;
@@ -143,6 +143,15 @@ export function createAppPins(deps: AppPinDeps) {
           { ...doc, pins: [...doc.pins, { appId: app.id, ...seed, title: titleOf(app), pinnedAt: now() }] },
           access,
         );
+      });
+    },
+
+    reorder(person: string, order: readonly string[], access: AppPinAccess): Promise<AppPinView[]> {
+      return locked(person, async (current) => {
+        const doc = await settle(current, access);
+        const rank = new Map(order.map((id, i) => [id, i] as const));
+        const at = (pin: AppPin) => rank.get(pinId(pin)) ?? order.length;
+        return save({ ...doc, pins: doc.pins.toSorted((a, b) => at(a) - at(b)) }, access);
       });
     },
 

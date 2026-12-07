@@ -12,6 +12,8 @@ const TABLES: Record<RowKey, string> = {
   loop_ingress: "loop_ingress",
   oauth_flow: "oauth_flows",
   share: "session_shares",
+  secret_drop: "secret_drops",
+  consent_link: "consent_links",
 };
 
 const request = (host = "core.test") => ({ headers: { host }, resume() {} }) as unknown as IncomingMessage;

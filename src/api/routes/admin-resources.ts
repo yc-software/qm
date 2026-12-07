@@ -35,7 +35,7 @@ import {
   type PublicServiceCredential,
   type ServiceCredentialInput,
 } from "../../credentials/keychain.ts";
-import { parseBotLedger } from "../../surface-cache/channel-policy-store.ts";
+import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
 import { PROVIDERS, type ConsentMode } from "../../connectors/oauth.ts";
 import { encodeRef, serviceCredRef } from "../../acl/resource-ref.ts";
 import { audit } from "./shared.ts";
@@ -240,14 +240,12 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     get: async (deps, scope) => {
       const ref = channelContainer(scope);
       if (!ref) return undefined;
-      const p = await deps.channelPolicy.get(ref).catch(swallowAs("admin: read channel ambient policy", undefined));
-      if (p === undefined) return undefined;
-      return {
-        orders: p?.orders ?? "",
-        bots: p?.bots ?? {},
-        ambientEnabled: p?.ambientEnabled ?? null,
-        updatedAt: p?.updatedAt ?? 0,
-      };
+      const [p, seen] = await Promise.all([
+        deps.channelPolicy.get(ref).catch(swallowAs("admin: read channel ambient policy", undefined)),
+        deps.surfaceCache.bots(ref).catch(swallowAs("admin: read bots seen in channel", undefined)),
+      ]);
+      if (p === undefined || seen === undefined) return undefined;
+      return policyView(p, seen);
     },
     apply: async (ctx, actor, scope) => {
       const deps = ctx.deps;
@@ -264,7 +262,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return {
           error: `standing order is capped at ${MAX_ORDERS_CHARS} characters — it is rendered into every ambient judgment`,
         };
-      const parsed = parseBotLedger(b.bots);
+      const parsed = parseTriggerBots(b.bots);
       if ("error" in parsed) return { error: parsed.error };
       if (b.ambientEnabled !== undefined && b.ambientEnabled !== null && typeof b.ambientEnabled !== "boolean")
         return { error: "ambientEnabled must be a boolean or null (null = default rule)" };
@@ -1024,7 +1022,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const badGrantee = desired?.find((g) => {
         const parsed = parseScopeId(g);
         return (
-          !["org", "personal", "team", "channel"].includes(parsed.kind ?? "") ||
+          !["org", "personal", "team", "channel", "persona"].includes(parsed.kind ?? "") ||
           !parsed.ref ||
           parsed.ref.includes(":") ||
           (parsed.kind === "org" && g !== scope)
@@ -1032,7 +1030,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       });
       if (badGrantee !== undefined)
         return {
-          error: `grantee must be this org or a valid personal:/team:/channel: scope (got ${scopeLabel(badGrantee as ScopeId)})`,
+          error: `grantee must be this org or a valid personal:/team:/channel:/persona: scope (got ${scopeLabel(badGrantee as ScopeId)})`,
         };
       if (b.deployments !== undefined && typeof b.deployments !== "boolean")
         return { error: "deployments must be true or false" };

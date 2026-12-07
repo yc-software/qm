@@ -1,12 +1,19 @@
 import { PEER_TASK_BANNER } from "../../sessions/session-mailbox.ts";
-import { cutIfOverCap, parkFullText, type ToolOutputRef } from "../../sessions/tool-output.ts";
+import {
+  cutIfOverCap,
+  cutToChars,
+  cutToInline,
+  inlineTokensOf,
+  parkFullText,
+  UNPARKED_NOTE,
+  type ToolOutputRef,
+} from "../../sessions/tool-output.ts";
 import { handbackStop } from "../../runs/run-store.ts";
 import { createKeyedQueue } from "../../util/async.ts";
 import type { ScopeId } from "../../types.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import { isObj } from "../../util/objects.ts";
-import { headSlice, tailSlice } from "../../util/text.ts";
 import { GOAL_INBOX_POLL_MS, goalInboxHeld, GOAL_SWARM_HELD_NOTE, takeGoalMessages } from "../goal.ts";
 import {
   toolLabelOf,
@@ -18,24 +25,17 @@ import {
 } from "../../security/security-posture.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
 import type { RetryMark } from "./wrappers.ts";
+import { replayText } from "../replay.ts";
 
 function isPolicyNotice(summary: Record<string, unknown>): boolean {
   return summary.blocked !== undefined || summary.denied !== undefined;
 }
 
 export const MAX_TOOL_RESULT_CHARS = 100_000;
-const TRUNCATED_TAIL_CHARS = 10_000;
+const CUT_NOTICE_ROOM = 1_000;
 
 export function capResultText(t: string): string {
-  if (t.length <= MAX_TOOL_RESULT_CHARS) return t;
-  const notice =
-    `\n…[truncated — full result was ${t.length} chars and the middle was dropped; ` +
-    `refetch narrower (filter or paginate the call, or redirect to a file and read it in pieces) if you need it]…\n`;
-  return (
-    headSlice(t, MAX_TOOL_RESULT_CHARS - TRUNCATED_TAIL_CHARS - notice.length) +
-    notice +
-    tailSlice(t, TRUNCATED_TAIL_CHARS)
-  );
+  return cutToChars(t, MAX_TOOL_RESULT_CHARS - CUT_NOTICE_ROOM, UNPARKED_NOTE)?.text ?? t;
 }
 
 function capPayloadStrings(v: unknown): unknown {
@@ -61,7 +61,7 @@ function capPayloadStrings(v: unknown): unknown {
   return v;
 }
 
-export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false) {
+export function createRecorder(ref: ToolContextRef) {
   const logResult = async (
     summary: { callId: string; isError: boolean; result: string } & Record<string, unknown>,
   ): Promise<void> => {
@@ -148,7 +148,9 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
     return { text: appended, delivered };
   };
 
-  const recordResultNow = async <T extends { content: Array<{ type: string; text?: string }>; details?: unknown }>(
+  const recordResultNow = async <
+    T extends { content: Array<{ type: string; text?: string }>; details?: unknown; [replayText]?: string },
+  >(
     callId: string,
     summary: Record<string, unknown>,
     ret: T,
@@ -165,11 +167,15 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
         .filter((c) => c.type === "text")
         .map((c) => c.text ?? "")
         .join("\n");
+      const turnLocal = ret[replayText] !== undefined;
       const toolOutput = ref.current?.toolOutput;
-      const cut = toolOutput ? await cutIfOverCap(toolOutput, t, callId) : null;
+      const limit = toolOutput || turnLocal ? await inlineTokensOf(toolOutput) : 0;
+      const cut = turnLocal ? null : cutIfOverCap(limit, t, callId);
+      const unparked = (value: string) => cutToInline(value, limit, UNPARKED_NOTE)?.text ?? capResultText(value);
+      if (turnLocal) ret[replayText] = unparked(ret[replayText]!);
       let output: ToolOutputRef | undefined;
       let quarantined = false;
-      let result = cut?.unparkedText ?? capResultText(t);
+      let result = turnLocal ? unparked(t) : (cut?.unparkedText ?? capResultText(t));
       const resultTruncated = result !== t;
       if (result !== t) {
         const firstText = ret.content.findIndex((c) => c.type === "text");
@@ -194,15 +200,16 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
         const screen = await ref
           .screenToolResult({
             tool,
-            result,
+            result: turnLocal && resultTruncated ? `${result}\n${capResultText(ret[replayText]!)}` : result,
             unscreenable: ret.content.some((c) => c.type !== "text"),
             provenance,
+            ...(turnLocal ? { turnLocal: true } : {}),
             ...(sourceScopeId ? { sourceScopeId } : {}),
             ...(screenAs?.source ? { source: screenAs.source } : {}),
           })
           .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
         if (screen.outcome === "quarantine") {
-          const releaseRequested = !!ref.pendingApprovals && !ref.approvalUnavailable;
+          const releaseRequested = !turnLocal && !!ref.pendingApprovals && !ref.approvalUnavailable;
           const from = screenAs?.source ? ` (${screenAs.source})` : "";
           result = releaseRequested
             ? `[tool output quarantined by the security screen${from} — release requested, awaiting human approval]`
@@ -219,6 +226,7 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
             ...(screen.reason ? { securityReason: screen.reason } : {}),
           };
           quarantined = true;
+          if (turnLocal) ret[replayText] = result;
           isError = true;
           if (releaseRequested) {
             if (!screen.approvalRequested)
@@ -239,6 +247,7 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
               { type: "text", text: result },
               ...ret.content.filter((c) => c.type !== "text"),
             ];
+            if (turnLocal) ret[replayText] = `${unscreenedNotice("tool output")}\n${ret[replayText]}`;
           }
           persistedSummary = {
             tool: summary.tool,
@@ -260,10 +269,9 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
         }
       }
       if (stopped()) return ret;
+      if (turnLocal) result = capResultText(ret[replayText]!);
       const mail =
-        holdMailWhenTurnEnds && (ret as { terminate?: boolean }).terminate === true
-          ? { text: "", delivered: [] }
-          : await deliverMessages(ret);
+        (ret as { terminate?: boolean }).terminate === true ? { text: "", delivered: [] } : await deliverMessages(ret);
       result += mail.text;
       const goal = ref.goal;
       const goalInbox =
@@ -286,6 +294,7 @@ export function createRecorder(ref: ToolContextRef, holdMailWhenTurnEnds = false
         result += `\n\n${arrived}`;
       }
       if (stopped()) return ret;
+      if (turnLocal) ret[replayText] = result;
       await logResult({
         ...(capPayloadStrings(persistedSummary) as Record<string, unknown>),
         callId,

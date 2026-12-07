@@ -1,5 +1,6 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
+import { plainMentions } from "../sessions/mention-text.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
@@ -9,6 +10,12 @@ export interface ReplyNotice {
   sessionId: string;
   title: string;
   body: string;
+}
+
+export interface AddressedReplyNotice {
+  principalId: string;
+  threadRef: string;
+  notice: ReplyNotice;
 }
 
 const SESSION_EVENT_ENVELOPE_BYTES = 1_024;
@@ -41,6 +48,7 @@ export function watchReplyNotices(deps: {
   bus: SessionStateBus;
   sessions: Pick<SessionStore, "claimReplyNotifications">;
   notifiable: () => Promise<readonly string[] | "everyone">;
+  send?: (notices: readonly AddressedReplyNotice[]) => Promise<void>;
 }): () => void {
   const notify = async (event: SessionStateEvent): Promise<void> => {
     if (!NOTIFYING_STATES.has(event.state) || !event.sessionId) return;
@@ -49,15 +57,23 @@ export function watchReplyNotices(deps: {
     const sessionId = event.sessionId;
     const claims = await deps.sessions.claimReplyNotifications(sessionId, people);
     if (!claims.length) return;
-    for (const claim of claims)
+    const notices = claims.map((claim) => ({
+      principalId: claim.principalId,
+      threadRef: event.threadRef,
+      notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: plainMentions(claim.text).trim() },
+    }));
+    for (const { principalId, notice } of notices)
       deps.bus.emit({
         threadRef: event.threadRef,
         sessionId,
-        participants: [claim.principalId],
+        participants: [principalId],
         state: "notify",
-        notice: fitReplyNotice({ sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() }),
+        notice: fitReplyNotice(notice),
         at: Date.now(),
       });
+    await deps
+      .send?.(notices)
+      .catch((error: unknown) => reportFailure("notifications: push reply notices", error, `session=${sessionId}`));
   };
   return deps.bus.subscribe((event) =>
     notify(event).catch((error: unknown) =>

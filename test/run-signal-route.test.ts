@@ -775,7 +775,8 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.surface, "web");
   assert.deepEqual(signal.request?.conversation, { kind: "dm", threadRef });
   assert.equal(signal.request?.deliveryTarget, threadRef);
-  assert.deepEqual(signal.request?.origin, { kind: "human" });
+  const stored = signal.request?.origin;
+  assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
@@ -1432,7 +1433,10 @@ test("orphan replay drops a late client_result instead of starting a turn", asyn
 
 test("orphan replays never carry client tools into the new run", async () => {
   const requestless = `t-client-replay-${crypto.randomUUID()}`;
-  const { run: first } = await built.runs.enqueue({ sessionId: requestless, request: withPageTools(requestless) });
+  const { run: first } = await built.runs.enqueue({
+    sessionId: requestless,
+    request: { ...withPageTools(requestless), origin: { kind: "direct", id: "first" }, delegatingRunId: "other" },
+  });
   await built.signals.send(first.id, { kind: "steer", text: "carry on", ts: "1712.101" });
   const firstClaim = await built.runs.claimById(first.id, "test-worker", 5_000);
   await built.runs.complete(first.id, firstClaim!.leaseToken!, { status: "ok", reply: "done" });
@@ -1445,6 +1449,8 @@ test("orphan replays never carry client tools into the new run", async () => {
   assert.ok(replayed, "the requestless steer replays on the dead run's request");
   assert.equal(replayed!.request.text, "carry on");
   assert.equal(replayed!.request.clientTools, undefined, "the dead run's client tools are not inherited");
+  const replayedOrigin = replayed!.request.origin;
+  assert.ok(replayedOrigin.kind === "direct" && replayedOrigin.id && replayedOrigin.id !== "first");
 
   const threadRef = `web:web-eve:${crypto.randomUUID()}`;
   const { run: second } = await built.runs.enqueue({

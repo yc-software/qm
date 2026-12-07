@@ -1,11 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Principal, ScopeId } from "../types.ts";
-import { parseScopeId, personalScope } from "../types.ts";
+import { isSharedScope, parseScopeId, personalScope } from "../types.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
 import { queryFacts, type MemoryService } from "./memory-service.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
+import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
 export interface MemoryDisclosure {
   actor: Principal;
@@ -13,13 +15,19 @@ export interface MemoryDisclosure {
   nativeScopes: readonly ScopeId[];
   audience: readonly Principal[];
   open: boolean;
+  sharedRead?: {
+    members: readonly Principal[];
+    membershipControlsScope(scope: ScopeId): Promise<boolean>;
+    teams(principals: string[]): Promise<TurnTeam[]> | undefined;
+  };
+  memberRooms?: () => Promise<ReadonlyMap<ScopeId, unknown>>;
   notebookOnly?: boolean;
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: CurrentScopeMembers;
 }
 
-function memoryDisclosurePolicy(input: MemoryDisclosure) {
+export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   const decisions = new Map<string, Promise<boolean>>();
   const once = (key: string, read: () => Promise<boolean>) => {
     let decision = decisions.get(key);
@@ -30,6 +38,7 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
     return decision;
   };
   let currentAudience: Promise<readonly Principal[]> | undefined;
+  let memberRooms: Promise<ReadonlyMap<ScopeId, unknown>> | undefined;
   const audience = () =>
     (currentAudience ??=
       input.targetScope === personalScope(input.actor.id)
@@ -39,11 +48,12 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
             .then((members) => members ?? [])
             .catch(swallowAs("memory disclosure: audience", [])) ?? Promise.resolve([])));
   const native = (scope: ScopeId) => input.nativeScopes.includes(scope);
+  const sharedRoom = isSharedScope(input.targetScope);
   function entitled(person: Principal, scope: ScopeId): Promise<boolean> {
     return once(`member:${person.id}:${scope}`, async () => {
       const { kind, ref } = parseScopeId(scope);
       if (person.type !== "internal") return false;
-      if (kind === "personal") return samePerson(person.id, ref);
+      if (kind === "personal") return !sharedRoom && samePerson(person.id, ref);
       if (kind === "org" || kind === "persona") return native(scope);
       if (kind === "team") return native(scope) && person.teamIds?.includes(ref) === true;
       if (scope === input.targetScope && native(scope)) return true;
@@ -56,8 +66,9 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
   async function narrow(scope: ScopeId): Promise<boolean> {
     return native(scope) && (await entitled(input.actor, scope)) && (await allEntitled(scope));
   }
-  function sourceAllowed(source: ScopeId, sensitivity: MemoryProvenance["sensitivity"]): Promise<boolean> {
-    return once(`source:${source}:${sensitivity}`, async () => {
+  function sourceAllowed(source: ScopeId): Promise<boolean> {
+    return once(`source:${source}`, async () => {
+      if (input.memberRooms && isSharedScope(source)) return (await (memberRooms ??= input.memberRooms())).has(source);
       if (!(await entitled(input.actor, source))) return false;
       if (
         source === input.targetScope ||
@@ -68,14 +79,7 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
       const personal = personalScope(input.actor.id);
       if ((await input.config.resolveSharingPostureDurable(personal, input.targetScope)) !== "open") return false;
       if ((await input.config.resolveSharingPostureDurable(personal, source)) !== "open") return false;
-      const members = await audience();
-      if (await allEntitled(source, [...members])) return true;
-      return (
-        sensitivity === "ordinary" &&
-        source === personal &&
-        members.length > 0 &&
-        members.every((person) => person.type === "internal")
-      );
+      return allEntitled(source, [...(await audience())]);
     });
   }
   return {
@@ -90,10 +94,11 @@ function memoryDisclosurePolicy(input: MemoryDisclosure) {
     allows(home: ScopeId, record: MemoryProvenance): Promise<boolean> {
       const { sensitivity, sourceUnknown, sources } = record;
       return once(`allows:${home}:${JSON.stringify([sensitivity, sourceUnknown, sources])}`, async () => {
-        const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home, "unknown"));
+        if (sharedRoom && parseScopeId(home).kind === "personal") return false;
+        const homeAllowed = async () => (await narrow(home)) || (await sourceAllowed(home));
         if ((sourceUnknown || sensitivity === "unknown") && !(await homeAllowed())) return false;
         if (!sources.length) return sourceUnknown && (await homeAllowed());
-        return (await Promise.all(sources.map((source) => sourceAllowed(source, sensitivity)))).every(Boolean);
+        return (await Promise.all(sources.map(sourceAllowed))).every(Boolean);
       });
     },
   };
@@ -111,6 +116,50 @@ export class MemoryDisclosureDenied extends Error {
   }
 }
 
+interface BoundSourceEvidence {
+  readers?: Promise<string[] | undefined>;
+  teams?: Promise<TurnTeam[] | undefined>;
+}
+
+const readEvidence = new AsyncLocalStorage<Map<MemoryDisclosure, BoundSourceEvidence>>();
+
+export function withBoundSourceEvidence<T>(read: () => Promise<T>): Promise<T> {
+  const evidence = new Map<MemoryDisclosure, BoundSourceEvidence>();
+  return readEvidence.run(evidence, read).finally(() => evidence.clear());
+}
+
+async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Promise<boolean> {
+  const { sharedRead, targetScope, actor } = access;
+  const { kind, ref } = parseScopeId(scope);
+  if (
+    !sharedRead?.members.length ||
+    actor.type !== "internal" ||
+    sharedRead.members.some((p) => p.type !== "internal") ||
+    !access.nativeScopes.includes(scope) ||
+    !(scope === targetScope || kind === "org" || kind === "team")
+  )
+    return false;
+  const operation = readEvidence.getStore();
+  const evidence = operation?.get(access) ?? {};
+  if (!evidence.readers) {
+    operation?.set(access, evidence);
+    evidence.readers = (async () => {
+      const current = await access.currentScopeMembers?.(targetScope);
+      if (!current?.length || current.some((p) => p.type !== "internal")) return undefined;
+      return [...new Set([actor.id, ...sharedRead.members.map((p) => p.id), ...current.map((p) => p.id)])];
+    })();
+  }
+  const readers = await evidence.readers;
+  if (!readers) return false;
+  if (kind !== "team") return true;
+  evidence.teams ??= (async () => {
+    if (!(await sharedRead.membershipControlsScope(targetScope))) return undefined;
+    return sharedRead.teams(readers);
+  })();
+  const team = (await evidence.teams)?.find((row) => row.id === ref);
+  return !!team && readers.every((id) => onTeam(team, id));
+}
+
 export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure): MemoryService {
   if (memory.withDisclosure) {
     const view = memory.withDisclosure(access);
@@ -119,17 +168,20 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
   const listed = memory.facts?.bind(memory);
   if (!listed) {
     const narrow = (scope: ScopeId) => memoryDisclosurePolicy(access).narrow(scope);
-    const withheld = async (scope: ScopeId) => {
-      if (!(await narrow(scope))) throw new MemoryRecallWithheld(scope);
+    const withheld = async (scope: ScopeId, sourceId?: string) => {
+      const allowed = sourceId
+        ? mayReadBoundSource(access, scope).catch(swallowAs("memory disclosure: shared source readership", false))
+        : narrow(scope);
+      if (!(await allowed)) throw new MemoryRecallWithheld(scope);
     };
     return {
       ...memory,
       recall: async (scope, context) => {
-        await withheld(scope);
+        await withheld(scope, context?.sourceId);
         return memory.recall(scope, context);
       },
       query: async (scope, query, limit, context) => {
-        await withheld(scope);
+        await withheld(scope, context?.sourceId);
         return memory.query(scope, query, limit, context);
       },
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),

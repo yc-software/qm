@@ -14,10 +14,12 @@ const SECRET = "inbox-loops-browser-signing-secret-0123456789";
 const config = testConfig({ signingSecret: SECRET, capabilitySecret: SECRET, publicWebUrl: "https://qm.test" });
 const built = stopAtEnd(buildApp(config));
 const itemImages = new Map<string, () => Response>();
+const imageAuth = new Map<string, string | null>();
 const server = createServer(built.app, {
   ...built,
   ...browserSessionDeps,
-  itemImageFetch: async (input) => {
+  itemImageFetch: async (input, init) => {
+    imageAuth.set(String(input), new Headers(init?.headers).get("authorization"));
     const fake = itemImages.get(String(input));
     if (!fake) throw new TypeError(`unexpected item image fetch ${String(input)}`);
     return fake();
@@ -45,7 +47,7 @@ async function firstInboxLoop(user: string): Promise<string> {
 
 const inboxLoopsAliases = [...API_ALIASES.keys()]
   .map((key) => key.split(" ", 2) as [string, string])
-  .filter(([, path]) => path.startsWith("/api/inbox") || path.startsWith("/api/loops"));
+  .filter(([, path]) => ["/api/inbox", "/api/loops", "/api/todos"].some((prefix) => path.startsWith(prefix)));
 
 test("every inbox and loops page route refuses a signed-in person without the inbox_loops flag", async () => {
   assert.ok(inboxLoopsAliases.length > 0);
@@ -58,6 +60,22 @@ test("every inbox and loops page route refuses a signed-in person without the in
       `${method} ${path}`,
     );
   }
+});
+
+test("a person without the flag gets no default app pins", async () => {
+  const response = await browser("dana", "GET", "/api/app-pins");
+  assert.deepEqual([response.status, ((await response.json()) as { pins: unknown[] }).pins], [200, []]);
+});
+
+test("a person reorders their default pins and the order survives a reload", async () => {
+  await flag("gus", true);
+  const ids = async (response: Response) =>
+    ((await response.json()) as { pins: { id: string }[] }).pins.map((p) => p.id);
+  assert.deepEqual(await ids(await browser("gus", "GET", "/api/app-pins")), ["seed:todos", "seed:calendar"]);
+  assert.equal((await browser("gus", "PUT", "/api/app-pins", { order: "seed:calendar" })).status, 400);
+  const moved = await browser("gus", "PUT", "/api/app-pins", { order: ["seed:calendar"] });
+  assert.deepEqual(await ids(moved), ["seed:calendar", "seed:todos"]);
+  assert.deepEqual(await ids(await browser("gus", "GET", "/api/app-pins")), ["seed:calendar", "seed:todos"]);
 });
 
 test("the flag alone opens inbox and loops to a person", async () => {
@@ -137,14 +155,14 @@ test("loop grants and decisions refuse an impersonating admin and a token with n
   assert.deepEqual(await built.loops.grants.byLoop(loopId), []);
 });
 
-test("an inbox item image is served only as a sandboxed, non-sniffable image", async () => {
+test("an inbox item image is served only as a sandboxed image, sending the Slack token only for a Slack file", async () => {
   const png = Buffer.from("89504e470d0a1a0a", "hex");
-  itemImages.set("https://images.example/a.png", () => new Response(png, { headers: { "content-type": "image/png" } }));
-  itemImages.set(
-    "https://internal.example/admin",
-    () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }),
-  );
+  const file = "https://files.slack.com/files-pri/T1-F1/a.png";
+  const api = "https://slack.com/api/chat.postMessage?text=hi";
+  itemImages.set(file, () => new Response(png, { headers: { "content-type": "image/png" } }));
+  itemImages.set(api, () => new Response("<h1>admin</h1>", { status: 403, headers: { "content-type": "text/html" } }));
   await flag("ivy", true);
+  await built.keychain!.setConnectorToken("slack.com", "ivy", { accessToken: "xoxp-ivy" }, "personal");
   const loopId = await firstInboxLoop("ivy");
   await built.loops.items.ingest([
     {
@@ -153,7 +171,7 @@ test("an inbox item image is served only as a sandboxed, non-sniffable image", a
       sourcePayload: {
         title: "Photo",
         snippet: "see attached",
-        images: ["https://images.example/a.png", "https://internal.example/admin"],
+        images: [file, api],
       },
       proposal: { data: {}, by: "agent" },
     },
@@ -167,5 +185,6 @@ test("an inbox item image is served only as a sandboxed, non-sniffable image", a
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
   const refused = await browser("ivy", "GET", `/api/loops/${loopId}/items/${item!.id}/image?ctx=-1&i=1`);
   assert.deepEqual([refused.status, await refused.json()], [502, { error: "upstream" }]);
+  assert.deepEqual(Object.fromEntries(imageAuth), { [file]: "Bearer xoxp-ivy", [api]: null });
   await flag("ivy", false);
 });

@@ -171,6 +171,17 @@ test("a playbook that points at its own loop reaches the agent with the real id"
   assert.match(intake!.text!, new RegExp(`/v1/loops/${loop.id}/items`));
 });
 
+test("every stage of a persona-owned loop's fire runs as its owner, wearing the persona", async () => {
+  const s = service(HAPPY);
+  const loop = await makeLoop(s.loops, { ownerScopeId: scopeId("persona", "P1") });
+  await s.fire.fire(loop.id, "f1");
+  const worn = s.turns.map((turn) => [stage(turn), turn.actor.externalId, turn.personaId]);
+  assert.deepEqual(
+    worn,
+    ["intake", "work", "judge"].map((name) => [name, "josh", "P1"]),
+  );
+});
+
 test("loop stages retain execution authorization without surface actions", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
@@ -403,7 +414,7 @@ test("redelivering a committed fire key is silent and does not record another fa
   const loop = await makeLoop(s.loops);
   await s.idempotency.once("duplicate:intake", async () => {});
   const result = await s.fire.fire(loop.id, "duplicate");
-  assert.deepEqual(result, { status: "silent", note: "duplicate fire key" });
+  assert.deepEqual(result, { status: "silent", note: "duplicate fire key", duplicate: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
 });
 
@@ -419,8 +430,32 @@ test("a concurrent duplicate intake is silent and does not record a failed fire"
   const duplicate = await s.fire.fire(loop.id, "concurrent");
   release();
   await owner;
-  assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key" });
+  assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key", inFlight: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
+});
+
+test("an in-flight work stage claim is treated as a transient failure", async () => {
+  const s = service(HAPPY);
+  const loop = await makeLoop(s.loops);
+  const { item } = await s.items.enqueue({ loopId: loop.id, sourceKey: "ext-1" });
+  let claimed!: () => void;
+  let release!: () => void;
+  const isClaimed = new Promise<void>((resolve) => {
+    claimed = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const owner = s.idempotency.once(`in-flight-work:work:${item.id}:1`, async () => {
+    claimed();
+    return blocked;
+  });
+  await isClaimed;
+  const result = await s.fire.fire(loop.id, "in-flight-work", undefined, { enumerate: false });
+  release();
+  await owner;
+  assert.equal(result.status, "failed");
+  assert.equal(result.summary?.persistentFailures, 0);
 });
 
 test("the scheduler sweep pings a stale loop without waiting for another fire", async () => {
@@ -729,7 +764,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
     run: async () => {
       throw new Error("must delegate to loop");
     },
-    fireLoop: (id, key, cronId) => s.fire.fire(id, key, cronId),
+    fireLoop: (id, key, cronId, onClaimed) => s.fire.fire(id, key, cronId, onClaimed ? { onClaimed } : undefined),
   });
   await scheduler.tick(cron.createdAt + 60_000);
   assert.equal((await s.crons.listFires(cron.id)).runs[0]?.status, "ok");

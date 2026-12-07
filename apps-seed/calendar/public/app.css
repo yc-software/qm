@@ -174,7 +174,7 @@ svg.icon {
   flex: none;
 }
 .pane.calendar-page.embedded {
-  padding: 0;
+  padding: 12px 16px 0;
 }
 .embedded .cal-main {
   margin-top: 0;

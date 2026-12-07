@@ -1,5 +1,6 @@
 import { item } from "./item-fixture.ts";
 import { browserEnv } from "./browser-env.ts";
+import { welcomeThreadRef } from "../src/welcome-session.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import type { CoreContext, CoreSession, TranscriptPage } from "../src/core-bridge.ts";
@@ -16,6 +17,7 @@ export interface Harness {
   releaseRemoteSplit: () => void;
   sessionsReady: () => Promise<void>;
   refreshSessions: () => Promise<boolean>;
+  refreshPins: () => Promise<void>;
   boot: () => Promise<void>;
   openChatSearch: () => void;
   switchView: (view: "chats" | "settings") => void;
@@ -47,6 +49,7 @@ interface HarnessOptions {
   items?: unknown[];
   savedCanvas?: boolean;
   welcome?: boolean;
+  sentWebMessage?: boolean;
   permissions?: string[];
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
@@ -87,7 +90,7 @@ export function connectWidget(): HTMLElement {
 }
 
 export async function harness(opts: HarnessOptions): Promise<Harness> {
-  const session = opts.session ?? SESSION;
+  const session = opts.session ?? (opts.welcome ? { ...SESSION, threadRef: welcomeThreadRef("tester") } : SESSION);
   let transcriptStatus = opts.transcriptStatus;
   const requests: string[] = [];
   const inFlight = new Set<Promise<Response>>();
@@ -173,10 +176,12 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
           { kind: "partner-chat", label: "Community chat" },
         ],
         ...(opts.welcome ? { welcome: welcomeSeeds } : {}),
+        ...(opts.sentWebMessage ? { hasSentWebMessage: true } : {}),
       });
     if (path === "/api/composio/slack/complete")
       return Response.json({ connected: true, user: "Alice", workspace: "Acme" });
     if (path === "/api/composio/slack") return Response.json({ connected: false, workspaceInstalled: true });
+    if (path === "/api/app-pins") return Response.json({ limit: 2, pins: [] });
     if (path.startsWith("/api/composio/connections"))
       return Response.json({ items: connectedItems, nextCursor: null }, { status: connectedStatus });
     if (path.startsWith("/api/composio/toolkits")) {
@@ -270,6 +275,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
   const conversations = await vite.ssrLoadModule("/src/conversations.ts");
   const split = await vite.ssrLoadModule("/src/split.ts");
   const search = await vite.ssrLoadModule("/src/search.ts");
+  const pins = await vite.ssrLoadModule("/src/app-pins.ts");
   return {
     requests,
     setTranscriptStatus: (status) => {
@@ -288,6 +294,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     releaseRemoteSplit,
     sessionsReady: sessions.sessionsReady as () => Promise<void>,
     refreshSessions: sessions.refreshSessions as () => Promise<boolean>,
+    refreshPins: pins.refreshPins as () => Promise<void>,
     boot: shell.boot as () => Promise<void>,
     openChatSearch: search.openChatSearch as () => void,
     switchView: shell.switchView as Harness["switchView"],

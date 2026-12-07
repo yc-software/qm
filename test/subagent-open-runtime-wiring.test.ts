@@ -9,6 +9,7 @@ import { scopeId, type Principal } from "../src/types.ts";
 import type { RuntimeChoice } from "../src/agent/agent.ts";
 import type { SessionSyscallBinding } from "../src/sessions/session-syscalls.ts";
 import { openRuntime } from "../src/sessions/subagent-runtime.ts";
+import { testCapability } from "./support/session-syscalls.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
 const scope = scopeId("personal", "U1");
@@ -23,15 +24,19 @@ async function opener(
   if (scopeDefault) await built.config.setRuntimeSelection(defaultScope, { modelId: scopeDefault });
   const room = await built.sessions.getOrCreateByThread("web:room", "dm", scope, undefined, "web");
   await built.sessions.addParticipant(room.id, actor.id);
-  const syscalls = built.sessionSyscalls.forTurn({
+  const binding = {
     session: room,
     scopeId: scope,
     request: {
       surface: "web",
-      conversation: { kind: "dm", threadRef: "web:room", audience: [actor] },
+      conversation: { kind: "dm" as const, threadRef: "web:room", audience: [actor] },
       actor,
       ...parent,
     },
+  };
+  const syscalls = built.sessionSyscalls.forTurn({
+    ...binding,
+    capability: testCapability(binding),
     switchedRuntime: () => switched,
   });
   return {

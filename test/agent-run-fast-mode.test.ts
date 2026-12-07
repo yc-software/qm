@@ -353,6 +353,8 @@ async function runTurn(
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
                 "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
+                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
+                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
               },
             },
@@ -482,6 +484,8 @@ test("a refusal fallback prices each step on its actual model and tier", async (
 for (const [baseId, cost] of [
   ["gpt-6-astra", 1.8],
   ["gpt-6.1-sol", 0.33],
+  ["gpt-6.2-sol", 0.33],
+  ["gpt-6.2-astra", 1.32],
 ] as const) {
   for (const gateway of [true, false]) {
     test(`${baseId} Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {

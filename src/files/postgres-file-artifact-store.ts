@@ -49,11 +49,16 @@ export function createPostgresFileArtifactStore(
   connectionString: string,
   byteStore: DurableByteStore,
 ): FileArtifactStore {
-  const { q, query, pool } = createPgPool(connectionString);
+  const { q, query, pool, forTenant } = createPgPool(connectionString);
+
+  async function getRows(ids: readonly string[]): Promise<FileArtifact[]> {
+    if (ids.length === 0) return [];
+    const rows = await q("SELECT * FROM file_artifacts WHERE id = ANY($1::text[])", [ids]);
+    return rows.map(rowToArtifact);
+  }
 
   async function getRow(id: string): Promise<FileArtifact | null> {
-    const rows = await q("SELECT * FROM file_artifacts WHERE id = $1", [id]);
-    return rows.length ? rowToArtifact(rows[0]!) : null;
+    return (await getRows([id]))[0] ?? null;
   }
 
   async function listFiles(
@@ -67,18 +72,16 @@ export function createPostgresFileArtifactStore(
     const params: unknown[] = [scopes as string[]];
     let access = "owner_scope_id = ANY($1::text[])";
     if (sharedRefs !== undefined) {
-      params.push(
-        sharedRefs.map((r) => r.ownerScopeId),
-        sharedRefs.map((r) => r.id),
-      );
-      access = `(${access} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($2::text[], $3::text[]))))`;
+      const ownersIdx = params.push(sharedRefs.map((r) => r.ownerScopeId));
+      const idsIdx = params.push(sharedRefs.map((r) => r.id));
+      access = `(${access} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${ownersIdx}::text[], $${idsIdx}::text[]))))`;
     }
     const filters = [access];
-    if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.createdInScope != null) {
       params.push(opts.createdInScope);
       filters.push(`created_in_scope = $${params.length}::text`);
     }
+    if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.nameQuery != null) {
       params.push(likeContains(opts.nameQuery));
       filters.push(`name ILIKE $${params.length}::text ESCAPE '\\'`);
@@ -175,6 +178,18 @@ export function createPostgresFileArtifactStore(
       return r;
     },
 
+    async getMany(ids) {
+      const unique = [...new Set(ids)];
+      return (await getRows(unique)).filter((r) => r.enabled);
+    },
+
+    async openArtifact(artifact, range) {
+      if (!artifact.enabled || !artifact.blobKey) return null;
+      const bytes = await byteStore.open(artifact.blobKey, range);
+      if (!bytes) return null;
+      return { artifact, sizeBytes: bytes.sizeBytes, stream: bytes.stream };
+    },
+
     async open(id, range) {
       const r = await getRow(id);
       if (!r || !r.enabled || !r.blobKey) return null;
@@ -202,6 +217,13 @@ export function createPostgresFileArtifactStore(
 
     async setEnabled(id, enabled) {
       await query("UPDATE file_artifacts SET enabled = $2, updated_at = $3 WHERE id = $1", [id, enabled, Date.now()]);
+    },
+
+    async setOwnerScope(tenant, id, ownerScopeId) {
+      await forTenant(tenant).q(
+        "UPDATE file_artifacts SET owner_scope_id = $3, updated_at = $4 WHERE tenant_id = $1 AND id = $2",
+        [tenant.id, id, ownerScopeId, Date.now()],
+      );
     },
 
     async delete(id) {

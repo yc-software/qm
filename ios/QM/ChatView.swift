@@ -28,7 +28,7 @@ struct ChatView: View {
   @State private var dictationLift: CGFloat = 0
   // The last open panel's lift, so the next open can start moving the text on the tap
   // instead of a layout pass later. The first open uses a typical panel height.
-  @State private var expectedDictationLift: CGFloat = 160
+  @State private var expectedDictationLift: CGFloat = 120
   @State private var liftsTranscript = false
   @State private var previewingAttachment: UploadAttachment?
   @State private var stopping = false
@@ -38,6 +38,7 @@ struct ChatView: View {
   @State private var showingWorkers = false
   @State private var swarm: SwarmModel?
   @State private var composerFocused = false
+  @State private var micPressed = false
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -45,7 +46,8 @@ struct ChatView: View {
   ) {
     _model = State(initialValue: model)
     _dictation = State(
-      initialValue: NativeDictationModel(provider: OnDeviceSpeechToTextProvider()))
+      initialValue: NativeDictationModel(
+        provider: WorkspaceSpeechToTextProvider(client: model.client)))
     _suggestions = State(initialValue: NativeSuggestedActivitiesModel(client: model.client))
     self.initialSequence = initialSequence
     _targetSequence = State(initialValue: initialSequence)
@@ -218,10 +220,14 @@ struct ChatView: View {
       }
     }
     .onChange(of: phase) { _, phase in
-      if phase == .background {
-        showingAgents = false
-        dictation.cancel()
+      if phase != .active {
+        micPressed = false
+        dictation.hold = nil
       }
+      if phase == .background { showingAgents = false }
+    }
+    .task(id: phase == .active) {
+      if phase == .active, model.conversation.canReply { dictation.prepare() }
     }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
       notification in
@@ -872,24 +878,19 @@ struct ChatView: View {
           }
         }
         Spacer(minLength: 0)
-        if dictation.busy {
+        if dictation.busy, !micPressed {
           NativeDictationSendButton(model: dictation)
             .transition(.opacity)
         } else {
-          Button {
+          NativeDictationMicButton(model: dictation, pressed: $micPressed) {
             composerFocused = false
             liftsTranscript = followsLatest
             dictationLift = expectedDictationLift
             dictation.start()
-          } label: {
-            Image(systemName: "mic")
-              .font(.system(size: 18)).frame(width: 44, height: 44)
-              .foregroundStyle(QMTheme.ink)
           }
-          .accessibilityLabel("Dictate message")
           .disabled(model.sending)
           .transition(.opacity)
-          if model.activeRunID != nil,
+          if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty
           {
@@ -905,7 +906,7 @@ struct ChatView: View {
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
             .transition(.opacity)
-          } else if hasDraft || model.sending {
+          } else if !dictation.busy, hasDraft || model.sending {
             // Hidden until there is something to send, so an empty composer shows no dead button.
             Button {
               send(proxy)
@@ -936,7 +937,7 @@ struct ChatView: View {
       open ? .impact(flexibility: .soft, intensity: 0.7) : nil
     }
     // Dictated text joins the draft; the send button also sends it, while tapping the
-    // transcript leaves it in the field to edit.
+    // waveform leaves it in the field to edit.
     .onChange(of: dictation.completedText) { _, text in
       guard let text else { return }
       model.draft = NativeDictationModel.appending(text, to: model.draft)

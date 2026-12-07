@@ -10,7 +10,7 @@ import { samePerson } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { CachedMessage } from "../surface-cache/surface-cache.ts";
 import { hasContent } from "../slack/message-gating.ts";
-import { DEFAULT_ROLLUP_HOURS, type BotPolicy } from "../surface-cache/channel-policy-store.ts";
+import { isTriggerBot } from "../surface-cache/channel-policy-store.ts";
 import {
   ambientWindow,
   judgeAmbientBatch,
@@ -78,38 +78,19 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     if (!deps.surfaceCache || !deps.ambientJudge) return { act: false };
     const scheduled = opts?.reason === "scheduled";
     const policy = await deps.channelPolicy?.get(container);
-    const cursorKey = `${orgIdOf()}:${surface}:${container}`;
-    const cursor = deps.ambientCursors ? await deps.ambientCursors.get(cursorKey) : null;
     const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60, noFallback: true });
     const unclaimed = all.filter((m) => !m.self && !m.ambientClaimed);
-    const ledger = new Map<string, BotPolicy>();
-    for (const [name, b] of Object.entries(policy?.bots ?? {})) ledger.set(name.toLowerCase(), b);
-    const botModeOf = (m: CachedMessage): BotPolicy["mode"] | undefined =>
-      m.bot && m.authorName ? ledger.get(m.authorName.toLowerCase())?.mode : undefined;
-    const asPolicy = (ms: CachedMessage[]): CachedMessage[] =>
-      ms.filter((m) => botModeOf(m) !== "ignore").map((m) => (botModeOf(m) === "user" ? { ...m, bot: false } : m));
-    const pending = asPolicy(unclaimed.filter((m) => !m.handled));
-    if (!scheduled && pending.length && pending.every((m) => botModeOf(m) === "rollup")) {
-      const lastAt = cursor?.lastJudgedAt;
-      const held =
-        lastAt !== undefined &&
-        pending.every((m) => {
-          const hours = ledger.get((m.authorName ?? "").toLowerCase())?.rollupHours ?? DEFAULT_ROLLUP_HOURS;
-          return Date.now() - lastAt < hours * 3_600_000;
-        });
-      if (held) return { act: false };
-    }
+    const trigger = (m: CachedMessage): boolean => !m.bot || isTriggerBot(policy?.bots, m);
+    const pending = unclaimed.filter((m) => !m.handled && trigger(m));
     const judging = scheduled || pending.length > 0;
-    const watchReason =
-      (policy?.orders ?? "").trim().length > 0 || Object.values(policy?.bots ?? {}).some((b) => b.mode === "action");
+    const watchReason = (policy?.orders ?? "").trim().length > 0 || Object.keys(policy?.bots ?? {}).length > 0;
     let ambientOffReason: string | null = null;
     if (judging && (await deps.config?.getOrgAmbientDurable()) === false) {
       ambientOffReason = "ambient is switched off org-wide";
     } else if (policy?.ambientEnabled === false) {
       ambientOffReason = "ambient is switched off for this channel";
     } else if (policy?.ambientEnabled === undefined && !watchReason) {
-      ambientOffReason =
-        "ambient defaults off — no standing orders or action-bot triggers here, so only @mentions engage";
+      ambientOffReason = "ambient defaults off — no standing orders or trigger bots here, so only @mentions engage";
     }
     const state = judging && !ambientOffReason ? await deps.surfaceCache.containerState(container, { surface }) : null;
     const won = new Set(
@@ -119,12 +100,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         { surface },
       ),
     );
-    const rawDelta = unclaimed.filter((m) => won.has(m.ts));
     const delta = pending.filter((m) => won.has(m.ts));
-    if (deps.ambientCursors && rawDelta.length)
-      await deps.ambientCursors
-        .put(cursorKey, { lastJudgedAt: Date.now() })
-        .catch(swallowAs("ambient: cursor write", undefined));
     if (!delta.length && !scheduled) return { act: false };
     const tsFrom = delta.reduce((min, m) => (min === "" || m.ts < min ? m.ts : min), "");
     const tsTo = delta.reduce((max, m) => (m.ts > max ? m.ts : max), "");
@@ -140,7 +116,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       });
       return { act: false };
     }
-    const self = ambientSelf.get(`${orgIdOf()}:${surface}`);
+    const self = ambientSelf.get(`${orgIdOf()}:${surface}:${state?.source?.account ?? ""}`);
     const unmentioned = delta.filter((m) => !m.mentionsSelf);
     const forJudge = unmentioned.filter((m) => hasContent(m.text, m.files ?? []));
     if (unmentioned.length < delta.length)
@@ -155,7 +131,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const actionBots = [
       ...new Set(
         delta
-          .filter((m) => botModeOf(m) === "action")
+          .filter((m) => m.bot)
           .map((m) => m.authorName ?? "")
           .filter(Boolean),
       ),
@@ -176,27 +152,20 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         ...(self ? { self } : {}),
         messages: forJudge,
         recent: ambientWindow(
-          asPolicy(all),
+          all,
           forJudge,
-          asPolicy(
-            await threadAnchors(surface, container, forJudge).catch(reportFailureAs("ambient: thread anchors", [])),
-          ),
+          await threadAnchors(surface, container, forJudge).catch(reportFailureAs("ambient: thread anchors", [])),
         ),
         ...(scheduled ? { scheduled: true } : {}),
       };
       const prompt = renderAmbientPrompt(judgeBatch);
       const startedAt = Date.now();
       const judgeModel = deps.judgeModelId?.();
-      const botTs = new Set(rawDelta.filter((m) => m.bot).map((m) => m.ts));
       decision = await judgeAmbientBatch(
         {
           judge: (system, prompt) =>
             withModelRequestContext({ scopeId: containerScope }, () => deps.ambientJudge!(system, prompt)),
-          spawnWorker: (b: AmbientBatch, d: AmbientDecision) =>
-            spawnAmbientWorker(
-              { ...b, messages: b.messages.map((m) => (botTs.has(m.ts) && !m.bot ? { ...m, bot: true } : m)) },
-              d,
-            ),
+          spawnWorker: spawnAmbientWorker,
         },
         judgeBatch,
       ).catch((e: unknown) => {
@@ -293,6 +262,13 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
   }
 
   async function spawnAmbientWorker(batch: AmbientBatch, decision: AmbientDecision): Promise<string | undefined> {
+    if (
+      batch.kind === "group" &&
+      (await deps.directory
+        .rosterCoversAudience?.(batch.container, "group")
+        .catch(reportFailureAs("ambient: group roster check", false))) === false
+    )
+      return undefined;
     let solicited = await solicitedAsker(batch, decision);
     let audience: ActorAssertion[] = [];
     if (solicited) {

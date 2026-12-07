@@ -28,10 +28,12 @@ export {
   isMpim,
   groupDmDisplayName,
   isExternallyShared,
+  isSameWorkspaceChannel,
+  isSameWorkspacePublicChannel,
   computeChannelAudience,
   computePublishMembers,
   allInternalChannelMembers,
-  internalChannelMembers,
+  directoryChannelMembers,
   resolveChannelMembership,
 } from "./identity.ts";
 export {
