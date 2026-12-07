@@ -2331,7 +2331,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           );
           const { completed, succeeded, settledIds } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
           postKeys.seed(completed);
-          spine.settledDeliveryIds = settledIds;
+          const runDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
+            idempotencyKey: { prefix: postKeys.postPrefix },
+          });
+          spine.occupiedPostKeys = new Set(
+            runDeliveries
+              .filter(
+                (d) =>
+                  d.idempotencyKey.startsWith(postKeys.postPrefix) && (Boolean(d.failedReason) || settledIds.has(d.id)),
+              )
+              .map((d) => d.idempotencyKey),
+          );
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {

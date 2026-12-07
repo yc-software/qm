@@ -599,7 +599,7 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   });
   assert.deepEqual([(await orchestrator.handleTurn(slackInput(reachRun.id, 2))).status, turns.length], ["silent", 0]);
   reached.expiredAt = Date.now() - 1000;
-  assert.equal((await orchestrator.handleTurn(slackInput(reachRun.id, 3))).status, "silent");
+  assert.equal((await orchestrator.handleTurn({ ...slackInput(reachRun.id, 3), addressed: false })).status, "silent");
   const revived = await deliveries.get(reached.id);
   assert.deepEqual(
     [revived?.expiredAt, revived?.destination, (await deliveries.get(local.id))?.deliveredAt !== null],
@@ -668,13 +668,19 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
         ],
       );
     await orchestrator.handleTurn(slackInput(run.id, 2));
-    if (mode === "failed") await orchestrator.handleTurn(slackInput(run.id, 3));
+    if (mode === "failed") {
+      const settled2 = (await deliveries.pending("slack")).find((d) => d.text === "after resume")!;
+      settled2.expiredAt = Date.now() - 1000;
+      await orchestrator.handleTurn(slackInput(run.id, 3));
+      const kept = await deliveries.get(settled2.id);
+      assert.deepEqual([kept?.text, kept?.expiredAt !== undefined], ["after resume", true]);
+    }
     const texts = (await deliveries.pending("slack"))
       .filter((d) => d.idempotencyKey.startsWith(`post:${run.id}:`))
       .map((d) => d.text);
     const expected = {
       lost: ["sent at slot 1"],
-      failed: ["after resume", "attempt 3"],
+      failed: ["attempt 3"],
       settled: ["sent at slot 1", "after resume"],
     };
     assert.deepEqual(texts, expected[mode]);

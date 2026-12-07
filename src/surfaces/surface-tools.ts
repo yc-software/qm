@@ -113,7 +113,7 @@ export interface SpineState {
   surfaceOutboundCount: number;
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
-  settledDeliveryIds?: Set<string>;
+  occupiedPostKeys?: Set<string>;
 }
 
 export interface SurfaceToolsContext {
@@ -183,9 +183,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
 }): Promise<"settled" | "nudge"> {
   const { deps, input, defaultDestination } = ctx;
-  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
-  const items = itemsForRun(ctx.turnItems, input.runId);
-  const enqueues = surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
+  if (!input.runId) return "settled";
   const keys = turnPostKeys(input.runId);
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
     idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
@@ -206,6 +204,9 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     runPosts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
   )
     return "settled";
+  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination) return "settled";
+  const items = itemsForRun(ctx.turnItems, input.runId);
+  const enqueues = surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
   if (!runPosts.length && enqueues.succeeded > 0) return "settled";
   const failedKeys = new Set(runPosts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
   let nextSeq = enqueues.completed;
@@ -352,9 +353,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   ): Promise<SurfacePostResult> => {
     try {
       const target = await throughItsPoster(deps.deliveries, tenant, destination);
-      const enqueueAt = (n: number) => {
-        const idempotencyKey = postKeys.key(destination, n);
-        return reachEnqueue({
+      const enqueueAt = (idempotencyKey: string) =>
+        reachEnqueue({
           deliveries: deps.deliveries,
           destination: target,
           text: postText,
@@ -362,10 +362,15 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           idempotencyKey,
           provenance: postProvenance(idempotencyKey),
         });
-      };
-      let delivery = await enqueueAt(seq);
-      while (delivery.failedReason || spine.settledDeliveryIds?.has(delivery.id))
-        delivery = await enqueueAt(postKeys.take());
+      let idempotencyKey = postKeys.key(destination, seq);
+      while (spine.occupiedPostKeys?.has(idempotencyKey)) idempotencyKey = postKeys.key(destination, postKeys.take());
+      let delivery = await enqueueAt(idempotencyKey);
+      while (delivery.failedReason) {
+        spine.occupiedPostKeys?.add(idempotencyKey);
+        idempotencyKey = postKeys.key(destination, postKeys.take());
+        while (spine.occupiedPostKeys?.has(idempotencyKey)) idempotencyKey = postKeys.key(destination, postKeys.take());
+        delivery = await enqueueAt(idempotencyKey);
+      }
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);
       if (deliversOwnMessageTs(destination)) {
