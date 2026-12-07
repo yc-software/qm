@@ -848,3 +848,11 @@ test("two of the deployment's bots in one channel each leave the other's convers
     [true, "persona:a", 1],
   );
 });
+
+test("a persona app leaves a thread to a sibling app that also has a stake in it", async () => {
+  const [mention, reply] = [{ text: "&lt;@UBOT&gt; hi" }, { user: "UADA" }];
+  const readHistory = async (_c: unknown, _ch: string, t: string) => ({ raw: t === "1" ? [mention, reply] : [reply] });
+  const base = { directory: {}, mirror: {}, ids: { ...ids, botUserId: "UADA" }, threads: createThreadTracker() };
+  const handler = createTurnHandler({ ...base, personaId: "a", siblings: () => [ids], readHistory } as any);
+  assert.deepEqual(await Promise.all(["1", "2"].map((t) => handler.botHasStakeInThread({}, "C1", t))), [false, true]);
+});
