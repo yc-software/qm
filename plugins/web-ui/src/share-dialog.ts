@@ -10,7 +10,7 @@ import {
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
-import { api } from "./core-bridge";
+import { api, isSharedScopeId } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
@@ -44,10 +44,47 @@ interface PersonaAccessEntry {
 
 const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot" };
 
+const grantOf = (entry: PersonaAccessEntry): Grant => ({
+  scope: entry.scopeId,
+  permission: entry.role === "read" ? "read" : "write",
+});
+
 function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
-  return access
-    .filter((entry) => entry.role !== "owner")
-    .map((entry) => ({ scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" }));
+  return access.filter((entry) => entry.role !== "owner").map(grantOf);
+}
+
+export function scopeIdentity(
+  scope: string,
+  fallbackLabel?: string | null,
+): { avatar: TemplateResult; label: string; ariaTarget: string } {
+  if (isOrgScope(scope)) {
+    const name = orgDisplayName(appState.me?.companyName);
+    return {
+      avatar: html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`,
+      label: name,
+      ariaTarget: name,
+    };
+  }
+  if (scope.startsWith("personal:")) {
+    const name = fallbackLabel?.trim() || scopePersonLabel(scope);
+    return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
+  }
+  if (scope.startsWith("team:")) {
+    const name = fallbackLabel?.trim() || `Team ${scope.slice("team:".length)}`;
+    return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
+  }
+  if (isSharedScopeId(scope)) {
+    const title = scopeTitle(scope, fallbackLabel ?? null);
+    return {
+      avatar: html`<span class="project-member-avatar" aria-hidden="true"
+        >${icon(scopeGlyph(scope, fallbackLabel ?? null), 16)}</span
+      >`,
+      label: title,
+      ariaTarget: scopeName(scope) ?? fallbackLabel ?? scope,
+    };
+  }
+  const name = fallbackLabel?.trim() || scope;
+  return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
 }
 
 export async function openShare(
@@ -188,7 +225,7 @@ export async function openShare(
   const orgGrant = (): Grant | undefined => {
     if (type === "bot") {
       const entry = botAccess.find((item) => isOrgScope(item.scopeId));
-      return entry ? { scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" } : undefined;
+      return entry ? grantOf(entry) : undefined;
     }
     return grantees.find(isOrgGrant);
   };
@@ -282,26 +319,7 @@ export async function openShare(
     if (people.matches.some((m) => m.principalId.toLowerCase() === email)) return null;
     return email;
   };
-  const rowIdentity = (scope: string): { avatar: TemplateResult; label: string; ariaTarget: string } => {
-    if (isOrgScope(scope)) {
-      const name = orgName();
-      return {
-        avatar: html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`,
-        label: name,
-        ariaTarget: name,
-      };
-    }
-    if (scope.startsWith("personal:")) {
-      const name = scopePersonLabel(scope);
-      return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
-    }
-    const title = scopeTitle(scope);
-    return {
-      avatar: html`<span class="project-member-avatar" aria-hidden="true">${icon(scopeGlyph(scope), 16)}</span>`,
-      label: title,
-      ariaTarget: scopeName(scope) ?? scope,
-    };
-  };
+
   const permissionMenu = (value: string, label: string, update: (value: string) => void, removable = false) =>
     html`<fieldset class="permission-control" ?disabled=${busy}>
       ${menuSelect({
@@ -447,7 +465,7 @@ export async function openShare(
         <div class="permission-section-label">People with access</div>
         <div class="project-member-list">
           ${ownerScopes().map((scope) => {
-            const { avatar, label } = rowIdentity(scope);
+            const { avatar, label } = scopeIdentity(scope);
             return html`<div class="permission-row">
               ${avatar}<span class="permission-person-label" dir="auto">${label}</span
               ><span class="permission-owner">Owner</span>
@@ -456,7 +474,7 @@ export async function openShare(
           ${grantees
             .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
             .map((grant) => {
-              const { avatar, label, ariaTarget } = rowIdentity(grant.scope);
+              const { avatar, label, ariaTarget } = scopeIdentity(grant.scope);
               return html`<div class="permission-row">
                 ${avatar}<span class="permission-person-label" dir="auto">${label}</span
                 >${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(

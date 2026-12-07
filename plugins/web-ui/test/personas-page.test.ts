@@ -634,6 +634,7 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
     { scopeId: ownerB, role: "owner", label: "Blair Reeves", personasEnabled: true },
     { scopeId: "org:acme", role: "owner", personasEnabled: true },
     { scopeId: viewerScope, role: "read", personasEnabled: true },
+    { scopeId: "team:design", role: "read", personasEnabled: true },
     { scopeId: "channel:C9", role: "read", label: "#design", personasEnabled: true },
   ];
   const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
@@ -651,6 +652,7 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
     ["BR", "Blair Reeves", "Owner"],
     ["", "Acme", "Owner"],
     ["UP", "Unknown person", ""],
+    ["TD", "Team design", ""],
     ["", "#design", ""],
   ]);
   const generalRow = botDialog.querySelectorAll(".project-member-list")[1]!;

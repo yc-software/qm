@@ -1128,7 +1128,10 @@ test("the icon backfill fills only personas that never had an icon, once", async
 test("GET /v1/personas/:id resolves UUID personal scopes from directory and stored user names in one batch", async () => {
   const { built, personas, enable } = setup();
   for (const who of [ALICE, BOB, CAROL]) await enable(who);
-  await built.app.upsertDirectory([{ principalId: ALICE, displayName: "Ada Lovelace", type: "internal" }], Date.now());
+  await built.app.upsertDirectory(
+    [{ principalId: "ada@example.com", slackId: ALICE, displayName: "Ada Lovelace", type: "internal" }],
+    Date.now(),
+  );
   await built.app.upsertChannels([{ channelId: "C_DES", name: "design" }], [], Date.now());
   await built.users.setDisplayName(BOB, "Blair Reeves");
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));

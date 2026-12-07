@@ -1,22 +1,22 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { Building2, KeyRound, Pin, Plus, Trash2, X } from "lucide";
+import { KeyRound, Pin, Plus, Trash2, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
-import { avatarTpl, menuSelect } from "./ui";
+import { menuSelect } from "./ui";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { sendToNewChat } from "./bot-chat";
 import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
-import { scopeGlyph, scopeTitle } from "./contexts";
-import { scopePersonLabel } from "./scope-labels";
+import { scopeGlyph } from "./contexts";
+import { scopeIdentity } from "./share-dialog";
 import { cronScheduleSummary } from "./cron-format";
-import { appState, can, orgName } from "./shell-state";
+import { appState, can } from "./shell-state";
 import {
   canEditPersona,
   canSharePersona,
@@ -73,21 +73,12 @@ export function focusManageField(field: ManageField): void {
   el.focus();
 }
 
-function granteeLabel(scopeId: string): string {
-  const [kind, ...rest] = scopeId.split(":");
-  const ref = rest.join(":");
-  if (kind === "personal") return ref === appState.me?.user ? "You" : scopePersonLabel(scopeId);
-  if (kind === "org") return `Everyone at ${orgName()}`;
-  if (kind === "team") return `Team ${ref}`;
-  return scopeId;
-}
-
-const isMe = (grant: Pick<PersonaGrant, "scopeId">): boolean => grant.scopeId === appState.me?.personalScope;
+const isMe = (grant: Pick<PersonaGrant, "scopeId">): boolean =>
+  grant.scopeId === appState.me?.personalScope ||
+  (grant.scopeId.startsWith("personal:") && grant.scopeId.slice("personal:".length) === appState.me?.user);
 
 function grantLabel(grant: PersonaGrant): string {
-  if (isMe(grant)) return "You";
-  if (isSharedScopeId(grant.scopeId)) return scopeTitle(grant.scopeId, grant.label ?? null);
-  return grant.label ?? granteeLabel(grant.scopeId);
+  return isMe(grant) ? "You" : scopeIdentity(grant.scopeId, grant.label).label;
 }
 
 const ROLE_HINTS: Record<PersonaRole, string> = {
@@ -97,15 +88,11 @@ const ROLE_HINTS: Record<PersonaRole, string> = {
 };
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
-  const label = grantLabel(grant);
-  const avatarName = isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label;
+  const { avatar, label: resolved } = scopeIdentity(grant.scopeId, grant.label);
+  const label = isMe(grant) ? "You" : resolved;
   const editable = canSharePersona(persona.role) && !lastOwner;
   return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
-    ${
-      grant.scopeId.startsWith("org:")
-        ? html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`
-        : avatarTpl({ key: grant.scopeId, name: avatarName })
-    }
+    ${avatar}
     <span class="permission-person-label" dir="auto">${label}</span>
     ${
       editable
