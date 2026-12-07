@@ -6,6 +6,7 @@ import { putSetting } from "./setting-state.ts";
 import { reviewChange } from "./setting-controls.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { slackMark } from "../slack-mark.ts";
+import { connectorLogo } from "../connector-logo.ts";
 import { repeat } from "lit/directives/repeat.js";
 import {
   states,
@@ -413,27 +414,30 @@ function openConnector(connector?: Parameters<typeof connectors.edit>[0]) {
 }
 function connectorRows() {
   if (!connectors.displayed.length) return "No connectors configured. Add one below to make it linkable in the web UI.";
-  return repeat(
-    connectors.displayed,
-    (c) => c.provider,
-    (c) =>
-      html`<div class=${classMap({ "credential-row": true, "is-editing": c.provider === connectors.editing })}>
-        <div class="credential-main">
-          <div class="credential-title">
-            <strong>${connectorName(c.provider)}</strong><span class="credential-slug">${c.provider}</span>
+  return html`<div class="settings-card oauth-app-list">
+    ${repeat(
+      connectors.displayed,
+      (c) => c.provider,
+      (c) =>
+        html`<div class=${classMap({ "oauth-app-row": true, "is-editing": c.provider === connectors.editing })}>
+          ${connectorLogo(c.provider)}
+          <div class="credential-main">
+            <div class="credential-title">
+              <strong>${connectorName(c.provider)}</strong><span class="credential-slug">${c.provider}</span>
+            </div>
+            <div class="hint">
+              ${c.inherited ? "Configured by deployment secrets" : "client " + (c.clientId || "None") + (c.updatedBy ? " · by " + c.updatedBy : "") + (c.updatedAt ? " · " + new Date(c.updatedAt).toLocaleString() : "")}
+            </div>
+            <div class="credential-badges">
+              ${badge(c.enabled === false ? "Disabled" : "Enabled", c.enabled === false ? "warn" : "ok")}${badge(c.inherited || c.hasSecret ? "Secret set" : "Secret missing", c.inherited || c.hasSecret ? "ok" : "err")}
+            </div>
           </div>
-          <div class="hint">
-            ${c.inherited ? "Configured by deployment secrets" : "client " + (c.clientId || "None") + (c.updatedBy ? " · by " + c.updatedBy : "") + (c.updatedAt ? " · " + new Date(c.updatedAt).toLocaleString() : "")}
+          <div class="credential-actions">
+            ${c.inherited ? html`<button class="btn" type="button" @click=${() => openConnector(c)}>Override here</button>` : html`<button class="btn" type="button" @click=${() => openConnector(c)}>Edit</button><button type="button" class="btn compact rowbtn danger" title="Delete connector" aria-label=${"Delete " + connectorName(c.provider)} @click=${() => connectors.remove(c.provider)}>Delete</button>`}
           </div>
-          <div class="credential-badges">
-            ${badge(c.enabled === false ? "Disabled" : "Enabled", c.enabled === false ? "warn" : "ok")}${badge(c.inherited || c.hasSecret ? "Secret set" : "Secret missing", c.inherited || c.hasSecret ? "ok" : "err")}
-          </div>
-        </div>
-        <div class="credential-actions">
-          ${c.inherited ? html`<button class="btn" type="button" @click=${() => openConnector(c)}>Override here</button>` : html`<button class="btn" type="button" @click=${() => openConnector(c)}>Edit</button><button type="button" class="btn compact rowbtn danger" title="Delete connector" aria-label=${"Delete " + connectorName(c.provider)} @click=${() => connectors.remove(c.provider)}>Delete</button>`}
-        </div>
-      </div>`,
-  );
+        </div>`,
+    )}
+  </div>`;
 }
 function connectorGuide() {
   const c = connectors.catalog.find((c) => c.provider === connectors.draft.provider);
