@@ -58,6 +58,7 @@ import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } fr
 import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
 import { appUrlOf } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
+import { assertContentReviewed } from "../sandbox/review-gate.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
@@ -589,6 +590,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
+  reviewGate?: boolean;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -1162,12 +1164,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error("publish directory must stay inside the workspace — no .. path segments");
       }
       if (!effectiveEntrypoint && input.sandboxId !== undefined) await accessSandbox(input.sandboxId);
-      const files: DeployFile[] = effectiveEntrypoint
-        ? filesUnder(await collectTree(deps.sandbox, (await machine(input.sandboxId)).handle, input.dir), input.dir)
+      const source = effectiveEntrypoint ? (await machine(input.sandboxId)).handle : undefined;
+      const files: DeployFile[] = source
+        ? filesUnder(await collectTree(deps.sandbox, source, input.dir), input.dir)
         : [];
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
+      if (source && deps.reviewGate) await assertContentReviewed(deps.sandbox, source, files);
       const authEnv = effectiveEntrypoint
         ? Object.assign(
             {},
