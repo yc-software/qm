@@ -1348,7 +1348,7 @@ textarea.bot-inline-instructions:focus {
 }
 .new-bot-section-label {
   font-size: var(--font-13);
-  font-weight: 550;
+  font-weight: 600;
   color: var(--foreground);
 }
 .new-bot-access-list {
@@ -1428,6 +1428,11 @@ textarea.bot-inline-instructions:focus {
   border: 0;
   align-self: flex-start;
 }
+.resource-form.new-bot-form .new-bot-slack-select .menu-popover {
+  width: max-content;
+  min-width: 100%;
+  max-width: min(360px, calc(100vw - 32px));
+}
 .new-bot-slack-panel {
   display: flex;
   flex-direction: column;
@@ -1438,20 +1443,8 @@ textarea.bot-inline-instructions:focus {
   background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
 }
 .new-bot-channel-input {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  margin: 0;
   background: var(--background);
-}
-.new-bot-channel-input:focus-within {
-  border-color: color-mix(in srgb, var(--foreground) 40%, transparent);
-}
-.new-bot-channel-prefix {
-  display: inline-flex;
-  color: var(--muted-foreground);
 }
 .resource-form.new-bot-form label.new-bot-slack-private {
   display: inline-flex;

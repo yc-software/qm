@@ -716,7 +716,7 @@ test("New bot with Slack lets users add a Team with role and creates a private S
 });
 
 test("Share dialog searches Teams with human names, offers Bot roles, and confirms public-channel credential exposure", async () => {
-  teams = [{ id: "yc-labs", scopeId: "team:yc-labs", name: "YC Labs", memberCount: 6 }];
+  teams = [{ id: "acme-labs", scopeId: "team:acme-labs", name: "Acme Labs", memberCount: 6 }];
   const { main } = await openPersonaPage("Ada");
   button(main, "Add people").click();
   await settle();
@@ -726,9 +726,9 @@ test("Share dialog searches Teams with human names, offers Bot roles, and confir
   input.dispatchEvent(new window.Event("input"));
   await new Promise((r) => setTimeout(r, 180));
   const result = [...dialog.querySelectorAll<HTMLButtonElement>(".project-member-result")].find((b) =>
-    b.textContent?.includes("YC Labs"),
+    b.textContent?.includes("Acme Labs"),
   );
-  assert.ok(result, "expected YC Labs team in share search");
+  assert.ok(result, "expected Acme Labs team in share search");
   result.click();
   await settle();
   const invite = dialog.querySelector<HTMLElement>(".permission-invite")!;
@@ -746,10 +746,10 @@ test("Share dialog searches Teams with human names, offers Bot roles, and confir
     access: [
       { scopeId: "personal:tester", role: "owner" },
       { scopeId: "channel:C9", role: "read" },
-      { scopeId: "team:yc-labs", role: "owner" },
+      { scopeId: "team:acme-labs", role: "owner" },
     ],
   });
-  assert.match(dialog.textContent ?? "", /YC Labs/);
+  assert.match(dialog.textContent ?? "", /Acme Labs/);
   dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
 
   confirmExposure = "Anyone in Acme can join #eng-launch and use your github credential through Ada.";

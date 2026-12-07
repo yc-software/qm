@@ -41,6 +41,7 @@ export interface TeamStore {
   isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean>;
   memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>>;
   memberPrincipalIds(tenant: Tenant, teamIds: readonly string[]): Promise<string[]>;
+  namesByIds(tenant: Tenant, teamIds: readonly string[]): Promise<Map<string, string>>;
   apply(tenant: Tenant, change: TeamChange, actorId: string): Promise<void>;
 }
 
@@ -117,6 +118,16 @@ export function createPostgresTeamStore(
           [...new Set(teamIds)],
         ]);
       return rows.map((r) => r.principal_id as string);
+    },
+    async namesByIds(tenant, teamIds) {
+      if (!teamIds.length || !(await enabled())) return new Map();
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT team_id, name FROM teams WHERE tenant_id = $1 AND team_id = ANY($2)", [
+          tenant.id,
+          [...new Set(teamIds)],
+        ]);
+      return new Map(rows.map((r) => [r.team_id as string, r.name as string]));
     },
     async apply(tenant, c, actorId) {
       const now = Date.now();

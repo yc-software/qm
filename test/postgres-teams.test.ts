@@ -61,11 +61,13 @@ test("pg teams: removing a team removes its members and rooms", { skip }, async 
 });
 
 test("pg teams: the feature flag gates every read", { skip }, async () => {
-  await store().apply(tenant, { id: "finance", addMembers: ["ann@x.com"] }, "a");
+  await store().apply(tenant, { id: "finance", name: "Finance", addMembers: ["ann@x.com"] }, "a");
   const off = store(false);
   assert.deepEqual(await off.list(tenant), []);
   assert.deepEqual(await off.forTurn(tenant, room, ["ann@x.com"]), []);
   assert.equal(await off.isMember(tenant, "ann@x.com", "finance"), false);
   assert.deepEqual(await off.memberPrincipalIds(tenant, ["finance"]), []);
   assert.deepEqual(await store(true).memberPrincipalIds(tenant, ["finance"]), ["ann@x.com"]);
+  assert.equal((await off.namesByIds(tenant, ["finance"])).size, 0);
+  assert.equal((await store(true).namesByIds(tenant, ["finance"])).get("finance"), "Finance");
 });

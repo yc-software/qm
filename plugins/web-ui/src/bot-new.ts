@@ -83,9 +83,8 @@ const SUGGEST_DELAY_MS = 700;
 
 const slackConfigured = (): boolean =>
   Boolean(appState.me?.chatSurfaces?.some((surface) => surface.kind === "slack") && appState.me?.slackConnected);
-const selfOwnerScope = (): string =>
-  appState.me?.personalScope ?? (appState.me?.user ? `personal:${appState.me.user}` : "");
-const orgScopeId = (): string => `org:${appState.me?.org ?? "default"}`;
+const selfOwnerScope = (): string => appState.me?.personalScope ?? "";
+const orgScopeId = (): string => (appState.me?.org ? `org:${appState.me.org}` : "");
 
 function syncSlackDefaults(state: NewBotState): void {
   if (!state.touched.slackMode) {
@@ -156,7 +155,7 @@ function grantAvatarTpl(grant: PendingGrant): TemplateResult {
 function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () => void): TemplateResult {
   const selfName = appState.me?.displayName || appState.me?.user || "You";
   const orgScope = orgScopeId();
-  const hasOrg = state.grants.some((grant) => grant.scopeId === orgScope);
+  const hasOrg = !orgScope || state.grants.some((grant) => grant.scopeId === orgScope);
   const grantedScopes = new Set([selfOwnerScope(), ...state.grants.map((grant) => grant.scopeId)]);
   const addGrant = (grant: PendingGrant) => {
     if (grantedScopes.has(grant.scopeId)) return;
@@ -314,10 +313,8 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
     ${
       state.slackMode === "create"
         ? html`<div class="new-bot-slack-panel">
-            <span class="new-bot-channel-input">
-              <span class="new-bot-channel-prefix" aria-hidden="true"
-                >${icon(state.channelPrivate ? Lock : Hash, 14)}</span
-              >
+            <span class="project-member-search-row new-bot-channel-input">
+              ${icon(state.channelPrivate ? Lock : Hash, 15)}
               <input
                 name="slackChannelName"
                 aria-label="Slack channel name"
@@ -358,7 +355,7 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
                     <span class="project-member-avatar" aria-hidden="true"
                       >${icon(state.existingChannel.isPrivate ? Lock : Hash, 14)}</span
                     >
-                    <span class="permission-person-label" dir="auto">#${state.existingChannel.name}</span>
+                    <span class="permission-person-label" dir="auto">${state.existingChannel.name}</span>
                     <button
                       class="chip-x persona-item-remove"
                       type="button"
@@ -405,7 +402,7 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
                                   <span class="project-member-avatar" aria-hidden="true"
                                     >${icon(channel.isPrivate ? Lock : Hash, 14)}</span
                                   >
-                                  <span class="project-member-name" dir="auto">#${channel.name}</span>${icon(Plus, 15)}
+                                  <span class="project-member-name" dir="auto">${channel.name}</span>${icon(Plus, 15)}
                                 </button>`,
                             )}
                           </div>`

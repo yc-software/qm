@@ -27,7 +27,7 @@ import { routePersona } from "./persona-route.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
 
-interface PersonaView extends Persona {
+export interface PersonaView extends Persona {
   role: PersonaRole;
 }
 
@@ -309,14 +309,12 @@ export function createPersonaService(deps: {
       const checked = await validateCreate(principalId, input);
       if (checked.status !== "ok") return checked;
       const { fields: named, access } = checked.value;
-      const creatorScope = scopeId("personal", principalId);
       let persona: Persona;
       try {
         persona = await store.create(
           named.icon ? named : { ...named, icon: await pickIcon(named) },
-          creatorScope,
-          principalId,
           access,
+          principalId,
         );
       } catch (e) {
         if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)

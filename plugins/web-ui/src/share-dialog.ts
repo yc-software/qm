@@ -258,9 +258,9 @@ export async function openShare(
       const places = contexts
         .filter((c) => c.kind !== "personal" && c.name?.toLowerCase().includes(lower))
         .map((c) => ({ principalId: c.scopeId, scopeId: c.scopeId, displayName: c.name!, type: "context" }));
-      return [...teamMatches, ...(response.matches ?? []), ...places]
-        .filter((match) => match.scopeId !== owner && !grantees.some((grant) => grant.scope === match.scopeId))
-        .slice(0, 8);
+      return [...teamMatches, ...(response.matches ?? []), ...places].filter(
+        (match) => match.scopeId !== owner && !grantees.some((grant) => grant.scope === match.scopeId),
+      );
     },
     () => draw(),
     (e) => {

@@ -7,6 +7,7 @@ import { starterActivities } from "../../suggestions/company-seeds.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
+import { workspaceSlackBotToken } from "../../slack/web-client.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgScope } from "./shared.ts";
 import { modelAuthStatus } from "./user-model-auth.ts";
@@ -54,20 +55,19 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
-  const [permissions, slack, slackInstallation, auth, branding, starters, teammate, hasSentWebMessage] =
-    await Promise.all([
-      permissionsOf(ctx, user),
-      app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
-      deps.slackInstallation.get().catch(swallowAs("web: /me slack installation", null)),
-      modelAuthStatus(deps, user),
-      resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
-      starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
-      deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
-      deps.sessions
-        .personHasSentWebMessage(tenantOf(ctx), personIds(user))
-        .catch(swallowAs("web: /me web message history", true)),
-    ]);
-  const slackConnected = Boolean(slackInstallation?.botToken || deps.slackEnvBotToken);
+  const [permissions, slack, slackBotToken, auth, branding, starters, teammate, hasSentWebMessage] = await Promise.all([
+    permissionsOf(ctx, user),
+    app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
+    workspaceSlackBotToken(deps),
+    modelAuthStatus(deps, user),
+    resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
+    starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
+    deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
+    deps.sessions
+      .personHasSentWebMessage(tenantOf(ctx), personIds(user))
+      .catch(swallowAs("web: /me web message history", true)),
+  ]);
+  const slackConnected = Boolean(slackBotToken);
   const generated = Boolean(deps.suggestedActivities);
   return sendJson(res, 200, {
     user,

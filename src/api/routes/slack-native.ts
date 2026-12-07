@@ -1,8 +1,5 @@
-import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
-import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { errMessage } from "../../util/errors.ts";
-import { ErrorCode, type WebAPIPlatformError, type AuthTestResponse } from "@slack/web-api";
-import { slackWebClient } from "../../slack/web-client.ts";
+import type { AuthTestResponse } from "@slack/web-api";
+import { slackApiCall } from "../../slack/web-client.ts";
 import { personIds, samePerson } from "../../directory/person.ts";
 import { ACCOUNT_TYPES } from "../../connectors/oauth.ts";
 import type { ApiCtx } from "./route.ts";
@@ -21,17 +18,8 @@ export async function nativeSlackConnection(ctx: ApiCtx, principal = ctx.actor!.
     for (const accountType of ACCOUNT_TYPES) {
       const auth = await ctx.deps.connectorTokens.connectorDerivedAuth("slack.com", id, accountType);
       if (!auth) continue;
-      const call = async (method: string, payload?: Record<string, unknown>, token = auth.accessToken) => {
-        const client = slackWebClient(token, ctx.deps.slackWebClient);
-        try {
-          return (await client.apiCall(method, payload)) as AuthTestResponse & { ts?: string };
-        } catch (error) {
-          if (error instanceof Error && "code" in error && error.code === ErrorCode.PlatformError)
-            return (error as WebAPIPlatformError).data as AuthTestResponse & { ts?: string };
-          const sanitized = new Error(createExactSecretValueMasker([token])(redactSecrets(errMessage(error))));
-          throw sanitized;
-        }
-      };
+      const call = (method: string, payload?: Record<string, unknown>, token = auth.accessToken) =>
+        slackApiCall<AuthTestResponse & { ts?: string }>(token, method, payload, ctx.deps.slackWebClient);
       const identity = await call("auth.test");
       if (!identity.ok || identity.bot_id || !identity.user_id || !identity.team_id) continue;
       const member = (await ctx.deps.directory.getBySlackIds([identity.user_id])).get(identity.user_id);

@@ -275,23 +275,29 @@ export async function viewerScopeLabels(
   const labels: Record<string, string> = {};
   for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
   const needChannels = Boolean(viewer && scopes.some((scope) => scope.startsWith("channel:")));
-  const needTeams = Boolean(ctx.deps.teams && scopes.some((scope) => scope.startsWith("team:")));
+  const teamIds = scopes
+    .filter((scope) => scope.startsWith("team:"))
+    .map((scope) => scope.slice("team:".length))
+    .filter(Boolean);
+  const needTeams = Boolean(ctx.deps.teams && teamIds.length);
   if (!needChannels && !needTeams) return labels;
-  const [visible, teams] = await Promise.all([
+  const [visible, teamNames] = await Promise.all([
     needChannels
       ? audienceChannels(ctx, viewer!).catch(swallowAs("scope labels: channel names", []))
       : Promise.resolve([]),
     needTeams
-      ? ctx.deps.teams!.list(tenantOf(ctx as ApiCtx)).catch(swallowAs("scope labels: team names", []))
-      : Promise.resolve([]),
+      ? ctx.deps
+          .teams!.namesByIds(tenantOf(ctx as ApiCtx), teamIds)
+          .catch(swallowAs("scope labels: team names", new Map()))
+      : Promise.resolve(new Map<string, string>()),
   ]);
   for (const channel of visible) {
     const scope = scopeId("channel", channel.channelId);
     if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
   }
-  for (const team of teams) {
-    const scope = scopeId("team", team.id);
-    if (scopes.includes(scope)) labels[scope] = team.name;
+  for (const [id, name] of teamNames) {
+    const scope = scopeId("team", id);
+    if (scopes.includes(scope)) labels[scope] = name;
   }
   return labels;
 }

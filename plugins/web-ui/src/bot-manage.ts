@@ -12,7 +12,7 @@ import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./pers
 import { sendToNewChat } from "./bot-chat";
 import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
-import { credentialExposureMessage, openChannelPicker, openCredentialPicker } from "./bot-pickers";
+import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
 import { cronScheduleSummary } from "./cron-format";
 import { appState, can, orgName } from "./shell-state";
@@ -313,29 +313,16 @@ async function saveAccess(
   md().redraw();
   try {
     const { access } = await md().fetchPersona(persona.id);
-    const payload = change(access).map(({ scopeId, role, pinned }) => ({
-      scopeId,
-      role,
-      ...(pinned ? { pinned } : {}),
-    }));
-    try {
-      await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-        method: "PUT",
-        body: JSON.stringify({ access: payload }),
-      });
-    } catch (firstErr) {
-      const warning = credentialExposureMessage(firstErr);
-      if (!warning) throw firstErr;
-      if (!window.confirm(warning)) {
-        md().setBusyId(null);
-        md().redraw();
-        return false;
-      }
-      await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
-        method: "PUT",
-        body: JSON.stringify({ access: payload, confirmPublicCredentialAccess: true }),
-      });
-    }
+    await api(`/api/personas/${encodeURIComponent(persona.id)}/access`, {
+      method: "PUT",
+      body: JSON.stringify({
+        access: change(access).map(({ scopeId, role, pinned }) => ({
+          scopeId,
+          role,
+          ...(pinned ? { pinned } : {}),
+        })),
+      }),
+    });
     md().setBusyId(null);
     return true;
   } catch (e) {

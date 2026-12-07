@@ -5,16 +5,8 @@ import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
-import {
-  credentialExposureWarning,
-  inviteAccessToSlackChannel,
-  mergePinnedChannel,
-  normalizeNewChannelName,
-  pinnedChannelScope,
-  slackApiCall,
-  teamNamesForAccess,
-  workspaceSlackBotToken,
-} from "../../personas/persona-slack-channel.ts";
+import { resolveBranding } from "../../resolution/branding.ts";
+import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
 import type { ProjectIcon } from "../../projects/project-store.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
@@ -127,13 +119,61 @@ type PersonaCron = Pick<
   | "lastFireNote"
 >;
 
+async function teamNamesForAccess(
+  ctx: ApiCtx,
+  access: ReadonlyArray<{ scopeId: string }>,
+): Promise<ReadonlyMap<string, string> | undefined> {
+  const teamIds = access
+    .map((grant) => parseScopeId(grant.scopeId))
+    .filter((parsed) => parsed.kind === "team" && parsed.ref)
+    .map((parsed) => parsed.ref);
+  if (!teamIds.length || !ctx.deps.teams) return undefined;
+  return ctx.deps.teams.namesByIds(tenantOf(ctx), teamIds).catch(swallowAs("persona grantee labels: teams", new Map()));
+}
+
+async function credentialExposureWarning(
+  ctx: ApiCtx,
+  botName: string,
+  scopes: readonly string[],
+  services: readonly string[],
+  allOwn = true,
+): Promise<string | null> {
+  let hasOrg = false;
+  const channelRefs: string[] = [];
+  for (const scope of scopes) {
+    const { kind, ref } = parseScopeId(scope);
+    if (kind === "org") hasOrg = true;
+    else if (kind === "channel" && ref) channelRefs.push(ref);
+  }
+  const publicChannels: string[] = [];
+  if (channelRefs.length) {
+    const byId = await ctx.deps.directory
+      .channelsByIds(tenantOf(ctx), channelRefs)
+      .catch(swallowAs("credential guard: channels", new Map()));
+    for (const ref of channelRefs) {
+      const ch = byId.get(ref);
+      if (ch?.isPrivate !== true) publicChannels.push(`#${ch?.name || ref}`);
+    }
+  }
+  if (!hasOrg && !publicChannels.length) return null;
+  const branding = await resolveBranding(ctx.deps.config, orgScope(ctx.deps), ctx.deps.brandingDefault);
+  const org = branding.orgName?.trim() || "your organization";
+  const fmt = new Intl.ListFormat("en", { type: "conjunction" });
+  const uniqueServices = [...new Set(services)];
+  const ownerPrefix = allOwn ? "your" : "the attached";
+  const credPhrase = `${ownerPrefix} ${fmt.format(uniqueServices)} ${uniqueServices.length === 1 ? "credential" : "credentials"}`;
+  if (publicChannels.length)
+    return `Anyone in ${org} can join ${fmt.format(publicChannels)} and use ${credPhrase} through ${botName}.`;
+  return `Anyone in ${org} can use ${credPhrase} through ${botName}.`;
+}
+
 async function granteeLabel(
   ctx: ApiCtx,
   scope: string,
   teamNames?: ReadonlyMap<string, string>,
 ): Promise<string | undefined> {
-  const [kind, ...rest] = scope.split(":");
-  const ref = rest.join(":");
+  const { kind, ref } = parseScopeId(scope);
+  if (!ref) return undefined;
   if (kind === "channel") return ctx.app.channelName(ref).catch(swallowAs(`persona grantee label ${scope}`, undefined));
   if (kind === "personal")
     return (
@@ -150,6 +190,8 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const slack = body.slack;
+  const hasSharedSetup = body.access !== undefined || slack !== undefined;
+  if (hasSharedSetup && !requirePersonAuthority(ctx)) return;
   if (slack === undefined) return respond(ctx, await personas.create(principalId, ctx.body), "persona", 201);
   if (!isObj(slack)) return sendJson(ctx.res, 400, { error: "invalid", message: "slack must be an object" });
   const hasCreate = slack.createChannel !== undefined;
@@ -164,113 +206,31 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
   const checked = await personas.validateCreate(principalId, body);
   if (checked.status !== "ok") return respond(ctx, checked, "persona");
 
-  if (hasExisting) {
-    if (typeof slack.channelId !== "string" || !slack.channelId.trim() || slack.channelId.includes(":"))
-      return sendJson(ctx.res, 400, { error: "invalid", message: "slack.channelId must be a Slack channel id" });
-    const channelId = slack.channelId.trim();
-    const channel = (await ctx.app.directoryChannelsFor(principalId)).find((c) => c.channelId === channelId);
-    if (!channel)
-      return sendJson(ctx.res, 403, {
-        error: "forbidden",
-        message: "You must be a member of that Slack channel to link it.",
-      });
-    const channelScope = pinnedChannelScope(channelId);
-    const existingPin = await personas.pinnedIn([channelScope]);
-    if (existingPin.has(channelScope))
-      return sendJson(ctx.res, 400, {
-        error: "invalid",
-        message: `${channelScope} already has another persona pinned; unpin it there first`,
-      });
-    if (!channel.isPrivate) {
-      const botToken = await workspaceSlackBotToken(ctx);
-      if (botToken) {
-        const joined = await slackApiCall(ctx, botToken, "conversations.join", { channel: channelId });
-        if (!joined.ok && joined.error !== "already_in_channel")
-          return sendJson(ctx.res, 400, {
-            error: "slack_channel_join_failed",
-            message: `Couldn't join #${channel.name} in Slack (${joined.error ?? "unknown error"}).`,
-          });
-      }
-    }
-    const created = await personas.create(principalId, {
-      ...body,
-      access: mergePinnedChannel(checked.value.access, channelScope),
-    });
-    if (created.status !== "ok") return respond(ctx, created, "persona");
-    return sendJson(ctx.res, 201, {
-      persona: created.value,
-      slackChannel: { channelId: channel.channelId, name: channel.name, isPrivate: channel.isPrivate === true },
-    });
+  const provisioned = await provisionPersonaSlackChannel(
+    {
+      tenant: tenantOf(ctx),
+      personas,
+      slackInstallation: ctx.deps.slackInstallation,
+      ...(ctx.deps.slackEnvBotToken ? { slackEnvBotToken: ctx.deps.slackEnvBotToken } : {}),
+      ...(ctx.deps.slackWebClient ? { slackWebClient: ctx.deps.slackWebClient } : {}),
+      ...(ctx.deps.teams ? { teams: ctx.deps.teams } : {}),
+      directory: ctx.deps.directory,
+      channelMember: (chId, pid) => ctx.app.channelMember(chId, pid),
+      upsertChannels: (...args) => ctx.app.upsertChannels(...args),
+    },
+    principalId,
+    body,
+    checked.value.access,
+    slack,
+  );
+  if (!provisioned.ok) {
+    if ("personaResult" in provisioned) return respond(ctx, provisioned.personaResult, "persona");
+    return sendJson(ctx.res, provisioned.status, { error: provisioned.error, message: provisioned.message });
   }
-
-  const spec = slack.createChannel;
-  if (!isObj(spec) || typeof spec.name !== "string")
-    return sendJson(ctx.res, 400, { error: "invalid", message: "slack.createChannel.name must be a string" });
-  if (spec.isPrivate !== undefined && typeof spec.isPrivate !== "boolean")
-    return sendJson(ctx.res, 400, { error: "invalid", message: "slack.createChannel.isPrivate must be a boolean" });
-  const channelName = normalizeNewChannelName(spec.name);
-  if (!channelName)
-    return sendJson(ctx.res, 400, { error: "invalid", message: "Slack channel name must contain letters or digits" });
-  const botToken = await workspaceSlackBotToken(ctx);
-  if (!botToken)
-    return sendJson(ctx.res, 400, {
-      error: "slack_not_configured",
-      message: "Slack is not configured on this workspace.",
-    });
-  const hasOrgGrant = checked.value.access.some((entry) => parseScopeId(entry.scopeId).kind === "org");
-  const isPrivate = spec.isPrivate ?? !hasOrgGrant;
-  const createdChannel = await slackApiCall(ctx, botToken, "conversations.create", {
-    name: channelName,
-    is_private: isPrivate,
-  });
-  if (!createdChannel.ok || !createdChannel.channel?.id) {
-    const code = createdChannel.error ?? "unknown";
-    const message =
-      code === "name_taken"
-        ? `A Slack channel named #${channelName} already exists. Pick a different name or link the existing channel.`
-        : `Couldn't create #${channelName} in Slack (${code}).`;
-    return sendJson(ctx.res, 400, {
-      error: code === "name_taken" ? "slack_channel_exists" : "slack_channel_create_failed",
-      message,
-    });
-  }
-  const createdId = createdChannel.channel.id;
-  const createdName = createdChannel.channel.name || channelName;
-  const createdPrivate = createdChannel.channel.is_private ?? isPrivate;
-  let created: PersonaResult<Awaited<ReturnType<typeof personas.create>> extends PersonaResult<infer T> ? T : never>;
-  try {
-    created = await personas.create(principalId, {
-      ...body,
-      access: mergePinnedChannel(checked.value.access, pinnedChannelScope(createdId)),
-    });
-  } catch (error) {
-    await slackApiCall(ctx, botToken, "conversations.archive", { channel: createdId }).catch(
-      swallowAs("persona create: rollback archive slack channel", null),
-    );
-    throw error;
-  }
-  if (created.status !== "ok") {
-    await slackApiCall(ctx, botToken, "conversations.archive", { channel: createdId }).catch(
-      swallowAs("persona create: rollback archive slack channel", null),
-    );
-    return respond(ctx, created, "persona");
-  }
-  const invite = await inviteAccessToSlackChannel(ctx, botToken, createdId, checked.value.access);
-  const roster = invite.principals.map((pid) => ({ channelId: createdId, principalId: pid }));
-  await ctx.app
-    .upsertChannels(
-      [{ channelId: createdId, name: createdName, isPrivate: createdPrivate }],
-      roster,
-      Date.now(),
-      [createdId],
-      [],
-      true,
-    )
-    .catch(swallowAs("persona create: directory upsert channel", false));
   return sendJson(ctx.res, 201, {
-    persona: created.value,
-    slackChannel: { channelId: createdId, name: createdName, isPrivate: createdPrivate, invited: invite.invited },
-    ...(invite.warning ? { slackWarning: invite.warning } : {}),
+    persona: provisioned.persona,
+    slackChannel: provisioned.slackChannel,
+    ...(provisioned.slackWarning ? { slackWarning: provisioned.slackWarning } : {}),
   });
 }
 

@@ -322,6 +322,26 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.length > 0 ? (rows[0]!.is_private as boolean) : undefined;
     },
 
+    async channelsByIds(tenant, channelIds) {
+      if (!channelIds.length) return new Map();
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          "SELECT channel_id, name, is_private FROM directory_channels WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])",
+          [tenant.id, orgId, [...new Set(channelIds)]],
+        );
+      return new Map(
+        rows.map((row) => [
+          row.channel_id as string,
+          {
+            channelId: row.channel_id as string,
+            name: row.name as string,
+            isPrivate: row.is_private as boolean,
+          },
+        ]),
+      );
+    },
+
     async resolveGroupByParticipants(participants, surface) {
       const key = groupParticipantsKey(participants);
       if (!key) return { kind: "none" };
