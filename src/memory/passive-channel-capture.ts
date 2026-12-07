@@ -268,11 +268,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         break;
       } catch (error) {
         if (signal.aborted) return;
-        if (
-          isTerminalExtractionError(error) &&
-          !(error instanceof MalformedExtractionError) &&
-          extractable.length > 1
-        ) {
+        if (isTerminalExtractionError(error) && extractable.length > 1) {
           const keep = Math.floor(extractable.length / 2);
           let seen = 0;
           end = slice.findIndex((entry) => entry.item !== undefined && ++seen === keep) + 1;

@@ -814,6 +814,81 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
   poisonMode = "500";
   await capture.tick();
   assert.equal(errorTenants.at(-1), testTenant.id);
+
+  await withTenant(testTenant.id, async () => {
+    await surfaceCache.ingest([
+      msg("C_SIZE", "30.1", "Live passive before backfill", { authorId: "U07ALICE7", createdAt: 100 }),
+    ]);
+    await surfaceCache.ingest(
+      [
+        msg("C_SIZE", "30.0", "Historical before bot", { authorId: "U07ALICE7", handled: true, createdAt: 50 }),
+        msg("C_SIZE", "30.1", "Live passive before backfill", { authorId: "U07ALICE7", handled: true, createdAt: 100 }),
+      ],
+      { backfill: true },
+    );
+    const afterBackfill = await surfaceCache.readMessages("C_SIZE");
+    const hist = afterBackfill.find((m) => m.ts === "30.0")!;
+    const live = afterBackfill.find((m) => m.ts === "30.1")!;
+    assert.equal(hist.handled, true);
+    assert.equal(hist.memoryClaimed, true);
+    assert.equal(live.handled, undefined);
+    assert.equal(live.memoryClaimed, undefined);
+  });
+
+  let releaseAbort!: () => void;
+  let started!: () => void;
+  const inFlightStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let loseLease!: () => void;
+  let abortRun = true;
+  const abortErrors: unknown[] = [];
+  const abortCapture = createPassiveChannelCapture({
+    agent: {
+      oneShot: async (_sys, prompt, _purpose, signal) => {
+        if (abortRun) {
+          started();
+          await new Promise<void>((resolve) => {
+            releaseAbort = resolve;
+            signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return undefined;
+        }
+        return prompt.includes("Live passive before backfill")
+          ? JSON.stringify([{ text: "Live passive survived backfill", sensitivity: "ordinary" }])
+          : "[]";
+      },
+    },
+    memory,
+    surfaceCache,
+    directory,
+    leaderLease: {
+      hold: (_key, fn) =>
+        fn(
+          new Promise<void>((resolve) => {
+            loseLease = resolve;
+          }),
+        ),
+    },
+    quietMs: 0,
+    onError: (e) => abortErrors.push(e),
+  });
+  const firstTick = abortCapture.tick();
+  await inFlightStarted;
+  loseLease();
+  releaseAbort();
+  await firstTick;
+  assert.equal(abortErrors.length, 0);
+  await withTenant(testTenant.id, async () => {
+    assert.equal((await surfaceCache.readMessages("C_SIZE")).find((m) => m.ts === "30.1")?.memoryClaimed, undefined);
+  });
+  abortRun = false;
+  await abortCapture.tick();
+  assert.equal(abortErrors.length, 0);
+  assert.match(
+    await withTenant(testTenant.id, () => memory.read(scopeId("channel", "C_SIZE"))),
+    /Live passive survived backfill/,
+  );
 });
 
 test("orchestrator forwards overheard only on unmirrored internal turns writing to a shared notebook scope", async () => {

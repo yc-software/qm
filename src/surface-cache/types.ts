@@ -166,7 +166,10 @@ export interface MemoryClaimTarget {
 export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export interface SurfaceCache {
-  ingest(events: IngestEvent[], opts?: { rooms?: readonly RoomHold[] }): Promise<{ upserted: number }>;
+  ingest(
+    events: IngestEvent[],
+    opts?: { rooms?: readonly RoomHold[]; backfill?: boolean },
+  ): Promise<{ upserted: number }>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
   claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;

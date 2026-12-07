@@ -145,7 +145,7 @@ export function createPostgresSurfaceCache(
   }
 
   return {
-    async ingest(events, { rooms = [] } = {}) {
+    async ingest(events, { rooms = [], backfill = false } = {}) {
       if (!events.length && !rooms.length) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
@@ -164,7 +164,7 @@ export function createPostgresSurfaceCache(
           const [surface, account] = keyOf(e);
           const res = await client.query(
             `INSERT INTO channel_messages(org_id, container, ts, sub, author_id, author_name, text, mentions, self, bot, mentions_self, edited_at, deleted, handled, created_at, deleted_at, broadcast, subtype, bot_id, raw, surface, account, ambient_claimed, memory_claimed)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($18::boolean, FALSE),$19,$20,$21::jsonb,$22,$23,FALSE,$24::boolean)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($18::boolean, FALSE),$19,$20,$21::jsonb,$22,$23,FALSE,$24::boolean OR $25::boolean)
              ON CONFLICT (tenant_id, org_id, surface, account, container, ts) DO UPDATE SET
                sub = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) OR NOT $17 THEN channel_messages.sub ELSE EXCLUDED.sub END,
                subtype = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.subtype ELSE COALESCE(EXCLUDED.subtype, channel_messages.subtype) END,
@@ -181,9 +181,10 @@ export function createPostgresSurfaceCache(
                edited_at = CASE WHEN channel_messages.deleted OR EXCLUDED.deleted THEN channel_messages.edited_at ELSE GREATEST(COALESCE(EXCLUDED.edited_at, 0), COALESCE(channel_messages.edited_at, 0)) END,
                deleted = channel_messages.deleted OR EXCLUDED.deleted,
                deleted_at = COALESCE(channel_messages.deleted_at, EXCLUDED.deleted_at),
-               handled = channel_messages.handled OR EXCLUDED.handled,
+               handled = CASE WHEN $25::boolean THEN channel_messages.handled ELSE channel_messages.handled OR EXCLUDED.handled END,
                memory_claimed = CASE
                  WHEN $24::boolean THEN TRUE
+                 WHEN $25::boolean THEN channel_messages.memory_claimed
                  WHEN COALESCE(EXCLUDED.edited_at, 0) > COALESCE(channel_messages.edited_at, 0)
                    AND EXCLUDED.text IS DISTINCT FROM channel_messages.text
                  THEN FALSE
@@ -191,7 +192,7 @@ export function createPostgresSurfaceCache(
                END
              WHERE EXCLUDED.deleted
                 OR COALESCE(EXCLUDED.edited_at, 0) >= COALESCE(channel_messages.edited_at, 0)
-                OR EXCLUDED.handled
+                OR (NOT $25::boolean AND EXCLUDED.handled)
              RETURNING NOT deleted AND COALESCE(edited_at, 0) = COALESCE($12::bigint, 0) AS content_accepted`,
             [
               orgId,
@@ -218,6 +219,7 @@ export function createPostgresSurfaceCache(
               surface,
               account,
               claimMemoryOnIngest,
+              backfill,
             ],
           );
           upserted += res.rowCount ?? 0;

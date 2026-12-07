@@ -64,8 +64,8 @@ const SHARED_ROOM_EXTRACTION_BASE_LINES = [
 
 const SHARED_ROOM_EXTRACTION_PROMPT = [
   ...SHARED_ROOM_EXTRACTION_BASE_LINES,
-  "When a human participant states a genuine standing instruction, rule, or directive to the assistant about",
-  "how future work in this room should be done, record it VERBATIM as a quoted fact",
+  "When a human participant directly addresses the assistant in User said: with a genuine standing instruction, rule, or directive about",
+  "how future work in this room should be done (not in unmentioned Recent channel messages before this turn:), record it VERBATIM as a quoted fact",
   '(e.g. `Directive (Maya): "always run the linter before pushing"`), not a paraphrase.',
   ...EXTRACTION_FOOTER_LINES,
 ].join("\n");
