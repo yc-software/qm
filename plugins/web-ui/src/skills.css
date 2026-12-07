@@ -188,20 +188,18 @@
   padding: 6px 0 0;
 }
 .skills-skeleton span {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 68px;
   height: 40px;
-  background:
-    linear-gradient(var(--secondary), var(--secondary)) 12px 50% / 120px 10px no-repeat,
-    linear-gradient(var(--secondary), var(--secondary)) 200px 50% / calc(var(--w) - 200px) 10px no-repeat;
-  animation: skill-pulse 1.3s ease-in-out infinite;
+  padding-left: 12px;
 }
-:is(.skills-skeleton, .skill-skeleton) span:nth-child(even) {
-  animation-delay: 0.15s;
+.skills-skeleton .bone {
+  width: 120px;
+  height: 10px;
 }
-@keyframes skill-pulse {
-  50% {
-    opacity: 0.45;
-  }
+.skills-skeleton .bone + .bone {
+  width: calc(var(--w) - 200px);
 }
 .skills-empty {
   display: flex;
@@ -400,8 +398,6 @@
   height: 10px;
   margin-bottom: 16px;
   border-radius: 5px;
-  background: var(--secondary);
-  animation: skill-pulse 1.3s ease-in-out infinite;
 }
 .skill-skeleton span:first-child {
   height: 16px;
@@ -734,8 +730,7 @@
 @media (prefers-reduced-motion: reduce) {
   .skill-slash,
   .skill-slash::before,
-  .skill-savebar,
-  :is(.skill-skeleton, .skills-skeleton) span {
+  .skill-savebar {
     animation: none;
     transition: none;
   }
