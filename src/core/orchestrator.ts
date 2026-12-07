@@ -2958,6 +2958,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           useMemory,
           turnInput,
           reply,
+          ...(!external && conversation.kind !== "dm" && importedOverheard.length
+            ? { overheard: importedOverheard }
+            : {}),
+          ...(effectiveSurface?.capabilities.mirrored ? { mirroredSurface: effectiveSurface.kind } : {}),
           spine,
         });
 

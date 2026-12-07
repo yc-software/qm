@@ -63,6 +63,7 @@ import {
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
 import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
 import { createDirectFileUploads, type DirectFileUploads } from "./files/direct-file-upload.ts";
@@ -3054,6 +3055,36 @@ export function buildApp(
   const DEPLOY_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
   const deployMaintenanceSweeper = createSweeper(() => app.maintainApps(), DEPLOY_MAINTENANCE_INTERVAL_MS);
   const liveEditPublishSweeper = createSweeper(() => app.publishDueLiveEdits(), 10_000);
+  const passiveChannelCapture =
+    config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only"
+      ? createPassiveChannelCapture({
+          agent,
+          memory,
+          surfaceCache,
+          directory,
+          leaderLease,
+          quietMs: config.memoryCaptureQuietMs,
+          onError: (e, scope) =>
+            recordAmbientError(
+              {
+                category: "memory",
+                code: "passive_capture_failed",
+                message: errMessage(e),
+                scopeLabel: scope ?? orgScope,
+              },
+              e,
+            ),
+        })
+      : null;
+  const passiveChannelCaptureIntervalMs = Math.max(
+    1_000,
+    Math.min(30_000, config.memoryCaptureQuietMs > 0 ? Math.floor(config.memoryCaptureQuietMs / 2) : 15_000),
+  );
+  const passiveChannelCaptureSweeper = passiveChannelCapture
+    ? createSweeper(() => passiveChannelCapture.tick(), passiveChannelCaptureIntervalMs, {
+        label: "passive-channel-memory",
+      })
+    : null;
   const deepIdleMachineMs = config.deepIdleMachineMs;
   const devIdleMachineMs = config.devIdleMachineMs;
   const SANDBOX_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
@@ -3095,6 +3126,7 @@ export function buildApp(
       ephemeralSessionSweeper.start();
       llmCaptureSweeper?.start();
       semanticMemory.start();
+      passiveChannelCaptureSweeper?.start();
       if (config.skillSyncPollMs > 0) skillSyncEngine.start(config.skillSyncPollMs);
       blobSweeper.start();
       composioReturnSweeper.start();
@@ -3134,6 +3166,8 @@ export function buildApp(
       ephemeralSessionSweeper.stop(),
       llmCaptureSweeper?.stop(),
       semanticMemory.stop(),
+      passiveChannelCapture?.stop(),
+      passiveChannelCaptureSweeper?.stop(),
       skillSyncEngine.stop(),
       idleSweeper?.stop(),
       deployMaintenanceSweeper.stop(),

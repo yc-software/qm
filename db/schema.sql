@@ -746,6 +746,25 @@ CREATE FUNCTION public.claim_org_ambient_flag_tenants() RETURNS TABLE(tenant_id 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'org_ambient_flag'::text FROM org_ambient_flag WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_passive_memory_tenants(p_org_id text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  SELECT DISTINCT cm.tenant_id, 'channel_messages'::text AS id
+  FROM public.channel_messages cm
+  WHERE cm.org_id = p_org_id
+    AND cm.memory_claimed = FALSE
+    AND cm.deleted = FALSE
+    AND cm.handled = FALSE
+    AND cm.self = FALSE
+    AND cm.bot = FALSE
+    AND cm.bot_id IS NULL
+    AND cm.mentions_self = FALSE
+    AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
+    AND length(btrim(cm.text)) > 0
+    AND cm.tenant_id IN (SELECT qm_serving_tenants());
+$$;
+
 CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2185,7 +2204,8 @@ CREATE TABLE public.channel_messages (
     surface text DEFAULT 'slack'::text NOT NULL,
     account text DEFAULT ''::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    ambient_claimed boolean DEFAULT true NOT NULL
+    ambient_claimed boolean DEFAULT true NOT NULL,
+    memory_claimed boolean DEFAULT true NOT NULL
 );
 
 CREATE TABLE public.channel_policy (
@@ -4093,6 +4113,8 @@ CREATE INDEX channel_messages_live_by_container ON public.channel_messages USING
 
 CREATE INDEX channel_messages_tsv ON public.channel_messages USING gin (tsv);
 
+CREATE INDEX channel_messages_unclaimed_memory ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, ts) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
+
 CREATE INDEX channel_policy_history_container ON public.channel_policy_history USING btree (org_id, container, id DESC);
 
 CREATE INDEX consent_links_inbound_id ON public.consent_links USING btree (id);
@@ -5595,3 +5617,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-channel-messages-memory-claimed', '5f92c69e90fec836d4adfc6059768e2c8e2e8a4ae64f57e4a589d6feeaf54783');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');

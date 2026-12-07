@@ -6,12 +6,19 @@ import type { MemoryService } from "./memory-service.ts";
 import { createPerTurnStrategy } from "./strategies/per-turn.ts";
 import { createAgentOnlyStrategy } from "./strategies/agent-only.ts";
 
+export interface MemoryChannelMessage {
+  author: string;
+  text: string;
+  ts?: string;
+}
+
 export interface MemoryStrategy {
   onTurnEnd?(
     ctx: MemoryCaptureMetadata & {
       scopeId: ScopeId;
       input: string;
       reply: string;
+      overheard?: readonly MemoryChannelMessage[];
       actorId?: string;
       audienceScopeId?: ScopeId;
       conversationScopeId?: ScopeId;

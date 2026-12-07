@@ -1,3 +1,4 @@
+import type { ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 export interface SurfaceKey {
@@ -32,6 +33,7 @@ export interface CachedMessage extends SurfaceKey {
   deletedAt?: number;
   handled?: boolean;
   ambientClaimed?: boolean;
+  memoryClaimed?: boolean;
   createdAt: number;
 }
 
@@ -135,12 +137,36 @@ export interface RecalledRoomMessage {
   matched: boolean;
 }
 
+export interface PassiveMemoryBatch {
+  surface: string;
+  account: string;
+  container: string;
+  kind?: "channel" | "dm" | "group";
+  slackRoomKind?: "channel" | "group";
+  rosterCoversAudience?: boolean;
+  messages: CachedMessage[];
+}
+
+export interface MemoryClaimTarget {
+  surface: string;
+  account: string;
+  container: string;
+  ts: string;
+  editedAt?: number;
+}
+
 export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export interface SurfaceCache {
   ingest(events: IngestEvent[], opts?: { rooms?: readonly RoomHold[] }): Promise<{ upserted: number }>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
+  claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;
+  readPendingPassiveMemoryBatches(
+    tenant: Tenant,
+    opts?: { containerLimit?: number; batchLimit?: number },
+  ): Promise<PassiveMemoryBatch[]>;
+  markMemoryClaimed(tenant: Tenant, targets: readonly MemoryClaimTarget[]): Promise<string[]>;
   readMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   revisedSince(container: string, since: number, opts?: RevisedSinceOpts): Promise<CachedMessage[]>;
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
