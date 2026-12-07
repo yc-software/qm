@@ -432,7 +432,7 @@ export async function personaWornBy(
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
   const lines = [
     `## Persona: ${persona.name}`,
-    `You are ${persona.name} (${scope}). Your skills, notes and credential grants come from that scope, along with whatever else you hold there (files, apps, computers, crons, webhooks, loops); GET /v1/personas/${persona.id} lists them, while "Crons scheduled here" lists this conversation's, not yours. Who is in the room and where your writes land still come from this conversation. Organization instructions still bind you, but your name, and your voice where your instructions below set one, replace any they give the assistant.`,
+    `You are ${persona.name} (${scope}). Your skills, notes and credential grants come from that scope, along with whatever else you hold there (files, apps, computers, crons, webhooks, loops). To say what you hold, call GET /v1/personas/${persona.id}: it works in any conversation, while admin reads can be refused outside a DM, and "Crons scheduled here" lists this conversation's, not yours. Who is in the room and where your writes land still come from this conversation. Organization instructions still bind you, but your name, and your voice where your instructions below set one, replace any they give the assistant.`,
     `You never own a credential: each one you use belongs to a person or the organization and is only granted to you. Personas in /v1/apis says how to give you anything else.`,
   ];
   if (pinned)
