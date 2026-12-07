@@ -71,6 +71,7 @@ test("labels prefer the directory, then the stored name, and survive a failing s
     [["personal:ada@acme.test", { name: "ada@acme.test" }]],
   );
   assert.equal(personLabel(uuid, { displayName: "Alex: Support" }), "Alex: Support");
+  assert.equal(personLabel(uuid, { displayName: "Alex:Support" }), "Alex:Support");
   assert.equal(
     personLabel(uuid, { user: user("ada@example.com", { aliases: ["ada@example.com", "U1"], displayName: "U1" }) }),
     "ada@example.com",

@@ -9,9 +9,6 @@ export const UNKNOWN_PERSON = "Unknown person";
 
 const isOpaqueSignIn = (value: string): boolean => value.includes(":") || isUuid(value);
 
-const isOpaqueDisplayName = (value: string): boolean =>
-  isUuid(value) || (value.includes(":") && !value.includes(" ") && !value.includes("\t") && !value.includes("\n"));
-
 const isEmail = (value: string): boolean => /^[^\s@:]+@[^\s@]+$/.test(value.trim());
 
 function realName(
@@ -24,7 +21,7 @@ function realName(
     !trimmed ||
     samePerson(trimmed, principalId) ||
     isTrustedSubject(trimmed) ||
-    isOpaqueDisplayName(trimmed) ||
+    isUuid(trimmed) ||
     aliases?.some((alias) => samePerson(trimmed, alias))
   )
     return undefined;
