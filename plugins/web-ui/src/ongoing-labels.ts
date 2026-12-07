@@ -1,23 +1,24 @@
 import type { SessionBackgroundView } from "./core-bridge.ts";
 import { formatCronDateTime } from "./cron-format.ts";
+import { goalElapsedLabel } from "./goal-strip.ts";
 import { relTime } from "./ui.ts";
 
 export function countLabel(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+function minutesLabel(mins: number): string {
+  return goalElapsedLabel(0, mins * 60_000);
+}
+
 function timeLeftLabel(expiresAt: number, now: number): string {
   const mins = Math.round((expiresAt - now) / 60_000);
-  if (mins <= 0) return "ending";
-  if (mins < 60) return `${mins}m left`;
-  return `${Math.floor(mins / 60)}h ${mins % 60}m left`;
+  return mins <= 0 ? "ending" : `${minutesLabel(mins)} left`;
 }
 
 function runningFor(startedAt: number, now: number): string {
-  const mins = Math.max(0, Math.floor((now - startedAt) / 60_000));
-  if (mins < 1) return "just started";
-  if (mins < 60) return `running ${mins}m`;
-  return `running ${Math.floor(mins / 60)}h ${mins % 60}m`;
+  const mins = Math.floor((now - startedAt) / 60_000);
+  return mins < 1 ? "just started" : `running ${minutesLabel(mins)}`;
 }
 
 type CronView = SessionBackgroundView["crons"][number];
@@ -46,6 +47,10 @@ function cronFailed(c: CronView): boolean {
   return c.lastFire?.status === "failed" || c.lastFire?.status === "refused";
 }
 
+function cronNeedsApproval(c: CronView): boolean {
+  return c.lastFire?.status === "pending_approval";
+}
+
 export function cronTitle(c: CronView): string {
   return c.title?.trim() || "Untitled cron";
 }
@@ -53,14 +58,17 @@ export function cronTitle(c: CronView): string {
 export function cronState(
   c: CronView,
   now = Date.now(),
-): { status: string; alert?: string; hint: string; running: boolean } {
+): { status: string; alert?: string; urgent?: boolean; hint: string; running: boolean } {
   const running = c.lastFire?.status === "running";
-  const next = c.nextFireAt ? nextRunLabel(c.nextFireAt, now) : "paused";
   const hints = [c.nextFireAt ? `Next run ${formatCronDateTime(c.nextFireAt, now)}` : "Paused"];
   if (c.lastFire) hints.push(lastRunHint(c.lastFire));
+  let status = c.nextFireAt ? nextRunLabel(c.nextFireAt, now) : "paused";
+  if (running) status = "running now";
+  else if (cronNeedsApproval(c)) status = "needs your approval";
   return {
-    status: running ? "running now" : next,
-    ...(cronFailed(c) ? { alert: "last run failed" } : {}),
+    status,
+    ...(cronFailed(c) ? { alert: c.lastFire?.status === "refused" ? "last run refused" : "last run failed" } : {}),
+    ...(cronNeedsApproval(c) ? { urgent: true } : {}),
     hint: hints.join(" · "),
     running,
   };
@@ -75,9 +83,17 @@ export function sortedCrons(crons: readonly CronView[]): CronView[] {
 export function cronGroup(
   crons: readonly CronView[],
   now = Date.now(),
-): { detail?: string; status: string; alert?: string; running: boolean } {
+): { detail?: string; status: string; alert?: string; urgent?: boolean; running: boolean } {
   const failed = crons.filter(cronFailed).length;
   const alert = failed ? { alert: `${failed} failed` } : {};
+  const waiting = crons.filter(cronNeedsApproval).length;
+  if (waiting)
+    return {
+      status: `${waiting} need${waiting === 1 ? "s" : ""} your approval`,
+      ...alert,
+      urgent: true,
+      running: false,
+    };
   const running = crons.filter((c) => c.lastFire?.status === "running");
   if (running.length === 1) return { detail: cronTitle(running[0]!), status: "running now", ...alert, running: true };
   if (running.length) return { status: `${running.length} running now`, ...alert, running: true };

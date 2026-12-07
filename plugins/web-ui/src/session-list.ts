@@ -1,6 +1,7 @@
 import { sharedContextLabel, type CoreContext, type CoreProject, type CoreSession } from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
 import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
+import { countLabel } from "./ongoing-labels.ts";
 import { appState, type Me } from "./shell-state.ts";
 
 type ProjectAwareContext = CoreContext & { project?: CoreProject };
@@ -272,9 +273,9 @@ export function backgroundLabel(
     parts.push(
       `goal · ${goalWorkedLabel(goal.activeMs + (goal.runningSince ? Math.max(0, now - goal.runningSince) : 0), goalFloorLabel(goal.floor ?? null))}`,
     );
-  if (jobs > 0) parts.push(`${jobs} background job${jobs === 1 ? "" : "s"} running`);
-  if (watches > 0) parts.push(`${watches} watch${watches === 1 ? "" : "es"} armed`);
-  if (crons > 0) parts.push(`${crons} cron${crons === 1 ? "" : "s"} scheduled here`);
+  if (jobs > 0) parts.push(countLabel(jobs, "background job"));
+  if (watches > 0) parts.push(countLabel(watches, "watch", "watches"));
+  if (crons > 0) parts.push(countLabel(crons, "cron"));
   return parts.length ? { jobs, watches, crons, goal: Boolean(goal), label: parts.join(" · ") } : null;
 }
 

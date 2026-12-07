@@ -1700,16 +1700,13 @@ export function createChatSurface(
 
   ctx.onDensityChange(() => drawActiveChat());
 
+  function chatOffScreen(): boolean {
+    return !readOnly.session() && !ctx.outsideChats && appState.currentView !== "chats";
+  }
+
   function drawActiveChat(agent = chatState.agent, opts: { forceScroll?: boolean } = {}): void {
     const roSession = readOnly.session();
-    if (
-      ctx.composerOnly ||
-      !agent ||
-      agent !== chatState.agent ||
-      !chatState.host ||
-      (!roSession && !ctx.outsideChats && appState.currentView !== "chats")
-    )
-      return;
+    if (ctx.composerOnly || !agent || agent !== chatState.agent || !chatState.host || chatOffScreen()) return;
     for (const message of agent.state.messages) {
       const work = (message as AssistantWork).work;
       if (work?.pendingApprovals) work.pendingApprovals = unresolvedApprovals(work.pendingApprovals);
@@ -2627,6 +2624,7 @@ export function createChatSurface(
     loaded: "",
     error: "",
     unfolded: new Set<OngoingKind>(),
+    subagentWaiting: false,
     openJob: null as string | null,
     output: new Map<string, { text: string; cursor: number; state: "running" | "exited"; exitCode?: number }>(),
     timer: null as ReturnType<typeof setInterval> | null,
@@ -2652,6 +2650,7 @@ export function createChatSurface(
     background.loaded = "";
     background.error = "";
     background.unfolded.clear();
+    background.subagentWaiting = false;
     background.openJob = null;
     background.output.clear();
     background.fetchSeq++;
@@ -2676,7 +2675,10 @@ export function createChatSurface(
 
   function syncBackground(counts: RowIndicators["background"]): void {
     const id = chatState.sessionId;
-    const signature = id && counts ? `${id}:${counts.jobs}:${counts.watches}:${counts.crons}` : "";
+    const signature =
+      id && counts && counts.jobs + counts.watches + counts.crons > 0
+        ? `${id}:${counts.jobs}:${counts.watches}:${counts.crons}`
+        : "";
     if (!signature) {
       armBackgroundTimer(0);
       background.detail = null;
@@ -2706,7 +2708,7 @@ export function createChatSurface(
   }
 
   async function backgroundTick(): Promise<void> {
-    if (document.hidden) return;
+    if (document.hidden || chatOffScreen()) return;
     await refreshBackgroundDetail();
     if (background.openJob) await pollJobOutput(background.openJob);
     const d = background.detail;
@@ -2764,10 +2766,9 @@ export function createChatSurface(
     kind: keyof typeof ONGOING_FOLD,
     rows: OngoingRow[],
     summary: Pick<OngoingRow, "title" | "detail" | "status" | "mark" | "alert" | "urgent">,
-    forceOpen = false,
   ): OngoingRow[] {
     if (rows.length <= ONGOING_FOLD[kind]) return rows;
-    const open = forceOpen || background.unfolded.has(kind);
+    const open = background.unfolded.has(kind);
     const { detail, ...head } = summary;
     return [
       {
@@ -2789,8 +2790,16 @@ export function createChatSurface(
     return rows.length > ONGOING_FOLD[kind] ? rows.map((row) => ({ ...row, bare: true, depth: 1 })) : rows;
   }
 
+  function jobOutputShown(jobs: SessionBackgroundView["jobs"]): boolean {
+    return (
+      jobs.some((j) => j.processId === background.openJob) &&
+      (jobs.length <= ONGOING_FOLD.job || background.unfolded.has("job"))
+    );
+  }
+
   function backgroundRows(): OngoingRow[] {
     const counts = conversationBackground(sessionsState.list, chatState.sessionId, chatState.threadRef);
+    if (background.detail && !jobOutputShown(background.detail.jobs)) background.openJob = null;
     syncBackground(counts);
     const d = background.detail;
     if (!counts && !d) return [];
@@ -2822,6 +2831,7 @@ export function createChatSurface(
         status: crons.status,
         ...(crons.detail ? { detail: crons.detail } : {}),
         ...(crons.alert ? { alert: crons.alert } : {}),
+        ...(crons.urgent ? { urgent: true } : {}),
         ...(crons.running ? { mark: workingMark() } : {}),
       }),
     ];
@@ -2847,12 +2857,11 @@ ${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "L
   }
 
   function watchRow(w: SessionBackgroundView["watches"][number]): OngoingRow {
-    const note = w.instructions?.trim();
     return {
       key: `watch:${w.id}`,
       kind: "watch",
       title: watchTitle(w),
-      ...(note ? { detail: note } : {}),
+      detail: w.instructions?.trim() || w.command,
       status: watchStatus(w),
       tip: watchHint(w),
     };
@@ -2868,6 +2877,7 @@ ${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "L
       tip: state.hint,
       href: deepLinkPath(UI_BASE, "crons", null, null, c.id),
       ...(state.alert ? { alert: state.alert } : {}),
+      ...(state.urgent ? { urgent: true } : {}),
       ...(state.running ? { mark: workingMark() } : {}),
     };
   }
@@ -3019,6 +3029,8 @@ ${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "L
     syncSubagentApprovals(rows);
     subagentUi.ticking = working || waiting;
     syncWorkTicker();
+    if (waiting && !background.subagentWaiting) background.unfolded.add("subagent");
+    background.subagentWaiting = waiting;
     const grouped = rows.length > ONGOING_FOLD.subagent;
     return folded(
       "subagent",
@@ -3029,7 +3041,6 @@ ${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "L
         ...(working ? { mark: workingMark() } : {}),
         ...(waiting ? { urgent: true } : {}),
       },
-      waiting,
     );
   }
 
@@ -3095,7 +3106,7 @@ ${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "L
         detail: goalObjectiveLabel(goal.objective),
         status: goalWorkedLabel(goalWorked(visibleMessages(agent), goal), goal.floor),
         tip: goal.objective,
-        actionsPinned: resumable,
+        live: true,
         actions: readOnly
           ? nothing
           : html`${

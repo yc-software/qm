@@ -511,35 +511,35 @@ test("backgroundLabel: jobs, watches and crons fold into one chip with a spoken 
     watches: 0,
     crons: 0,
     goal: false,
-    label: "1 background job running",
+    label: "1 background job",
   });
   assert.deepEqual(backgroundLabel(2, 1, 0), {
     jobs: 2,
     watches: 1,
     crons: 0,
     goal: false,
-    label: "2 background jobs running · 1 watch armed",
+    label: "2 background jobs · 1 watch",
   });
   assert.deepEqual(backgroundLabel(0, 2, 0), {
     jobs: 0,
     watches: 2,
     crons: 0,
     goal: false,
-    label: "2 watches armed",
+    label: "2 watches",
   });
   assert.deepEqual(backgroundLabel(0, 0, 1), {
     jobs: 0,
     watches: 0,
     crons: 1,
     goal: false,
-    label: "1 cron scheduled here",
+    label: "1 cron",
   });
   assert.deepEqual(backgroundLabel(0, 1, 2), {
     jobs: 0,
     watches: 1,
     crons: 2,
     goal: false,
-    label: "1 watch armed · 2 crons scheduled here",
+    label: "1 watch · 2 crons",
   });
   assert.equal(backgroundLabel(0, 0, 0), null, "nothing running, nothing to say");
 });
@@ -551,7 +551,7 @@ test("rowIndicators: background counts flow through backgroundLabel — zero cou
     watches: 1,
     crons: 0,
     goal: false,
-    label: "2 background jobs running · 1 watch armed",
+    label: "2 background jobs · 1 watch",
   });
   const cronOnly = rowIndicators({ ...saved("1", "web:u:x"), crons: 3 }, null);
   assert.deepEqual(cronOnly.background, {
@@ -559,7 +559,7 @@ test("rowIndicators: background counts flow through backgroundLabel — zero cou
     watches: 0,
     crons: 3,
     goal: false,
-    label: "3 crons scheduled here",
+    label: "3 crons",
   });
   assert.equal(
     rowIndicators({ ...saved("1", "web:u:x"), backgroundJobs: 0, watches: 0, crons: 0 }, null).background,
@@ -575,7 +575,7 @@ test("conversationBackground: resolves the mounted conversation by session id", 
     watches: 1,
     crons: 0,
     goal: false,
-    label: "2 background jobs running · 1 watch armed",
+    label: "2 background jobs · 1 watch",
   });
 });
 
@@ -586,7 +586,7 @@ test("conversationBackground: falls back to threadRef while the conversation is 
     watches: 1,
     crons: 0,
     goal: false,
-    label: "1 watch armed",
+    label: "1 watch",
   });
 });
 

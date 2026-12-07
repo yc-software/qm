@@ -45,6 +45,7 @@ export interface OngoingRow {
   open?: boolean;
   actions?: TemplateResult | typeof nothing;
   actionsPinned?: boolean;
+  live?: boolean;
   below?: TemplateResult | typeof nothing;
   depth?: number;
 }
@@ -143,11 +144,12 @@ function ongoingRow(row: OngoingRow): TemplateResult {
     row.bare ? "bare" : "",
     row.urgent ? "urgent" : "",
     row.open ? "open" : "",
-    hasActions && !row.actionsPinned ? "swap-actions" : "",
+    hasActions && (row.href || row.onClick) && !row.actionsPinned ? "swap-actions" : "",
   ];
   return html`<div
     class=${classes.filter(Boolean).join(" ")}
     role="listitem"
+    aria-live=${row.live ? "polite" : nothing}
     style=${`--ongoing-depth:${row.depth ?? 0}`}
   >
     <div class="ongoing-head">

@@ -195,6 +195,9 @@
 .ongoing-children > .ongoing-row {
   flex: none;
 }
+.ongoing-children:has(.composer-approval-panel, .ongoing-output) {
+  max-height: 42vh;
+}
 .ongoing-children:has(> :nth-child(8)) {
   padding-bottom: 12px;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
