@@ -3,19 +3,7 @@ import { html, render } from "lit";
 import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";
 import { offboardingCard } from "./offboarding.ts";
-import {
-  pageHeader,
-  card,
-  table,
-  badge,
-  bone,
-  boneOf,
-  range,
-  skeleton,
-  skeletonTable,
-  stacked,
-  subline,
-} from "./shared.ts";
+import { pageHeader, card, table, badge, range, skeleton, skeletonCard, stacked, subline } from "./shared.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
 export const userHref = (page: AdminPage, row: { userId?: string | null; principalId?: string | null }) =>
@@ -57,36 +45,7 @@ export async function detail(page: AdminPage) {
         <div class="detail">${body}</div>`,
       page.host,
     );
-  show(
-    skeleton(
-      "Loading user…",
-      html`${bone(24)}
-        <div class="user-resource-links">${range(7).map((i) => boneOf(11, i))}</div>
-        ${card(
-          bone(14),
-          bone(70),
-          skeletonTable(
-            [
-              ["Service", (i) => stacked(boneOf(10, i), boneOf(16, i + 1))],
-              ["Kind", 8],
-              ["Origin", 8],
-              ["Account", 12],
-              ["Added", 14],
-            ],
-            2,
-          ),
-        )}
-        ${card(bone(10), bone(70), bone("100%", "2.5em"))}
-        ${card(
-          bone(10),
-          bone(90),
-          html`${bone(24)}
-            <div class="obactions">${range(3).map((i) => bone(18 - i * 2 + "ch", "34px"))}</div>`,
-        )}`,
-    ),
-    bone(18),
-    bone(30),
-  );
+  show(skeleton("Loading user…", range(3).map(skeletonCard)));
   const [r, kc] = await Promise.all([
     page.api("GET", "/api/users/" + encodeURIComponent(requested)),
     page.api("GET", "/api/keychain?principal=" + encodeURIComponent(requested)),

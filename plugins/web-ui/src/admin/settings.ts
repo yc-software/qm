@@ -2,15 +2,8 @@ import { html, render, nothing } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
-import { bone, pageHeader } from "./shared.ts";
-import {
-  fieldBones,
-  saveButton,
-  settingSkeleton,
-  settingStatus,
-  saveFooter,
-  reviewChange,
-} from "./setting-controls.ts";
+import { pageHeader, skeletonCards } from "./shared.ts";
+import { saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
 import { SettingState, putSetting } from "./setting-state.ts";
 import {
   credentialsCard,
@@ -274,10 +267,6 @@ async function refreshCatalog(view: AdminPage, data: Data) {
 
 let status = "";
 let loading = false;
-const PLACEHOLDERS: Record<string, () => unknown[]> = {
-  models: () => [bone("100%", "180px"), bone("100%", "34px"), fieldBones(1)],
-  customize: () => [bone("100%", "72px"), fieldBones(5), fieldBones(1), bone("100%", "96px"), bone("100%", "96px")],
-};
 export async function mount(next: AdminPage) {
   page = next;
   status = "";
@@ -325,9 +314,9 @@ function template() {
       decisionsCard(),
     ],
   };
-  if (loading && PLACEHOLDERS[view])
+  if (loading)
     return html`<div id="view-governance">
-      ${settingSkeleton(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, "sv-" + view, PLACEHOLDERS[view]!())}
+      ${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}
     </div>`;
   return html`${pageHeader({ actions: view === "credentials" ? credentialActions() : nothing })}
     <div id="view-governance">

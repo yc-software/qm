@@ -1,14 +1,5 @@
-import {
-  cardClass,
-  choiceBones,
-  choiceGroup,
-  settingSkeleton,
-  settingStatus,
-  saveFooter,
-  textField,
-  toggleField,
-} from "./setting-controls.ts";
-import { badge, bone, boneOf, range, skeleton } from "./shared.ts";
+import { cardClass, choiceGroup, settingStatus, saveFooter, textField, toggleField } from "./setting-controls.ts";
+import { badge, skeletonCards } from "./shared.ts";
 import { html, nothing, render } from "lit";
 import type { AdminPage } from "./sections.ts";
 import { putSetting } from "./setting-state.ts";
@@ -81,44 +72,11 @@ async function save(s: SlackSetting) {
   if (r?.ok) s.commit(body);
 }
 
-const connectorBones = (n: number) =>
-  range(n).map(
-    (i) =>
-      html`<div class="credential-row">
-        <div class="credential-main">
-          ${boneOf(10, i)}
-          <div class="hint">${boneOf(18, i + 2)}</div>
-        </div>
-        ${bone("84px", "20px")}
-      </div>`,
-  );
-
-function placeholder() {
-  if (page.view !== "connectors")
-    return settingSkeleton("Loading Slack settings…", "sv-slack-settings", [
-      bone("100%", "72px"),
-      choiceBones(2),
-      bone("100%", "150px"),
-      bone("100%", "34px"),
-    ]);
-  return skeleton(
-    "Loading connectors…",
-    range(2).map(
-      (i) =>
-        html`<section class="card">
-          <div class="head">
-            <h2>${boneOf(12, i)}</h2>
-            <p>${boneOf(64, i + 1)} ${boneOf(48, i + 3)}</p>
-          </div>
-          <div class="body">${connectorBones(2)}</div>
-        </section>`,
-    ),
-  );
-}
-
 function template() {
   if (loading)
-    return html`<div id=${page.view === "connectors" ? "view-connectors" : "view-governance"}>${placeholder()}</div>`;
+    return page.view === "connectors"
+      ? html`<div id="view-connectors">${skeletonCards("Loading connectors…")}</div>`
+      : html`<div id="view-governance">${skeletonCards("Loading Slack settings…", 4)}</div>`;
   return page.view === "connectors"
     ? html`<div id="view-connectors">${connectorsCard()}${builtIns()}</div>`
     : html`<div id="view-governance">

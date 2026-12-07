@@ -1,7 +1,7 @@
 import { html, render } from "lit";
 import type { AdminPage } from "./sections.ts";
-import { spendChart, spendChartSkeleton } from "./spend-chart.ts";
-import { bone, pageHeader, pendingTable, skeleton, card } from "./shared.ts";
+import { spendChart } from "./spend-chart.ts";
+import { pageHeader, table, card, skeletonCards } from "./shared.ts";
 import { userHref } from "./user-detail.ts";
 
 const DAY = 86400000;
@@ -73,13 +73,6 @@ export const spendAsOf = (asOf: number | null | undefined) =>
     ? null
     : html`<p class="subline">Totals as of ${new Date(asOf).toLocaleString()}. Updated every minute.</p>`;
 
-export const spendPending = (body: unknown) =>
-  skeleton(
-    "Loading spend…",
-    html`<p class="subline">${bone(52)}</p>
-      ${body}`,
-  );
-
 const COLUMNS = ["Total", "Live", "Background", "Tokens", "Cache hit"];
 const amounts = (row: any) => [
   { text: usd(row.costUsd), cls: "num" },
@@ -98,7 +91,7 @@ export async function mount(page: AdminPage) {
       >Export CSV</a
     >`,
   });
-  render(html`${header}${spendCustomRange(page, w)}${spendPending(cards(page, w, null))}`, page.host);
+  render(html`${header}${spendCustomRange(page, w)}${skeletonCards("Loading spend…", 3)}`, page.host);
   const r = await page.api("GET", "/api/spend?" + query);
   if (!page.current()) return;
   if (!r.ok)
@@ -110,25 +103,19 @@ export async function mount(page: AdminPage) {
       page.host,
     );
   const d = r.data || {};
-  render(html`${header}${spendCustomRange(page, w)}${spendAsOf(d.asOf)}${cards(page, w, d)}`, page.host);
-}
-
-function cards(page: AdminPage, w: SpendWindow, data: any) {
-  const pending = !data;
-  const d = data || {};
   const org = d.org || {};
-  const charted = d.series?.length;
-  const subtitle = charted
-    ? `${w.from} to ${w.to} (UTC, ${w.bucket} buckets) · ${org.calls || 0} model calls`
-    : "No model calls recorded in this window.";
-  const chart = charted ? spendChart(d) : html`<p class="empty">Nothing to chart yet.</p>`;
-  return html`${card("Spend over time", pending ? bone(58) : subtitle, pending ? spendChartSkeleton(w) : chart)}${card(
-    "Spend per person",
-    "Live is interactive conversation. Background is work nobody is typing into: crons, loops, swarms, webhooks and monitors.",
-    pendingTable(
-      pending,
-      ["Person", ...COLUMNS],
-      () =>
+  render(
+    html`${header}${spendCustomRange(page, w)}${spendAsOf(d.asOf)}${card(
+      "Spend over time",
+      d.series?.length
+        ? `${w.from} to ${w.to} (UTC, ${w.bucket} buckets) · ${org.calls || 0} model calls`
+        : "No model calls recorded in this window.",
+      d.series?.length ? spendChart(d) : html`<p class="empty">Nothing to chart yet.</p>`,
+    )}${card(
+      "Spend per person",
+      "Live is interactive conversation. Background is work nobody is typing into: crons, loops, swarms, webhooks and monitors.",
+      table(
+        ["Person", ...COLUMNS],
         (d.people || []).map((row: any) => [
           {
             node: page.fullAdmin
@@ -138,25 +125,21 @@ function cards(page: AdminPage, w: SpendWindow, data: any) {
           },
           ...amounts(row),
         ]),
-      "No spend recorded in this window.",
-    ),
-  )}${card(
-    "Shared scopes",
-    "Channels, groups and teams are billed to the scope, not to a speaker. These rows plus the people above make up the org total.",
-    pendingTable(
-      pending,
-      ["Scope", ...COLUMNS],
-      () =>
+        "No spend recorded in this window.",
+      ),
+    )}${card(
+      "Shared scopes",
+      "Channels, groups and teams are billed to the scope, not to a speaker. These rows plus the people above make up the org total.",
+      table(
+        ["Scope", ...COLUMNS],
         (d.scopes || []).map((row: any) => [{ text: row.displayName || row.scopeId, cls: "mono" }, ...amounts(row)]),
-      "No shared-scope spend in this window.",
-    ),
-  )}${card(
-    "Spend per cron",
-    "Each cron's scheduled runs, including the subagents they start. A deleted cron keeps its spend under its id.",
-    pendingTable(
-      pending,
-      ["Cron", "Total", "Tokens", "Cache hit"],
-      () =>
+        "No shared-scope spend in this window.",
+      ),
+    )}${card(
+      "Spend per cron",
+      "Each cron's scheduled runs, including the subagents they start. A deleted cron keeps its spend under its id.",
+      table(
+        ["Cron", "Total", "Tokens", "Cache hit"],
         (d.crons || []).map((row: any) => [
           {
             node: html`${
@@ -176,16 +159,17 @@ function cards(page: AdminPage, w: SpendWindow, data: any) {
           { text: Number(row.tokens || 0).toLocaleString(), cls: "num" },
           { text: pct(row.cacheHitRatio), cls: "num" },
         ]),
-      "No cron spend in this window.",
-    ),
-  )}${card(
-    "Spend by model",
-    "Same org spend, split by the model recorded on each call. Unknown model covers calls without a model ID.",
-    pendingTable(
-      pending,
-      ["Model", ...COLUMNS],
-      () => (d.models || []).map((row: any) => [{ text: row.model || "Unknown model", cls: "mono" }, ...amounts(row)]),
-      "No model breakdown available in this window.",
-    ),
-  )}`;
+        "No cron spend in this window.",
+      ),
+    )}${card(
+      "Spend by model",
+      "Same org spend, split by the model recorded on each call. Unknown model covers calls without a model ID.",
+      table(
+        ["Model", ...COLUMNS],
+        (d.models || []).map((row: any) => [{ text: row.model || "Unknown model", cls: "mono" }, ...amounts(row)]),
+        "No model breakdown available in this window.",
+      ),
+    )}`,
+    page.host,
+  );
 }

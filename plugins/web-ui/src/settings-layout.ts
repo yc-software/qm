@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 
 export const settingsSection = (
-  title: unknown,
+  title: string,
   body: unknown,
   o: { card?: boolean; note?: unknown; action?: unknown; id?: string } = {},
 ): TemplateResult => html`

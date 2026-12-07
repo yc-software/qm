@@ -27,6 +27,15 @@ export const skeleton = (label: string, body: unknown) =>
   html`<span class="skeleton-label" role="status">${label}</span>
     <div class="skeleton" aria-hidden="true">${body}</div>`;
 
+export const skeletonCard = () =>
+  card(
+    bone(14),
+    bone(48),
+    range(3).map((i) => html`<p>${boneOf(64, i)}</p>`),
+  );
+
+export const skeletonCards = (label: string, count = 2) => skeleton(label, range(count).map(skeletonCard));
+
 export const pendingTable = (pending: boolean, headers: string[], rows: () => unknown[][], none: string) =>
   pending
     ? skeletonTable(
@@ -52,26 +61,16 @@ export const skeletonTable = (
     options,
   );
 
-export function skeletonList(
-  rows = 10,
-  parts: { icon?: unknown; tag?: number; name?: number; preview?: number; time?: number } = {},
-) {
-  return html`<div class="dense-list">
+export const skeletonList = (rows = 10) =>
+  html`<div class="dense-list">
     ${range(rows).map(
       (i) =>
         html`<div class="dense-row">
-          ${parts.icon ? html`<span class="dense-icon">${parts.icon}</span>` : nothing}<span class="dense-name"
-            >${boneOf(parts.name ?? 18, i)}</span
-          ><span class="dense-preview"
-            >${parts.tag ? html`<span class="dense-tag">${bone(parts.tag)}</span>` : nothing}${boneOf(
-              parts.preview ?? 44,
-              i + 3,
-            )}</span
-          >${parts.time === 0 ? nothing : html`<span class="dense-time">${boneOf(parts.time ?? 7, i + 5)}</span>`}
+          <span class="dense-name">${boneOf(18, i)}</span><span class="dense-preview">${boneOf(44, i + 3)}</span
+          ><span class="dense-time">${boneOf(7, i + 5)}</span>
         </div>`,
     )}
   </div>`;
-}
 
 export const stacked = (primary: unknown, secondary: unknown) =>
   html`<div>

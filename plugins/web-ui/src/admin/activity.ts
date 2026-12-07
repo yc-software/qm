@@ -109,7 +109,6 @@ const COLUMNS: Record<string, (all: boolean) => BoneColumn[]> = {
 };
 const headers = (view: string, all: boolean) => COLUMNS[view]!(all).map(([header]) => header);
 const errorsWrap = (all: boolean) => "errors-table " + (all ? "errors-all" : "errors-scoped");
-const COUNT_WIDTH: Record<string, number> = { errors: 9, audit: 10, egress: 64 };
 
 export async function mount(page: AdminPage) {
   const all = orgWide(page);
@@ -121,7 +120,7 @@ export async function mount(page: AdminPage) {
       : `/api/${page.view}?${scope}`;
   const wrapClass = page.view === "errors" ? errorsWrap(all) : undefined;
   const loaded = await scopedLoad(page, path, {
-    header: { count: bone(COUNT_WIDTH[page.view]!) },
+    header: { count: bone(9) },
     body: bareCard(skeletonTable(COLUMNS[page.view]!(all), 12, { wrapClass })),
   });
   if (!loaded) return;

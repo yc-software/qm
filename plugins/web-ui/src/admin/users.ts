@@ -49,17 +49,7 @@ function placeholder(page: AdminPage) {
     })}${skeleton(
       "Loading users…",
       html`<div class="list-root">
-        ${card(
-          "Users",
-          "",
-          html`<div class="grant-form">
-              <div class="f grow"><label>${bone(4)}</label>${bone("100%", "34px")}</div>
-              <div class="f"><label>${bone(4)}</label>${bone("100%", "34px")}</div>
-              ${bone("86px", "34px")}
-            </div>
-            <p class="status"></p>
-            ${skeletonTable(ROSTER, 6)}`,
-        )}${card("Invitations", INVITATIONS_NOTE, skeletonTable(INVITATIONS, 2))}
+        ${card("Users", "", skeletonTable(ROSTER, 6))}${card("Invitations", INVITATIONS_NOTE, skeletonTable(INVITATIONS, 2))}
       </div>`,
     )}`,
     page.host,

@@ -182,13 +182,7 @@ export async function mount(page: AdminPage) {
       : nothing;
     render(html`${header}${body ?? rows}`, page.host);
   };
-  draw(
-    null,
-    skeleton(
-      "Loading " + KIND_LABEL[kind]!.toLowerCase() + "…",
-      bareCard(skeletonList(14, { tag: orgWide ? 6 : 0, name: 28, preview: 44, time: 6 })),
-    ),
-  );
+  draw(null, skeleton("Loading " + KIND_LABEL[kind]!.toLowerCase() + "…", bareCard(skeletonList(14))));
   const [result] = await Promise.all([page.api("GET", path), loadScopes(page)]);
   if (!page.current()) return;
   if (!result.ok)

@@ -6,6 +6,7 @@ import {
   card,
   empty,
   skeleton,
+  skeletonCard,
   skeletonTable,
   stacked,
   table,
@@ -34,28 +35,11 @@ const skillColumns = (all: boolean): BoneColumn[] => [
   ["", () => bone("62px", "24px")],
 ];
 const installedCard = (body: unknown) => card("Installed skills", "", body);
-const packsCard = (body: unknown) =>
-  card("Skill packs", "Register a repository, then choose which skills to import into each scope.", body);
-const packsSkeleton = () =>
-  packsCard(
-    html`<div class="pack-register">${bone("100%", "34px")}${bone("76px", "34px")}</div>
-      ${bone(8)}${skeletonTable(
-        [
-          ["Pack", 18],
-          ["Skills", 6],
-          ["Trust", 10],
-          ["Status", 10],
-          ["", () => bone("100%", "24px")],
-        ],
-        2,
-      )}`,
-  );
-
 export async function mount(page: AdminPage) {
   const all = orgWide(page);
   const loaded = await scopedLoad(page, "/api/skills?scope=" + enc(page.scope), {
     header: { count: bone(8), search: searchFor(page, () => {}) },
-    body: html`${all ? packsSkeleton() : nothing}${installedCard(
+    body: html`${all ? skeletonCard() : nothing}${installedCard(
       skeletonTable(skillColumns(all), 8, { className: "skills-table" }),
     )}`,
   });
@@ -83,7 +67,7 @@ export async function mount(page: AdminPage) {
     paint();
   };
   const open = async (s: Row) => {
-    detail = skeleton("Loading " + (s.name || s.id) + "…", skillDetailSkeleton(s.name || s.id));
+    detail = skeleton("Loading " + (s.name || s.id) + "…", skeletonCard());
     paint();
     const response = await page.api("GET", `/api/skills/${enc(s.id)}?scope=${enc(s.ownerScopeId || page.scope)}`);
     const group = skills.filter((r) => (r.name || r.id) === (s.name || s.id) && r.createdBy === s.createdBy);
@@ -115,7 +99,7 @@ export async function mount(page: AdminPage) {
         </button>`,
       },
     ]);
-    const pendingPacks = all ? skeleton("Loading skill packs…", packsSkeleton()) : nothing;
+    const pendingPacks = all ? skeleton("Loading skill packs…", skeletonCard()) : nothing;
     return html`${packs ? packCard(page, packs, reload, paint) : pendingPacks}${installedCard(
       table(
         skillColumns(all).map(([title]) => title),
@@ -133,39 +117,6 @@ export async function mount(page: AdminPage) {
   packs = (response.ok && response.data?.packs) || [];
   paint();
 }
-
-const skillDetailSkeleton = (name: string) =>
-  card(
-    name,
-    "",
-    html`<div class="badges">${bone(6)}${bone(3)}${bone(14)}</div>
-      <p class="metric-note">${bone(60)}</p>
-      ${card(
-        bone(10),
-        bone(50),
-        skeletonTable(
-          [
-            ["Scope", 8],
-            ["Status", 6],
-            ["Version", 4],
-            ["", 8],
-          ],
-          2,
-        ),
-      )}
-      ${card(
-        bone(12),
-        bone(44),
-        skeletonTable(
-          [
-            ["Capability", 20],
-            ["Status", 10],
-          ],
-          2,
-        ),
-      )}
-      ${card(bone(12), bone(40), bone("100%", "160px"))}`,
-  );
 
 function skillCard(k: Row, group: Row[], remove: (s: Row) => void) {
   const granted = k.grantedCapabilities || [];
@@ -316,7 +267,9 @@ function packCard(page: AdminPage, packs: Row[], reload: () => void, paint: () =
       },
     ];
   });
-  return html`${packsCard(
+  return html`${card(
+    "Skill packs",
+    "Register a repository, then choose which skills to import into each scope.",
     html`<div class="pack-register">
         ${input("url", "Register a pack: paste a git repo URL of SKILL.md files, then Browse it into scopes")}<button
           type="button"
@@ -343,29 +296,9 @@ function packCard(page: AdminPage, packs: Row[], reload: () => void, paint: () =
   )}${s.browse}`;
 }
 
-const browseCard = (pack: Row, body: unknown) =>
-  card(
-    "Browse: " + pack.url,
-    "Choose target scopes, then import. Eligible skills are added to every selected scope; excluded skills show why. They appear on the Skills page once imported.",
-    body,
-  );
-
 async function browse(page: AdminPage, pack: Row, reload: () => void, paint: () => void) {
   const s = packState;
-  s.browse = skeleton(
-    "Fetching " + pack.url + "…",
-    browseCard(
-      pack,
-      html`${bone(12)}${bone("100%", "72px")}${skeletonTable(
-        [
-          ["", 2],
-          ["Skill", (i) => stacked(boneOf(16, i), boneOf(48, i + 2))],
-          ["", 8],
-        ],
-        4,
-      )}`,
-    ),
-  );
+  s.browse = skeleton("Fetching " + pack.url + "…", skeletonCard());
   paint();
   const response = await page.api("GET", `/api/skill-packs/${enc(pack.id)}/catalog`);
   if (!response.ok || !response.data) {
@@ -409,8 +342,9 @@ async function browse(page: AdminPage, pack: Row, reload: () => void, paint: () 
     (imported(r) && badge("imported", "info")) ||
     (r.eligible ? badge("eligible", "ok") : badge(r.excludeReason || "excluded", "warn"));
   const draw = () => {
-    s.browse = browseCard(
-      pack,
+    s.browse = card(
+      "Browse: " + pack.url,
+      "Choose target scopes, then import. Eligible skills are added to every selected scope; excluded skills show why. They appear on the Skills page once imported.",
       html`<label
           >Add to scopes:
           <select

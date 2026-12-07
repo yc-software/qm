@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { relTime } from "../ui.ts";
-import { badge, bone, denseList, empty, pageHeader, skeleton, skeletonList, type Header } from "./shared.ts";
+import { badge, denseList, empty, pageHeader, skeleton, skeletonCard, skeletonList, type Header } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 
 type Row = Record<string, any>;
@@ -81,13 +81,7 @@ export async function mount(page: AdminPage) {
     })),
     actions: ack ? nothing : html`<a class="link" href=${page.href("ackemoji")}>Ack emoji →</a>`,
   });
-  paint(
-    headerFor(),
-    skeleton(
-      ack ? "Loading ack-emoji picks…" : "Loading judgments…",
-      skeletonList(14, { name: 6, tag: 5, preview: 40, time: 6 }),
-    ),
-  );
+  paint(headerFor(), skeleton(ack ? "Loading ack-emoji picks…" : "Loading judgments…", skeletonList(14)));
   await loadContainers(page);
   const path = ack
     ? "/api/ack-emoji-picks?" +
@@ -160,20 +154,7 @@ async function detail(page: AdminPage, ack: boolean, jid: string, paint: (h: Hea
   const title = ack ? "Ack emoji" : "Judgment";
   const params = { container: page.params.get("container"), decision: page.params.get("decision") };
   const back = { label: ack ? "Ack emoji" : "Judgments", href: page.href(page.view, params) };
-  paint(
-    { back, title, context: bone(8) },
-    skeleton(
-      "Loading " + title.toLowerCase() + "…",
-      html`<div class="detail judg-detail">
-        <div class="judg-decision">
-          <div class="badges">${bone(5)}${bone(30)}</div>
-          ${ack ? nothing : html`<p>${bone(48)}</p>`}
-        </div>
-        <div class="judg-pane-title">${ack ? "Message" : "Judge context"}</div>
-        <div class="judg-prompt">${bone("100%", "220px")}</div>
-      </div>`,
-    ),
-  );
+  paint({ back, title }, skeleton("Loading " + title.toLowerCase() + "…", skeletonCard()));
   await loadContainers(page);
   const result = await page.api(
     "GET",

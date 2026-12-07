@@ -3,33 +3,9 @@ import { html, nothing, render } from "lit";
 import { switchTrack } from "../switch.ts";
 import { classMap } from "lit/directives/class-map.js";
 import type { SettingState } from "./setting-state.ts";
-import { bone, boneOf, range, skeleton } from "./shared.ts";
 
 export const cardClass = (s: SettingState, kind: string, extra: Record<string, boolean> = {}) =>
   classMap({ card: true, [kind]: true, hidden: !s.available, dirty: s.dirty, ...extra });
-
-export const choiceBones = (n: number) =>
-  html`<div class="choice-stack">${range(n).map(() => bone("100%", "48px"))}</div>`;
-
-export const fieldBones = (n: number) =>
-  range(n).map((i) => html`<label>${boneOf(12, i)}</label>${bone("100%", "34px")}`);
-
-export const settingSkeleton = (label: string, kind: string, controls: unknown[]) =>
-  skeleton(
-    label,
-    html`<div class="governance-content">
-      ${controls.map(
-        (control, i) =>
-          html`<section class=${"card setting-row " + kind}>
-            <div class="head">
-              <h2>${boneOf(18, i)}</h2>
-              <p>${boneOf(56, i + 1)} ${boneOf(44, i + 4)}</p>
-            </div>
-            <div class="body">${control}</div>
-          </section>`,
-      )}
-    </div>`,
-  );
 
 export function saveButton(s: SettingState, label = "Apply", disabled = false) {
   return html`<button

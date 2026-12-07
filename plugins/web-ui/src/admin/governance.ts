@@ -1,19 +1,10 @@
-import {
-  cardClass,
-  choiceBones,
-  choiceGroup,
-  saveButton,
-  settingSkeleton,
-  settingStatus,
-  saveFooter,
-  reviewChange,
-} from "./setting-controls.ts";
+import { cardClass, choiceGroup, saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { states, load, patternError, type GovernanceState } from "./governance-state.ts";
 import { putSetting } from "./setting-state.ts";
-import { bone, pageHeader } from "./shared.ts";
+import { pageHeader, skeletonCards } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 
@@ -468,13 +459,7 @@ function draw() {
 const pending = () =>
   failure
     ? html`<p id="governance-loading" class="hint" role="status">${failure}</p>`
-    : settingSkeleton("Loading governance…", "sv-governance", [
-        choiceBones(3),
-        choiceBones(2),
-        choiceBones(2),
-        bone("100%", "120px"),
-        bone("100%", "120px"),
-      ]);
+    : skeletonCards("Loading governance…", 5);
 
 function view() {
   const ready = data && loadedScope === page.scope;

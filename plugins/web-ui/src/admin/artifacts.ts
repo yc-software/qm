@@ -4,13 +4,13 @@ import { cronScheduleDetail, cronScheduleSummary } from "../cron-format.ts";
 import {
   bareCard,
   bone,
-  boneOf,
   card,
   denseList as dense,
   empty,
   pageHeader,
   range,
   skeleton,
+  skeletonCard,
   skeletonList,
   type Header,
 } from "./shared.ts";
@@ -54,24 +54,13 @@ export function searchPage(page: AdminPage, header: Header, body: (q: string) =>
   return paint;
 }
 
-const fileThumb = bone("36px", "28px");
-const LIST_SHAPE: Record<string, Parameters<typeof skeletonList>[1]> = {
-  files: { icon: fileThumb, name: 14, preview: 6, time: 16 },
-  apps: { name: 14, preview: 32, time: 7 },
-  crons: { name: 14, preview: 56, time: 22 },
-};
-
 export async function mount(page: AdminPage) {
   if (page.view === "memory") return memory(page);
   const id = page.view === "crons" ? page.params.get("cron") : null;
   if (id) return cronDetail(page, id);
   const loaded = await scopedLoad(page, scoped(page, page.view), {
-    header: {
-      count: bone(7),
-      search: searchFor(page, () => {}),
-      actions: page.view === "files" ? bone("72px", "34px") : nothing,
-    },
-    body: bareCard(skeletonList(12, LIST_SHAPE[page.view])),
+    header: { count: bone(7), search: searchFor(page, () => {}) },
+    body: bareCard(skeletonList(12)),
   });
   if (!loaded) return;
   (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, loaded.data, loaded.header);
@@ -238,28 +227,8 @@ function crons(page: AdminPage, data: Row, header: Header) {
   );
 }
 
-const firesCard = (body: unknown) =>
-  card(
-    "Recent fires",
-    "Each fire is a session. Click one to read its transcript. Dimmed fires delivered nothing.",
-    body,
-  );
-const firesSkeleton = () => skeletonList(5, { name: 7, preview: 30, time: 8 });
-const cronPlaceholder = (): Placeholder => ({
-  header: { title: bone(20), context: bone(6) },
-  body: html`<div class="factlist">
-      ${range(6).map(
-        (i) =>
-          html`<div class="fk">${boneOf(9, i)}</div>
-            <div class="fv">${boneOf(30, i + 3)}</div>`,
-      )}
-    </div>
-    <div class="credential-actions" style="margin:0 0 18px">${bone("112px", "28px")}${bone("118px", "28px")}</div>
-    ${card(bone(6), bone(26), bone("100%", "3em"))}${firesCard(firesSkeleton())}`,
-});
-
 async function cronDetail(page: AdminPage, id: string) {
-  const placeholder = cronPlaceholder();
+  const placeholder: Placeholder = { header: { title: bone(20) }, body: range(3).map(skeletonCard) };
   paintSkeleton(page, { back: back(page) }, placeholder);
   await scopeRows(page);
   if (!page.current()) return;
@@ -408,11 +377,13 @@ async function cronDetail(page: AdminPage, id: string) {
               )
             : nothing
         }
-        ${firesCard(
+        ${card(
+          "Recent fires",
+          "Each fire is a session. Click one to read its transcript. Dimmed fires delivered nothing.",
           html`${
             (error && empty(error)) ||
             (fires === null
-              ? skeleton("Loading fires…", firesSkeleton())
+              ? skeleton("Loading fires…", skeletonList(5))
               : dense(fires, fireRow, (s) => page.go(fireRow(s).href), "This cron has never fired."))
           }
           ${
@@ -436,16 +407,6 @@ async function cronDetail(page: AdminPage, id: string) {
 
 const notebookCard = (body: unknown) =>
   card("Notebook", "What the agent remembers in this scope, one fact per row.", body);
-const notebookPlaceholder = (): Placeholder => ({
-  body: notebookCard(
-    html`<ul class="memory-facts">
-        ${range(6).map(
-          (i) => html`<li><span>${boneOf(34, i)}</span>${bone("48px", "34px")}${bone("60px", "34px")}</li>`,
-        )}
-      </ul>
-      <div class="memory-add">${bone("100%", "90px")}${bone("48px", "34px")}</div>`,
-  ),
-});
 const notebookColumns = html`<div class="memory-columns">
   <span>Notebook</span><span>Size</span><span>Last updated</span>
 </div>`;
@@ -456,12 +417,10 @@ async function memory(page: AdminPage) {
     index ? {} : { back: back(page, "memory", {}), title: orgWide(page) ? "Org-wide" : scopeName(page.scope) };
   const placeholder: Placeholder = index
     ? {
-        header: { count: bone(11), search: searchFor(page, () => {}) },
-        body: html`<div class="memory-notebooks">
-          ${notebookColumns}${skeletonList(8, { name: 10, preview: 6, time: 7 })}
-        </div>`,
+        header: { count: bone(7), search: searchFor(page, () => {}) },
+        body: html`<div class="memory-notebooks">${notebookColumns}${skeletonList(8)}</div>`,
       }
-    : notebookPlaceholder();
+    : { body: skeletonCard() };
   paintSkeleton(page, header(), placeholder);
   await scopeRows(page);
   if (!page.current()) return;

@@ -1,6 +1,6 @@
 import { settingsSection } from "../settings-layout.ts";
 import { brandName } from "../ui.ts";
-import { badge, bone, boneOf, range, skeleton } from "./shared.ts";
+import { badge, skeletonCards } from "./shared.ts";
 import { formField, reviewChange, switchField } from "./setting-controls.ts";
 import type { AdminPage } from "./sections.ts";
 import { page, draw } from "./settings.ts";
@@ -212,7 +212,7 @@ export class CredentialState extends SettingState {
   }
 }
 export const credentialState = new CredentialState();
-let keychain: Data | null | undefined;
+let keychain: Data | null = null;
 let usageRows: Data[] = [];
 function label(grantee: string) {
   if (grantee.startsWith("org:")) return "Everyone in this organization";
@@ -260,7 +260,7 @@ async function loadUsage(view: AdminPage) {
 }
 export async function loadCredentials(view: AdminPage) {
   Object.assign(credentialState, { rows: [], listMessage: "", listRetry: false, loading: true });
-  keychain = undefined;
+  keychain = null;
   draw();
   if (view.fullAdmin)
     void view.api("GET", "/api/keychain?summary=1").then((res) => {
@@ -401,13 +401,11 @@ export const credentialActions = () =>
 export const keychainCard = () => {
   if (!page.fullAdmin) return "";
   const ready = keychain && keychain.enabled !== false;
-  const missing = keychain === undefined ? bone(2) : "—";
-  const count = (n: unknown) => (ready ? String(n) : missing);
   return settingsSection(
     "Personal keychains",
     html`<div class="keychain-summary">
-      <strong id="keychain-user-count">${count(keychain?.users)}</strong> users with keychain entries ·
-      <strong id="keychain-standing-count">${count(keychain?.standing)}</strong> standing grants
+      <strong id="keychain-user-count">${ready ? String(keychain!.users) : "—"}</strong> users with keychain entries ·
+      <strong id="keychain-standing-count">${ready ? String(keychain!.standing) : "—"}</strong> standing grants
     </div>`,
     { id: "card-personal-keychains", action: html`<a class="viewlink" href=${page.href("users")}>View users ›</a>` },
   );
@@ -490,27 +488,8 @@ const credentialGroups: [string, string, (c: Data) => boolean][] = [
   ],
   ["From the deployment", "Configured outside this page. Read-only here.", (c) => c.source === "deployment"],
 ];
-const credentialSkeleton = () =>
-  skeleton(
-    "Loading credentials…",
-    range(2).map((group) =>
-      settingsSection(
-        boneOf(14, group),
-        range(3 - group).map(
-          (i) =>
-            html`<div class="cred-row is-locked">
-              <span class="cred-text"
-                ><span class="cred-name">${boneOf(16, i + group)}</span
-                ><span class="cred-meta">${boneOf(30, i + group + 2)}</span></span
-              ><span class="cred-usage">${boneOf(14, i + 4)}</span><span class="cred-end"></span>
-            </div>`,
-        ),
-        { note: boneOf(36, group + 1) },
-      ),
-    ),
-  );
 function credentialRows() {
-  if (credentialState.loading) return credentialSkeleton();
+  if (credentialState.loading) return skeletonCards("Loading credentials…");
   if (credentialState.listMessage)
     return html`${credentialState.listMessage}${credentialState.listRetry ? html`<button class="btn" type="button" style="margin-inline-start: 8px" @click=${() => loadCredentials(page)}>Retry</button>` : null}`;
   if (!credentialState.rows.length) return "No credentials configured.";
