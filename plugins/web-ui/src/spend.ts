@@ -8,7 +8,7 @@ import { api } from "./core-bridge";
 import { cronScheduleSummary } from "./cron-format";
 import type { CronView } from "./crons";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
-import { friendlyPrincipal } from "./scope-labels";
+import { loadScopeLabels, scopePersonLabel } from "./scope-labels";
 import { appState } from "./shell-state";
 
 interface SpendTotals {
@@ -125,7 +125,7 @@ function body(r: SpendReport) {
         ["Cron", "Owner", "Space", "Schedule", "Total"],
         theirs.map((c) => [
           cronLink(c),
-          friendlyPrincipal(c.info.owner),
+          scopePersonLabel(`personal:${c.info.owner}`),
           space(c),
           cronScheduleSummary(c.info),
           num(usd(c.costUsd)),
@@ -186,10 +186,21 @@ export async function mount(page: AdminPage): Promise<void> {
     error = errMessage(e, "Failed to load spend.");
   }
   if (!page.current()) return;
-  render(
-    html`${header}${spendCustomRange(page, w, MAX_DAYS)}${
-      report ? html`${spendAsOf(report.asOf)}${body(report)}` : html`<p class="empty">${error}</p>`
-    }`,
-    page.host,
-  );
+  const draw = () =>
+    render(
+      html`${header}${spendCustomRange(page, w, MAX_DAYS)}${
+        report ? html`${spendAsOf(report.asOf)}${body(report)}` : html`<p class="empty">${error}</p>`
+      }`,
+      page.host,
+    );
+  draw();
+  const owners = (report?.crons ?? [])
+    .filter(named)
+    .filter((c) => !c.owned)
+    .map((c) => `personal:${c.info.owner}`);
+  if (owners.length) {
+    void loadScopeLabels(owners).then((loaded) => {
+      if (loaded && page.current()) draw();
+    });
+  }
 }
