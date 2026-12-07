@@ -1,5 +1,5 @@
 import { html, nothing, render } from "lit";
-import { messageSource, messageSourceLabel, readMessageSource } from "../../../chassis/src/client-surface.ts";
+import { conversationSource, messageSourceLabel, readMessageSource } from "../../../chassis/src/client-surface.ts";
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
@@ -64,9 +64,6 @@ const head = (label: unknown, at: number, extra: unknown = nothing) =>
   html`<span class="entry-label">${label}</span>${extra}<span class="when">${formatMessageTime(at)}</span>`;
 
 const itemSource = (item: Item): string | null => messageSourceLabel(readMessageSource(item.body.source));
-
-const conversationSource = (session: Row): string | null =>
-  messageSourceLabel(readMessageSource(session.firstUserSource) ?? messageSource({ surface: session.surface }));
 
 function unit(u: Row, session: Row) {
   if (u.event) {
@@ -167,7 +164,7 @@ export async function mount(page: AdminPage) {
         title: data.origin?.label || "Conversation",
         context: [
           shortName(scope),
-          conversationSource(session),
+          messageSourceLabel(conversationSource(session.firstUserSource, session.surface)),
           session.createdAt ? "created " + relTime(session.createdAt) : "",
         ]
           .filter(Boolean)

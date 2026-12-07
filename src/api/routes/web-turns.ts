@@ -1,4 +1,4 @@
-import { clientSurfaceOf } from "../../../plugins/chassis/src/client-surface.ts";
+import { clientSurfaceOf, surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
@@ -303,7 +303,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   return submitTurn(ctx, {
     ...replay,
-    ...(surface === "web" ? { surface, clientSurface: clientSurfaceOf(ctx.req.headers) } : { surface }),
+    ...surfaceClient(surface, clientSurfaceOf(ctx.req.headers)),
     approval: approvalOf({ ...p, requestId }),
     ...(idempotencyKey ? { idempotencyKey } : {}),
   });

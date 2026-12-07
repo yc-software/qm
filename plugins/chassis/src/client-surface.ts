@@ -31,6 +31,10 @@ export function messageSource(request: SurfaceClient): MessageSource | undefined
   return request.surface ? { surface: request.surface } : undefined;
 }
 
+export function surfaceClient(surface: string, client: ClientSurface | undefined): SurfaceClient & { surface: string } {
+  return surface === "web" && client ? { surface, clientSurface: client } : { surface };
+}
+
 export function readMessageSource(stored: unknown): MessageSource | undefined {
   if (!stored || typeof stored !== "object") return undefined;
   const { surface, client } = stored as { surface?: unknown; client?: unknown };
@@ -38,11 +42,14 @@ export function readMessageSource(stored: unknown): MessageSource | undefined {
   return surface === "web" && isClientSurface(client) ? { surface, client } : { surface };
 }
 
+export function conversationSource(firstUserSource: unknown, surface: string | null | undefined) {
+  return readMessageSource(firstUserSource) ?? messageSource({ surface: surface ?? undefined });
+}
+
 export function messageSourceLabel(source: MessageSource | undefined): string | null {
   if (!source) return null;
   if (source.client) return CLIENT_SURFACE_LABELS[source.client];
   if (source.surface === "web") return "Web";
-  if (source.surface === "slack") return "Slack";
   return source.surface.charAt(0).toUpperCase() + source.surface.slice(1);
 }
 

@@ -1,5 +1,5 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
-import { messageSource, readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
+import { conversationSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ScopeId, Session } from "../types.ts";
 import type {
   ScopeActivity,
@@ -56,9 +56,7 @@ export function createSessionAdminReads(
         options,
       );
       return rows.map((r) => {
-        const source =
-          readMessageSource(r.first_user_source) ??
-          messageSource({ surface: (r.surface as string | null) ?? undefined });
+        const source = conversationSource(r.first_user_source, r.surface as string | null);
         return {
           id: r.id as string,
           type: r.type as Session["type"],

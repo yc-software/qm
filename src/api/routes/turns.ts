@@ -5,7 +5,11 @@ import { samePerson } from "../../directory/person.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { isClientSurface, SURFACE_BRIEFING_STATE_MAX } from "../../../plugins/chassis/src/client-surface.ts";
+import {
+  isClientSurface,
+  SURFACE_BRIEFING_STATE_MAX,
+  surfaceClient,
+} from "../../../plugins/chassis/src/client-surface.ts";
 import { type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
@@ -139,7 +143,8 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   }
   return {
     request: {
-      ...(rest.surface === "web" && clientSurface ? { ...rest, surface: "web" as const, clientSurface } : rest),
+      ...rest,
+      ...surfaceClient(rest.surface, clientSurface),
       ...(rest.gatewayContext ? { gatewayContext: callerGateway } : {}),
       ...(conversationHeader ? { conversationHeader } : {}),
       ...(clientTools?.length ? { clientTools } : {}),
