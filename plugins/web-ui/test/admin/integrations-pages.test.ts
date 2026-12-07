@@ -117,6 +117,7 @@ test("connectors save the OAuth client and delete it", async () => {
   click(admin, "#conn-save");
   await admin.settle();
   assert.match(admin.document.getElementById("conn-list")!.textContent!, /client cid/);
+  assert.ok(admin.document.querySelector('#conn-list .connector-logo[data-service="github"]'));
   click(admin, '#conn-list [aria-label="Delete Github"]');
   await admin.settle();
   assert.deepEqual(plain(saves), [
