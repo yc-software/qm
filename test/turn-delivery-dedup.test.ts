@@ -128,11 +128,16 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
   ];
   assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "interrupted and failed posts are not counted");
   assert.equal(completedSurfaceEnqueues(entries, 5, "slack"), 0, "entries at or before sinceSeq are excluded");
-  const d = (idempotencyKey: string) => ({ idempotencyKey });
+  const d = (id: string, idempotencyKey: string) => ({ id, idempotencyKey });
   assert.equal(
-    nextPostOrdinal([d("post:r1:slack:C1:t1:1"), d("post:r1:slack:C1:t1:0:interim")], "r1"),
+    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], "r1"),
     2,
     "seeds past the highest persisted ordinal even when slot 0 threw before enqueueing",
+  );
+  assert.equal(
+    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], "r1", { settledIds: new Set(), interrupted: 1, floor: 0 }),
+    1,
+    "seeds onto an unsettled post ordinal when an interrupted call lost its ToolResult after a prior throw",
   );
 
   const noCallIds = [

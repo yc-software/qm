@@ -74,7 +74,11 @@ export interface DeliveryStore {
   existingKeys(idempotencyKeys: string[]): Promise<Set<string>>;
   recordRecipientThread(id: string, recipientThreadRef: string, at: number): Promise<void>;
   listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
-  listBySourceSession(sourceSessionId: string, sourceThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
+  listBySourceSession(
+    sourceSessionId: string,
+    sourceThreadRef: string,
+    opts?: { limit?: number; turnKey?: string },
+  ): Promise<Delivery[]>;
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
 
@@ -291,13 +295,23 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
         .slice(-limit);
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
-      return [...deliveries.values()]
+      const match = [...deliveries.values()]
         .filter(
           (d) => d.provenance?.sourceSessionId === sourceSessionId || d.provenance?.sourceThreadRef === sourceThreadRef,
         )
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-limit);
+        .sort((a, b) => a.createdAt - b.createdAt);
+      if (opts?.turnKey) {
+        const postPrefix = `post:${opts.turnKey}:`;
+        const ackKey = `ack:${opts.turnKey}`;
+        return match.filter(
+          (d) =>
+            d.provenance?.sourceRunId === opts.turnKey ||
+            d.idempotencyKey.startsWith(postPrefix) ||
+            d.idempotencyKey === ackKey,
+        );
+      }
+      const limit = Math.max(1, opts?.limit ?? 20);
+      return match.slice(-limit);
     },
     onEnqueue(listener) {
       return enqueueListeners.add(listener);

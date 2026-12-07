@@ -286,15 +286,23 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       return rows.map(rowToDelivery).reverse();
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
+      const turnKey = opts?.turnKey;
       const rows = await q(
-        `SELECT * FROM deliveries
-          WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
-          ORDER BY created_at DESC, seq DESC
-          LIMIT $3`,
-        [sourceSessionId, sourceThreadRef, limit],
+        turnKey
+          ? `SELECT * FROM deliveries
+              WHERE (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)
+                AND (provenance->>'sourceRunId' = $3 OR starts_with(idempotency_key, $4) OR idempotency_key = $5)
+              ORDER BY created_at ASC, seq ASC`
+          : `SELECT * FROM deliveries
+              WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
+              ORDER BY created_at DESC, seq DESC
+              LIMIT $3`,
+        turnKey
+          ? [sourceSessionId, sourceThreadRef, turnKey, `post:${turnKey}:`, `ack:${turnKey}`]
+          : [sourceSessionId, sourceThreadRef, Math.max(1, opts?.limit ?? 20)],
       );
-      return rows.map(rowToDelivery).reverse();
+      const result = rows.map(rowToDelivery);
+      return turnKey ? result : result.reverse();
     },
     onEnqueue(listener) {
       return enqueueListeners.add(listener);

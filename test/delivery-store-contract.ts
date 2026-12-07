@@ -82,6 +82,25 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     [sourced.id],
     "legacy sourceThreadRef provenance is enough",
   );
+  const forRun = await store.enqueue({
+    destination: { type: "slack", target: "C1:1.0" },
+    text: "turn post",
+    idempotencyKey: "post:run_1:slack:C1:1.0:1",
+    provenance: {
+      trigger: "conversation",
+      surface: "slack",
+      fireKey: "post:run_1:slack:C1:1.0:1",
+      sourceScopeId: "personal:U-carol",
+      sourceThreadRef: "agent:main:cron:c1",
+      sourceSessionId: "source-session",
+      sourceRunId: "run_1",
+    },
+  });
+  assert.deepEqual(
+    (await store.listBySourceSession("source-session", "agent:main:cron:c1", { turnKey: "run_1" })).map((e) => e.id),
+    [forRun.id],
+  );
+  await store.ack(forRun.id, 334);
   await store.ack(sourced.id, 333);
 
   const slackPending = await store.pending("slack");

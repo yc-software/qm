@@ -259,8 +259,20 @@ function candidateKey(target: string, audienceScopeId: ScopeId): string {
 
 const SURFACE_ENQUEUE_ACTIONS = new Set(["post", "reach", "react", "edit", "delete"]);
 
-export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
-  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
+export function surfaceEnqueueState(
+  items: readonly Item[],
+  sinceSeq: number,
+  surfaceTool: string,
+): { succeeded: number; interrupted: number } {
+  const calls: Array<{
+    enqueues: boolean;
+    callId: string | null;
+    done: boolean;
+    succeeded: boolean;
+    interrupted: boolean;
+    resultSeq: number;
+  }> = [];
+  let lastSettledSeq = sinceSeq;
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -269,16 +281,28 @@ export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: numbe
         callId: e.callId,
         done: false,
         succeeded: false,
+        interrupted: false,
+        resultSeq: sinceSeq,
       });
     } else if (e.kind === "ToolResult") {
+      if (e.body.interrupted !== true && e.seq > lastSettledSeq) lastSettledSeq = e.seq;
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
       if (!call) continue;
       call.done = true;
-      call.succeeded = !e.isError && e.body.ok !== false && e.body.interrupted !== true;
+      call.interrupted = e.body.interrupted === true;
+      call.succeeded = !e.isError && e.body.ok !== false && !call.interrupted;
+      call.resultSeq = e.seq;
     }
   }
-  return calls.filter((c) => c.enqueues && c.succeeded).length;
+  return {
+    succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
+    interrupted: calls.filter((c) => c.enqueues && (!c.done || (c.interrupted && c.resultSeq > lastSettledSeq))).length,
+  };
+}
+
+export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
+  return surfaceEnqueueState(items, sinceSeq, surfaceTool).succeeded;
 }
 
 export function parseNonNegativeOrdinal(tail: string): number | undefined {
@@ -287,15 +311,29 @@ export function parseNonNegativeOrdinal(tail: string): number | undefined {
   return Number.isInteger(seq) && seq >= 0 && String(seq) === tail ? seq : undefined;
 }
 
-export function nextPostOrdinal(deliveries: readonly Pick<Delivery, "idempotencyKey">[], turnKey: string): number {
+export function nextPostOrdinal(
+  deliveries: readonly Pick<Delivery, "id" | "idempotencyKey" | "failedReason">[],
+  turnKey: string,
+  opts?: { settledIds?: ReadonlySet<string>; interrupted?: number; floor?: number },
+): number {
   const prefix = `post:${turnKey}:`;
-  let next = 0;
+  let settledNext = opts?.floor ?? 0;
+  const unsettled: number[] = [];
   for (const d of deliveries) {
     if (!d.idempotencyKey.startsWith(prefix)) continue;
     const seq = parseNonNegativeOrdinal(d.idempotencyKey.slice(d.idempotencyKey.lastIndexOf(":") + 1));
-    if (seq !== undefined && seq >= next) next = seq + 1;
+    if (seq === undefined) continue;
+    if (!opts?.settledIds || !opts.interrupted || opts.settledIds.has(d.id) || d.failedReason) {
+      if (seq + 1 > settledNext) settledNext = seq + 1;
+    } else {
+      unsettled.push(seq);
+    }
   }
-  return next;
+  if (opts?.interrupted && unsettled.length) {
+    const pending = unsettled.filter((seq) => seq >= settledNext).sort((a, b) => a - b);
+    if (pending.length) return pending[Math.max(0, pending.length - opts.interrupted)]!;
+  }
+  return settledNext;
 }
 
 export interface TurnPostKeys {

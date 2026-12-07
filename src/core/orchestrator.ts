@@ -200,8 +200,8 @@ import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./orches
 import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
-  completedSurfaceEnqueues,
   nextPostOrdinal,
+  surfaceEnqueueState,
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
@@ -2329,21 +2329,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
         if (partial) {
           const turnItems = filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq }));
-          const succeeded = completedSurfaceEnqueues(turnItems, partial.userSeq, surfaceName);
-          const settledIds = [
-            ...new Set(
-              turnItems
-                .filter(
-                  (e) => e.seq > partial.userSeq && e.kind === "ToolResult" && typeof e.body.deliveryId === "string",
-                )
-                .map((e) => e.body.deliveryId as string),
-            ),
-          ];
-          const settledDeliveries = settledIds.length
-            ? (await Promise.all(settledIds.map((id) => deps.deliveries.get(id)))).filter((d) => d !== null)
-            : [];
-          const persistedNext = settledDeliveries.length ? nextPostOrdinal(settledDeliveries, turnKey) : 0;
-          postKeys.seed(Math.max(persistedNext, succeeded));
+          const { succeeded, interrupted } = surfaceEnqueueState(turnItems, partial.userSeq, surfaceName);
+          const settledIds = new Set(
+            turnItems
+              .filter(
+                (e) => e.seq > partial.userSeq && e.kind === "ToolResult" && typeof e.body.deliveryId === "string",
+              )
+              .map((e) => e.body.deliveryId as string),
+          );
+          const turnDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, { turnKey });
+          postKeys.seed(nextPostOrdinal(turnDeliveries, turnKey, { settledIds, interrupted, floor: succeeded }));
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
         if (partial) {

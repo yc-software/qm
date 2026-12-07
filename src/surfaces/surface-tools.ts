@@ -188,7 +188,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const succeeded = completedSurfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
   if (succeeded > 0) return "settled";
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
-    limit: 100,
+    turnKey: input.runId,
   });
   const keys = turnPostKeys(input.runId);
   const destPrefix = `post:${input.runId}:${defaultDestination.type}:${defaultDestination.target}:`;
