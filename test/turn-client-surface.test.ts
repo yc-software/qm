@@ -172,4 +172,7 @@ test("a conversation takes the source of its first person-sent message, and an o
   );
   await app.turn(say("back again", "ios", "web:U1:summary-older"));
   assert.deepEqual((await sessions.get(older.id))?.firstUserSource, { surface: "web", client: "ios" });
+  const handover = { ...say("handed over", undefined, "web:U1:summary-handover"), spawned: true };
+  await app.turn({ ...handover, sessionSenderId: current.id });
+  assert.equal((await sessions.getByThread("web:U1:summary-handover"))?.firstUserSource, undefined);
 });
