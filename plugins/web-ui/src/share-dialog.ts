@@ -133,6 +133,17 @@ export async function openShare(
     if (existing) return existing.scopeId;
     return `org:${appState.me?.org ?? "default"}`;
   };
+  const rememberBotAccess = (entries: readonly PersonaAccessEntry[]) => {
+    const botLabels: Record<string, string> = {};
+    const botNames: Record<string, string> = {};
+    for (const entry of entries) {
+      const label = entry.label?.trim();
+      if (!label) continue;
+      if (entry.scopeId.startsWith("personal:")) botNames[entry.scopeId] = label;
+      else if (entry.scopeId.startsWith("channel:")) botLabels[entry.scopeId] = label;
+    }
+    rememberScopeLabels(botLabels, botNames);
+  };
   const updateBotShare = async (scope: string, value: string): Promise<Grant[]> => {
     const target = resolveBotScope(scope);
     const isChannelOrGroup = target.startsWith("channel:") || target.startsWith("group:");
@@ -150,36 +161,17 @@ export async function openShare(
       };
       next = prev ? botAccess.map((entry) => (entry.scopeId === target ? updated : entry)) : [...botAccess, updated];
     }
-    await api(`/api/personas/${encodeURIComponent(id)}/access`, {
+    const response = await api<{ access?: PersonaAccessEntry[] }>(`/api/personas/${encodeURIComponent(id)}/access`, {
       method: "PUT",
       body: JSON.stringify({
         access: next.map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
       }),
     });
-    botAccess = next;
+    botAccess = response.access ?? next;
+    rememberBotAccess(botAccess);
     return personaGrantsOf(botAccess);
   };
-  const rememberPicked = (
-    targetScope: string,
-    picker: Pick<DirectoryMatch, "displayName" | "principalId"> | undefined,
-    serverLabels?: Record<string, string>,
-    serverNames?: Record<string, string>,
-  ) => {
-    if (!picker?.displayName) return;
-    if (targetScope.startsWith("personal:") && !serverNames?.[targetScope]) {
-      rememberScopeLabels(picker.principalId ? { [targetScope]: `personal:${picker.principalId}` } : undefined, {
-        [targetScope]: picker.displayName,
-      });
-    } else if (targetScope.startsWith("channel:") && !serverLabels?.[targetScope]) {
-      rememberScopeLabels({ [targetScope]: picker.displayName });
-    }
-  };
-  const change = async (
-    scope: string,
-    value: string,
-    email?: string,
-    picker?: Pick<DirectoryMatch, "displayName" | "principalId">,
-  ) => {
+  const change = async (scope: string, value: string, email?: string) => {
     if (busy) return;
     closeFormMenus();
     busy = true;
@@ -188,7 +180,6 @@ export async function openShare(
     try {
       if (type === "bot") {
         grantees = await updateBotShare(scope, value);
-        rememberPicked(resolveBotScope(scope), picker);
         hooks.onChange?.();
       } else {
         const response = await api<{
@@ -196,7 +187,6 @@ export async function openShare(
           grantees: Grant[];
           labels?: Record<string, string>;
           names?: Record<string, string>;
-          target?: { scope: string };
           invitation?: { emailProblem?: string };
         }>(endpoint, {
           method: "POST",
@@ -204,7 +194,6 @@ export async function openShare(
         });
         publicAccess = response.public === true;
         grantees = response.grantees;
-        rememberPicked(response.target?.scope ?? scope, picker, response.labels, response.names);
         rememberScopeLabels(response.labels, response.names);
         hooks.onChange?.();
         if (response.invitation?.emailProblem)
@@ -384,12 +373,7 @@ export async function openShare(
                             ?disabled=${busy}
                             @click=${() => {
                               if (selected) {
-                                void change(
-                                  selected.scopeId,
-                                  selected.email ? "view" : access,
-                                  selected.email,
-                                  selected,
-                                );
+                                void change(selected.scopeId, selected.email ? "view" : access, selected.email);
                               }
                             }}
                           >
@@ -556,15 +540,7 @@ export async function openShare(
         `/api/personas/${encodeURIComponent(id)}`,
       );
       botAccess = response.persona.access ?? [];
-      const botLabels: Record<string, string> = {};
-      const botNames: Record<string, string> = {};
-      for (const entry of botAccess) {
-        const label = entry.label?.trim();
-        if (!label) continue;
-        if (entry.scopeId.startsWith("personal:")) botNames[entry.scopeId] = label;
-        else if (entry.scopeId.startsWith("channel:")) botLabels[entry.scopeId] = label;
-      }
-      rememberScopeLabels(botLabels, botNames);
+      rememberBotAccess(botAccess);
       publicAccess = false;
       externalSharing = false;
       offers = { org: true, manage: true, email: false, public: false };

@@ -251,7 +251,9 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const principalId = personas && principalOf(ctx, "body");
   if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
   const access = isObj(ctx.body) ? ctx.body.access : undefined;
-  respond(ctx, await personas.setAccess(principalId, ctx.params.id!, access), "access");
+  const result = await personas.setAccess(principalId, ctx.params.id!, access);
+  if (result.status !== "ok") return respond(ctx, result, "access");
+  respond(ctx, { status: "ok", value: await labelPersonaAccess(ctx, principalId, result.value) }, "access");
 }
 
 async function keychainResult<T>(ctx: ApiCtx, fn: () => Promise<PersonaResult<T>>, key: string): Promise<void> {
