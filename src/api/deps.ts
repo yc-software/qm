@@ -31,7 +31,7 @@ export interface ServerDeps extends Core {
   slackInstallationSocketAppId?: SlackSocketAppIdReader;
   slackEnvironmentState?: "absent" | "configured" | "partial";
   slackEnvBotToken?: string;
-  slackEnvTenant?: string | null;
+  slackEnvTenant?: string;
   oauthStateSecret?: string;
   oauthFetch?: FetchLike;
   brokerFetch?: BrokerFetch;

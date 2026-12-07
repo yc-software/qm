@@ -261,7 +261,7 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
       personas,
       slackInstallation: ctx.deps.slackInstallation,
       ...(ctx.deps.slackEnvBotToken ? { slackEnvBotToken: ctx.deps.slackEnvBotToken } : {}),
-      ...(ctx.deps.slackEnvTenant !== undefined ? { slackEnvTenant: ctx.deps.slackEnvTenant } : {}),
+      ...(ctx.deps.slackEnvTenant ? { slackEnvTenant: ctx.deps.slackEnvTenant } : {}),
       ...(ctx.deps.slackWebClient ? { slackWebClient: ctx.deps.slackWebClient } : {}),
       ...(ctx.deps.teams ? { teams: ctx.deps.teams } : {}),
       isActive: (id) => ctx.deps.identity.isInternal(ctx.deps.identity.classify(id)),
@@ -393,8 +393,7 @@ async function restorePersonaVersion(ctx: ApiCtx): Promise<void> {
 }
 
 function withPersonaAccessLock<T>(ctx: ApiCtx, personaId: string, fn: () => Promise<T>): Promise<T> {
-  const key = `persona-access:${tenantOf(ctx).id}:${personaId}`;
-  return ctx.deps.advisoryLock ? ctx.deps.advisoryLock.withLock(key, fn) : fn();
+  return ctx.deps.advisoryLock.withLock(`persona-access:${tenantOf(ctx).id}:${personaId}`, fn);
 }
 
 async function setPersonaAccess(ctx: ApiCtx): Promise<void> {

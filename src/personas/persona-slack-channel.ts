@@ -1,7 +1,12 @@
 import { SLACK_CONVERSATIONS_CREATE_NAME_MAX, slackChannelSlug } from "../../plugins/chassis/src/slack-channel-slug.ts";
 import type { DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
 import { directorySlackId } from "../directory/person.ts";
-import { slackApiCall, workspaceSlackBotToken, type SlackWebClientFactory } from "../slack/web-client.ts";
+import {
+  slackApiCall,
+  workspaceSlackBotToken,
+  type SlackWebClientFactory,
+  type WorkspaceSlackDeps,
+} from "../slack/web-client.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
@@ -16,15 +21,9 @@ interface SlackApiResponse {
   channel?: { id?: string; name?: string; is_private?: boolean };
 }
 
-export interface PersonaSlackDeps {
+export interface PersonaSlackDeps extends WorkspaceSlackDeps {
   tenant: Tenant;
   personas: Pick<PersonaService, "create" | "pinnedIn">;
-  slackInstallation: {
-    get(): Promise<{ botToken?: string } | null>;
-    status?(): Promise<{ configured: boolean; managed?: boolean }>;
-  };
-  slackEnvBotToken?: string;
-  slackEnvTenant?: string | null;
   slackWebClient?: SlackWebClientFactory;
   teams?: Pick<TeamStore, "memberPrincipalIds">;
   isActive(principalId: string): boolean;
@@ -214,6 +213,7 @@ export async function provisionPersonaSlackChannel(
       deps.slackWebClient,
     );
   } catch (error) {
+    reportFailure(`persona create: slack conversations.create (#${channelName})`, error);
     const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
     const rateLimited = code === "slack_webapi_rate_limited_error";
     return {

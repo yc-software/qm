@@ -1165,6 +1165,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   const server = createInsecureTestServer(built.app, {
     ...testCore(built),
     slackEnvBotToken: "synthetic-slack-bot-token",
+    slackEnvTenant: TEST_TENANT,
     slackWebClient: () => ({
       apiCall: async (method: string, payload?: Record<string, unknown>) => {
         slackCalls.push({ method, payload: payload ?? {} });
@@ -1508,6 +1509,7 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
       },
       slackInstallation: { get: async () => null },
       slackEnvBotToken: "synthetic-slack-bot-token",
+      slackEnvTenant: TEST_TENANT,
       slackWebClient: () => ({
         apiCall: async (method: string, payload?: Record<string, unknown>) => {
           calls.push({ method, payload: payload ?? {} });
@@ -1545,6 +1547,7 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
         status: async () => ({ configured: false, managed: true }),
       },
       slackEnvBotToken: "synthetic-slack-bot-token",
+      slackEnvTenant: TEST_TENANT,
       slackWebClient: () => ({
         apiCall: async (method: string) => {
           disabledCalls.push(method);
@@ -1614,7 +1617,6 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
         status: async () => ({ configured: false, managed: false }),
       },
       slackEnvBotToken: "synthetic-slack-bot-token",
-      slackEnvTenant: null,
       slackWebClient: () => ({
         apiCall: async (method: string) => {
           disabledCalls.push(method);
@@ -1657,6 +1659,7 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
       },
       slackInstallation: { get: async () => null },
       slackEnvBotToken: "synthetic-slack-bot-token",
+      slackEnvTenant: TEST_TENANT,
       slackWebClient: () => ({
         apiCall: async (method: string) => {
           refreshCalls.push(method);

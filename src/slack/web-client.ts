@@ -44,13 +44,12 @@ export interface WorkspaceSlackDeps {
     status?(): Promise<{ configured: boolean; managed?: boolean }>;
   };
   slackEnvBotToken?: string;
-  slackEnvTenant?: string | null;
+  slackEnvTenant?: string;
 }
 
-export function envSlackEligible(deps: { slackEnvTenant?: string | null }, tenant?: Tenant | string): boolean {
-  if (deps.slackEnvTenant === undefined) return true;
+export function envSlackEligible(deps: { slackEnvTenant?: string }, tenant?: Tenant | string): boolean {
   const id = typeof tenant === "string" ? tenant : tenant?.id;
-  return deps.slackEnvTenant !== null && id === deps.slackEnvTenant;
+  return Boolean(deps.slackEnvTenant && id && deps.slackEnvTenant === id);
 }
 
 export async function workspaceSlackBotToken(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<string> {

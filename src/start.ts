@@ -96,7 +96,7 @@ export async function startQm(
     ...built,
     slackEnvironmentState: tenant ? slackEnvironmentState : "absent",
     slackEnvBotToken: tenant ? slackConfig?.botToken : undefined,
-    slackEnvTenant: tenant ?? null,
+    ...(tenant ? { slackEnvTenant: tenant } : {}),
     managedSlack,
     openaiApiKey: config.openaiApiKey,
     ...(env.PORTAL_SESSION_SECRET

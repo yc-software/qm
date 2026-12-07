@@ -10,6 +10,7 @@ import { orgId, orgScope } from "../src/config.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
@@ -192,10 +193,11 @@ test("/me says whether the person ever typed in a web chat, not on other chat ho
 test("/me sets slackConnected only when a Slack workspace bot token is configured", async () => {
   const cookie = browserSessionCookie("bob@example.com");
   assert.equal((await me(cookie)).slackConnected, undefined);
-  const withSlack = await serve({ slackEnvBotToken: "synthetic-slack-bot-token" });
+  const withSlack = await serve({ slackEnvBotToken: "synthetic-slack-bot-token", slackEnvTenant: TEST_TENANT });
   assert.equal((await me(cookie, withSlack)).slackConnected, true);
   const disabledManaged = await serve({
     slackEnvBotToken: "synthetic-slack-bot-token",
+    slackEnvTenant: TEST_TENANT,
     slackInstallation: {
       ...built.slackInstallation,
       get: async () => null,
@@ -205,7 +207,6 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
   assert.equal((await me(cookie, disabledManaged)).slackConnected, undefined);
   const multiTenantSlack = await serve({
     slackEnvBotToken: "synthetic-slack-bot-token",
-    slackEnvTenant: null,
   });
   assert.equal((await me(cookie, multiTenantSlack)).slackConnected, undefined);
   const otherTenantSlack = await serve({
