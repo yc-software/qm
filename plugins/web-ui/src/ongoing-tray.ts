@@ -70,6 +70,10 @@ export function failedMark(): TemplateResult {
   return html`<span class="ongoing-alert">${icon(TriangleAlert, 14)}</span>`;
 }
 
+export function ongoingOutput(text: string): TemplateResult {
+  return html`<div class="ongoing-output"><pre>${text}</pre></div>`;
+}
+
 export function ongoingNote(text: string): TemplateResult {
   return html`<div class="ongoing-note">${text}</div>`;
 }

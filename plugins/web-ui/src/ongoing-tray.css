@@ -211,18 +211,23 @@
   padding: 2px 0 2px calc(var(--ongoing-text) - 8px);
 }
 .ongoing-output {
+  display: flex;
+  flex-direction: column-reverse;
   margin: 2px 0 6px var(--ongoing-text);
   padding: 8px 10px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--muted-foreground) 9%, transparent);
   color: color-mix(in srgb, var(--foreground) 82%, transparent);
+  overflow-y: auto;
+  max-height: 30vh;
+}
+.ongoing-output > pre {
+  margin: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
-  overflow-y: auto;
-  max-height: 30vh;
 }
 .ongoing-row > .composer-approval-panel {
   margin: 4px 0 6px var(--ongoing-text);

@@ -235,6 +235,7 @@ import {
   ongoingAction,
   ongoingChildren,
   ongoingIconAction,
+  ongoingOutput,
   ongoingTray,
   type OngoingKind,
   type OngoingRow,
@@ -2850,8 +2851,9 @@ export function createChatSurface(
       open,
       onClick: () => toggleJobOutput(j.processId),
       below: open
-        ? html`<pre class="ongoing-output">
-${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>`
+        ? ongoingOutput(
+            `${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}`,
+          )
         : nothing,
     };
   }
