@@ -14,6 +14,7 @@ import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph, scopeTitle } from "./contexts";
+import { scopePersonLabel } from "./scope-labels";
 import { cronScheduleSummary } from "./cron-format";
 import { appState, can, orgName } from "./shell-state";
 import {
@@ -51,7 +52,6 @@ export interface ManageDeps {
   openSkill: (skillId: string) => void;
   openCron: (cronId: string) => void;
   backToList: () => void;
-  ownerScope: (persona: PersonaView) => string;
   iconNotice: (done: string, persona: PersonaView, warning?: string) => Flash;
   setNotice: (msg: string) => void;
   personaIconTpl: (value: ProjectIcon | null | undefined, size?: number) => TemplateResult;
@@ -76,7 +76,7 @@ export function focusManageField(field: ManageField): void {
 function granteeLabel(scopeId: string): string {
   const [kind, ...rest] = scopeId.split(":");
   const ref = rest.join(":");
-  if (kind === "personal") return ref === appState.me?.user ? "You" : ref;
+  if (kind === "personal") return ref === appState.me?.user ? "You" : scopePersonLabel(scopeId);
   if (kind === "org") return `Everyone at ${orgName()}`;
   if (kind === "team") return `Team ${ref}`;
   return scopeId;

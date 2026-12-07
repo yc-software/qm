@@ -797,6 +797,28 @@ test("share view names channel grantees the viewer can see, and leaves other cha
   assert.deepEqual([labels["channel:CSEEN1"], labels["channel:CHIDDEN"]], ["#qm-infra", undefined]);
 });
 
+test("share view resolves personal display names alongside principal labels for UUID scopes", async () => {
+  const members = new Map([
+    ["U1", { principalId: "U1", displayName: "Ada Lovelace", type: "internal" as const }],
+    ["U2", { principalId: "U2", displayName: "Blair Reeves", type: "internal" as const }],
+  ]);
+  const { app } = apiHarness({
+    getMany: async (ids: readonly string[]) =>
+      new Map(ids.flatMap((id) => (members.has(id) ? [[id, members.get(id)!]] : []))),
+    get: async (id: string) => members.get(id) ?? null,
+    resolve: async () => ({ kind: "none" }),
+  } as Dir);
+  await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [], name: "named" });
+  const call = (handle: (ctx: ApiCtx) => Promise<void>, body: unknown) =>
+    callManage(handle, app, null, "named", body, externalSharingOn, "U1");
+  await call(shareApp, { scope: personalScope("U2"), access: "view" });
+  const { labels, names } = (await call(getAppShares, {})).body;
+  assert.deepEqual(
+    [labels[personalScope("U1")], labels[personalScope("U2")], names[personalScope("U1")], names[personalScope("U2")]],
+    ["personal:U1", "personal:U2", "Ada Lovelace", "Blair Reeves"],
+  );
+});
+
 test("app email grants normalize, dedupe, revoke, and reject external manage without changing the grant", async () => {
   const { app, deploy } = apiHarness();
   await app.deploy({

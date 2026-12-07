@@ -1124,3 +1124,34 @@ test("the icon backfill fills only personas that never had an icon, once", async
   assert.equal((await store.get(cleared.id))?.icon, undefined);
   assert.equal(await store.fillIcon(testTenant, bare.id, { kind: "emoji", value: "🎨" }), false);
 });
+
+test("GET /v1/personas/:id resolves UUID personal scopes from directory and stored user names in one batch", async () => {
+  const { built, personas, enable } = setup();
+  for (const who of [ALICE, BOB, CAROL]) await enable(who);
+  await built.app.upsertDirectory([{ principalId: ALICE, displayName: "Ada Lovelace", type: "internal" }], Date.now());
+  await built.app.upsertChannels([{ channelId: "C_DES", name: "design" }], [], Date.now());
+  await built.users.setDisplayName(BOB, "Blair Reeves");
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  ok(
+    await personas.setAccess(ALICE, ada.id, [
+      { scopeId: scopeId("personal", ALICE), role: "owner" },
+      { scopeId: scopeId("personal", BOB), role: "write" },
+      { scopeId: scopeId("personal", CAROL), role: "read" },
+      { scopeId: "channel:C_DES", role: "read" },
+    ]),
+  );
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  try {
+    const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+    const r = await fetch(`${base}/v1/personas/${ada.id}?principalId=${ALICE}`);
+    const { persona } = (await r.json()) as { persona: { access: Array<{ scopeId: string; label?: string }> } };
+    const byScope = new Map(persona.access.map((entry) => [entry.scopeId, entry.label]));
+    assert.equal(byScope.get(scopeId("personal", ALICE)), "Ada Lovelace");
+    assert.equal(byScope.get(scopeId("personal", BOB)), "Blair Reeves");
+    assert.equal(byScope.get(scopeId("personal", CAROL)), CAROL);
+    assert.equal(byScope.get("channel:C_DES"), "#design");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

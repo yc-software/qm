@@ -9,7 +9,9 @@ import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { parseScopeId, scopeId } from "../../types.ts";
+import { isUuid } from "../../directory/person-refs.ts";
 import { actionApproved } from "../action-approval.ts";
+import { resolvePersonalScopeNames } from "./directory.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
@@ -61,9 +63,7 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.detail(principalId, ctx.params.id!);
   if (result.status !== "ok") return respond(ctx, result, "persona");
-  const access = await Promise.all(
-    result.value.access.map(async (grant) => ({ ...grant, label: await granteeLabel(ctx, grant.scopeId) })),
-  );
+  const access = await labelPersonaAccess(ctx, result.value.access);
   const home = `persona:${result.value.id}`;
   const skills = (await ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)))
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
@@ -115,17 +115,29 @@ type PersonaCron = Pick<
   | "lastFireNote"
 >;
 
-async function granteeLabel(ctx: ApiCtx, scopeId: string): Promise<string | undefined> {
-  const [kind, ...rest] = scopeId.split(":");
-  const ref = rest.join(":");
-  if (kind === "channel")
-    return ctx.app.channelName(ref).catch(swallowAs(`persona grantee label ${scopeId}`, undefined));
-  if (kind === "personal")
-    return (
-      (await ctx.app.directoryMember(ref).catch(swallowAs(`persona grantee label ${scopeId}`, null)))?.displayName ||
-      undefined
-    );
-  return undefined;
+async function labelPersonaAccess<T extends { scopeId: string }>(
+  ctx: ApiCtx,
+  grants: readonly T[],
+): Promise<Array<T & { label: string | undefined }>> {
+  const scopes = grants.map((grant) => grant.scopeId);
+  const hasChannel = scopes.some((scope) => scope.startsWith("channel:"));
+  const [personal, channels] = await Promise.all([
+    resolvePersonalScopeNames(ctx, scopes),
+    hasChannel
+      ? ctx.app.directoryChannels().catch(swallowAs("persona grantee labels: channels", []))
+      : Promise.resolve([]),
+  ]);
+  const channelNames = new Map(channels.map((channel) => [channel.channelId, `#${channel.name.replace(/^#/, "")}`]));
+  return grants.map((grant) => {
+    const { kind, ref } = parseScopeId(grant.scopeId);
+    if (kind === "channel") return { ...grant, label: channelNames.get(ref) };
+    if (kind === "personal") {
+      const found = personal.get(grant.scopeId);
+      const readable = found?.ref && !found.ref.includes(":") && !isUuid(found.ref) ? found.ref : undefined;
+      return { ...grant, label: found?.name ?? readable };
+    }
+    return { ...grant, label: undefined };
+  });
 }
 
 async function createPersona(ctx: ApiCtx): Promise<void> {

@@ -15,6 +15,7 @@ import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
+import { rememberScopeEntries } from "./scope-labels";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
@@ -293,6 +294,8 @@ function personaOwnerScope(persona: PersonaView): string {
   const detail = persona as Partial<PersonaDetail>;
   const ownerGrant = detail.access?.find((g) => g.role === "owner");
   if (ownerGrant) return ownerGrant.scopeId;
+  if (persona.createdBy && persona.createdBy === appState.me?.user && appState.me.personalScope)
+    return appState.me.personalScope;
   if (persona.createdBy) return `personal:${persona.createdBy}`;
   return appState.me?.personalScope ?? "";
 }
@@ -445,7 +448,9 @@ function syncPersonaUrl(personaId: string | null, push = false, manage = false):
 }
 
 async function fetchPersona(id: string): Promise<PersonaDetail> {
-  return (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
+  const persona = (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
+  rememberScopeEntries(persona.access);
+  return persona;
 }
 
 function manageDeps(): ManageDeps {
@@ -469,7 +474,6 @@ function manageDeps(): ManageDeps {
     openSkill: openPersonaSkill,
     openCron: openPersonaCron,
     backToList,
-    ownerScope: personaOwnerScope,
     iconNotice,
     setNotice: (msg) => {
       notice = msg;

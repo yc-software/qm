@@ -761,8 +761,9 @@ async function loadCronShares(id: string): Promise<void> {
     const r = await api<{
       grantees: Array<{ scope: string; permission: "read" | "write" }>;
       labels?: Record<string, string>;
+      names?: Record<string, string>;
     }>(`/api/shares/cron/${encodeURIComponent(id)}`);
-    rememberScopeLabels(r.labels);
+    rememberScopeLabels(r.labels, r.names);
     cronShares.set(id, r.grantees ?? []);
   } catch {
     cronShares.set(id, []);

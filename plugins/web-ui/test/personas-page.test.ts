@@ -48,6 +48,8 @@ let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
 let access = defaultAccess();
+let scopeLabelsReply: { labels: Record<string, string>; names?: Record<string, string> } = { labels: {}, names: {} };
+let shareReply: Record<string, unknown> | null = null;
 let personaGate: Promise<unknown> = Promise.resolve();
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
@@ -110,6 +112,8 @@ const { vite, dom, close } = await browserEnv({
         ],
       });
     }
+    if (path.startsWith("/api/scope-labels")) return json(scopeLabelsReply);
+    if (path.startsWith("/api/shares/") && shareReply) return json(shareReply);
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
     if (path === "/api/contexts")
@@ -176,6 +180,8 @@ beforeEach(() => {
   disabled = false;
   accessError = false;
   access = defaultAccess();
+  scopeLabelsReply = { labels: {}, names: {} };
+  shareReply = null;
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
   window.history.replaceState(null, "", "/bots");
@@ -620,4 +626,72 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
   assert.match(section.textContent ?? "", /Only owners can change who has access: ask Alice Smith or Bob Jones\./);
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
+});
+
+test("Share modal renders display names instead of raw UUIDs for bot and artifact shares", async () => {
+  const ownerUuid = "9a4cc3d9-d316-43c8-a524-0282ec0aff08";
+  const granteeUuid = "4e7b1a02-8c94-4f21-b630-55d19fa80312";
+  const fallbackUuid = "7c8e9f01-2345-4678-9abc-def012345678";
+  const ownerScope = `personal:${ownerUuid}`;
+  const granteeScope = `personal:${granteeUuid}`;
+  const fallbackScope = `personal:${fallbackUuid}`;
+  access = [
+    { scopeId: ownerScope, role: "owner", label: "Ada Lovelace", personasEnabled: true },
+    { scopeId: granteeScope, role: "write", label: "Blair Reeves", personasEnabled: true },
+    { scopeId: fallbackScope, role: "read", personasEnabled: true },
+    { scopeId: "channel:C9", role: "read", label: "#design", personasEnabled: true },
+  ];
+  scopeLabelsReply = {
+    labels: { [fallbackScope]: "personal:casey@acme.com" },
+    names: { [fallbackScope]: "Casey Rivera" },
+  };
+  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
+  appState.me = {
+    user: "ada@acme.com",
+    personalScope: ownerScope,
+    displayName: "Ada Lovelace",
+    org: "acme",
+    companyName: "Acme",
+  };
+  await openShare({ type: "bot", id: "p-ada", title: "Ada", owner: ownerScope });
+  const botDialog = document.querySelector("dialog.share-dialog")!;
+  const botRows = [...botDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
+    (row) => [
+      row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
+      row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
+    ],
+  );
+  assert.deepEqual(botRows, [
+    ["AL", "Ada Lovelace"],
+    ["BR", "Blair Reeves"],
+    ["CR", "Casey Riveracasey@acme.com"],
+    ["", "design"],
+  ]);
+  assert.doesNotMatch(botDialog.textContent ?? "", /9a4cc3d9|4e7b1a02|7c8e9f01/i);
+  botDialog.remove();
+
+  const appOwner = "personal:11112222-3333-4444-5555-666677778888";
+  const appGrantee = "personal:22223333-4444-5555-6666-777788889999";
+  shareReply = {
+    owner: appOwner,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [{ scope: appGrantee, permission: "read" }],
+    labels: { [appOwner]: "personal:UOWNER", [appGrantee]: "personal:blair@acme.com" },
+    names: { [appOwner]: "Dana Mercer", [appGrantee]: "Blair Reeves" },
+  };
+  await openShare({ type: "deploy", id: "launch", title: "Launch", owner: appOwner });
+  const appDialog = document.querySelector("dialog.share-dialog")!;
+  const appRows = [...appDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
+    (row) => [
+      row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
+      row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
+    ],
+  );
+  assert.deepEqual(appRows, [
+    ["DM", "Dana Mercer"],
+    ["BR", "Blair Reevesblair@acme.com"],
+  ]);
+  assert.doesNotMatch(appDialog.textContent ?? "", /11112222|22223333|UOWNER/i);
+  appDialog.remove();
 });

@@ -1,17 +1,18 @@
 import type { DirectoryStore } from "../directory/directory-store.ts";
 import { isTrustedSubject, samePerson } from "../directory/person.ts";
+import { isUuid } from "../directory/person-refs.ts";
 import { swallowAs } from "../util/errors.ts";
 import type { UserRecord, UserStore } from "./user-store.ts";
 
 export const UNKNOWN_PERSON = "Unknown person";
 
-const isOpaqueSignIn = (value: string): boolean => value.includes(":");
+const isOpaqueSignIn = (value: string): boolean => value.includes(":") || isUuid(value);
 
 const isEmail = (value: string): boolean => /^[^\s@:]+@[^\s@]+$/.test(value.trim());
 
 function realName(principalId: string, name: string | null | undefined): string | undefined {
   const trimmed = name?.trim();
-  if (!trimmed || samePerson(trimmed, principalId) || isTrustedSubject(trimmed)) return undefined;
+  if (!trimmed || samePerson(trimmed, principalId) || isTrustedSubject(trimmed) || isUuid(trimmed)) return undefined;
   return trimmed;
 }
 
