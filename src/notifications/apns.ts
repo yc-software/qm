@@ -62,7 +62,7 @@ export function createApnsPush(deps: {
   devices: DurableMap<ApnsDeviceRecord>;
   activity: DurableMap<WebActivityRecord>;
   held: DurableMap<AddressedReplyNotice>;
-  unread: (principalId: string, sessionId: string) => Promise<boolean>;
+  unread: (pairs: readonly { principalId: string; sessionId: string }[]) => Promise<boolean[]>;
   key: ApnsKey;
   senders?: Record<ApnsEnvironment, ApnsSender>;
   now?: () => number;
@@ -154,11 +154,13 @@ export function createApnsPush(deps: {
         waiting.map(([, held]) => held.principalId),
         now() - WEB_ACTIVE_QUIET_MS,
       );
-      const due = await Promise.all(
-        waiting.filter(([, held]) => !active.has(personKey(held.principalId))).map(([id]) => deps.held.take(id)),
+      const taken = await deps.held.takeMany(
+        waiting.filter(([, held]) => !active.has(personKey(held.principalId))).map(([id]) => id),
       );
-      const taken = due.filter((held) => held !== null);
-      const unread = await Promise.all(taken.map((held) => deps.unread(held.principalId, held.notice.sessionId)));
+      if (!taken.length) return;
+      const unread = await deps.unread(
+        taken.map(({ principalId, notice }) => ({ principalId, sessionId: notice.sessionId })),
+      );
       await deliverAll(taken.filter((_, i) => unread[i]));
     },
   };

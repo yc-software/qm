@@ -76,5 +76,12 @@ export function tenantMap<T>(): DurableMap<T> & { reads: string[] } {
       own().delete(id);
       return existing;
     },
+    async takeMany(ids) {
+      return ids.flatMap((id) => {
+        const existing = own().get(id);
+        own().delete(id);
+        return existing === undefined ? [] : [existing];
+      });
+    },
   };
 }

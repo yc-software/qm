@@ -2213,8 +2213,7 @@ export function buildApp(
         devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
         activity: artifactMap<WebActivityRecord>("web_activity"),
         held: heldPushes,
-        unread: async (principalId, sessionId) =>
-          (await sessions.getForParticipant(sessionId, principalId))?.unread === true,
+        unread: async (pairs) => (await sessions.getForParticipants(pairs)).map((s) => s?.unread === true),
         key: config.apns,
       })
     : undefined;

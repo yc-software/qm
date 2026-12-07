@@ -1,6 +1,7 @@
 import { hasAllPeople, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { likeContains } from "../persistence/like.ts";
+import { jsonbStringify } from "../util/text.ts";
 import type { ScopeId, Session } from "../types.ts";
 import type {
   Participant,
@@ -33,21 +34,25 @@ export const preferredParticipant = (alias: string, param: string): string =>
         AND ${samePerson("p2.principal_id", param)}
         AND array_position(${param}::text[], p2.principal_id) < array_position(${param}::text[], ${alias}.principal_id)
    )`;
-export const participantSessionsSql = (extraWhere: string, columns = PARTICIPANT_SESSION_COLUMNS): string =>
+export const participantSessionsSql = (
+  extraWhere: string,
+  columns = PARTICIPANT_SESSION_COLUMNS,
+  people = "$1",
+): string =>
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
           p.read_at AS p_read_at,
           (SELECT count(*) FROM items m
             WHERE m.tenant_id = ${TENANT} AND m.session_id = s.id AND m.kind IN ${USER_KINDS}
               AND m.created_at > to_timestamp(COALESCE(p.read_at, 0) / 1000.0)
-              AND m.body->'mentions' ?| $1::text[]) AS p_mentions,
+              AND m.body->'mentions' ?| ${people}::text[]) AS p_mentions,
           (SELECT ${msOf("MAX(e.created_at)")} FROM items e
             WHERE e.tenant_id = ${TENANT} AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
           ${USER_ACTIVITY} AS user_last_activity,
           ${SEES_ITEMS} AS has_entries
      FROM sessions s
      JOIN participants p ON p.session_id = s.id
-    WHERE ${samePerson("p.principal_id", "$1")}
-      AND ${preferredParticipant("p", "$1")}${extraWhere}`;
+    WHERE ${samePerson("p.principal_id", people)}
+      AND ${preferredParticipant("p", people)}${extraWhere}`;
 
 export async function filterSessionsByParticipants<T extends { id: string }>(
   sessions: Pick<SessionStore, "participantsOfMany">,
@@ -77,6 +82,7 @@ export function createSessionParticipants(
   | "participantScopes"
   | "listParticipantPage"
   | "getForParticipant"
+  | "getForParticipants"
   | "updateParticipantView"
   | "listParticipants"
   | "distinctParticipants"
@@ -180,13 +186,30 @@ export function createSessionParticipants(
       next: more && last ? { activity: Number(last.activity), id: last.id as string } : null,
     };
   };
+  const participantSessionRows = async (
+    pairs: readonly { principalId: string; sessionId: string }[],
+  ): Promise<Array<Record<string, unknown> | undefined>> => {
+    if (!pairs.length) return [];
+    const rows = await q(
+      `SELECT h.i AS pair_index, x.*
+         FROM jsonb_to_recordset($1::jsonb) AS h(i int, session_id text, ids text[])
+        CROSS JOIN LATERAL (${participantSessionsSql(" AND s.id = h.session_id", undefined, "h.ids")} LIMIT 1) x`,
+      [
+        jsonbStringify(
+          pairs.map(({ principalId, sessionId }, i) => ({ i, session_id: sessionId, ids: rosterIds(principalId) })),
+        ),
+      ],
+    );
+    const byPair = new Map(rows.map((row) => [Number(row.pair_index), row]));
+    return pairs.map((_, i) => byPair.get(i));
+  };
   const participantSession = async (
     sessionId: string,
     principalId: string,
     opts?: { shared?: boolean },
   ): Promise<Session | null> => {
-    const rows = await q(participantSessionsSql(" AND s.id = $2"), [rosterIds(principalId), sessionId]);
-    return rows[0] ? rowToParticipantSession(opts?.shared ? { ...rows[0], p_title: null } : rows[0]) : null;
+    const [row] = await participantSessionRows([{ principalId, sessionId }]);
+    return row ? rowToParticipantSession(opts?.shared ? { ...row, p_title: null } : row) : null;
   };
   const participantsOfMany: SessionStore["participantsOfMany"] = async (sessionIds) => {
     const ids = [...new Set(sessionIds)];
@@ -233,6 +256,9 @@ export function createSessionParticipants(
     participantScopes,
     listParticipantPage: participantPage,
     getForParticipant: participantSession,
+
+    getForParticipants: async (pairs) =>
+      (await participantSessionRows(pairs)).map((row) => (row ? rowToParticipantSession(row) : null)),
     addParticipant: (sessionId, principalId, title) => insertParticipants([sessionId], [principalId], title),
     addParticipants: insertParticipants,
     removeParticipant: (sessionId, principalId) => deleteParticipants([sessionId], [principalId]),

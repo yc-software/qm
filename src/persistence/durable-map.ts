@@ -30,6 +30,7 @@ export interface DurableMap<T> {
   deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
   delete(id: string): Promise<void>;
   take(id: string): Promise<T | null>;
+  takeMany(ids: readonly string[]): Promise<T[]>;
   claimIds(): Promise<ClaimedRow[]>;
   claimTenants(): Promise<ClaimedRow[]>;
   deleteBefore(field: Extract<keyof T, string>, cutoff: number): Promise<void>;
@@ -120,6 +121,13 @@ export function createPostgresMap<T>(
     }
     const rows = await pg.q(sql, params);
     return rows.map((row) => [row.id as string, row.json as Omit<T, K>]);
+  }
+  async function takeMany(ids: readonly string[]): Promise<T[]> {
+    if (!ids.length) return [];
+    const res = await withBump((client) =>
+      client.query(`DELETE FROM ${table} WHERE id = ANY($1::text[]) RETURNING json`, [ids]),
+    );
+    return res.rows.map((row) => row.json as T);
   }
   return {
     async all() {
@@ -248,9 +256,9 @@ export function createPostgresMap<T>(
       await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1`, [id]));
     },
     async take(id) {
-      const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
-      return res.rows.length ? (res.rows[0]!.json as T) : null;
+      return (await takeMany([id]))[0] ?? null;
     },
+    takeMany,
   };
 }
 

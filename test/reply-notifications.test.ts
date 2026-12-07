@@ -213,7 +213,7 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
     devices,
     activity: testMap<WebActivityRecord>(),
     held: testMap<AddressedReplyNotice>(),
-    unread: async () => true,
+    unread: async (pairs) => pairs.map(() => true),
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender("development"), production: sender("production") },
   });
@@ -257,8 +257,7 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
     devices,
     activity: testMap<WebActivityRecord>(),
     held,
-    unread: async (principalId, sessionId) =>
-      (await sessions.getForParticipant(sessionId, principalId))?.unread === true,
+    unread: async (pairs) => (await sessions.getForParticipants(pairs)).map((s) => s?.unread === true),
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender, production: sender },
     now: () => clock,
