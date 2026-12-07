@@ -2840,7 +2840,8 @@ export function createChatSurface(
       open,
       onClick: () => toggleJobOutput(j.processId),
       below: open
-        ? html`<pre class="ongoing-output">${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>`
+        ? html`<pre class="ongoing-output">
+${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>`
         : nothing,
     };
   }
@@ -2999,9 +3000,7 @@ export function createChatSurface(
       actions,
       actionsPinned: Boolean(stop),
       below: approvals.length
-        ? ctx.composer.composerApprovalPanel(approvals, (decision) =>
-            resolveSubagentApproval(row.session.id, decision),
-          )
+        ? ctx.composer.composerApprovalPanel(approvals, (decision) => resolveSubagentApproval(row.session.id, decision))
         : nothing,
     };
   }

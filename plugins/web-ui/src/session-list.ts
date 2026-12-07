@@ -1,9 +1,4 @@
-import {
-  sharedContextLabel,
-  type CoreContext,
-  type CoreProject,
-  type CoreSession,
-} from "./core-bridge.ts";
+import { sharedContextLabel, type CoreContext, type CoreProject, type CoreSession } from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
 import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
 import { appState, type Me } from "./shell-state.ts";
