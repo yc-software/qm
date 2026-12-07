@@ -16,6 +16,7 @@ import { icon } from "./icons";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
 import { rememberScopeLabels, scopePerson, scopePersonLabel } from "./scope-labels";
 import { errMessage } from "../../chassis/src/errors";
+import { isUuid } from "../../chassis/src/uuid";
 import { peopleResults, peopleSearch, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
@@ -51,6 +52,13 @@ const grantOf = (entry: PersonaAccessEntry): Grant => ({
 
 function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
   return access.filter((entry) => entry.role !== "owner").map(grantOf);
+}
+
+export function disambiguateScopeLabel(scope: string, label: string, counts: ReadonlyMap<string, number>): string {
+  if (!scope.startsWith("personal:") || (counts.get(label) ?? 0) <= 1) return label;
+  const person = scopePerson(scope);
+  const readable = person && !person.includes(":") && !isUuid(person) && person.toLowerCase() !== label.toLowerCase();
+  return `${label} (${readable ? person : person.slice(-6)})`;
 }
 
 export function scopeIdentity(scope: string, fallbackLabel?: string | null): { avatar: TemplateResult; label: string } {
@@ -438,27 +446,32 @@ export async function openShare(
         }
         <div class="permission-section-label">People with access</div>
         <div class="project-member-list">
-          ${ownerScopes().map((scope) => {
-            const { avatar, label } = scopeIdentity(scope);
-            return html`<div class="permission-row">
-              ${avatar}<span class="permission-person-label" dir="auto">${label}</span
-              ><span class="permission-owner">Owner</span>
-            </div>`;
-          })}
-          ${grantees
-            .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
-            .map((grant) => {
-              const { avatar, label } = scopeIdentity(grant.scope);
+          ${(() => {
+            const owners = ownerScopes().map((scope) => ({ scope, ...scopeIdentity(scope) }));
+            const rows = grantees
+              .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
+              .map((grant) => ({ grant, ...scopeIdentity(grant.scope) }));
+            const counts = new Map<string, number>();
+            for (const row of [...owners, ...rows]) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
+            return html`${owners.map(({ scope, avatar, label }) => {
+              const shown = disambiguateScopeLabel(scope, label, counts);
               return html`<div class="permission-row">
-                ${avatar}<span class="permission-person-label" dir="auto">${label}</span
+                ${avatar}<span class="permission-person-label" dir="auto">${shown}</span
+                ><span class="permission-owner">Owner</span>
+              </div>`;
+            })}${rows.map(({ grant, avatar, label }) => {
+              const shown = disambiguateScopeLabel(grant.scope, label, counts);
+              return html`<div class="permission-row">
+                ${avatar}<span class="permission-person-label" dir="auto">${shown}</span
                 >${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(
                   grant.permission === "write" ? "manage" : "view",
-                  `Access for ${label}`,
+                  `Access for ${shown}`,
                   (value) => void change(grant.scope, value),
                   true,
                 )}
               </div>`;
-            })}
+            })}`;
+          })()}
         </div>
         ${
           offers.org
@@ -485,13 +498,9 @@ export async function openShare(
                                   {
                                     value: "public",
                                     label: "Anyone with the link",
-                                    ...(offers.public && externalSharing
-                                      ? {}
-                                      : {
-                                          disabledHint: offers.public
-                                            ? "An org admin must turn on external app sharing first."
-                                            : "Only the app owner can change public link access.",
-                                        }),
+                                    ...(offers.public && !externalSharing
+                                      ? { disabledHint: "An org admin must turn on external app sharing first." }
+                                      : {}),
                                   },
                                 ]
                               : []),
@@ -556,7 +565,7 @@ export async function openShare(
   }
 }
 
-export const shareButton = (target: Shareable): TemplateResult =>
-  html`<button class="btn" type="button" @click=${() => void openShare(target)}>
+export const shareButton = (target: Shareable, hooks?: Parameters<typeof openShare>[1]): TemplateResult =>
+  html`<button class="btn" type="button" @click=${() => void openShare(target, hooks)}>
     ${icon(Share2, 15)}<span>Share</span>
   </button>`;

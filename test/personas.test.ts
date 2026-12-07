@@ -1154,6 +1154,31 @@ test("GET /v1/personas/:id resolves UUID personal scopes from directory and stor
     assert.equal(byScope.get(scopeId("personal", BOB)), "Blair Reeves");
     assert.equal(byScope.get(scopeId("personal", CAROL)), undefined);
     assert.equal(byScope.get("channel:C_DES"), "#design");
+    const putRes = await fetch(`${base}/v1/personas/${ada.id}/access`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        principalId: ALICE,
+        access: [
+          { scopeId: scopeId("personal", ALICE), role: "owner" },
+          { scopeId: scopeId("personal", BOB), role: "write" },
+          { scopeId: "channel:C_DES", role: "read" },
+        ],
+      }),
+    });
+    const putBody = (await putRes.json()) as { access: Array<{ scopeId: string; label?: string }> };
+    const putMap = new Map(putBody.access.map((entry) => [entry.scopeId, entry.label]));
+    assert.equal(putMap.get(scopeId("personal", ALICE)), "Ada Lovelace");
+    assert.equal(putMap.get(scopeId("personal", BOB)), "Blair Reeves");
+    assert.equal(putMap.get("channel:C_DES"), "#design");
+    const slRes = await fetch(
+      `${base}/v1/scope-labels?principalId=${ALICE}&scope=personal:Ada@Example.com&scope=personal:${ALICE}&scope=personal:ghost-never-seen`,
+    );
+    assert.equal(slRes.status, 200);
+    const slBody = (await slRes.json()) as { labels: Record<string, string>; names: Record<string, string> };
+    assert.equal(slBody.names["personal:Ada@Example.com"], "Ada Lovelace");
+    assert.equal(slBody.names[`personal:${ALICE}`], "Ada Lovelace");
+    assert.equal(await built.users.get("ghost-never-seen"), null);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

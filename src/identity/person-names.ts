@@ -11,9 +11,20 @@ const isOpaqueSignIn = (value: string): boolean => value.includes(":") || isUuid
 
 const isEmail = (value: string): boolean => /^[^\s@:]+@[^\s@]+$/.test(value.trim());
 
-function realName(principalId: string, name: string | null | undefined): string | undefined {
+function realName(
+  principalId: string,
+  name: string | null | undefined,
+  aliases?: readonly string[],
+): string | undefined {
   const trimmed = name?.trim();
-  if (!trimmed || samePerson(trimmed, principalId) || isTrustedSubject(trimmed)) return undefined;
+  if (
+    !trimmed ||
+    samePerson(trimmed, principalId) ||
+    isTrustedSubject(trimmed) ||
+    isOpaqueSignIn(trimmed) ||
+    aliases?.some((alias) => samePerson(trimmed, alias))
+  )
+    return undefined;
   return trimmed;
 }
 
@@ -58,7 +69,7 @@ export function createPersonNames(deps: {
     const listed = new Map<string, string>();
     for (const [id, aliases] of candidates) {
       for (const alias of aliases) {
-        const name = realName(id, members.get(alias)?.displayName);
+        const name = realName(id, members.get(alias)?.displayName, aliases);
         if (name) {
           listed.set(id, name);
           break;
@@ -88,20 +99,39 @@ export function createPersonNames(deps: {
   };
 }
 
-export async function resolvePersonalScopeNames(
+export async function resolvePersonalScopes(
   deps: { users?: Pick<UserStore, "resolve">; directory?: Pick<DirectoryStore, "getMany"> },
   scopes: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, { label?: string; name?: string }>> {
   const parsed = [...new Set(scopes)]
     .map((scope) => [scope, parseScopeId(scope)] as const)
     .filter(([, p]) => p.kind === "personal" && p.ref);
   const refs = [...new Set(parsed.map(([, p]) => p.ref))];
   if (!refs.length) return new Map();
-  const labels = await createPersonNames(deps).labels(refs);
-  const names = new Map<string, string>();
+  const found = deps.users
+    ? await deps.users.resolve(refs).catch(swallowAs("person names: resolve users", new Map<string, UserRecord>()))
+    : new Map<string, UserRecord>();
+  const labels = await createPersonNames({
+    users: { resolve: async () => found },
+    directory: deps.directory,
+  }).labels(refs);
+  const result = new Map<string, { label?: string; name?: string }>();
   for (const [scope, { ref }] of parsed) {
-    const label = labels.get(ref);
-    if (label && label !== UNKNOWN_PERSON && (label !== ref || isEmail(ref))) names.set(scope, label);
+    const user = found.get(ref);
+    const resolved = labels.get(ref);
+    const name = resolved && resolved !== UNKNOWN_PERSON && (resolved !== ref || isEmail(ref)) ? resolved : undefined;
+    const label = user?.principalId ? `personal:${user.principalId}` : undefined;
+    if (name || label) result.set(scope, { ...(label ? { label } : {}), ...(name ? { name } : {}) });
   }
+  return result;
+}
+
+export async function resolvePersonalScopeNames(
+  deps: { users?: Pick<UserStore, "resolve">; directory?: Pick<DirectoryStore, "getMany"> },
+  scopes: readonly string[],
+): Promise<Map<string, string>> {
+  const resolved = await resolvePersonalScopes(deps, scopes);
+  const names = new Map<string, string>();
+  for (const [scope, info] of resolved) if (info.name) names.set(scope, info.name);
   return names;
 }

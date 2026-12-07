@@ -1177,6 +1177,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       if (d.ownerScopeId === toScope) return d;
       if (toScope !== scopeId("personal", d.createdBy))
         await withdrawLoan(d, actor.callerId, "withdrawn: the app moved out of its publisher's library");
+      if (d.public && parseScopeId(toScope).kind !== "personal") {
+        await deps.deployStore.setPublic(d.id, false);
+        recordAudit({
+          at: Date.now(),
+          principalId: actor.callerId,
+          action: "deploy_public_disable",
+          resource: appRef(d.id),
+          scopeLabel: toScope,
+          detail: "cleared: app moved out of personal scope",
+        });
+      }
       const ref = appRef(d.id);
       const fromScope = d.ownerScopeId;
       const tenant = ambientTenant();

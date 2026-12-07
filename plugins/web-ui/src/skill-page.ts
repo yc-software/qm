@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Archive, FileText, MessageSquarePlus, Package, Pencil, RotateCcw, SquareTerminal } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { loadScopeLabels, scopePersonLabel } from "./scope-labels";
+import { loadScopeLabels, personalScopeOf, scopePersonLabel } from "./scope-labels";
 import type { SkillItem } from "./composer";
 import { api } from "./core-bridge";
 import { icon } from "./icons";
@@ -106,9 +106,7 @@ export function syncSkillPage(rows: readonly SkillItem[]): boolean {
 }
 
 function skillAuthorScope(skill: Pick<SkillItem, "createdBy" | "pack"> | null | undefined): string | null {
-  const by = skill?.createdBy?.trim();
-  if (!by || skill?.pack || by.startsWith("pack:") || by.startsWith("system:")) return null;
-  return `personal:${by}`;
+  return skill?.pack ? null : personalScopeOf(skill?.createdBy);
 }
 
 function loadSkillAuthor(p: OpenPage, deps: SkillPageDeps): void {

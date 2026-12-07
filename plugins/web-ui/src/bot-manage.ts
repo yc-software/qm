@@ -14,7 +14,7 @@ import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph } from "./contexts";
-import { scopeIdentity } from "./share-dialog";
+import { disambiguateScopeLabel, scopeIdentity } from "./share-dialog";
 import { cronScheduleSummary } from "./cron-format";
 import { appState, can } from "./shell-state";
 import {
@@ -87,9 +87,14 @@ const ROLE_HINTS: Record<PersonaRole, string> = {
   read: "Chat with it",
 };
 
-function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
+function accessRowTpl(
+  persona: PersonaDetail,
+  grant: PersonaGrant,
+  lastOwner: boolean,
+  counts: ReadonlyMap<string, number>,
+): TemplateResult {
   const { avatar } = scopeIdentity(grant.scopeId, grant.label);
-  const label = grantLabel(grant);
+  const label = disambiguateScopeLabel(grant.scopeId, grantLabel(grant), counts);
   const editable = canSharePersona(persona.role) && !lastOwner;
   return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
     ${avatar}
@@ -274,11 +279,16 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   const owner = canSharePersona(persona.role);
   const people = persona.access.filter((grant) => !isSharedScopeId(grant.scopeId));
   const owners = persona.access.filter((grant) => grant.role === "owner");
+  const counts = new Map<string, number>();
+  for (const grant of people) {
+    const label = grantLabel(grant);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
   return sectionTpl(
     "Who has access",
     owner ? rowAction("Add people", Plus, () => void md().sharePersona(persona)) : nothing,
     html`<div class="project-member-list persona-access-list">
-      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner"))}
+      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", counts))}
     </div>`,
     owner
       ? undefined

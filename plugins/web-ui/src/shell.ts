@@ -143,6 +143,7 @@ import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } fro
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import { resetScopeLabels } from "./scope-labels";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import {
   getStartedKey,
@@ -366,6 +367,7 @@ export async function signOut(): Promise<void> {
   resetMemoryState();
   resetContextsState();
   resetKeychainState();
+  resetScopeLabels();
   mainConversation().composer.resetComposer();
   updateDocumentTitle();
   if (!portal) {
@@ -1376,6 +1378,7 @@ export async function boot(): Promise<void> {
     return;
   }
   resetKeychainState();
+  resetScopeLabels();
   appState.me = (await r.json()) as Me;
   void initializeBrowserErrors(appState.me);
   void initializeAnalytics(appState.me, isView(wanted) && canView(wanted) ? wanted : "chats");

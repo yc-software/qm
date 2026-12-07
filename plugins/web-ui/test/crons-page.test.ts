@@ -40,6 +40,8 @@ let holdRuns = false;
 let releaseScopeLabels: (() => void) | null = null;
 let holdScopeLabels = false;
 let scopeLabelRequests = 0;
+let failScopeLabelsOnce = false;
+const scopeLabelPaths: string[] = [];
 
 const { vite, close } = await browserEnv({
   dom: { url: "http://localhost/crons" },
@@ -57,6 +59,11 @@ const { vite, close } = await browserEnv({
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
     if (path === "/api/crons") return Promise.resolve(Response.json({ crons }));
     if (path.startsWith("/api/scope-labels")) {
+      scopeLabelPaths.push(path);
+      if (failScopeLabelsOnce) {
+        failScopeLabelsOnce = false;
+        return Promise.resolve(Response.json({ error: "boom", message: "boom" }, { status: 500 }));
+      }
       if (holdScopeLabels) {
         scopeLabelRequests++;
         return new Promise<Response>((resolve) => {
@@ -219,4 +226,18 @@ test("linked copy owned by an OIDC recipient renders their resolved display name
   } finally {
     crons.pop();
   }
+  const sl = await vite.ssrLoadModule("/src/scope-labels.ts");
+  sl.resetScopeLabels();
+  const botOnlyUuid = "personal:12345678-1234-4234-8234-1234567890ab";
+  sl.rememberScopeLabels(undefined, { [botOnlyUuid]: "Dana Mercer" });
+  scopeLabelPaths.length = 0;
+  failScopeLabelsOnce = true;
+  assert.equal(await sl.loadScopeLabels([botOnlyUuid]), false);
+  assert.equal(await sl.loadScopeLabels([botOnlyUuid]), true);
+  assert.equal(scopeLabelPaths.length, 2);
+  scopeLabelPaths.length = 0;
+  const many = Array.from({ length: 90 }, (_, i) => `personal:00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+  assert.equal(await sl.loadScopeLabels(many), true);
+  assert.ok(scopeLabelPaths.length >= 2);
+  assert.ok(scopeLabelPaths.every((p) => p.length <= 4200));
 });

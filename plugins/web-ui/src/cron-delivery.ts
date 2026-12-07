@@ -4,7 +4,7 @@ import type { CronView } from "./crons";
 import { avatarTpl } from "./ui";
 import { icon } from "./icons";
 import { scopeChip } from "./contexts";
-import { scopePersonLabel } from "./scope-labels";
+import { personalScopeOf, scopePersonLabel } from "./scope-labels";
 import { sessionsState, sessionTitle } from "./sessions";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 
@@ -50,7 +50,8 @@ function copyDestinationLabel(type: string | undefined): string {
 }
 
 function personName(ref: string): string {
-  return scopePersonLabel(ref.startsWith("personal:") ? ref : `personal:${ref}`);
+  const scope = personalScopeOf(ref);
+  return scope ? scopePersonLabel(scope) : "System";
 }
 
 function granteeName(scope: string): TemplateResult | string {

@@ -722,4 +722,34 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
   assert.equal(transferredGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
   assert.equal(transferredGeneral.querySelector(".menu-button")?.textContent?.trim(), "Anyone with the link");
   transferredDialog.remove();
+  const dupA = "personal:aaaaaaaa-1111-4222-8333-444444444441";
+  const dupB = "personal:bbbbbbbb-1111-4222-8333-444444444442";
+  const unkA = "personal:cccccccc-1111-4222-8333-444444444443";
+  const unkB = "personal:dddddddd-1111-4222-8333-444444444444";
+  shareReply = {
+    owner: appOwner,
+    public: false,
+    externalSharing: true,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [
+      { scope: dupA, permission: "read" },
+      { scope: dupB, permission: "read" },
+      { scope: unkA, permission: "read" },
+      { scope: unkB, permission: "read" },
+    ],
+    labels: { [dupA]: "personal:alex.a@acme.test", [dupB]: "personal:alex.b@acme.test" },
+    names: { [dupA]: "Alex Chen", [dupB]: "Alex Chen" },
+  };
+  await openShare({ type: "deploy", id: "dup-app", title: "Dup App", owner: appOwner });
+  const dupDialog = document.querySelector("dialog.share-dialog")!;
+  const dupLabels = [
+    ...dupDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-person-label"),
+  ].map((el) => el.textContent?.trim());
+  assert.deepEqual(dupLabels.slice(1), [
+    "Alex Chen (alex.a@acme.test)",
+    "Alex Chen (alex.b@acme.test)",
+    "Unknown person (444443)",
+    "Unknown person (444444)",
+  ]);
+  dupDialog.remove();
 });

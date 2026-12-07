@@ -23,7 +23,7 @@ import {
 } from "./cron-format";
 import { tip } from "./tooltip";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
-import { loadScopeLabels, rememberScopeLabels, scopePersonLabel } from "./scope-labels";
+import { loadScopeLabels, personalScopeOf, rememberScopeLabels, scopePersonLabel } from "./scope-labels";
 
 export interface CronView {
   id: string;
@@ -186,7 +186,8 @@ function cronScopeLabel(c: CronView): string {
   if (kind === "channel") return c.scopeName ? `#${c.scopeName}` : "a Slack channel";
   if (kind === "org") return "org-wide";
   if (kind === "group") return "group";
-  return scopePersonLabel(`personal:${c.owner}`);
+  const ownerScope = personalScopeOf(c.owner);
+  return ownerScope ? scopePersonLabel(ownerScope) : "a shared space";
 }
 
 function isPersonalScope(c: CronView): boolean {
@@ -486,7 +487,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
                   </button>`
                 : nothing
             }
-            ${mine ? shareButton({ type: "cron", id: c.id, title: cronTitle(c), owner: c.ownerScopeId }) : nothing}
+            ${mine ? shareButton({ type: "cron", id: c.id, title: cronTitle(c), owner: c.ownerScopeId }, { onChange: () => void loadCronShares(c.id, true) }) : nothing}
             ${manageable || c.permission === "retire" ? cronMenu(c) : nothing}
           </div>
         </div>
@@ -524,7 +525,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
         ${manageable ? cronRunHistory(c) : nothing}
         <div class="cron-details">
           ${scopeChip(c.ownerScopeId, c.scopeName ?? null)}
-          ${mine ? nothing : html`<span>Owner ${scopePersonLabel(`personal:${c.owner}`)}</span>`}
+          ${mine || !personalScopeOf(c.owner) ? nothing : html`<span>Owner ${scopePersonLabel(personalScopeOf(c.owner)!)}</span>`}
           <span>Created ${new Date(c.createdAt).toLocaleDateString()}</span>
           <span class="cron-id">${c.id}</span>
         </div>
@@ -536,11 +537,11 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
   if (manageable && (shouldRefreshRuns || !cronRuns.has(c.id)) && !cronRunsLoading.has(c.id)) void loadCronRuns(c.id);
   if (mine && (shouldRefreshRuns || !cronShares.has(c.id))) void loadCronShares(c.id);
   const refs = [
-    ...(!mine && c.owner ? [`personal:${c.owner}`] : []),
-    ...(c.sharedBy ? [`personal:${c.sharedBy}`] : []),
-    ...(c.destination?.type === "principal" ? [`personal:${c.destination.target}`] : []),
-    ...(c.copies ?? []).map((copy) => `personal:${copy.owner}`),
-  ];
+    ...(!mine ? [personalScopeOf(c.owner)] : []),
+    personalScopeOf(c.sharedBy),
+    ...(c.destination?.type === "principal" ? [personalScopeOf(c.destination.target)] : []),
+    ...(c.copies ?? []).map((copy) => personalScopeOf(copy.owner)),
+  ].filter((scope): scope is string => scope !== null);
   if (refs.length) {
     void loadScopeLabels(refs).then((loaded) => {
       if (!loaded || activeCronId !== c.id || appState.currentView !== "crons") return;
@@ -609,7 +610,8 @@ function cronTitleTpl(c: CronView, manageable: boolean): TemplateResult {
 
 function cronCopyBanner(c: CronView): TemplateResult | typeof nothing {
   if (!c.sharedFrom) return nothing;
-  const from = c.sharedBy ? scopePersonLabel(`personal:${c.sharedBy}`) : "a teammate";
+  const fromScope = personalScopeOf(c.sharedBy);
+  const from = fromScope ? scopePersonLabel(fromScope) : "a teammate";
   if (c.forkedAt || c.enabled)
     return html`<div class="cron-banner">
       <span>Shared by <strong>${from}</strong>${c.forkedAt ? " · your edited copy" : " · linked to their cron"}</span>

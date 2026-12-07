@@ -2,7 +2,7 @@ import { isPrincipalType, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } 
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
-import { personLabel, resolvePersonalScopeNames } from "../../identity/person-names.ts";
+import { personLabel, resolvePersonalScopes } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -252,8 +252,8 @@ export async function viewerScopeLabels(
   viewer: string | undefined,
   scopes: string[],
 ): Promise<{ labels: Record<string, string>; names: Record<string, string> }> {
-  const [resolvedNames, visible] = await Promise.all([
-    resolvePersonalScopeNames({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
+  const [resolvedPeople, visible] = await Promise.all([
+    resolvePersonalScopes({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
     viewer && scopes.some((scope) => scope.startsWith("channel:"))
       ? audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []))
       : Promise.resolve([]),
@@ -262,9 +262,9 @@ export async function viewerScopeLabels(
   const names: Record<string, string> = {};
   for (const scope of scopes) {
     if (scope.startsWith("channel:")) continue;
-    labels[scope] = scopeLabel(scope);
-    const name = resolvedNames.get(scope);
-    if (name) names[scope] = name;
+    const info = resolvedPeople.get(scope);
+    labels[scope] = info?.label ?? scopeLabel(scope);
+    if (info?.name) names[scope] = info.name;
   }
   for (const channel of visible) {
     const scope = scopeId("channel", channel.channelId);
@@ -321,7 +321,15 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: suggestedPeople,
   },
-  { method: "GET", path: "/v1/scope-labels", browser: true, actor: "person", auth: "either", handle: scopeLabels },
+  {
+    method: "GET",
+    path: "/v1/scope-labels",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    internalAudience: true,
+    handle: scopeLabels,
+  },
   ...withActor("system", [
     { method: "POST", path: "/v1/principals/:id/deactivate", auth: "source", handle: deactivatePrincipal },
     { method: "POST", path: "/v1/principals/:id/reactivate", auth: "source", handle: reactivatePrincipal },
