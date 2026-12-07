@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 
-const crons = [
+const crons: Array<Record<string, unknown>> = [
   {
     id: "c1",
     ownerScopeId: "personal:tester",
@@ -37,6 +37,9 @@ const patches: unknown[] = [];
 let rejectPatch: string | null = null;
 let releaseRuns: (() => void) | null = null;
 let holdRuns = false;
+let releaseScopeLabels: (() => void) | null = null;
+let holdScopeLabels = false;
+let scopeLabelRequests = 0;
 
 const { vite, close } = await browserEnv({
   dom: { url: "http://localhost/crons" },
@@ -54,6 +57,18 @@ const { vite, close } = await browserEnv({
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
     if (path === "/api/crons") return Promise.resolve(Response.json({ crons }));
     if (path.startsWith("/api/scope-labels")) {
+      if (holdScopeLabels) {
+        scopeLabelRequests++;
+        return new Promise<Response>((resolve) => {
+          releaseScopeLabels = () =>
+            resolve(
+              Response.json({
+                labels: { "personal:oidc:auth0|casey-sub": "personal:oidc:auth0|casey-sub" },
+                names: { "personal:oidc:auth0|casey-sub": "Casey Morgan" },
+              }),
+            );
+        });
+      }
       return Promise.resolve(
         Response.json({
           labels: { "personal:oidc:auth0|blair-sub": "personal:oidc:auth0|blair-sub" },
@@ -154,7 +169,7 @@ test("linked copy owned by an OIDC recipient renders their resolved display name
     enabled: true,
     createdAt: 3,
     copies: [{ id: "c4-copy", owner: "oidc:auth0|blair-sub", status: "paused", deliversTo: "principal" }],
-  } as (typeof crons)[number]);
+  });
   try {
     document.body.innerHTML = '<div id="app"></div><main></main>';
     const main = document.querySelector("main")!;
@@ -169,6 +184,38 @@ test("linked copy owned by an OIDC recipient renders their resolved display name
     await new Promise((r) => setTimeout(r, 20));
     const names = [...main.querySelectorAll(".cron-delivery-who")].map((el) => el.textContent?.trim());
     assert.deepEqual(names, ["You", "Blair Reeves"]);
+
+    const sharedA = {
+      id: "c5a",
+      ownerScopeId: "personal:tester",
+      owner: "tester",
+      title: "Copy A",
+      message: "a",
+      schedule: { cron: "0 11 * * *" },
+      enabled: false,
+      createdAt: 4,
+      sharedFrom: "src-a",
+      sharedBy: "oidc:auth0|casey-sub",
+    };
+    const sharedB = { ...sharedA, id: "c5b", title: "Copy B", sharedFrom: "src-b" };
+    crons.push(sharedA, sharedB);
+    holdScopeLabels = true;
+    scopeLabelRequests = 0;
+    try {
+      resetActiveCron();
+      openCronById("c5a");
+      await renderCronsPage();
+      openCronById("c5b");
+      await renderCronsPage();
+      assert.equal(scopeLabelRequests, 1);
+      releaseScopeLabels?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.match(main.querySelector(".cron-banner")?.textContent ?? "", /Casey Morgan/);
+    } finally {
+      holdScopeLabels = false;
+      releaseScopeLabels = null;
+      crons.splice(crons.indexOf(sharedA), 2);
+    }
   } finally {
     crons.pop();
   }

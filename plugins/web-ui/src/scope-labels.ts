@@ -4,6 +4,7 @@ import { api } from "./core-bridge.ts";
 const labels = new Map<string, string>();
 const displayNames = new Map<string, string>();
 const requested = new Set<string>();
+const pending = new Map<string, Promise<void>>();
 
 export function friendlyPrincipal(principal: string | undefined): string {
   const local = (principal ?? "").split("@")[0]!.trim();
@@ -17,26 +18,32 @@ export function friendlyPrincipal(principal: string | undefined): string {
 }
 
 export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean> {
-  const missing = [...new Set(scopes)].filter(
-    (scope) =>
-      (scope.startsWith("personal:") || scope.startsWith("channel:")) &&
-      !labels.has(scope) &&
-      !displayNames.has(scope) &&
-      !requested.has(scope),
-  );
-  if (!missing.length) return false;
-  for (const scope of missing) requested.add(scope);
-  try {
-    const query = missing.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
-    const response = await api<{ labels: Record<string, string>; names?: Record<string, string> }>(
-      `/api/scope-labels?${query}`,
-    );
-    rememberScopeLabels(response.labels, response.names);
-    return true;
-  } catch (e) {
-    for (const scope of missing) requested.delete(scope);
-    throw e;
+  const unique = [...new Set(scopes)].filter((scope) => scope.startsWith("personal:") || scope.startsWith("channel:"));
+  const waits = new Set<Promise<void>>();
+  const missing: string[] = [];
+  for (const scope of unique) {
+    const inflight = pending.get(scope);
+    if (inflight) waits.add(inflight);
+    else if (!labels.has(scope) && !displayNames.has(scope) && !requested.has(scope)) missing.push(scope);
   }
+  if (missing.length) {
+    const query = missing.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
+    const request = api<{ labels: Record<string, string>; names?: Record<string, string> }>(
+      `/api/scope-labels?${query}`,
+    )
+      .then((response) => {
+        rememberScopeLabels(response.labels, response.names);
+        for (const scope of missing) requested.add(scope);
+      })
+      .finally(() => {
+        for (const scope of missing) pending.delete(scope);
+      });
+    for (const scope of missing) pending.set(scope, request);
+    waits.add(request);
+  }
+  if (!waits.size) return false;
+  await Promise.all(waits);
+  return true;
 }
 
 export function scopePerson(scope: string): string {
