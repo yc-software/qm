@@ -437,7 +437,7 @@ export function createTurnMethods(
       };
 
       const input = {
-        surface: req.surface,
+        ...(req.clientSurface ? { surface: req.surface, clientSurface: req.clientSurface } : { surface: req.surface }),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
@@ -491,7 +491,6 @@ export function createTurnMethods(
         ...(req.surfaceTools ? { surfaceTools: true } : {}),
         ...(req.clientTools?.length ? { clientTools: req.clientTools } : {}),
         desktopClientId: desktopClientForTurn({ ...req, origin }),
-        ...(req.clientSurface ? { clientSurface: req.clientSurface } : {}),
         ...(req.desktopName ? { desktopName: req.desktopName } : {}),
         ...(req.envelopeWrapped ? { envelopeWrapped: true } : {}),
         ...(req.liveReplies ? { liveReplies: true } : {}),

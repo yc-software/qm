@@ -10,6 +10,7 @@ import { testConfig } from "./support/test-config.ts";
 import { firstAttemptFailed } from "./support/settle.ts";
 import { completedSurfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 function freshApp() {
   return buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-dedup-")) }));
@@ -17,7 +18,7 @@ function freshApp() {
 
 const actor = { externalId: "U1" };
 
-function channelTurn(text: string, extra: Partial<TurnRequest> = {}): TurnRequest {
+function channelTurn(text: string, extra: TurnExtra = {}): TurnRequest {
   return {
     surface: "slack",
     actor,

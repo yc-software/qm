@@ -27,6 +27,7 @@ import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
@@ -218,7 +219,7 @@ test("skills written into a persona show for everyone with a role on it, and nob
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
   const person = { origin: { kind: "human" as const } };
-  const ask = async (who: string, text: string, as: Partial<TurnRequest> = person, thread = "plain") =>
+  const ask = async (who: string, text: string, as: TurnExtra = person, thread = "plain") =>
     (
       await built.app.turn({
         surface: "test",
@@ -906,7 +907,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "channel:C_LAB", role: "read" }]));
   const author = { id: "U_ADA", account: `persona:${ada.id}`, surface: "slack" as const };
   const origin = { surfaceOrigin: { author, workspace: "T1", audience: "internal" as const }, personaId: ada.id };
-  const dm = (who: string, extra: Partial<TurnRequest> = {}) => {
+  const dm = (who: string, extra: TurnExtra = {}) => {
     const conversation = { kind: "dm" as const, threadRef: `dm:D_${who}` };
     return built.app.turn({
       surface: "slack",
@@ -930,7 +931,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
   await holdThread(built.runs, `dm:D_${BOB}`);
   assert.equal((await dm(BOB, stop)).stopped, true);
-  const followUp = (who: string, channel: string, through: Partial<TurnRequest> = {}) =>
+  const followUp = (who: string, channel: string, through: TurnExtra = {}) =>
     dm(who, { conversation: { kind: "channel", threadRef: `ch:${channel}:1.0` }, text: "and then?", ...through });
   assert.deepEqual(
     [

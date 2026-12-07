@@ -68,7 +68,7 @@ const itemSource = (item: Item): string | null => messageSourceLabel(readMessage
 function conversationSource(data: Row): string | null {
   if (data.hasMore) return null;
   const first: Item | undefined = (data.items || []).find((e: Item) => e.kind === "UserMessage");
-  return messageSourceLabel(readMessageSource(first?.body.source) ?? messageSource(data.session.surface));
+  return messageSourceLabel(readMessageSource(first?.body.source) ?? messageSource({ surface: data.session.surface }));
 }
 
 function unit(u: Row, session: Row) {

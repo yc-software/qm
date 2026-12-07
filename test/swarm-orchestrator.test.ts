@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import type { TurnRequest } from "../src/types.ts";
 import { isUserItem } from "../src/sessions/items.ts";
 import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
 
 const screenedPayloads: string[] = [];
 let exerciseTurn: ((turn: AgentTurnInput) => Promise<void | { stopped: true }>) | undefined;
@@ -507,7 +508,7 @@ test("disabled swarms park queued notifications once without running the model o
     const { run } = await built.runs.enqueue({
       sessionId: root.threadRef,
       request: {
-        ...rootRun.request,
+        ...withoutClient(rootRun.request),
         surface: "swarm",
         turnWallClockMs: 600_000,
         origin: { kind: "automation" },
@@ -531,7 +532,7 @@ test("disabled swarms park queued notifications once without running the model o
       const { run: manual } = await built.runs.enqueue({
         sessionId: threadRef!,
         request: {
-          ...rootRun.request,
+          ...withoutClient(rootRun.request),
           surface: surface!,
           conversation: { ...rootRun.request.conversation, threadRef: threadRef! },
           origin: { kind: "human" },

@@ -2,7 +2,9 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { modelSupported, modelUnavailableReason, thinkingLevelsFor, THINKING_LEVELS } from "../model/pi-models.ts";
 
 export type SwarmMemberRuntime = Pick<OrchestratorInput, "model" | "thinkingLevel" | "fastMode">;
-export type SwarmTemplate = Omit<OrchestratorInput, keyof SwarmMemberRuntime>;
+export type SwarmTemplate = Omit<OrchestratorInput, keyof SwarmMemberRuntime | "clientSurface"> & {
+  clientSurface?: never;
+};
 
 export const SPAWN_RUNTIME_FIELDS = ["model", "effort", "fastMode"] as const;
 export type SpawnRuntimeFields = Partial<Record<(typeof SPAWN_RUNTIME_FIELDS)[number], unknown>>;

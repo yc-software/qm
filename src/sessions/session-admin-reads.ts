@@ -58,7 +58,8 @@ export function createSessionAdminReads(
         options,
       );
       return rows.map((r) => {
-        const source = readMessageSource(r.first_source) ?? messageSource(r.surface as string | null);
+        const source =
+          readMessageSource(r.first_source) ?? messageSource({ surface: (r.surface as string | null) ?? undefined });
         return {
           id: r.id as string,
           type: r.type as Session["type"],

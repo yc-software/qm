@@ -117,12 +117,12 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
     return { error: "idempotencyKey must not use the reserved slack: prefix" };
-  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, ...rest } = safeBody;
+  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, clientSurface, ...rest } = safeBody;
   if (!z.enum(["steer", "queue"]).optional().safeParse(rest.midTurn).success)
     return { error: "midTurn must be steer or queue" };
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
-  if (rest.clientSurface !== undefined && !isClientSurface(rest.clientSurface))
+  if (clientSurface !== undefined && !isClientSurface(clientSurface))
     return { error: "clientSurface must be browser, desktop, ios or embedded" };
   let clientTools: ClientToolDeclaration[] | undefined;
   if (rawClientTools !== undefined) {
@@ -139,7 +139,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   }
   return {
     request: {
-      ...rest,
+      ...(rest.surface === "web" && clientSurface ? { ...rest, surface: "web" as const, clientSurface } : rest),
       ...(rest.gatewayContext ? { gatewayContext: callerGateway } : {}),
       ...(conversationHeader ? { conversationHeader } : {}),
       ...(clientTools?.length ? { clientTools } : {}),

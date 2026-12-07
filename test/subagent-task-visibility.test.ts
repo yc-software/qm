@@ -6,12 +6,12 @@ import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import type { Run } from "../src/runs/run-store.ts";
-import type { TurnRequest } from "../src/types.ts";
 import { isAgentReply, USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { testCapability } from "./support/session-syscalls.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
-async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: Partial<TurnRequest> = {}) {
+async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: TurnExtra = {}) {
   await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },

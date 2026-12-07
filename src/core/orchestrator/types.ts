@@ -14,9 +14,10 @@ import type {
   Conversation,
   Principal,
   PendingApprovalRecord,
-  TurnRequest,
+  TurnRequestFields,
   TurnResult,
 } from "../../types.ts";
+import type { SurfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
 import type { IdentityService } from "../../identity/identity-service.ts";
@@ -73,12 +74,10 @@ import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../../surfaces/registry.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
-export interface OrchestratorInput extends Omit<
-  TurnRequest,
-  "surface" | "actor" | "conversation" | "spawned" | "async"
-> {
+export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
+
+interface OrchestratorInputFields extends Omit<TurnRequestFields, "actor" | "conversation" | "spawned" | "async"> {
   modelAccount?: ModelAccount;
-  surface?: string;
   privateSessionMessage?: true;
   delegatingRunId?: string;
   sessionMessageDepth?: number;

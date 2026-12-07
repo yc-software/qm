@@ -19,19 +19,23 @@ export interface ClientSurfaceSnapshot {
 
 export type MessageSource = { surface: "web"; client?: ClientSurface } | { surface: string; client?: never };
 
+export type SurfaceClient =
+  { surface: "web"; clientSurface?: ClientSurface } | { surface?: string; clientSurface?: never };
+
 export function isClientSurface(value: unknown): value is ClientSurface {
   return typeof value === "string" && (CLIENT_SURFACES as readonly string[]).includes(value);
 }
 
-export function messageSource(surface?: string | null, client?: unknown): MessageSource | undefined {
-  if (!surface) return undefined;
-  return surface === "web" && isClientSurface(client) ? { surface, client } : { surface };
+export function messageSource(request: SurfaceClient): MessageSource | undefined {
+  if (request.clientSurface) return { surface: request.surface, client: request.clientSurface };
+  return request.surface ? { surface: request.surface } : undefined;
 }
 
 export function readMessageSource(stored: unknown): MessageSource | undefined {
   if (!stored || typeof stored !== "object") return undefined;
   const { surface, client } = stored as { surface?: unknown; client?: unknown };
-  return typeof surface === "string" ? messageSource(surface, client) : undefined;
+  if (typeof surface !== "string" || !surface) return undefined;
+  return surface === "web" && isClientSurface(client) ? { surface, client } : { surface };
 }
 
 export function messageSourceLabel(source: MessageSource | undefined): string | null {

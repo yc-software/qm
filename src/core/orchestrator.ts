@@ -128,7 +128,6 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
-  approvalDecisionSource,
   approvalView,
   createApprovalDecisions,
   createApprovalLedger,
@@ -2375,7 +2374,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
-        const inputSource = messageSource(input.surface, input.clientSurface);
+        const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)
             ? {
@@ -2676,7 +2675,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     approved ? { approved, scope: "once" } : { approved },
                     deps.identity.resolve(request.actor).id,
                     call,
-                    approvalDecisionSource(request),
                   ),
                 grantOnce,
               }),

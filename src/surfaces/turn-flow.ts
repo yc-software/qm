@@ -1,7 +1,7 @@
 import { errMessage, swallow } from "../util/errors.ts";
 import { sleep } from "../util/async.ts";
 import type { GoalNoticeView } from "./turn-presenters.ts";
-import type { Delivery, TurnRequest, TurnResult, WornPersona } from "../types.ts";
+import type { Delivery, TurnRequest, TurnRequestFields, TurnResult, WornPersona } from "../types.ts";
 import { GENERIC_FAILURE_TEXT } from "../../plugins/chassis/src/failure-copy.ts";
 
 class TurnFailure extends Error {
@@ -14,7 +14,7 @@ export function turnFailureText(err: unknown): string {
   return err instanceof TurnFailure ? err.message : GENERIC_FAILURE_TEXT;
 }
 
-export type CoreTurnBody = Omit<TurnRequest, "surface"> & { surface?: string };
+export type CoreTurnBody = TurnRequestFields & { surface?: string; clientSurface?: never };
 
 export function turnSurface(body: { surface?: string }): string {
   return body.surface ?? "slack";

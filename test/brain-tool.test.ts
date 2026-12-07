@@ -16,7 +16,6 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { turnAuthority } from "../src/memory/memory-service.ts";
 import type { Config } from "../src/config.ts";
-import type { TurnRequest } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
 import type { AddressFetch } from "../src/util/network.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
@@ -33,6 +32,7 @@ import { createPostgresEnvironmentStore } from "../src/environments/environment-
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { previouslyShown } from "../src/memory/recall-delta.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 type Row = Record<string, unknown>;
 type Step =
@@ -216,7 +216,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
     });
   };
   await bind("acme", "Acme brain");
-  const turn = async (steps: Step[], request: Partial<TurnRequest> = {}) => {
+  const turn = async (steps: Step[], request: TurnExtra = {}) => {
     script.splice(0, script.length, ...steps);
     const before = runs.length;
     await built.app.turn({
@@ -521,7 +521,7 @@ test("the person's own DM gets each brain's read-only tools through the connecto
 
 test("turns without the person's authority in their own DM, and app-drawer chats, never list, find or call the brain's tools", async (t) => {
   const { acme, turn } = await brainApp(t);
-  const others: Array<Partial<TurnRequest>> = [
+  const others: Array<TurnExtra> = [
     { origin: { kind: "automation" }, botActor: true },
     {
       conversation: {

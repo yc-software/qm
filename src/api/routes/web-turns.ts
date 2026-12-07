@@ -1,4 +1,4 @@
-import { clientSurfaceOf, messageSource } from "../../../plugins/chassis/src/client-surface.ts";
+import { clientSurfaceOf } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
@@ -299,14 +299,12 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   }
   if (!samePerson(record.cardTo, user) && !(await visibleApprovalThread(ctx, user, threadRef, record.sessionId)))
     return sendJson(res, 404, { error: "not_found" });
-  const { idempotencyKey: _stored, ...replay } = request;
+  const { idempotencyKey: _stored, clientSurface: _storedClient, surface, ...replay } = request;
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
-  const approval = approvalOf({ ...p, requestId });
-  const client = clientSurfaceOf(ctx.req.headers);
   return submitTurn(ctx, {
     ...replay,
-    ...(approval ? { approval: { ...approval, source: messageSource("web", client) } } : {}),
-    clientSurface: client,
+    ...(surface === "web" ? { surface, clientSurface: clientSurfaceOf(ctx.req.headers) } : { surface }),
+    approval: approvalOf({ ...p, requestId }),
     ...(idempotencyKey ? { idempotencyKey } : {}),
   });
 }

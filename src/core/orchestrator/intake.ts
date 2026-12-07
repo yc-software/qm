@@ -182,7 +182,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           fromSession: false,
         };
     speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
-    const source = request ? messageSource(request.surface, request.clientSurface) : undefined;
+    const source = request ? messageSource(request) : undefined;
     const by = {
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),

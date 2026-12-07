@@ -28,9 +28,10 @@ const stored: TurnRequest = {
   attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 4, blobId: "blob-original" }],
   idempotencyKey: "web:alice:original-send",
 };
-const swarm = { ...stored, surface: "swarm", conversation: { kind: "dm" as const, threadRef: "swarm:root:worker" } };
+const storedRow = (request: object): TurnRequest => JSON.parse(JSON.stringify(request));
+const swarm = storedRow({ ...stored, surface: "swarm", conversation: { kind: "dm", threadRef: "swarm:root:worker" } });
 const child = { ...stored, conversation: { kind: "dm" as const, threadRef: "agent:main:subagent:c1" } };
-const cron = { ...stored, surface: "cron", conversation: { kind: "dm" as const, threadRef: "cron:c1:1" } };
+const cron = storedRow({ ...stored, surface: "cron", conversation: { kind: "dm", threadRef: "cron:c1:1" } });
 const inbox = (threadRef: string, kind: "dm" | "channel" = "dm"): TurnRequest => ({
   ...stored,
   conversation: kind === "dm" ? { kind, threadRef } : { kind, threadRef, channelRef: "C1" },
@@ -255,7 +256,6 @@ test("each web turn and steer records the client surface it was sent from", asyn
   for (const [headers, surface] of [
     [{ "x-qm-client": "ios", "user-agent": SAFARI_IPHONE }, "ios"],
     [{ "x-qm-client": "desktop", "user-agent": SAFARI_IPHONE }, "desktop"],
-    [{ "x-qm-client": "embedded", "user-agent": SAFARI_IPHONE }, "embedded"],
     [{ "x-qm-client": "browser", "user-agent": QM_IOS }, "browser"],
     [{ "user-agent": QM_IOS }, "ios"],
     [{ "x-qm-client": "watch", "user-agent": QM_IOS }, "ios"],
@@ -349,12 +349,7 @@ test("an approval replays the stored request with the decision, the approver's c
   assert.equal(response.status, 202);
   assert.equal(((await response.json()) as { runId?: string }).runId, `run-${turns.length}`);
   const turn = turns.at(-1)!;
-  assert.deepEqual(turn.approval, {
-    requestId: "a-1",
-    approved: true,
-    scope: "session",
-    source: { surface: "web", client: "ios" },
-  });
+  assert.deepEqual(turn.approval, { requestId: "a-1", approved: true, scope: "session" });
   assert.equal(turn.idempotencyKey, "web:alice:gesture-1");
   assert.equal(turn.clientSurface, "ios");
   for (const field of ["surface", "actor", "conversation", "text", "attachments"] as const)
@@ -365,11 +360,7 @@ test("an approval replays the stored request with the decision, the approver's c
     assert.equal(again.status, 202);
     assert.equal(turns.length, count + 1);
     assert.ok(!("idempotencyKey" in turns.at(-1)!), `key ${JSON.stringify(key)}`);
-    assert.deepEqual(turns.at(-1)!.approval, {
-      requestId: "a-1",
-      approved: false,
-      source: { surface: "web", client: "browser" },
-    });
+    assert.deepEqual(turns.at(-1)!.approval, { requestId: "a-1", approved: false });
   }
 });
 
@@ -390,13 +381,9 @@ test("worker and subagent approvals replay onto their own thread only when that 
     const turn = turns.at(-1)!;
     assert.equal(turn.conversation.threadRef, threadRef);
     assert.equal(turn.surface, surface);
+    assert.equal(turn.clientSurface, surface === "web" ? "browser" : undefined);
     assert.deepEqual(turn.attachments, stored.attachments);
-    assert.deepEqual(turn.approval, {
-      requestId: id,
-      approved: true,
-      scope: "once",
-      source: { surface: "web", client: "browser" },
-    });
+    assert.deepEqual(turn.approval, { requestId: id, approved: true, scope: "once" });
   }
   for (const id of ["a-swarm-hidden", "a-swarm-mismatch", "a-swarm-wrong-surface", "a-sub-hidden", "a-sub-mismatch"])
     assert.equal(await refused(`/api/approvals/${id}`, { approved: true }, 404), "not_found", id);

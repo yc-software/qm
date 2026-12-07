@@ -1,4 +1,4 @@
-import type { ClientSurface, MessageSource } from "../plugins/chassis/src/client-surface.ts";
+import type { SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
@@ -442,17 +442,17 @@ export interface ClientToolResult {
   isError?: boolean;
 }
 
-export interface TurnRequest {
+export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClient;
+
+export interface TurnRequestFields {
   desktopClientId?: string;
   desktopName?: string;
-  clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
-  surface: string;
   scopeVersion?: string;
   deliveryTarget?: string;
   deliveryCandidates?: { target: string; label: string }[];
@@ -498,7 +498,7 @@ export interface TurnRequest {
   displayText?: string;
   turnWallClockMs?: number;
   timezone?: string;
-  approval?: { requestId: string; approved: boolean; scope?: ApprovalScope; also?: string[]; source?: MessageSource };
+  approval?: { requestId: string; approved: boolean; scope?: ApprovalScope; also?: string[] };
   declinePendingApprovals?: boolean;
   proactiveOpener?: boolean;
   spawned?: boolean;

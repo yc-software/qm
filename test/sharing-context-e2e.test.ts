@@ -17,6 +17,7 @@ import type { TurnRequest } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { parseScopeId, personalScope, scopeLabel, type ScopeId } from "../src/types.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 async function fixture(t: TestContext, config: Partial<Config> = {}) {
   const cfg = testConfig({ memoryCapture: "off", ...config });
@@ -46,7 +47,7 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
     await built.sandboxResources.setDefault(actor, scope, computer.id);
   }
   await built.config.setSharingPosture("org:default-org", "open");
-  const request = (text: string, room = false, actor = "U1", extra: Partial<TurnRequest> = {}): TurnRequest => ({
+  const request = (text: string, room = false, actor = "U1", extra: TurnExtra = {}): TurnRequest => ({
     surface: "test",
     actor: { externalId: actor },
     origin: { kind: "human" },
@@ -192,7 +193,7 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     sensitivities: ["ordinary"],
     conversationScopeId: personalScope("U1"),
   });
-  for (const extra of [{}, { botActor: true }, { origin: { kind: "ambient" } }] satisfies Partial<TurnRequest>[])
+  for (const extra of [{}, { botActor: true }, { origin: { kind: "ambient" } }] satisfies TurnExtra[])
     assert.doesNotMatch(await b.turn("!memorysearch ROOM_FROM_U1", true, "U1", extra), /ROOM_FROM_U1/);
   const own = `!execute ${JSON.stringify({ command: "true", sandboxId: (await b.sandboxResources.resolve(personalScope("U1")))!.id })}`;
   assert.equal(await b.turn(own, true), "(exit 0)");

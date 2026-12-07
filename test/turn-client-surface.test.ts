@@ -16,6 +16,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { recordSteerIntake } from "../src/agent/turn-support.ts";
 import { isUserItem } from "../src/sessions/items.ts";
 import type { ClientSurface } from "../plugins/chassis/src/client-surface.ts";
+import type { TurnRequest } from "../src/types.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "turn-client-surface-")) }));
@@ -56,25 +57,13 @@ test("a web turn keeps the client surface it came from on its run", async () => 
   assert.equal((await built.runs.get(runId))?.request.clientSurface, "ios");
 });
 
-test("a client surface is kept on turns of other surfaces, as approval replays into swarm workers are", async () => {
-  const response = await postTurn(
-    {
-      surface: "cron",
-      actor: { externalId: "internal:owner" },
-      conversation: {
-        kind: "channel",
-        channelRef: "C9",
-        threadRef: "t-client-surface-cron",
-        audience: [{ externalId: "internal:owner" }],
-      },
-      origin: { kind: "automation" },
-      clientSurface: "browser",
-    },
-    "unused",
-  );
+test("a client sent with a non-web surface is accepted and dropped", async () => {
+  const response = await postTurn({ surface: "slack", clientSurface: "browser" }, "dm:D-client-surface-slack");
   assert.equal(response.status, 202);
   const { runId } = (await response.json()) as { runId: string };
-  assert.equal((await built.runs.get(runId))?.request.clientSurface, "browser");
+  const stored = (await built.runs.get(runId))?.request;
+  assert.equal(stored?.surface, "slack");
+  assert.equal(stored?.clientSurface, undefined);
 });
 
 test("each message a person sends gets its own QM id on any surface, kept on its run and shown to the agent", async () => {
@@ -110,8 +99,8 @@ test("an unknown client surface is refused", async () => {
   assert.equal((await postTurn({ clientSurface: "watch" }, "web:alice:client-surface-bad")).status, 400);
 });
 
-const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: string, surface = "web") => ({
-  surface,
+const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: string): TurnRequest => ({
+  surface: "web",
   ...(clientSurface ? { clientSurface } : {}),
   actor: { externalId: "U1" },
   conversation: { kind: "dm" as const, threadRef },
@@ -119,7 +108,7 @@ const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: 
   origin: { kind: "human" as const },
 });
 
-test("each message keeps the source it was sent from, with a client only under the web surface", async () => {
+test("each message keeps the source it was sent from, and the client the person switched to", async () => {
   const environments: string[] = [];
   const mock = createMockAgent();
   const { app, sessions, runtime } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "client-origin-")) }), {
@@ -141,7 +130,8 @@ test("each message keeps the source it was sent from, with a client only under t
     const threadRef = "web:U1:client-origin";
     await app.turn(say("steer from embedded", "browser", threadRef));
     await app.turn(say("embedded again", "embedded", threadRef));
-    await app.turn(say("from slack", "embedded", threadRef, "slack"));
+    const { clientSurface: _client, ...slack } = say("from slack", undefined, threadRef);
+    await app.turn({ ...slack, surface: "slack" });
     assert.match(environments[1]!, /embedded/i, "the model hears about the switch even after an embedded steer");
     const session = (await sessions.getByThread(threadRef))!;
     const sources = (await sessions.getItems(session.id)).filter(isUserItem).map((item) => item.body.source);
