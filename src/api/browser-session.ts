@@ -183,6 +183,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/apps/:id/restore", "/v1/apps/:id/restore"],
   ["POST /api/seeded-apps/:seed", "/v1/seeded-apps/:seed"],
   ["GET /api/app-pins", "/v1/app-pins"],
+  ["PUT /api/app-pins", "/v1/app-pins"],
   ["PUT /api/app-pins/:id", "/v1/app-pins/:id"],
   ["DELETE /api/app-pins/:id", "/v1/app-pins/:id"],
   ["GET /api/todos", "/v1/todos"],

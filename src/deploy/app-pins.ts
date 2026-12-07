@@ -146,6 +146,15 @@ export function createAppPins(deps: AppPinDeps) {
       });
     },
 
+    reorder(person: string, order: readonly string[], access: AppPinAccess): Promise<AppPinView[]> {
+      return locked(person, async (current) => {
+        const doc = await settle(current, access);
+        const rank = new Map(order.map((id, i) => [id, i] as const));
+        const at = (pin: AppPin) => rank.get(pinId(pin)) ?? order.length;
+        return save({ ...doc, pins: doc.pins.toSorted((a, b) => at(a) - at(b)) }, access);
+      });
+    },
+
     unpin(person: string, id: string, access: AppPinAccess): Promise<AppPinView[]> {
       return locked(person, async (current) => {
         const doc = await settle(current, access);
