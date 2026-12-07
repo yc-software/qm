@@ -2344,6 +2344,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           spine.occupiedPostKeys = new Set(
             posts.filter((d) => Boolean(d.failedReason) || settledIds.has(d.id)).map((d) => d.idempotencyKey),
           );
+          spine.reusablePosts = posts
+            .filter((d) => !d.failedReason && !settledIds.has(d.id))
+            .sort(
+              (a, b) =>
+                Number(a.idempotencyKey.slice(a.idempotencyKey.lastIndexOf(":") + 1)) -
+                Number(b.idempotencyKey.slice(b.idempotencyKey.lastIndexOf(":") + 1)),
+            );
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded || (settled ? 1 : 0);
         }
         if (partial) {

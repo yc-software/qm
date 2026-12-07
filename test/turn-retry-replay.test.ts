@@ -778,3 +778,33 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
   const p = await orchestrator.handleTurn(scenario.input(ASK, { runId: partialRun.id, attempt: 2 }));
   assert.deepEqual([p.status, p.reply, p.stopped, p.stopScope], ["ok", "half", true, "run"]);
 });
+
+test("out-of-order parallel posts reuse slot 0 interrupted delivery when slot 1 already completed", async () => {
+  const scenario = buildScenario(async (turn) => {
+    await turn.tools.post("first-retry");
+    await turn.tools.post("third");
+    return { reply: "", modelCalls: 1 };
+  });
+  const { orchestrator, runs, deliveries } = scenario;
+  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const dest = { type: "slack", target: "C1:100.1" };
+  const d0 = await deliveries.enqueue({ destination: dest, text: "first", idempotencyKey: `post:${run.id}:slack:C1:100.1:0` });
+  const d1 = await deliveries.enqueue({ destination: dest, text: "second", idempotencyKey: `post:${run.id}:slack:C1:100.1:1` });
+  await seedSlackTurn(scenario, run.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "c0", body: { action: "post" } },
+    { kind: "ToolCall", tool: "slack", callId: "c1", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "c1", body: { ok: true, deliveryId: d1.id } },
+    { kind: "ToolResult", tool: "slack", callId: "c0", isError: true, body: { interrupted: true, deliveryId: d0.id } },
+  ]);
+  const res = await orchestrator.handleTurn(slackInput(run.id, 2));
+  assert.equal(res.status, "silent", res.reason);
+  assert.deepEqual(
+    (await deliveries.pending("slack")).map((d) => [d.idempotencyKey, d.text]).sort(),
+    [
+      [`post:${run.id}:slack:C1:100.1:0`, "first"],
+      [`post:${run.id}:slack:C1:100.1:1`, "second"],
+      [`post:${run.id}:slack:C1:100.1:2`, "third"],
+    ],
+  );
+});

@@ -114,6 +114,7 @@ export interface SpineState {
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
   occupiedPostKeys?: Set<string>;
+  reusablePosts?: Delivery[];
 }
 
 export interface SurfaceToolsContext {
@@ -152,10 +153,18 @@ export function surfaceToolsActive(
   return !ctx.strictReadOnly && !!ctx.input.surfaceTools && !!ctx.defaultDestination;
 }
 
+function postActionKind(destination: Destination): "react" | "edit" | "delete" | "post" {
+  if (destination.react) return "react";
+  if (destination.edit) return "edit";
+  if (destination.delete) return "delete";
+  return "post";
+}
+
 async function enqueueSkippingFailed(ctx: {
   destination: Destination;
   postKeys: TurnPostKeys;
   occupied?: Set<string>;
+  firstKey?: string;
   firstSeq?: number;
   enqueueAt: (idempotencyKey: string) => Promise<Delivery>;
 }): Promise<Delivery> {
@@ -164,7 +173,7 @@ async function enqueueSkippingFailed(ctx: {
     while (ctx.occupied?.has(key)) key = ctx.postKeys.key(ctx.destination, ctx.postKeys.take());
     return key;
   };
-  let key = nextKey(ctx.firstSeq);
+  let key = ctx.firstKey ?? nextKey(ctx.firstSeq);
   let delivery = await ctx.enqueueAt(key);
   while (delivery.failedReason) {
     ctx.occupied?.add(key);
@@ -434,11 +443,19 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   ): Promise<SurfacePostResult> => {
     try {
       const target = await throughItsPoster(deps.deliveries, tenant, destination);
+      const destPrefix = `${postKeys.postPrefix}${destination.type}:${destination.target}:`;
+      const actionKind = postActionKind(destination);
+      const reusableIdx =
+        spine.reusablePosts?.findIndex(
+          (d) => d.idempotencyKey.startsWith(destPrefix) && postActionKind(d.destination) === actionKind,
+        ) ?? -1;
+      const reusable = reusableIdx >= 0 ? spine.reusablePosts!.splice(reusableIdx, 1)[0] : undefined;
+      if (reusable) spine.occupiedPostKeys?.add(reusable.idempotencyKey);
       const delivery = await enqueueSkippingFailed({
         destination,
         postKeys,
         ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}),
-        firstSeq: seq,
+        ...(reusable ? { firstKey: reusable.idempotencyKey } : { firstSeq: seq }),
         enqueueAt: (idempotencyKey) =>
           reachEnqueue({
             deliveries: deps.deliveries,
