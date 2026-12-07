@@ -160,6 +160,19 @@ function postActionKind(destination: Destination): "react" | "edit" | "delete" |
   return "post";
 }
 
+function sameReusableTarget(a: Destination, b: Destination): boolean {
+  return (
+    a.type === b.type &&
+    a.target === b.target &&
+    a.threadTs === b.threadTs &&
+    postActionKind(a) === postActionKind(b) &&
+    a.react?.messageTs === b.react?.messageTs &&
+    a.react?.emoji === b.react?.emoji &&
+    a.edit?.messageTs === b.edit?.messageTs &&
+    a.delete?.messageTs === b.delete?.messageTs
+  );
+}
+
 async function enqueueSkippingFailed(ctx: {
   destination: Destination;
   postKeys: TurnPostKeys;
@@ -443,14 +456,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   ): Promise<SurfacePostResult> => {
     try {
       const target = await throughItsPoster(deps.deliveries, tenant, destination);
-      const destPrefix = `${postKeys.postPrefix}${destination.type}:${destination.target}:`;
-      const actionKind = postActionKind(destination);
-      const reusableIdx =
-        spine.reusablePosts?.findIndex(
-          (d) => d.idempotencyKey.startsWith(destPrefix) && postActionKind(d.destination) === actionKind,
-        ) ?? -1;
+      const reusableIdx = spine.reusablePosts?.findIndex((d) => sameReusableTarget(d.destination, target)) ?? -1;
       const reusable = reusableIdx >= 0 ? spine.reusablePosts!.splice(reusableIdx, 1)[0] : undefined;
-      if (reusable) spine.occupiedPostKeys?.add(reusable.idempotencyKey);
       const delivery = await enqueueSkippingFailed({
         destination,
         postKeys,

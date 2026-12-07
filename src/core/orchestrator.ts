@@ -2341,9 +2341,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           const { completed, succeeded, settledIds } = enqueues;
           postKeys.seed(completed);
-          spine.occupiedPostKeys = new Set(
-            posts.filter((d) => Boolean(d.failedReason) || settledIds.has(d.id)).map((d) => d.idempotencyKey),
-          );
+          spine.occupiedPostKeys = new Set(posts.map((d) => d.idempotencyKey));
           spine.reusablePosts = posts
             .filter((d) => !d.failedReason && !settledIds.has(d.id))
             .sort(
