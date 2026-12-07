@@ -525,6 +525,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
     { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
   ]);
   f.deps.slackEnvBotToken = "bot-test";
+  f.deps.slackEnvTenant = tenant.id;
   f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
   const wakes: unknown[] = [];
   f.deps.connectionWake = (connection) => wakes.push(connection);
@@ -573,6 +574,7 @@ test("Slack status tells an agent caller the workspace install is missing", asyn
 test("Slack status reports linking unavailable instead of failing when no app-connection key exists", async () => {
   const f = fixture();
   f.deps.slackEnvBotToken = "xoxb-installed";
+  f.deps.slackEnvTenant = tenant.id;
   for (const capability of [undefined, { actorId: "alice", scopeId: personalScope("alice"), ownerConnections: true }]) {
     const status = await f.invoke("/v1/composio/slack", undefined, "alice", capability as CapabilityClaims | undefined);
     assert.deepEqual(
@@ -607,6 +609,7 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     f.deps.slackEnvBotToken = "bot-test";
+    f.deps.slackEnvTenant = tenant.id;
     f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
     const ticket = await mintSignedPayload(
       {
@@ -1246,6 +1249,7 @@ test("Slack replies require a linked user account and never fall back to the bot
   const f = await slackReplyFixture();
   await f.deps.slackAccounts!.delete("alice");
   f.deps.slackEnvBotToken = "must-not-use";
+  f.deps.slackEnvTenant = tenant.id;
   assert.equal((await f.invoke("/v1/composio/slack/reply-status", f.message)).data.connected, false);
   assert.equal((await f.invoke("/v1/composio/slack/reply", f.message)).status, 409);
   assert.equal(f.calls.length, 0);
@@ -1308,6 +1312,7 @@ async function nativeSlackFixture(linked = true) {
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
   await f.deps.directory.replace([{ principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" }]);
   f.deps.slackEnvBotToken = "workspace-bot";
+  f.deps.slackEnvTenant = tenant.id;
   if (linked) await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" });
   const nativeCalls: Array<{ method: string; token: string; payload?: object }> = [];
   const nativeReplies: unknown[] = [];
