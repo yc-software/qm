@@ -636,12 +636,18 @@ test("an owner grants Can ask in Access and share dialogs, and ask-only channels
   assert.ok(row("#design").querySelector(".persona-action"));
   calls = [];
   await pickRole(main, bo, "Can ask");
-  const want = access.map(({ scopeId, role }) => ({ scopeId, role: scopeId === bo ? "ask" : role }));
-  assert.deepEqual(putBody(), { access: want });
+  assert.deepEqual(putBody(), {
+    access: access.map(({ scopeId, role }) => ({ scopeId, role: scopeId === bo ? "ask" : role })),
+  });
   access = access.map((g) => (g.scopeId === bo ? { ...g, role: "ask" } : g));
   button(main, "Add people").click();
   await settle();
   const dlg = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
   assert.equal(dlg.querySelector(`[aria-label="Access for ${bo}"]`)?.textContent?.trim(), "Can ask");
+  const chBtn = dlg.querySelector<HTMLButtonElement>('[aria-label="Access for channel:C10"]')!;
+  const chOpts = [...chBtn.closest(".permission-control")!.querySelectorAll(".menu-option")].map((b) =>
+    b.textContent?.trim(),
+  );
+  assert.deepEqual(chOpts, ["Can ask", "Can view", "Remove access"]);
   dlg.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
 });

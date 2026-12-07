@@ -10,7 +10,7 @@ import {
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
-import { api } from "./core-bridge";
+import { api, isSharedScopeId } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { ensureContexts, scopeChip } from "./contexts";
@@ -117,7 +117,7 @@ export async function openShare(
   };
   const updateBotShare = async (scope: string, value: string): Promise<Grant[]> => {
     const target = resolveBotScope(scope);
-    const isChannelOrGroup = target.startsWith("channel:") || target.startsWith("group:");
+    const isChannelOrGroup = isSharedScopeId(target);
     let next: PersonaAccessEntry[];
     if (value === "none") {
       next = botAccess.filter((entry) => entry.scopeId !== target);
@@ -258,7 +258,14 @@ export async function openShare(
     if (people.matches.some((m) => m.principalId.toLowerCase() === email)) return null;
     return email;
   };
-  const permissionMenu = (value: string, label: string, update: (value: string) => void, removable = false) =>
+  const canManageScope = (scope: string): boolean => offers.manage && !(type === "bot" && isSharedScopeId(scope));
+  const permissionMenu = (
+    value: string,
+    label: string,
+    update: (value: string) => void,
+    removable = false,
+    allowManage = offers.manage,
+  ) =>
     html`<fieldset class="permission-control" ?disabled=${busy}>
       ${menuSelect({
         value,
@@ -266,7 +273,7 @@ export async function openShare(
         options: [
           ...(type === "bot" ? [{ value: "ask", label: ROLE_LABELS.ask }] : []),
           { value: "view", label: "Can view" },
-          ...(offers.manage ? [{ value: "manage", label: "Can manage" }] : []),
+          ...(allowManage ? [{ value: "manage", label: "Can manage" }] : []),
           ...(removable ? [{ value: "none", label: "Remove access" }] : []),
         ],
         onSelect: (next) => {
@@ -314,10 +321,16 @@ export async function openShare(
                           ${
                             selected.email
                               ? html`<span class="permission-note">Can view</span>`
-                              : permissionMenu(access, "New person's access", (value) => {
-                                  access = value;
-                                  draw();
-                                })
+                              : permissionMenu(
+                                  access,
+                                  "New person's access",
+                                  (value) => {
+                                    access = value;
+                                    draw();
+                                  },
+                                  false,
+                                  canManageScope(selected.scopeId),
+                                )
                           }<button
                             class="btn primary"
                             ?disabled=${busy}
@@ -356,6 +369,7 @@ export async function openShare(
                         </div>
                         ${peopleResults(people.matches, busy, (person) => {
                           selected = person;
+                          if (!canManageScope(person.scopeId) && access === "manage") access = "view";
                           closeFormMenus();
                           draw();
                         })}
@@ -404,7 +418,7 @@ export async function openShare(
               >${owner.startsWith("personal:") ? friendlyPrincipal(person(owner)) : scopeChip(owner)}</span
             ><span class="permission-owner">Owner</span>
           </div>
-          ${grantees.filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant)).map((grant) => html`<div class="permission-row">${avatarTpl({ key: grant.scope, name: isOrgGrant(grant) ? orgName() : person(grant.scope) })}<span class="permission-person-label">${isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? (grant.scope.startsWith("personal:") ? person(grant.scope) : scopeChip(grant.scope)))}${names.has(grant.scope) ? html`<small>${person(grant.scope)}</small>` : nothing}</span>${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(permissionValue(grant.permission), `Access for ${grant.scope}`, (value) => void change(grant.scope, value), true)}</div>`)}
+          ${grantees.filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant)).map((grant) => html`<div class="permission-row">${avatarTpl({ key: grant.scope, name: isOrgGrant(grant) ? orgName() : person(grant.scope) })}<span class="permission-person-label">${isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? (grant.scope.startsWith("personal:") ? person(grant.scope) : scopeChip(grant.scope)))}${names.has(grant.scope) ? html`<small>${person(grant.scope)}</small>` : nothing}</span>${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(permissionValue(grant.permission), `Access for ${grant.scope}`, (value) => void change(grant.scope, value), true, canManageScope(grant.scope))}</div>`)}
         </div>
         ${
           offers.org

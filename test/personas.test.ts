@@ -1126,8 +1126,8 @@ test("the icon backfill fills only personas that never had an icon, once", async
 });
 
 test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot be pinned, and fails closed", async () => {
-  const databaseUrl = testMigratedDatabaseUrl();
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personas-ask-")), databaseUrl }));
+  const dbUrl = testMigratedDatabaseUrl();
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personas-ask-")), databaseUrl: dbUrl }));
   const { app } = built;
   const p = app.personas!;
   const [DAN, EVA, ch, ps] = ["U_DAN", "U_EVA", "channel:C_ASK" as const, (u: string) => scopeId("personal", u)];
@@ -1139,25 +1139,25 @@ test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot 
   );
   const ada = ok(await p.create(ALICE, { name: "Ada", description: "Finance", instructions: "Secret." }));
   const priv = ok(await p.create(ALICE, { name: "Private", description: "Hidden" }));
-  const [owner, badPin] = [
-    { scopeId: ps(ALICE), role: "owner" as const },
-    { scopeId: ch, role: "ask" as const, pinned: true },
-  ];
+  const owner = { scopeId: ps(ALICE), role: "owner" as const };
+  const badPin = { scopeId: ch, role: "ask" as const, pinned: true };
   await assert.rejects(
-    () => createPostgresPersonaStore(databaseUrl).replaceAccess(ada.id, [owner, badPin], ALICE),
+    () => createPostgresPersonaStore(dbUrl).replaceAccess(ada.id, [owner, badPin], ALICE),
     (e: { constraint?: string }) => e.constraint === "persona_access_ask_not_pinned",
   );
-  const server = createInsecureTestServer(app, testCore(built));
-  server.listen(0);
+  const srv = createInsecureTestServer(app, testCore(built)).listen(0);
   try {
-    const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-    const put = async (access: unknown) => {
-      const headers = { "content-type": "application/json" };
-      const body = JSON.stringify({ principalId: ALICE, access });
-      return (await fetch(`${base}/v1/personas/${ada.id}/access`, { method: "PUT", headers, body })).status;
-    };
-    const badUserPin = { scopeId: ps(BOB), role: "ask", pinned: true };
-    assert.deepEqual([await put([owner, badPin]), await put([owner, badUserPin])], [400, 400]);
+    const base = `http://localhost:${(srv.address() as AddressInfo).port}`;
+    const put = (access: unknown) =>
+      fetch(`${base}/v1/personas/${ada.id}/access`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: ALICE, access }),
+      }).then((r) => r.status);
+    assert.deepEqual(
+      [await put([owner, badPin]), await put([owner, { scopeId: ps(BOB), role: "ask", pinned: true }])],
+      [400, 400],
+    );
     const grants = [
       owner,
       { scopeId: ps(EVA), role: "read" },
@@ -1173,43 +1173,45 @@ test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot 
       [true, true, true, false, false, false],
     );
     const got = await p.askableFor(BOB);
-    assert.deepEqual(got, [{ id: ada.id, name: "Ada", description: "Finance" }]);
-    assert.deepEqual(Object.keys(got[0]!).sort(), ["description", "id", "name"]);
+    assert.deepEqual(
+      [got, Object.keys(got[0]!).sort()],
+      [[{ id: ada.id, name: "Ada", description: "Finance" }], ["description", "id", "name"]],
+    );
     assert.deepEqual([await p.askableFor(CAROL), await p.askableFor(DAN)], [got, []]);
     const [pScope, t] = [scopeId("persona", ada.id), ambientTenant()];
     const bobSess = (await app.spawnSession(BOB, { scopeId: ps(BOB) }))!.session;
+    const get = (path: string) => fetch(`${base}${path}`).then((r) => r.status);
     assert.deepEqual(
-      [await p.role(BOB, ada.id), await p.role(CAROL, ada.id, ch), (await p.roles(BOB)).size],
-      [null, null, 0],
+      [
+        await p.role(BOB, ada.id),
+        await p.role(CAROL, ada.id, ch),
+        (await p.roles(BOB)).size,
+        ok(await p.list(BOB)).length,
+        (await p.summaries(t, BOB)).length,
+        (await p.summaries(t, CAROL, ch)).length,
+        (await p.detail(BOB, ada.id)).status,
+        (await p.assign(BOB, bobSess, ada.id)).status,
+        typeof (await p.forTurn(ada.id, BOB, ps(BOB))),
+        await get(`/v1/personas/${ada.id}?principalId=${BOB}`),
+        await get(`/v1/runtime-config?scopeId=${pScope}&principalId=${BOB}`),
+        await app.belongsToScope(BOB, pScope),
+        (await app.belongsToScopes(t, BOB, [pScope])).get(pScope),
+        await app.managesScope(BOB, pScope),
+      ],
+      [null, null, 0, 0, 0, 0, "not_found", "not_found", "string", 404, 403, false, false, false],
     );
-    assert.deepEqual([ok(await p.list(BOB)), await p.summaries(t, BOB), await p.summaries(t, CAROL, ch)], [[], [], []]);
-    assert.deepEqual(
-      [(await p.detail(BOB, ada.id)).status, (await p.assign(BOB, bobSess, ada.id)).status],
-      ["not_found", "not_found"],
-    );
-    assert.equal(typeof (await p.forTurn(ada.id, BOB, ps(BOB))), "string");
-    const getStatus = (path: string) => fetch(`${base}${path}`).then((r) => r.status);
-    assert.equal(await getStatus(`/v1/personas/${ada.id}?principalId=${BOB}`), 404);
-    assert.equal(await getStatus(`/v1/runtime-config?scopeId=${pScope}&principalId=${BOB}`), 403);
-    const mem = [
-      await app.belongsToScope(BOB, pScope),
-      (await app.belongsToScopes(t, BOB, [pScope])).get(pScope),
-      await app.managesScope(BOB, pScope),
-    ];
-    assert.deepEqual(mem, [false, false, false]);
     const shareFrom = async (who: string) => {
       const s = (await app.spawnSession(who, { scopeId: ps(who) }))!.session;
       await built.sessions.setPersona(s.id, ada.id);
-      const schedule = { cron: "0 9 * * *", timezone: "UTC" };
-      const input = {
+      const cron = await app.createCron({
         ownerScopeId: ps(who),
         owner: who,
         createdBy: who,
         sessionRef: s.threadRef,
-        schedule,
+        schedule: { cron: "0 9 * * *", timezone: "UTC" },
         action: "check",
-      };
-      return app.shareCron((await app.createCron(input)).id, BOB, who);
+      });
+      return app.shareCron(cron.id, BOB, who);
     };
     assert.match((await shareFrom(EVA)).note ?? "", /runs without the persona Ada/);
     assert.equal(await p.role(BOB, ada.id), null);
@@ -1218,6 +1220,6 @@ test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot 
     assert.equal(await put([owner]), 200);
     assert.deepEqual([await p.canAsk(CAROL, ada.id), await p.askableFor(CAROL)], [false, []]);
   } finally {
-    server.close();
+    srv.close();
   }
 });
