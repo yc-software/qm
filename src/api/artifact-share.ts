@@ -140,12 +140,12 @@ export interface ShareOffers {
   public: boolean;
 }
 
-export function shareOffers(type: ArtifactType, home: ArtifactHome): ShareOffers {
+export function shareOffers(type: ArtifactType, home: ArtifactHome, canSetPublic = false): ShareOffers {
   return {
     org: type !== "skill",
     manage: type !== "cron" || !home.ownerScopeId.startsWith("personal:"),
     email: type === "deploy",
-    public: type === "deploy" && home.ownerScopeId.startsWith("personal:"),
+    public: type === "deploy" && canSetPublic,
   };
 }
 

@@ -725,4 +725,18 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
     ],
   );
   orgAppDialog.remove();
+
+  shareReply = {
+    owner: "org:acme",
+    public: true,
+    externalSharing: true,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [],
+  };
+  await openShare({ type: "deploy", id: "transferred-public-org-app", title: "Transferred", owner: "org:acme" });
+  const transferredDialog = document.querySelector("dialog.share-dialog")!;
+  const transferredGeneral = transferredDialog.querySelectorAll(".project-member-list")[1]!;
+  assert.equal(transferredGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
+  assert.equal(transferredGeneral.querySelector(".menu-button")?.textContent?.trim(), "Anyone with the link");
+  transferredDialog.remove();
 });

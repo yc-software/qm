@@ -240,7 +240,9 @@ test("public apps cannot borrow connectors", async (t) => {
   await h.app.setAppPublic(h.d.id, true, publisher);
   assert.match(String((await h.lend(PUBLISHER, ["slack.com"])).json.message), /public app cannot borrow/);
   await h.app.setAppPublic(h.d.id, false, publisher);
+  assert.equal(await h.app.canSetAppPublic(h.d.id, { createdBy: PUBLISHER }), true);
   await h.lend(PUBLISHER, ["slack.com"]);
+  assert.equal(await h.app.canSetAppPublic(h.d.id, { createdBy: PUBLISHER }), false);
   await assert.rejects(h.app.setAppPublic(h.d.id, true, publisher), /cannot be public/);
 });
 

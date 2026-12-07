@@ -627,6 +627,7 @@ test("without an apps domain, a public link is refused on the share route and th
     files: [],
     name: "path-only",
   });
+  assert.equal((await callManage(getAppShares, app, cap("U1"), "path-only", {})).body.offers.public, false);
   const refused = await callShare(app, cap("U1"), "path-only", { public: true });
   assert.equal(refused.status, 409);
   assert.equal(refused.body.error, "public_links_unavailable");
@@ -661,6 +662,8 @@ test("the apps tool and the share action raise an approval card before an app go
   assert.equal((await app.getApp("solo"))?.public, undefined, "taking a link down needs no card");
   assert.equal((await toolCtx(deploy).setAppPublic("solo", true)).public, true);
   assert.equal((await callShare(app, null, "solo", { public: false }, externalSharingOn, "U1")).body.public, false);
+  assert.equal((await callManage(getAppShares, app, cap("U1"), "solo", {})).body.offers.public, true);
+  assert.equal(await deploy.canSetAppPublic("solo", { createdBy: "U2" }), false);
 });
 
 test("with external app sharing off, public links and outside emails are refused while org sharing still works", async () => {

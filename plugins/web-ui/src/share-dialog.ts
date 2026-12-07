@@ -242,7 +242,8 @@ export async function openShare(
       busy ||
       next === generalAccess() ||
       (next === "restricted" && orgOwned()) ||
-      (next === "public" && !externalSharing)
+      (next === "public" && (!offers.public || !externalSharing)) ||
+      (publicAccess && !offers.public)
     )
       return;
     closeFormMenus();
@@ -477,7 +478,7 @@ export async function openShare(
                     <span class="permission-person-label">
                       <fieldset
                         class="permission-control general-access-control"
-                        ?disabled=${busy || (orgOwned() && !offers.public)}
+                        ?disabled=${busy || (publicAccess && !offers.public) || (orgOwned() && !offers.public)}
                       >
                         ${menuSelect({
                           value: generalAccess(),
@@ -490,14 +491,18 @@ export async function openShare(
                               ...(orgOwned() ? { disabledHint: "Owned by your organization." } : {}),
                             },
                             { value: "org", label: orgName() },
-                            ...(offers.public
+                            ...(offers.public || publicAccess
                               ? [
                                   {
                                     value: "public",
                                     label: "Anyone with the link",
-                                    ...(externalSharing
+                                    ...(offers.public && externalSharing
                                       ? {}
-                                      : { disabledHint: "An org admin must turn on external app sharing first." }),
+                                      : {
+                                          disabledHint: offers.public
+                                            ? "An org admin must turn on external app sharing first."
+                                            : "Only the app owner can change public link access.",
+                                        }),
                                   },
                                 ]
                               : []),
