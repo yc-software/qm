@@ -1478,6 +1478,7 @@ BEGIN
     session_id text PRIMARY KEY, thread_ref text NOT NULL, root_ref text NOT NULL,
     project_id text NOT NULL, is_web boolean NOT NULL
   ) ON COMMIT DROP;
+  CREATE TEMP TABLE _pm_live_thread (project_id text NOT NULL, thread_ref text NOT NULL, scope text NOT NULL) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_alias (raw text PRIMARY KEY, folded text NOT NULL) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_identity (
     alias_id text PRIMARY KEY, alias text NOT NULL, user_id uuid NOT NULL, active boolean NOT NULL
@@ -1705,7 +1706,7 @@ BEGIN
 
   FOR t_id IN SELECT DISTINCT tenant_id FROM _pm_seed ORDER BY tenant_id LOOP
     PERFORM set_config('qm.tenant_id', t_id::text, true);
-    TRUNCATE _pm_web_roster, _pm_tidy_archive, _pm_project, _pm_chat, _pm_alias, _pm_identity, _pm_member, _pm_audience;
+    TRUNCATE _pm_web_roster, _pm_tidy_archive, _pm_project, _pm_chat, _pm_live_thread, _pm_alias, _pm_identity, _pm_member, _pm_audience;
     v_mutated := ARRAY[]::text[];
     INSERT INTO _pm_project(id, old_scope, project, channel, has_assets)
     SELECT id, old_scope, project, nullif(project #>> '{slackChannel,channelId}', ''), has_assets FROM _pm_seed WHERE tenant_id = t_id;
@@ -2070,11 +2071,6 @@ BEGIN
     JOIN _pm_project p ON p.id = c.project_id
     JOIN web_tree wt ON wt.project_id = c.project_id AND wt.root_ref = c.root_ref
     WHERE s.tenant_id = t_id AND s.id = c.session_id AND c.is_web AND p.bot IS NOT NULL;
-
-    UPDATE public.sessions s
-    SET persona_id = COALESCE(p.chat_bot, p.bot)
-    FROM _pm_chat c JOIN _pm_project p ON p.id = c.project_id
-    WHERE s.tenant_id = t_id AND s.id = c.session_id AND NOT c.is_web AND p.bot IS NOT NULL AND s.persona_id IS NULL;
 
     WITH target_runs AS (
       SELECT DISTINCT ON (r.id)
@@ -2680,6 +2676,20 @@ BEGIN
       )
       SELECT count(*) INTO v_rows FROM staged;
 
+      IF v_tbl = 'loops' THEN
+        INSERT INTO _pm_live_thread
+        SELECT tr.own_pid, 'loop:' || tr.id || ':item:' || left(encode(sha256(convert_to(i.id, 'UTF8')), 'hex'), 12), o.next_json->>'ownerScopeId'
+        FROM _pm_trig tr JOIN _pm_trig_out o USING (id)
+        JOIN public.loop_items i ON i.tenant_id = t_id AND i.json->>'loopId' = tr.id
+        WHERE tr.own_pid IS NOT NULL AND tr.orig_json->>'state' IS DISTINCT FROM 'archived'
+          AND i.json->>'status' NOT IN ('shipped', 'skipped');
+      ELSIF v_tbl = 'monitors' THEN
+        INSERT INTO _pm_live_thread
+        SELECT tr.own_pid, tr.fallback_ref, o.next_json->>'ownerScopeId'
+        FROM _pm_trig tr JOIN _pm_trig_out o USING (id)
+        WHERE tr.own_pid IS NOT NULL AND tr.orig_json @> '{"enabled":true}';
+      END IF;
+
       IF v_tbl = 'crons' THEN
         INSERT INTO public.acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
         SELECT DISTINCT ON (dest.scope, ag.path, ag.grantee_scope_id, ag.permission)
@@ -2721,6 +2731,26 @@ BEGIN
         IF FOUND THEN v_mutated := array_append(v_mutated, v_tbl); END IF;
       END IF;
     END LOOP;
+
+    SELECT string_agg(DISTINCT h.project_id, ', ' ORDER BY h.project_id) INTO v_conflict
+    FROM _pm_live_thread h LEFT JOIN _pm_chat c USING (thread_ref)
+    WHERE split_part(h.scope, ':', 1) NOT IN ('channel', 'group')
+      OR (c.is_web AND h.scope <> 'group:' || c.root_ref)
+      OR c.project_id <> h.project_id
+      OR EXISTS (SELECT FROM _pm_live_thread other WHERE other.thread_ref = h.thread_ref AND other.scope <> h.scope);
+    IF v_conflict IS NOT NULL THEN
+      RAISE EXCEPTION 'Rehome or finish open Loop items and active Monitors before migrating (tenant/project): %/%', t_id, v_conflict;
+    END IF;
+
+    WITH homes AS (
+      SELECT c.session_id, COALESCE(h.scope, 'group:' || c.root_ref) AS scope, COALESCE(p.chat_bot, p.bot) AS bot
+      FROM _pm_chat c JOIN _pm_project p ON p.id = c.project_id
+      LEFT JOIN (SELECT DISTINCT project_id, thread_ref, scope FROM _pm_live_thread) h USING (project_id, thread_ref)
+      WHERE NOT c.is_web
+    )
+    UPDATE public.sessions s
+    SET scope_id = h.scope, type = split_part(h.scope, ':', 1), persona_id = COALESCE(s.persona_id, h.bot)
+    FROM homes h WHERE s.tenant_id = t_id AND s.id = h.session_id;
 
     WITH rewritten AS (
       SELECT
@@ -3155,7 +3185,7 @@ BEGIN
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
   DROP FUNCTION pg_temp._pm_strings(jsonb);
   DROP FUNCTION pg_temp._pm_live_invite(jsonb,bigint);
-  DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_project;
+  DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_project;
 END
 $_$;
 
@@ -7327,4 +7357,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-migrate-projects-to-bots', '3c66b142d8f1e6fc44a9f293386c3557ff80bc0d75abb28b28b7cd7a972f26d7');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-migrate-projects-to-bots', '5f9cc807d1194085b3695cfa19adca96348d0df23fc3d0645198f2a6e61c5102');

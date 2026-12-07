@@ -38,6 +38,7 @@ import { conversationScope } from "../src/resolution/resolution-service.ts";
 import { DEFAULT_MEMORY_POLICY, recallMemoryScopes } from "../src/memory/policy.ts";
 import { actsAsScope, personalScope, type ScopeId, type TurnRequest } from "../src/types.ts";
 import { ambientTenant, withTenant } from "../src/tenants/context.ts";
+import { hashId } from "../src/util/crypto.ts";
 
 const [NOW, A, B, C, D] = [Date.now(), "alice@acme.test", "bob@acme.test", "carol@acme.test", "dave@acme.test"];
 const [FUT, PAST, SPK, EXT, MATE, EXPM] = [
@@ -217,7 +218,7 @@ async function assertClean(
       p.push(allow.sbRes ?? []);
       const ex = `CASE WHEN id=ANY($${p.length}::text[]) THEN (json-'backingScopeId')::text ELSE json::text END`;
       sql = `SELECT left(${ex},120) FROM ${qt} WHERE ${tp}${ex} LIKE '%web-project-%' LIMIT 2`;
-    } else if (tbl === "sessions" && (cn === "scope_id" || cn === "spawn_meta")) {
+    } else if (tbl === "sessions" && cn === "spawn_meta") {
       sql = `WITH RECURSIVE tr AS (SELECT tenant_id,id,parent_session_id,scope_id,thread_ref,id AS oid FROM public.sessions WHERE ${tp}${qc}::text LIKE '%web-project-%' UNION ALL SELECT p.tenant_id,p.id,p.parent_session_id,p.scope_id,p.thread_ref,tr.oid FROM tr JOIN public.sessions p ON p.tenant_id=tr.tenant_id AND p.id=tr.parent_session_id AND p.scope_id LIKE 'group:web-project-%'), rt AS (SELECT DISTINCT ON (tenant_id,oid) tenant_id,oid,thread_ref AS rr FROM tr ORDER BY 1,2,(parent_session_id IS NOT NULL) ASC) SELECT left(s.${qc}::text,120) FROM public.sessions s JOIN rt ON rt.tenant_id=s.tenant_id AND rt.oid=s.id WHERE rt.rr LIKE 'web:%' LIMIT 2`;
     } else {
       let ex = "";
@@ -390,7 +391,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         SELECT instructions FROM public.personas WHERE tenant_id=$1 AND id='proj-collide' => Keep
         SELECT (owner_scope_id LIKE 'persona:%' AND owner_scope_id <> 'persona:proj-collide')::int FROM public.file_artifacts WHERE tenant_id=$1 AND id='f-col' => 1
         SELECT id||':'||type||':'||fire_and_forget::int||':'||scope_id||':'||persona_id||':'||(spawn_meta::jsonb->'conversation'->>'kind')||':'||(spawn_meta::jsonb->'conversation'->>'channelRef')||':'||coalesce(spawn_meta::jsonb->>'botActor','') FROM public.sessions WHERE tenant_id=$1 AND id IN ('s-root','s-child','s-sub') => s-child:group:0:group:${rRef}:${pid}:group:${rRef}: | s-root:group:0:group:${rRef}:${pid}:group:${rRef}:false | s-sub:group:0:group:${rRef}:${pid}:group:${rRef}:true
-        SELECT id||':'||scope_id||':'||coalesce(persona_id,'') FROM public.sessions WHERE tenant_id=$1 AND id IN ('s-nested','s-hc') => s-hc:${old}:${pid} | s-nested:group:${nRef}:${pid}
+        SELECT id||':'||scope_id||':'||coalesce(persona_id,'') FROM public.sessions WHERE tenant_id=$1 AND id IN ('s-nested','s-hc') => s-hc:group:${hcRef}:${pid} | s-nested:group:${nRef}:${pid}
         SELECT principal_id FROM public.participants WHERE tenant_id=$1 AND session_id='s-root' => U01CASE99 | ${A} | ${B} | ${MATE} | ${SPK}
         SELECT id||':'||status||':'||(finished_at IS NOT NULL)::int||':'||(lease_token IS NULL)::int||':'||(result::jsonb->>'status')||':'||(length(coalesce(result::jsonb->>'reason',''))>0)::int FROM public.runs WHERE tenant_id=$1 AND id IN ('r-pend','r-run') => r-pend:failed:1:1:failed:1 | r-run:failed:1:1:failed:1
         SELECT id||'='||(json->'screenedOutput'->>'sourceScopeId') FROM public.approvals WHERE tenant_id=$1 =>
@@ -919,9 +920,30 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
       `);
       await t.tx(`INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by)
         SELECT '${old}',ref,'${personalScope(B)}','write','${A}' FROM unnest(ARRAY['cron:c-slk','cron:c-web','cron:c-sys','webhook:w-slk']) ref`);
+      const refused = {
+        message: `Rehome or finish open Loop items and active Monitors before migrating (tenant/project): ${t.tid}/${pid}`,
+      };
+      await assert.rejects(h.migrate(), refused);
+      const itemRef = `loop:l-prj:item:${hashId(["i-open"], 12)}`;
+      await t.tx(`
+        UPDATE public.monitors SET json=jsonb_set(json,'{destination}','{"type":"web","target":"${wRef}","audienceScopeId":"${old}"}') WHERE id='m-prj';
+        INSERT INTO public.loop_items(id,json) VALUES ('i-open','{"id":"i-open","loopId":"l-prj","status":"ready"}');
+        INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at) VALUES ('s-item','group','${old}','${itemRef}',${PAST});
+      `);
+      await assert.rejects(h.migrate(), refused);
+      await t.assertSql(`SELECT scope_id FROM public.sessions WHERE tenant_id=$1 AND id='s-item' => ${old}`);
+      await t.tx(
+        `UPDATE public.loops SET json=jsonb_set(json,'{destination}','{"type":"slack","target":"C_TRIG","audienceScopeId":"${old}"}') WHERE id='l-prj'`,
+      );
       await h.migrate();
       const grants = createPostgresGrantStore(h.appDb);
       await withTenant(t.tid, async () => {
+        const sessions = createPostgresSessionStore(h.appDb);
+        const item = await sessions.getOrCreateByThread(itemRef, "channel", "channel:C_TRIG");
+        assert.deepEqual(
+          [item.id, item.type, item.scopeId, item.personaId],
+          ["s-item", "channel", "channel:C_TRIG", pid],
+        );
         for (const id of ["c-slk", "c-web", "c-sys"]) {
           const home = (
             await t.col("SELECT json->>'ownerScopeId' FROM public.crons WHERE tenant_id=$1 AND id=$2", [id])
@@ -945,8 +967,8 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         ["crons", "c-prj", "cron", `persona:${pid}`, `system:persona:${pid}`, A],
         ["webhooks", "w-slk", "webhook", "channel:C_TRIG", A, A],
         ["webhooks", "w-prj", "webhook", `persona:${pid}`, `system:persona:${pid}`, A],
-        ["loops", "l-prj", "loop", `persona:${pid}`, `system:persona:${pid}`, A],
-        ["monitors", "m-prj", "monitor", `persona:${pid}`, `system:persona:${pid}`, A],
+        ["loops", "l-prj", "loop", "channel:C_TRIG", A, A],
+        ["monitors", "m-prj", "monitor", `group:${wRef}`, A, A],
       ];
       const [maps, mem] = [createPostgresMapFactory(h.appDb), createPostgresMemoryService(h.appDb)];
       const kc = createKeychain({

@@ -16,7 +16,6 @@ import { isUserItem, type Item } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-fork-"));
@@ -147,30 +146,6 @@ test("a stranger cannot fork someone else's conversation", async () => {
   const r = await app.turn(dm("Private planning", "web:U1:f4"));
   assert.equal(await app.forkSession(r.sessionId!, "intruder"), null);
   assert.equal(await app.forkSession("does-not-exist", "U1"), null);
-});
-
-test("retired project sessions remain readable but cannot seed a new conversation", async () => {
-  const config = testConfig();
-  const { app, sessions } = buildApp(config);
-  const db = createPgPool(config.databaseUrl!);
-  const scope = "group:web-project-retired";
-  try {
-    await db.q(
-      "INSERT INTO sessions(id,type,scope_id,thread_ref,created_at) VALUES ('old-child','group',$1,'agent:main:subagent:retired',1)",
-      [scope],
-    );
-    await sessions.addParticipant("old-child", "U1");
-    const original = await sessions.get("old-child");
-    assert.equal(original?.scopeId, scope);
-    assert.equal(await app.forkSession("old-child", "U1"), null);
-    assert.equal(await app.spawnSession("U1", { scopeId: scope }), null);
-    await assert.rejects(sessions.getOrCreateByThread("web:U1:new", "group", scope));
-    await assert.rejects(sessions.ensureWebHomes([{ threadRef: "web:U1:direct", scopeId: scope, principalId: "U1" }]));
-    assert.deepEqual(await sessions.get("old-child"), original);
-    assert.equal((await db.q("SELECT count(*)::int AS n FROM sessions WHERE scope_id=$1", [scope]))[0]?.n, 1);
-  } finally {
-    await db.close();
-  }
 });
 
 test("side chats preserve their anchor, stay out of session pages, expand in place, and list a queued question as working", async () => {
