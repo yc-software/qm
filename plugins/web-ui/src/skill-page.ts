@@ -343,7 +343,7 @@ function sheetTpl(p: OpenPage, deps: SkillPageDeps): TemplateResult {
     </div>`;
   if (!p.detail)
     return html`<div class="skill-sheet skill-skeleton" aria-busy="true" aria-label="Loading instructions">
-      ${[38, 92, 97, 84, 0, 95, 89, 61].map((width) => html`<span style=${`width:${width}%`}></span>`)}
+      ${[38, 92, 97, 84, 0, 95, 89, 61].map((width) => html`<span class="bone" style=${`width:${width}%`}></span>`)}
     </div>`;
   return html`<div class="skill-sheet assistant-body">${markdown(p.detail.body ?? "")}</div>`;
 }

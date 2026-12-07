@@ -219,6 +219,9 @@ required tests. Empty, unknown, and duplicate provider names are rejected.
 
 Each check creates an isolated sandbox, makes it the default only for its fresh
 test channel, and asks the agent to execute a nonce command on its explicit ID.
+The command first has git print a hooks path it is given through the review
+gate's `GIT_CONFIG_COUNT` variables, so a provider image whose git ignores them
+(older than 2.31) fails qualification before the gate would refuse to install there.
 The assertion requires a correlated tool call and result with exit code zero,
 no timeout, and exact stdout. Agent reply text cannot satisfy it. Cleanup clears
 the test channel default and retires its named test resources, including failed

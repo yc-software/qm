@@ -1,7 +1,7 @@
 import { html, render } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import type { AdminPage } from "./admin/sections";
-import { card, pageHeader, table } from "./admin/shared";
+import { card, pageHeader, skeletonCards, table } from "./admin/shared";
 import { spendAsOf, spendCustomRange, spendWindow, spendWindowTabs } from "./admin/spend";
 import { spendChart } from "./admin/spend-chart";
 import { api } from "./core-bridge";
@@ -173,11 +173,7 @@ export async function mount(page: AdminPage): Promise<void> {
     MAX_DAYS,
   );
   const header = pageHeader({ tabs: spendWindowTabs(page, w) });
-  render(
-    html`${header}
-      <p class="subline">Loading…</p>`,
-    page.host,
-  );
+  render(html`${header}${spendCustomRange(page, w, MAX_DAYS)}${skeletonCards("Loading spend…", 3)}`, page.host);
   let report: SpendReport | null = null;
   let error = "";
   try {

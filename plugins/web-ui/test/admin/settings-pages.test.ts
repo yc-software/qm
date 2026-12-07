@@ -237,7 +237,7 @@ test("credentials show loading, then a visible retry when the read fails", async
     "/keychain": { users: 2, standing: 1 },
   });
   await admin.settle();
-  assert.equal(admin.document.getElementById("sc-list")!.textContent!.trim(), "Loading credentials…");
+  assert.equal(admin.document.querySelector("#sc-list [role=status]")!.textContent, "Loading credentials…");
   assert.equal(admin.document.querySelector<HTMLButtonElement>("#sc-add")!.disabled, true);
   assert.equal(admin.document.getElementById("keychain-user-count")!.textContent, "2");
   read.resolve({ status: 500, body: { message: "boom" } });

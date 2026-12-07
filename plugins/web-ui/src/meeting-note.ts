@@ -9,7 +9,9 @@ import { deepLinkPath, UI_BASE } from "./deep-link";
 import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
 import { icon } from "./icons";
 import { markdown } from "./message-markdown";
+import { suggestedActivities } from "./suggested-activities";
 import { tip } from "./tooltip";
+import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 type Recorder = { recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean };
 
@@ -42,6 +44,7 @@ interface Note {
   transcript: Line[];
   flags: { at: number; text: string }[];
   writeup: string | null;
+  followUps: SuggestedActivity[];
   writing: boolean;
 }
 
@@ -253,6 +256,7 @@ export function mountMeetingNote(
   id: string,
   inPane: boolean,
   onDiscard: () => void,
+  onFollowUp: (prompt: string) => void,
 ): void {
   let note: Note | null = null;
   let failed: string | null = null;
@@ -297,6 +301,12 @@ export function mountMeetingNote(
         ${markdown(n.writeup)}
       </section>`;
     else if (n.writing) writeup = html`<p class="meeting-empty">QM is writing up the meeting…</p>`;
+    const followUps = n.followUps.length
+      ? html`<section class="meeting-followups">
+          <div class="meeting-qm">Follow ups</div>
+          ${suggestedActivities(n.followUps, { onSelect: (activity) => onFollowUp(activity.prompt), redraw })}
+        </section>`
+      : nothing;
     return html`<div class="meeting-note">
       <article class="meeting-body">
         ${inPane ? nothing : html`<h1 dir="auto">${title}</h1>`} ${people(n)}
@@ -389,7 +399,7 @@ export function mountMeetingNote(
           @blur=${() => void save()}
         ></textarea>
         ${saveError ? html`<p class="meeting-empty" role="alert">Couldn't save your notes (${saveError}). Keep typing to retry.</p>` : nothing}
-        ${writeup}
+        ${writeup} ${followUps}
       </article>
       <aside class="meeting-transcript" aria-label="Transcript">
         <header>Transcript</header>

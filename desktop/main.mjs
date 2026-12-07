@@ -2,6 +2,7 @@ import {
   app,
   autoUpdater,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -30,6 +31,7 @@ import {
   stopRecording,
 } from "./meetings.mjs";
 import { tabStep } from "./shortcuts.mjs";
+import { contextMenuTemplate } from "./context-menu.mjs";
 import { instanceUrl, externalUrl, browserLoginUrl, loginDestination, internalUrl } from "./url.mjs";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -303,6 +305,10 @@ async function showInstance(url) {
     page.webContents.on("will-navigate", navigate);
     page.webContents.on("will-redirect", navigate);
     page.webContents.on("will-attach-webview", (event) => event.preventDefault());
+    page.webContents.on("context-menu", (_event, params) => {
+      const template = contextMenuTemplate(params, (text) => clipboard.writeText(text));
+      if (template.length) Menu.buildFromTemplate(template).popup({ window: page });
+    });
     page.webContents.on("before-input-event", (event, input) => {
       const step = tabStep(input);
       if (!step) return;
