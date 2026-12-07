@@ -578,6 +578,28 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
     (await deliveries.pending("slack")).map((d) => d.idempotencyKey),
     [turnPostKeys(run.id).key(destination, 0)],
   );
+  const noProvRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const noProv = await deliveries.enqueue({
+    destination,
+    text: "no-prov",
+    idempotencyKey: turnPostKeys(noProvRun.id).key(destination, 0),
+  });
+  noProv.expiredAt = Date.now() - 1000;
+  await seedSlackTurn(scenario, noProvRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "np0", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "np0", body: { ok: true, deliveryId: noProv.id } },
+    { kind: "AgentMessage", text: ANSWER },
+  ]);
+  assert.equal((await orchestrator.handleTurn(slackInput(noProvRun.id, 2))).status, "silent");
+  assert.equal((await deliveries.get(noProv.id))?.expiredAt, undefined);
+  await deliveries.fail(noProv.id, "channel_not_found", Date.now());
+  assert.equal((await orchestrator.handleTurn(slackInput(noProvRun.id, 3))).status, "silent");
+  assert.ok(
+    (await deliveries.pending("slack")).some(
+      (d) => d.idempotencyKey === turnPostKeys(noProvRun.id).key(destination, 1),
+    ),
+  );
   assert.equal(turns.length, 0);
   const reachRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
   await seedSlackTurn(scenario, reachRun.id, [

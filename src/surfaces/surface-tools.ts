@@ -204,11 +204,11 @@ export async function enqueueDirectReply(ctx: {
   });
 }
 
-export async function reviveExpiredPosts(
+async function settlePostRows(
   deliveries: DeliveryStore,
   posts: readonly Delivery[],
   fallbackProvenance: (deliveryKey: string) => DeliveryProvenance,
-): Promise<number> {
+): Promise<boolean> {
   const expired = posts.filter((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
   for (const d of expired)
     await reachEnqueue({
@@ -219,7 +219,34 @@ export async function reviveExpiredPosts(
       idempotencyKey: d.idempotencyKey,
       provenance: d.provenance ?? fallbackProvenance(d.idempotencyKey),
     });
-  return expired.length;
+  return (
+    expired.length > 0 || posts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
+  );
+}
+
+export async function resolveRunPosts(ctx: {
+  deliveries: DeliveryStore;
+  runPosts: readonly Delivery[];
+  turnItems: readonly Item[];
+  sinceSeq: number;
+  surfaceName: string;
+  postProvenance: (deliveryKey: string) => DeliveryProvenance;
+}): Promise<{
+  posts: Delivery[];
+  enqueues: ReturnType<typeof surfaceEnqueues>;
+  settled: boolean;
+}> {
+  const { deliveries, runPosts, turnItems, sinceSeq, surfaceName, postProvenance } = ctx;
+  const recorded = surfaceEnqueues(turnItems, sinceSeq, surfaceName);
+  const knownIds = new Set(runPosts.map((d) => d.id));
+  const extraRows = (
+    await Promise.all([...recorded.settledIds].filter((id) => !knownIds.has(id)).map((id) => deliveries.get(id)))
+  ).filter((d): d is Delivery => d !== null);
+  const posts = [...runPosts, ...extraRows];
+  const settled = await settlePostRows(deliveries, posts, postProvenance);
+  const failedIds = new Set(posts.filter((d) => Boolean(d.failedReason)).map((d) => d.id));
+  const enqueues = failedIds.size ? surfaceEnqueues(turnItems, sinceSeq, surfaceName, failedIds) : recorded;
+  return { posts, enqueues, settled };
 }
 
 export async function replayRecordedSurfaceAnswer(ctx: {
@@ -240,15 +267,19 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
     idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
   });
-  const runPosts = sessionDeliveries.filter((d) => keys.isFinalPostKey(d.idempotencyKey));
-  const revived = await reviveExpiredPosts(deps.deliveries, runPosts, ctx.postProvenance);
-  if (revived || runPosts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined)))
-    return "settled";
-  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination) return "settled";
   const items = itemsForRun(ctx.turnItems, input.runId);
-  const enqueues = surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
-  if (!runPosts.length && enqueues.succeeded > 0) return "settled";
-  const failedKeys = new Set(runPosts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
+  const { posts, enqueues, settled } = await resolveRunPosts({
+    deliveries: deps.deliveries,
+    runPosts: sessionDeliveries.filter((d) => keys.isFinalPostKey(d.idempotencyKey)),
+    turnItems: items,
+    sinceSeq: ctx.pendingSince ?? ctx.userSeq,
+    surfaceName: ctx.surfaceName,
+    postProvenance: ctx.postProvenance,
+  });
+  if (settled) return "settled";
+  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination) return "settled";
+  if (enqueues.succeeded > 0) return "settled";
+  const failedKeys = new Set(posts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
   let nextSeq = enqueues.completed;
   let directKey: string;
   for (;;) {
@@ -258,11 +289,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     const unchecked = [directKey, fallbackKey].filter((k) => !failedKeys.has(k));
     const found = unchecked.length ? await deps.deliveries.listByKeys(unchecked) : [];
     if (!found.length) break;
-    if (
-      (await reviveExpiredPosts(deps.deliveries, found, ctx.postProvenance)) ||
-      found.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
-    )
-      return "settled";
+    if (await settlePostRows(deps.deliveries, found, ctx.postProvenance)) return "settled";
     for (const d of found) if (d.failedReason) failedKeys.add(d.idempotencyKey);
   }
   if (ctx.pendingSince !== undefined) return "nudge";

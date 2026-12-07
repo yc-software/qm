@@ -201,7 +201,6 @@ import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
 import {
   itemsForRun,
-  surfaceEnqueues,
   resolveTurnDelivery,
   filterConnectorSkills,
   recentPrincipalDeliveryNote,
@@ -280,7 +279,7 @@ import {
   registerKeychainCredentials,
   registerServiceCredentials,
 } from "./orchestrator/credential-catalog.ts";
-import { createSurfaceToolDeps, reviveExpiredPosts, type SpineState } from "../surfaces/surface-tools.ts";
+import { createSurfaceToolDeps, resolveRunPosts, type SpineState } from "../surfaces/surface-tools.ts";
 import { createAttachStaging } from "./orchestrator/attach-tool.ts";
 import { editSideChatSource } from "./side-chat-edit.ts";
 import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-revisions.ts";
@@ -2332,18 +2331,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const runDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
             idempotencyKey: { prefix: postKeys.postPrefix },
           });
-          const runPosts = runDeliveries.filter((d) => postKeys.isFinalPostKey(d.idempotencyKey));
-          await reviveExpiredPosts(deps.deliveries, runPosts, postProvenance);
-          const failedIds = new Set(runPosts.filter((d) => Boolean(d.failedReason)).map((d) => d.id));
-          const { completed, succeeded, settledIds } = surfaceEnqueues(
+          const { posts, enqueues } = await resolveRunPosts({
+            deliveries: deps.deliveries,
+            runPosts: runDeliveries.filter((d) => postKeys.isFinalPostKey(d.idempotencyKey)),
             turnItems,
-            partial.userSeq,
+            sinceSeq: partial.userSeq,
             surfaceName,
-            failedIds,
-          );
+            postProvenance,
+          });
+          const { completed, succeeded, settledIds } = enqueues;
           postKeys.seed(completed);
           spine.occupiedPostKeys = new Set(
-            runPosts.filter((d) => Boolean(d.failedReason) || settledIds.has(d.id)).map((d) => d.idempotencyKey),
+            posts.filter((d) => Boolean(d.failedReason) || settledIds.has(d.id)).map((d) => d.idempotencyKey),
           );
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
