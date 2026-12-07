@@ -108,6 +108,11 @@ const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: 
   origin: { kind: "human" as const },
 });
 
+const cron = (text: string): TurnRequest => ({
+  ...say(text, "browser", "web:U1:automated"),
+  origin: { kind: "automation" },
+});
+
 test("each message keeps the source it was sent from, and the client the person switched to", async () => {
   const environments: string[] = [];
   const mock = createMockAgent();
@@ -117,11 +122,10 @@ test("each message keeps the source it was sent from, and the client the person 
       async runTurn(turn) {
         environments.push(turn.environment ?? "");
         const result = await mock.runTurn(turn);
-        if (turn.input === "steer from embedded")
-          await recordSteerIntake(
-            turn,
-            await turn.prepareSteer!("steer", say("steer", "embedded", turn.session.threadRef)),
-          );
+        const steer = { "steer from embedded": say("steer", "embedded", turn.session.threadRef), cron: cron("steer") }[
+          turn.input
+        ];
+        if (steer) await recordSteerIntake(turn, await turn.prepareSteer!(steer.text, steer));
         return result;
       },
     },
@@ -141,6 +145,8 @@ test("each message keeps the source it was sent from, and the client the person 
       { surface: "web", client: "embedded" },
       { surface: "slack" },
     ]);
+    await app.turn(cron("cron"));
+    assert.equal((await sessions.getByThread("web:U1:automated"))?.firstUserSource, undefined);
   } finally {
     await runtime.stop();
   }

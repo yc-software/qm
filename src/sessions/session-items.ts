@@ -17,6 +17,7 @@ import {
   ROOM_SOURCES_FIELD,
   storedItem,
   TENANT,
+  typedBy,
   USER_KINDS,
   userTurn,
 } from "./items.ts";
@@ -217,7 +218,8 @@ export function createSessionItems(deps: {
           lastUser ? storedPreview(lastUser, LAST_PREVIEW_LEN) : null,
           items.some(isUserItem),
           jsonbStringify(items),
-          jsonbStringify(userTurns.map((item) => readMessageSource(item.body.source)).find(Boolean)) ?? null,
+          jsonbStringify(readMessageSource(userTurns.find((item) => typedBy(item) && item.body.source)?.body.source)) ??
+            null,
         ],
       )
       .catch((err: unknown) => {
