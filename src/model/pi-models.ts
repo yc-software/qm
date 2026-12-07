@@ -142,6 +142,7 @@ export function overlayModelCatalog(): Array<{ id: string; name: string; provide
 export function fastModeModelIds(): readonly string[] {
   return [
     ...FAST_MODE_MODEL_IDS.filter(modelSupportsFastMode),
+    ...FAST_MODE_MODEL_IDS.map(codexSubscriptionModelId).filter(modelSupportsFastMode),
     ...chatOverlays()
       .filter((m) => modelSupportsFastMode(m.id))
       .map((m) => m.id),
@@ -419,6 +420,8 @@ export function getRequiredModel(id: string, useOrgEndpoints = true): PiModel {
 
 export function modelSupportsFastMode(modelId: string | undefined): boolean {
   if (!modelId) return false;
+  if (modelId.startsWith(CODEX_SUBSCRIPTION_PREFIX))
+    return !!resolveBuiltinModel(modelId) && modelSupportsFastMode(codexProviderModelId(modelId));
   if (overlayUnavailableReason(modelId) !== undefined) return false;
   const overlay = overlayModel(modelId);
   return (
