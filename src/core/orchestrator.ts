@@ -2331,7 +2331,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const runDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
             idempotencyKey: { prefix: postKeys.postPrefix },
           });
-          const { posts, enqueues } = await resolveRunPosts({
+          const { posts, enqueues, settled } = await resolveRunPosts({
             deliveries: deps.deliveries,
             runPosts: runDeliveries.filter((d) => postKeys.isFinalPostKey(d.idempotencyKey)),
             turnItems,
@@ -2344,7 +2344,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           spine.occupiedPostKeys = new Set(
             posts.filter((d) => Boolean(d.failedReason) || settledIds.has(d.id)).map((d) => d.idempotencyKey),
           );
-          if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
+          if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded || (settled ? 1 : 0);
         }
         if (partial) {
           audit({

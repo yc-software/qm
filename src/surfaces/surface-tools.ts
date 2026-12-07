@@ -240,7 +240,11 @@ export async function resolveRunPosts(ctx: {
   const recorded = surfaceEnqueues(turnItems, sinceSeq, surfaceName);
   const knownIds = new Set(runPosts.map((d) => d.id));
   const extraRows = (
-    await Promise.all([...recorded.settledIds].filter((id) => !knownIds.has(id)).map((id) => deliveries.get(id)))
+    await Promise.all(
+      [...new Set([...recorded.settledIds, ...recorded.interruptedIds])]
+        .filter((id) => !knownIds.has(id))
+        .map((id) => deliveries.get(id)),
+    )
   ).filter((d): d is Delivery => d !== null);
   const posts = [...runPosts, ...extraRows];
   const settled = await settlePostRows(deliveries, posts, postProvenance);

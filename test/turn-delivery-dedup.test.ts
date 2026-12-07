@@ -130,11 +130,13 @@ test("surfaceEnqueues counts only completed surface enqueue calls after the inte
     completed: 5,
     succeeded: 2,
     settledIds: new Set(["del-0"]),
+    interruptedIds: new Set(["del-int"]),
   });
   assert.deepEqual(surfaceEnqueues(entries, 5, "slack"), {
     completed: 3,
     succeeded: 0,
     settledIds: new Set(["del-0"]),
+    interruptedIds: new Set(["del-int"]),
   });
 
   const noCallIds = [
