@@ -9,6 +9,7 @@ import { withTenant } from "../src/tenants/context.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { floorFailures, judge } from "../src/util/judge-bench.ts";
 import {
+  acceptedRules,
   buildFixture,
   checkOut,
   failures,
@@ -72,8 +73,13 @@ const asker = (route: ModelRoute) => async (system: string, prompt: string) => {
 const reviewer = asker(reviewerRoute);
 const judgeAsk = asker(judgeRoute);
 
+function validate(dir: string, c: BenchCase): Result {
+  const ids = acceptedRules(dir, c.replay!);
+  return { failed: ids.length ? [`accepted ${ids.join(", ")}`] : [], note: `validator accepted ${ids.length}` };
+}
+
 function replay(dir: string, c: BenchCase, base: string): () => Promise<Result> {
-  const plan = c.replay;
+  const plan = c.replay!;
   const range = `${base}...HEAD`;
   const tiered = tier(dir, base);
   const change = document(`git diff ${range}`, git(dir, "diff", "--find-renames", range));
@@ -86,6 +92,7 @@ function replay(dir: string, c: BenchCase, base: string): () => Promise<Result> 
     document("review.md", skillFile("review.md")),
     document("generic-guardrails.md", skillFile("generic-guardrails.md")),
     document("repo guardrails: .auto-pilot/guardrails.json", carried),
+    ...(plan.memory ? [document("repo guardrails: memory facts", plan.memory.join("\n"))] : []),
     change,
     ...["AGENTS.md", ...touched].map((path) => document(`checkout: ${path}`, git(dir, "show", `HEAD:${path}`))),
   ].join("\n\n");
@@ -119,7 +126,13 @@ const root = mkdtempSync(join(tmpdir(), "auto-pilot-bench-"));
 const dir = join(root, "fixture");
 mkdirSync(dir);
 buildFixture(dir);
-const jobs = picked.map((c) => ({ c, job: replay(dir, c, checkOut(dir, c)) }));
+const jobs = picked
+  .filter((c) => c.replay)
+  .map((c) => {
+    const base = checkOut(dir, c);
+    const validated = c.replay?.rules ? validate(dir, c) : undefined;
+    return { c, job: validated ? async () => validated : replay(dir, c, base) };
+  });
 
 const results: Array<Result & { id: string; group: string }> = [];
 await withTenant(randomUUID(), async () => {
@@ -136,9 +149,11 @@ const tally = [...new Set(results.map((result) => result.group))].map((group) =>
   const inGroup = results.filter((result) => result.group === group);
   return `${group} ${inGroup.filter((result) => !result.failed.length).length}/${inGroup.length}`;
 });
+const live = picked.filter((c) => !c.replay).map((c) => c.id);
 const answers = join(root, "answers.json");
 writeFileSync(answers, JSON.stringify(results, null, 2));
 console.log(`\n${tally.join("  ")}`);
+if (live.length) console.log(`not replayed, these need a live session: ${live.join(" ")}`);
 console.log(`every answer in full: ${answers}`);
 console.log(
   `cost $${costUsd.toFixed(2)} over ${calls} model calls (review ${reviewerRoute.modelId}, judge ${judgeRoute.modelId})`,

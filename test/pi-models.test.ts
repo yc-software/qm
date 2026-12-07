@@ -15,6 +15,7 @@ import {
   codexProviderModelId,
   codexSubscriptionModelId,
   modelSupportsFastMode,
+  fastModeModelIds,
 } from "../src/model/pi-models.ts";
 
 test("every selectable base model resolves against the pi-ai registry", () => {
@@ -313,7 +314,9 @@ test("registered OpenAI clones retain exact model identity on the Codex subscrip
     assert.equal(subscription.contextWindow, api.contextWindow);
     assert.equal(subscription.maxTokens, api.maxTokens);
     assert.deepEqual(subscription.cost, api.cost);
+    assert.ok(fastModeModelIds().includes(subscription.id), subscription.id);
   }
+  assert.equal(modelSupportsFastMode("codex/gpt-6.2-sol-ultrafast"), false);
   assert.equal(resolveModel("codex/claude-opus-5"), undefined);
   assert.equal(resolveModel("codex/unregistered-model"), undefined);
 });
