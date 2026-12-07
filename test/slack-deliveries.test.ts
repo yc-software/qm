@@ -267,9 +267,9 @@ for (const type of ["slack", "group", "principal"]) {
   });
 }
 
-test("a persona's cron post names where it came from without web links when chat web links are off", async () => {
+test("a persona post names where it came from without web links when chat web links are off", async () => {
   const destination = { persona: { id: "p 1", name: "Ada" } };
-  const { posts } = await deliver(destination, "cron:c1:fire:123", "https://agent.example", "Hello", {
+  const { posts } = await deliver(destination, undefined, "https://agent.example", "Hello", {
     chatWebLinks: false,
   });
   assert.deepEqual((posts[0]!.blocks as unknown[]).at(-1), {
