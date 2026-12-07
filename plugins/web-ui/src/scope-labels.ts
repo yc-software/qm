@@ -1,10 +1,11 @@
 import { isUuid } from "../../chassis/src/uuid.ts";
+import { reportHandledError } from "./browser-errors.ts";
 import { api } from "./core-bridge.ts";
 
 const labels = new Map<string, string>();
 const displayNames = new Map<string, string>();
 const requested = new Set<string>();
-const pending = new Map<string, Promise<void>>();
+const pending = new Map<string, Promise<boolean>>();
 
 export function friendlyPrincipal(principal: string | undefined): string {
   const local = (principal ?? "").split("@")[0]!.trim();
@@ -19,7 +20,7 @@ export function friendlyPrincipal(principal: string | undefined): string {
 
 export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean> {
   const unique = [...new Set(scopes)].filter((scope) => scope.startsWith("personal:") || scope.startsWith("channel:"));
-  const waits = new Set<Promise<void>>();
+  const waits = new Set<Promise<boolean>>();
   const missing: string[] = [];
   for (const scope of unique) {
     const inflight = pending.get(scope);
@@ -34,6 +35,11 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean
       .then((response) => {
         rememberScopeLabels(response.labels, response.names);
         for (const scope of missing) requested.add(scope);
+        return true;
+      })
+      .catch((error: unknown) => {
+        reportHandledError("web:scope_labels", error);
+        return false;
       })
       .finally(() => {
         for (const scope of missing) pending.delete(scope);
@@ -42,8 +48,7 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean
     waits.add(request);
   }
   if (!waits.size) return false;
-  await Promise.all(waits);
-  return true;
+  return (await Promise.all(waits)).some(Boolean);
 }
 
 export function scopePerson(scope: string): string {
