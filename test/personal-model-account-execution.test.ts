@@ -282,20 +282,12 @@ test("a person's subagents, their completion wakes and cron fires run on that pe
       syscalls.open({ task: "check the numbers", model: "codex/gpt-5.6-terra" }),
     );
     assert.ok(opened.ok, JSON.stringify(opened));
-    const fired = await built.app.turn({
-      surface: "cron",
-      actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "cron:U1:digest" },
-      text: "send the digest",
-      origin: { kind: "automation", fire: true },
-      async: true,
-    });
-    const others = await Promise.all(
-      (["webhook", "loop", "slack"] as const).map((surface) =>
+    const fires = await Promise.all(
+      (["cron", "webhook", "loop", "slack"] as const).map((surface) =>
         built.app.turn({
           surface,
           actor: { externalId: "U1" },
-          conversation: { kind: "dm", threadRef: `${surface}:U1:company` },
+          conversation: { kind: "dm", threadRef: `${surface}:U1:${surface === "cron" ? "own" : "company"}` },
           text: "handle the event",
           origin: { kind: "automation", ...(surface === "slack" ? {} : { fire: true as const }) },
           async: true,
@@ -306,15 +298,11 @@ test("a person's subagents, their completion wakes and cron fires run on that pe
     await settle(async () =>
       (await built.runs.list({ threadRef: child.threadRef })).some((run) => run.status === "done"),
     );
-    await settle(async () => (await built.runs.get(fired.runId!))?.status === "done");
-    for (const other of others) await settle(async () => (await built.runs.get(other.runId!))?.status === "done");
+    for (const fire of fires) await settle(async () => (await built.runs.get(fire.runId!))?.status === "done");
     await settle(async () => turns.length >= 7);
-    const company = turns.filter((turn) => turn.session.threadRef.endsWith(":U1:company"));
-    assert.equal(company.length, 3);
-    assert.ok(company.every((turn) => turn.providerKeys === undefined));
     assert.deepEqual(
-      turns.filter((turn) => !company.includes(turn)).map((turn) => turn.providerKeys),
-      turns.filter((turn) => !company.includes(turn)).map(() => personal),
+      turns.map((turn) => turn.providerKeys),
+      turns.map((turn) => (turn.session.threadRef.endsWith(":company") ? undefined : personal)),
     );
     assert.ok(turns.some((turn) => turn.runtime?.modelId === "codex/gpt-5.6-terra"));
   } finally {
