@@ -1,20 +1,8 @@
 import { html, nothing } from "lit";
-import {
-  badge,
-  bone,
-  boneOf,
-  card,
-  empty,
-  skeleton,
-  skeletonCard,
-  skeletonTable,
-  stacked,
-  table,
-  type BoneColumn,
-} from "./shared.ts";
+import { badge, card, empty, skeleton, skeletonCard, skeletonTable, stacked, table, type Header } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { orgWide, plural, scopedLoad, scopeName, scopeRows } from "./activity.ts";
-import { searchFor, searchPage } from "./artifacts.ts";
+import { load, orgWide, plural, scopeName, scopeRows, scopeSelect } from "./activity.ts";
+import { searchPage } from "./artifacts.ts";
 
 type Row = Record<string, any>;
 const repo = (url: string) =>
@@ -25,26 +13,20 @@ const repo = (url: string) =>
     .slice(-2)
     .join("/") || url;
 const enc = encodeURIComponent;
+const skillHeaders = (all: boolean) => ["Skill", ...(all ? ["Scope"] : []), "Status", "Created by", "Last used", ""];
 
-const skillColumns = (all: boolean): BoneColumn[] => [
-  ["Skill", (i) => stacked(boneOf(14, i), boneOf(52, i + 3))],
-  ...(all ? ([["Scope", 6]] as BoneColumn[]) : []),
-  ["Status", 6],
-  ["Created by", 8],
-  ["Last used", 20],
-  ["", () => bone("62px", "24px")],
-];
-const installedCard = (body: unknown) => card("Installed skills", "", body);
 export async function mount(page: AdminPage) {
+  const rows = await scopeRows(page);
+  if (!page.current()) return;
+  const header: Header = { actions: scopeSelect(page, rows) };
   const all = orgWide(page);
-  const loaded = await scopedLoad(page, "/api/skills?scope=" + enc(page.scope), {
-    header: { count: bone(8), search: searchFor(page, () => {}) },
-    body: html`${all ? skeletonCard() : nothing}${installedCard(
-      skeletonTable(skillColumns(all), 8, { className: "skills-table" }),
-    )}`,
-  });
-  if (!loaded) return;
-  const { data, header } = loaded;
+  const data = await load(
+    page,
+    "/api/skills?scope=" + enc(page.scope),
+    header,
+    card("Installed skills", "", skeletonTable(skillHeaders(all), 8)),
+  );
+  if (!data) return;
   const lastUse = (s: Row) => s.lastUsedAt || s.updatedAt || s.createdAt || 0;
   const skills: Row[] = (data.skills || [])
     .filter((s: Row) => s.status !== "archived")
@@ -99,15 +81,12 @@ export async function mount(page: AdminPage) {
         </button>`,
       },
     ]);
-    const pendingPacks = all ? skeleton("Loading skill packs…", skeletonCard()) : nothing;
-    return html`${packs ? packCard(page, packs, reload, paint) : pendingPacks}${installedCard(
-      table(
-        skillColumns(all).map(([title]) => title),
-        rowsOf,
-        q ? "No skills match." : "No skills yet.",
-        (i) => open(shown[i]!),
-        { className: "skills-table" },
-      ),
+    return html`${packs ? packCard(page, packs, reload, paint) : nothing}${card(
+      "Installed skills",
+      "",
+      table(skillHeaders(all), rowsOf, q ? "No skills match." : "No skills yet.", (i) => open(shown[i]!), {
+        className: "skills-table",
+      }),
     )}${detail}`;
   });
   packState.browse = nothing;

@@ -12,16 +12,12 @@ export const empty = (text: unknown) => html`<p class="empty">${text}</p>`;
 
 const SPREAD = [1, 0.7, 0.86, 0.6, 0.94, 0.76, 0.66, 0.9];
 
-export const bone = (width: number | string, height?: string) =>
-  html`<span
-    class=${"bone" + (height ? " tall" : "") + (width === "100%" ? " block" : "")}
-    aria-hidden="true"
-    style=${`width: ${typeof width === "number" ? Math.max(2, Math.round(width)) + "ch" : width}${height ? "; height: " + height : ""}`}
-  ></span>`;
+const bone = (width: number) =>
+  html`<span class="bone" aria-hidden="true" style=${`width: ${Math.max(2, Math.round(width))}ch`}></span>`;
 
-export const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.length]!);
+const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.length]!);
 
-export const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 
 export const skeleton = (label: string, body: unknown) =>
   html`<span class="skeleton-label" role="status">${label}</span>
@@ -36,26 +32,10 @@ export const skeletonCard = () =>
 
 export const skeletonCards = (label: string, count = 2) => skeleton(label, range(count).map(skeletonCard));
 
-export const pendingTable = (pending: boolean, headers: string[], rows: () => unknown[][], none: string) =>
-  pending
-    ? skeletonTable(
-        headers.map((header, i): BoneColumn => [header, i ? 7 : 18]),
-        3,
-      )
-    : table(headers, rows(), none);
-
-export type BoneColumn = [header: unknown, width: number | ((row: number) => unknown)];
-
-export const skeletonTable = (
-  columns: BoneColumn[],
-  rows = 10,
-  options: { className?: string; wrapClass?: string } = {},
-) =>
+export const skeletonTable = (headers: unknown[], rows = 10, options: { wrapClass?: string } = {}) =>
   table(
-    columns.map(([header]) => header),
-    range(rows).map((r) =>
-      columns.map(([, width], c) => ({ node: typeof width === "function" ? width(r) : boneOf(width, r + c * 3) })),
-    ),
+    headers,
+    range(rows).map((r) => headers.map((_, c) => ({ node: boneOf(12, r + c * 3) }))),
     "",
     undefined,
     options,

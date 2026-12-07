@@ -44,45 +44,25 @@ const meta = (item: Row) =>
     .filter(Boolean)
     .join(" · ");
 
-const loadContainers = (page: AdminPage) =>
-  (containers ??= page.api("GET", "/api/slack-mirror").then((r) => (known = (r.ok && r.data?.containers) || [])));
-
 export async function mount(page: AdminPage) {
   const ack = page.view === "ackemoji";
   const paint = (header: Header, body: unknown) =>
     page.current() && render(html`${pageHeader(header)}${body}`, page.host);
   const title = ack ? "Ack emoji" : "Judgments";
+  paint(
+    {},
+    skeleton(
+      ack ? "Loading ack-emoji picks…" : "Loading judgments…",
+      page.params.get("jid") ? skeletonCard() : skeletonList(14),
+    ),
+  );
+  containers ??= page.api("GET", "/api/slack-mirror").then((r) => (known = (r.ok && r.data?.containers) || []));
+  await containers;
   const p = (key: string) => page.params.get(key);
   const jid = p("jid");
   if (jid) return detail(page, ack, jid, paint);
   const decision = p("decision") || (ack ? null : "act,ignore");
   const container = p("container");
-  const tabs = ack
-    ? [
-        [null, "All", ["picked", "declined"]],
-        ["picked", "Picked", ["picked"]],
-        ["declined", "Declined", ["declined"]],
-      ]
-    : [
-        ["act,ignore", "Judged", ["act", "ignore"]],
-        ["act", "Woke", ["act"]],
-        ["ignore", "Silent", ["ignore"]],
-        ["fastlane", "Fastlane", ["fastlane"]],
-      ];
-  const headerFor = (counts?: Row): Header => ({
-    title,
-    ...(container ? { back: { label: title, href: page.href(page.view) }, context: label(container) } : {}),
-    ...(ack && !container ? { back: { label: "Judgments", href: page.href("judgments") } } : {}),
-    tabs: (tabs as [string | null, string, string[]][]).map(([key, text, keys]) => ({
-      label: text,
-      count: counts ? keys.reduce((n, k) => n + (counts[k] || 0), 0) : null,
-      active: key === decision,
-      href: page.href(page.view, { container, decision: key === "act,ignore" ? null : key }),
-    })),
-    actions: ack ? nothing : html`<a class="link" href=${page.href("ackemoji")}>Ack emoji →</a>`,
-  });
-  paint(headerFor(), skeleton(ack ? "Loading ack-emoji picks…" : "Loading judgments…", skeletonList(14)));
-  await loadContainers(page);
   const path = ack
     ? "/api/ack-emoji-picks?" +
       (decision ? "outcome=" + encodeURIComponent(decision) : "") +
@@ -101,7 +81,31 @@ export async function mount(page: AdminPage) {
       empty(result.status === 403 ? denied : result.data?.message || `Failed to load (${result.status}).`),
     );
   }
-  const header = headerFor(result.data.counts || {});
+  const counts = result.data.counts || {};
+  const tabs = ack
+    ? [
+        [null, "All", ["picked", "declined"]],
+        ["picked", "Picked", ["picked"]],
+        ["declined", "Declined", ["declined"]],
+      ]
+    : [
+        ["act,ignore", "Judged", ["act", "ignore"]],
+        ["act", "Woke", ["act"]],
+        ["ignore", "Silent", ["ignore"]],
+        ["fastlane", "Fastlane", ["fastlane"]],
+      ];
+  const header: Header = {
+    title,
+    ...(container ? { back: { label: title, href: page.href(page.view) }, context: label(container) } : {}),
+    ...(ack && !container ? { back: { label: "Judgments", href: page.href("judgments") } } : {}),
+    tabs: (tabs as [string | null, string, string[]][]).map(([key, text, keys]) => ({
+      label: text,
+      count: keys.reduce((n, k) => n + (counts[k] || 0), 0),
+      active: key === decision,
+      href: page.href(page.view, { container, decision: key === "act,ignore" ? null : key }),
+    })),
+    actions: ack ? nothing : html`<a class="link" href=${page.href("ackemoji")}>Ack emoji →</a>`,
+  };
   let rows: Row[] = result.data[ack ? "picks" : "judgments"] || [];
   let [hasMore, busy, error] = [!!result.data.hasMore, false, ""];
   const target = (r: Row) => page.href(page.view, { container, decision: p("decision"), jid: String(r.id) });
@@ -154,8 +158,6 @@ async function detail(page: AdminPage, ack: boolean, jid: string, paint: (h: Hea
   const title = ack ? "Ack emoji" : "Judgment";
   const params = { container: page.params.get("container"), decision: page.params.get("decision") };
   const back = { label: ack ? "Ack emoji" : "Judgments", href: page.href(page.view, params) };
-  paint({ back, title }, skeleton("Loading " + title.toLowerCase() + "…", skeletonCard()));
-  await loadContainers(page);
   const result = await page.api(
     "GET",
     (ack ? "/api/ack-emoji-picks?id=" : "/api/ambient-judgments?id=") + encodeURIComponent(jid),

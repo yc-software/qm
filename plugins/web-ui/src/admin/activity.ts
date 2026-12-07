@@ -1,16 +1,15 @@
-import { html, nothing, render } from "lit";
+import { html, render } from "lit";
 import { fieldSelect, relTime } from "../ui.ts";
 import {
   bareCard,
-  bone,
   empty,
   pageHeader,
   pager,
   skeleton,
+  skeletonCard,
   skeletonTable,
   stacked,
   table,
-  type BoneColumn,
   type Header,
 } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
@@ -53,79 +52,43 @@ export const when = (ts: number) =>
 export const plural = (n: number, one: string, many = one + "s") =>
   `${Number(n || 0).toLocaleString()} ${Number(n || 0) === 1 ? one : many}`;
 
-export interface Placeholder {
-  body: unknown;
-  header?: Header;
-}
-
-export function paintSkeleton(page: AdminPage, header: Header, placeholder: Placeholder) {
-  const label = `Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…`;
-  if (page.current())
-    render(html`${pageHeader({ ...header, ...placeholder.header })}${skeleton(label, placeholder.body)}`, page.host);
-}
-
-export async function load(page: AdminPage, path: string, header: Header, placeholder: Placeholder) {
-  paintSkeleton(page, header, placeholder);
+export async function load(page: AdminPage, path: string, header: Header, placeholder: unknown = skeletonCard()) {
+  const paint = (body: unknown) => render(html`${pageHeader(header)}${body}`, page.host);
+  paint(skeleton(`Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…`, placeholder));
   const r = await page.api("GET", path);
   if (!page.current()) return null;
   if (r.ok) return r.data ?? {};
-  render(
-    html`${pageHeader(header)}${empty(
-      r.status === 403 ? "You don't administer this scope." : r.data?.message || `Failed to load (${r.status}).`,
-    )}`,
-    page.host,
+  paint(
+    empty(r.status === 403 ? "You don't administer this scope." : r.data?.message || `Failed to load (${r.status}).`),
   );
   return null;
 }
 
-export async function scopedLoad(page: AdminPage, path: string, placeholder: Placeholder) {
-  const extra = placeholder.header?.actions ?? nothing;
-  const pending = (header: Header) => ({
-    ...placeholder,
-    header: { ...placeholder.header, actions: html`${header.actions}${extra}` },
-  });
-  paintSkeleton(page, {}, pending({ actions: scopeSelect(page, []) }));
-  const rows = await scopeRows(page);
-  if (!page.current()) return null;
-  const header = { actions: scopeSelect(page, rows) };
-  const data = await load(page, path, header, pending(header));
-  return data && { data, header };
-}
-
 const ERRORS_PAGE = 50;
-const scopeColumn = (all: boolean): BoneColumn[] => (all ? [["Scope", 9]] : []);
-const COLUMNS: Record<string, (all: boolean) => BoneColumn[]> = {
-  errors: (all) => [["Category", 8], ["Code", 13], ["Message", 28], ...scopeColumn(all), ["Session", 12], ["Time", 7]],
-  audit: (all) => [["Admin", 12], ["Action", 15], ["Resource", 24], ...scopeColumn(all), ["Time", 7]],
-  egress: (all) => [
-    ["Host", 24],
-    ["Status", 7],
-    ["Source", 7],
-    ...scopeColumn(all),
-    ["Principal", 18],
-    ["Detail", 26],
-    ["Time", 7],
-  ],
+const scopeColumn = (all: boolean) => (all ? ["Scope"] : []);
+const HEADERS: Record<string, (all: boolean) => string[]> = {
+  errors: (all) => ["Category", "Code", "Message", ...scopeColumn(all), "Session", "Time"],
+  audit: (all) => ["Admin", "Action", "Resource", ...scopeColumn(all), "Time"],
+  egress: (all) => ["Host", "Status", "Source", ...scopeColumn(all), "Principal", "Detail", "Time"],
 };
-const headers = (view: string, all: boolean) => COLUMNS[view]!(all).map(([header]) => header);
 const errorsWrap = (all: boolean) => "errors-table " + (all ? "errors-all" : "errors-scoped");
 
 export async function mount(page: AdminPage) {
-  const all = orgWide(page);
+  const rows = await scopeRows(page);
+  if (!page.current()) return;
+  const header = { actions: scopeSelect(page, rows) };
   const offset = (Math.max(1, Number(page.params.get("page")) || 1) - 1) * ERRORS_PAGE;
   const scope = "scope=" + encodeURIComponent(page.scope);
   const path =
     page.view === "errors"
       ? `/api/errors?${scope}&limit=${ERRORS_PAGE}&offset=${offset}`
       : `/api/${page.view}?${scope}`;
+  const all = orgWide(page);
   const wrapClass = page.view === "errors" ? errorsWrap(all) : undefined;
-  const loaded = await scopedLoad(page, path, {
-    header: { count: bone(9) },
-    body: bareCard(skeletonTable(COLUMNS[page.view]!(all), 12, { wrapClass })),
-  });
-  if (!loaded) return;
-  const [count, body] = ({ errors, audit, egress } as Record<string, typeof errors>)[page.view]!(page, loaded.data);
-  render(html`${pageHeader({ ...loaded.header, count })}${body}`, page.host);
+  const data = await load(page, path, header, bareCard(skeletonTable(HEADERS[page.view]!(all), 12, { wrapClass })));
+  if (!data) return;
+  const [count, body] = ({ errors, audit, egress } as Record<string, typeof errors>)[page.view]!(page, data);
+  render(html`${pageHeader({ ...header, count })}${body}`, page.host);
 }
 
 function errors(page: AdminPage, data: Row): [string, unknown] {
@@ -136,7 +99,7 @@ function errors(page: AdminPage, data: Row): [string, unknown] {
     page.go(page.href("errors", { scope: page.scope, page: n })),
   );
   const content = table(
-    headers("errors", all),
+    HEADERS.errors!(all),
     rows.map((e) => {
       const scope = /^(personal|channel|team|org|group):.+/.test(e.scopeLabel || "") ? e.scopeLabel : null;
       const text = e.message || "(no message)";
@@ -171,7 +134,7 @@ function audit(page: AdminPage, data: Row): [string, unknown] {
   const all = orgWide(page);
   const events: Row[] = data.events || [];
   const content = table(
-    headers("audit", all),
+    HEADERS.audit!(all),
     events.map((e) => [
       {
         node: html`<span title=${e.principalId}
@@ -228,7 +191,7 @@ function egress(page: AdminPage, data: Row): [string, unknown] {
     plural(sources.firewall ?? 0, "firewall request"),
   ].join(" · ");
   const content = table(
-    headers("egress", all),
+    HEADERS.egress!(all),
     rows.map((r) => [
       { text: r.host, cls: "mono" },
       { node: egressStatus(r) },

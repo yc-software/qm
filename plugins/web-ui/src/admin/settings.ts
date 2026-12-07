@@ -315,9 +315,8 @@ function template() {
     ],
   };
   if (loading)
-    return html`<div id="view-governance">
-      ${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}
-    </div>`;
+    return html`${pageHeader({})}
+      <div id="view-governance">${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}</div>`;
   return html`${pageHeader({ actions: view === "credentials" ? credentialActions() : nothing })}
     <div id="view-governance">
       <div class=${view === "credentials" ? "settings-sections" : "governance-content"}>

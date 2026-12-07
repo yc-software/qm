@@ -3,29 +3,16 @@ import { formatBytes, relTime } from "../ui.ts";
 import { cronScheduleDetail, cronScheduleSummary } from "../cron-format.ts";
 import {
   bareCard,
-  bone,
   card,
   denseList as dense,
   empty,
   pageHeader,
-  range,
   skeleton,
-  skeletonCard,
   skeletonList,
   type Header,
 } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
-import {
-  load,
-  orgWide,
-  paintSkeleton,
-  plural,
-  scopedLoad,
-  scopeName,
-  scopeRows,
-  type Placeholder,
-  when,
-} from "./activity.ts";
+import { load, orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
 type Row = Record<string, any>;
@@ -35,35 +22,39 @@ const hit = (q: string, ...parts: unknown[]) => !q || parts.join(" ").toLowerCas
 const newest = (key: (r: Row) => number) => (a: Row, b: Row) => key(b) - key(a);
 const scoped = (page: AdminPage, path: string) => `/api/${path}?scope=${encodeURIComponent(page.scope)}`;
 
-export const searchFor = (page: AdminPage, paint: () => void) => ({
-  placeholder: "Search " + (VIEW_TITLE[page.view] || page.view).toLowerCase() + "…",
-  value: queries.get(page.view) ?? "",
-  onInput: (next: string) => {
-    queries.set(page.view, next);
-    paint();
-  },
-});
-
 export function searchPage(page: AdminPage, header: Header, body: (q: string) => unknown) {
   const paint = () => {
-    const search = searchFor(page, paint);
+    const value = queries.get(page.view) ?? "";
+    const search = {
+      placeholder: "Search " + (VIEW_TITLE[page.view] || page.view).toLowerCase() + "…",
+      value,
+      onInput: (next: string) => {
+        queries.set(page.view, next);
+        paint();
+      },
+    };
     if (page.current())
-      render(html`${pageHeader({ ...header, search })}${body(search.value.trim().toLowerCase())}`, page.host);
+      render(html`${pageHeader({ ...header, search })}${body(value.trim().toLowerCase())}`, page.host);
   };
   paint();
   return paint;
 }
 
 export async function mount(page: AdminPage) {
+  const rows = await scopeRows(page);
+  if (!page.current()) return;
+  const header: Header = { actions: scopeSelect(page, rows) };
   if (page.view === "memory") return memory(page);
   const id = page.view === "crons" ? page.params.get("cron") : null;
-  if (id) return cronDetail(page, id);
-  const loaded = await scopedLoad(page, scoped(page, page.view), {
-    header: { count: bone(7), search: searchFor(page, () => {}) },
-    body: bareCard(skeletonList(12)),
-  });
-  if (!loaded) return;
-  (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, loaded.data, loaded.header);
+  const data = await load(
+    page,
+    scoped(page, page.view),
+    id ? { back: back(page) } : header,
+    id ? undefined : bareCard(skeletonList(12)),
+  );
+  if (!data) return;
+  if (id) return cronDetail(page, data.crons || [], id);
+  (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, data, header);
 }
 
 const back = (page: AdminPage, view = page.view, params: Row = { scope: page.scope }) => ({
@@ -227,14 +218,7 @@ function crons(page: AdminPage, data: Row, header: Header) {
   );
 }
 
-async function cronDetail(page: AdminPage, id: string) {
-  const placeholder: Placeholder = { header: { title: bone(20) }, body: range(3).map(skeletonCard) };
-  paintSkeleton(page, { back: back(page) }, placeholder);
-  await scopeRows(page);
-  if (!page.current()) return;
-  const data = await load(page, scoped(page, "crons"), { back: back(page) }, placeholder);
-  if (!data) return;
-  const all: Row[] = data.crons || [];
+function cronDetail(page: AdminPage, all: Row[], id: string) {
   const cron = all.find((row) => row.id === id);
   const header = {
     back: back(page),
@@ -405,29 +389,11 @@ async function cronDetail(page: AdminPage, id: string) {
   });
 }
 
-const notebookCard = (body: unknown) =>
-  card("Notebook", "What the agent remembers in this scope, one fact per row.", body);
-const notebookColumns = html`<div class="memory-columns">
-  <span>Notebook</span><span>Size</span><span>Last updated</span>
-</div>`;
-
 async function memory(page: AdminPage) {
-  const index = orgWide(page) && page.params.get("mem") !== "edit";
-  const header = () =>
-    index ? {} : { back: back(page, "memory", {}), title: orgWide(page) ? "Org-wide" : scopeName(page.scope) };
-  const placeholder: Placeholder = index
-    ? {
-        header: { count: bone(7), search: searchFor(page, () => {}) },
-        body: html`<div class="memory-notebooks">${notebookColumns}${skeletonList(8)}</div>`,
-      }
-    : { body: skeletonCard() };
-  paintSkeleton(page, header(), placeholder);
-  await scopeRows(page);
-  if (!page.current()) return;
-  if (index) return memoryIndex(page, placeholder);
-  const data = await load(page, scoped(page, "memory"), header(), placeholder);
+  if (orgWide(page) && page.params.get("mem") !== "edit") return memoryIndex(page);
+  const header = { back: back(page, "memory", {}), title: orgWide(page) ? "Org-wide" : scopeName(page.scope) };
+  const data = await load(page, scoped(page, "memory"), header);
   if (!data) return;
-  const head = header();
   let facts: Row[] = data.facts || [];
   let editing: Row | null = null;
   let [draft, saving, message, tone] = ["", false, "", ""];
@@ -468,7 +434,9 @@ async function memory(page: AdminPage) {
   const draw = () =>
     page.current() &&
     render(
-      html`${pageHeader(head)}${notebookCard(
+      html`${pageHeader(header)}${card(
+        "Notebook",
+        "What the agent remembers in this scope, one fact per row.",
         html`${
             facts.length
               ? html`<ul class="memory-facts">
@@ -498,9 +466,9 @@ async function memory(page: AdminPage) {
   draw();
 }
 
-async function memoryIndex(page: AdminPage, placeholder: Placeholder) {
+async function memoryIndex(page: AdminPage) {
   const header = {};
-  const data = await load(page, "/api/memory/scopes", header, placeholder);
+  const data = await load(page, "/api/memory/scopes", header, bareCard(skeletonList(8)));
   if (!data) return;
   const org = (s: Row) => s.scopeId.startsWith("org:");
   const scopes = (data.scopes || [])
@@ -519,7 +487,7 @@ async function memoryIndex(page: AdminPage, placeholder: Placeholder) {
     { ...header, count },
     (q) =>
       html`<div class="memory-notebooks">
-        ${notebookColumns}
+        <div class="memory-columns"><span>Notebook</span><span>Size</span><span>Last updated</span></div>
         ${dense(
           scopes.filter((s: Row) => hit(q, s.label, s.scopeId)),
           row,

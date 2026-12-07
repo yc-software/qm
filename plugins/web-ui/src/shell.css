@@ -816,12 +816,6 @@ a.navrow {
     color-mix(in srgb, var(--foreground) 8%, transparent);
   animation: bone-shimmer 1.6s ease-in-out infinite;
 }
-.bone.tall {
-  border-radius: var(--radius-sm);
-}
-.bone.block {
-  display: block;
-}
 @keyframes bone-shimmer {
   from {
     background-position:
