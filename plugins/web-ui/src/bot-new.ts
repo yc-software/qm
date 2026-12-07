@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Bot, Building2, Hash, Lock, Plus, Search, Users, X } from "lucide";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
-import { slackChannelSlug } from "../../chassis/src/slack-channel-slug";
+import { SLACK_CHANNEL_NAME_MAX, slackChannelSlug } from "../../chassis/src/slack-channel-slug";
 import { api, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
 import { listBackLink } from "./list-page";
@@ -413,18 +413,20 @@ function newBotFormTpl(
       instructions: state.brief,
       ...(state.icon ? { icon: state.icon } : {}),
     };
-    if (state.grants.length) {
-      const owner = selfOwnerScope();
-      body.access = [
-        ...(owner ? [{ scopeId: owner, role: "owner" }] : []),
-        ...state.grants.map(({ scopeId, role }) => ({ scopeId, role })),
-      ];
-    }
+    const accessEntries: Array<{ scopeId: string; role: PersonaRole; pinned?: boolean }> = state.grants.map(
+      ({ scopeId, role }) => ({ scopeId, role }),
+    );
     if (slackConfigured()) {
       if (state.slackMode === "create") {
-        const slug = slackChannelSlug(state.channelName || name);
+        const explicit = state.touched.channelName && Boolean(state.channelName.trim());
+        const slug = slackChannelSlug(explicit ? state.channelName : name, !explicit);
         if (!slug) {
           state.error = "Enter a valid Slack channel name.";
+          redraw();
+          return;
+        }
+        if (slug.length > SLACK_CHANNEL_NAME_MAX) {
+          state.error = `Slack channel names can be at most ${SLACK_CHANNEL_NAME_MAX} characters.`;
           redraw();
           return;
         }
@@ -435,8 +437,13 @@ function newBotFormTpl(
           redraw();
           return;
         }
-        body.slack = { channelId: state.existingChannel.channelId };
+        if (!accessEntries.some((entry) => entry.scopeId === state.existingChannel!.scopeId))
+          accessEntries.push({ scopeId: state.existingChannel.scopeId, role: "read", pinned: true });
       }
+    }
+    if (accessEntries.length) {
+      const owner = selfOwnerScope();
+      body.access = [...(owner ? [{ scopeId: owner, role: "owner" as const }] : []), ...accessEntries];
     }
     state.saving = true;
     state.error = "";
@@ -448,12 +455,10 @@ function newBotFormTpl(
         slackWarning?: string;
       }>("/api/personas", { method: "POST", body: JSON.stringify(body) });
       let flash = saved.slackWarning ?? "";
-      if (!flash && saved.slackChannel) {
-        flash =
-          state.slackMode === "create"
-            ? `Created #${saved.slackChannel.name} and pinned ${saved.persona.name} there.`
-            : `Pinned ${saved.persona.name} in #${saved.slackChannel.name}.`;
-      }
+      if (!flash && saved.slackChannel)
+        flash = `Created #${saved.slackChannel.name} and pinned ${saved.persona.name} there.`;
+      else if (!flash && state.slackMode === "existing" && state.existingChannel)
+        flash = `Pinned ${saved.persona.name} in #${state.existingChannel.name}.`;
       closeFormMenus();
       onCreated(saved.persona, flash);
     } catch (err) {
@@ -593,10 +598,11 @@ export function showNewPersonaForm(
     async (term) => {
       const lower = term.toLowerCase();
       const granted = new Set([selfOwnerScope(), ...state.grants.map((grant) => grant.scopeId)]);
-      const teamMatches = state.teams
-        .filter((team) => team.name.toLowerCase().includes(lower) || team.id.toLowerCase().includes(lower))
-        .map(teamToMatch);
-      const people = await searchInternalPeople(term);
+      const [matchedTeams, people] = await Promise.all([
+        listTeams(term).catch(swallowAs("new bot: team search", [] as TeamMatch[])),
+        searchInternalPeople(term),
+      ]);
+      const teamMatches = matchedTeams.map(teamToMatch);
       const orgLabel = `Everyone at ${orgName()}`;
       const orgMatch: DirectoryMatch[] =
         !granted.has(orgScopeId()) && (orgLabel.toLowerCase().includes(lower) || "everyone".includes(lower))

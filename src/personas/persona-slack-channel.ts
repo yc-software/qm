@@ -1,4 +1,4 @@
-import { slackChannelSlug } from "../../plugins/chassis/src/slack-channel-slug.ts";
+import { SLACK_CHANNEL_NAME_MAX, slackChannelSlug } from "../../plugins/chassis/src/slack-channel-slug.ts";
 import type { DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
 import { directorySlackId, personIds } from "../directory/person.ts";
 import { slackApiCall, workspaceSlackBotToken, type SlackWebClientFactory } from "../slack/web-client.ts";
@@ -26,9 +26,7 @@ export interface PersonaSlackDeps {
   directory: {
     getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
     getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
-    channelsByIds(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, DirectoryChannel>>;
   };
-  channelMember(channelId: string, principalId: string): Promise<boolean>;
   upsertChannels(
     channels: DirectoryChannel[],
     channelMembers: Array<{ channelId: string; principalId: string }>,
@@ -150,45 +148,23 @@ export async function provisionPersonaSlackChannel(
   principalId: string,
   body: Record<string, unknown>,
   access: readonly PersonaAccessEntry[],
-  slack: Record<string, unknown>,
+  spec: unknown,
 ): Promise<ProvisionSlackResult> {
-  if (slack.channelId !== undefined) {
-    if (typeof slack.channelId !== "string" || !slack.channelId.trim() || slack.channelId.includes(":"))
-      return { ok: false, status: 400, error: "invalid", message: "slack.channelId must be a Slack channel id" };
-    const channelId = slack.channelId.trim();
-    const [byId, isMember] = await Promise.all([
-      deps.directory.channelsByIds(deps.tenant, [channelId]),
-      deps.channelMember(channelId, principalId),
-    ]);
-    const channel = byId.get(channelId);
-    if (!channel || !isMember)
-      return {
-        ok: false,
-        status: 403,
-        error: "forbidden",
-        message: "You must be a member of that Slack channel to link it.",
-      };
-    const created = await deps.personas.create(principalId, {
-      ...body,
-      access: mergePinnedChannel(access, scopeId("channel", channelId)),
-    });
-    if (created.status !== "ok") return { ok: false, personaResult: created };
-    return {
-      ok: true,
-      persona: created.value,
-      slackChannel: { channelId: channel.channelId, name: channel.name, isPrivate: channel.isPrivate === true },
-    };
-  }
-
-  const spec = slack.createChannel;
   if (!spec || typeof spec !== "object" || Array.isArray(spec) || typeof (spec as { name?: unknown }).name !== "string")
     return { ok: false, status: 400, error: "invalid", message: "slack.createChannel.name must be a string" };
   const rawPrivate = (spec as { isPrivate?: unknown }).isPrivate;
   if (rawPrivate !== undefined && typeof rawPrivate !== "boolean")
     return { ok: false, status: 400, error: "invalid", message: "slack.createChannel.isPrivate must be a boolean" };
-  const channelName = slackChannelSlug((spec as { name: string }).name);
+  const channelName = slackChannelSlug((spec as { name: string }).name, false);
   if (!channelName)
     return { ok: false, status: 400, error: "invalid", message: "Slack channel name must contain letters or digits" };
+  if (channelName.length > SLACK_CHANNEL_NAME_MAX)
+    return {
+      ok: false,
+      status: 400,
+      error: "invalid",
+      message: `Slack channel name must be at most ${SLACK_CHANNEL_NAME_MAX} characters`,
+    };
   const botToken = await workspaceSlackBotToken(deps);
   if (!botToken)
     return {

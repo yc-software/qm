@@ -1249,14 +1249,14 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     const nonMemberPriv = await req("POST", "/v1/personas", {
       principalId: BOB,
       name: "Intruder",
-      slack: { channelId: "C_PRIV" },
+      access: [{ scopeId: "channel:C_PRIV", role: "read", pinned: true }],
     });
     assert.equal(nonMemberPriv.status, 403);
 
     const nonMemberPub = await req("POST", "/v1/personas", {
       principalId: BOB,
       name: "IntruderPub",
-      slack: { channelId: "C_PUB" },
+      access: [{ scopeId: "channel:C_PUB", role: "read", pinned: true }],
     });
     assert.equal(nonMemberPub.status, 403);
 
@@ -1267,25 +1267,35 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     });
     assert.equal(emptySlack.status, 400);
 
+    const overlongSlug = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "Overlong",
+      slack: { createChannel: { name: "a".repeat(81) } },
+    });
+    assert.equal(overlongSlug.status, 400);
+
     const existingPin = await req("POST", "/v1/personas", {
       principalId: ALICE,
       name: "DupPin",
-      slack: { channelId: "C_NEW_1" },
+      access: [{ scopeId: "channel:C_NEW_1", role: "read", pinned: true }],
     });
     assert.equal(existingPin.status, 400);
 
     const linked = await req("POST", "/v1/personas", {
       principalId: ALICE,
       name: "General Helper",
-      slack: { channelId: "C_PUB" },
+      access: [{ scopeId: "channel:C_PUB", role: "read", pinned: true }],
     });
     assert.equal(linked.status, 201, JSON.stringify(linked.json));
-    assert.deepEqual(linked.json.slackChannel, { channelId: "C_PUB", name: "general", isPrivate: false });
     const linkedId = (linked.json.persona as { id: string }).id;
     const linkedDetail = await req("GET", `/v1/personas/${linkedId}?principalId=${ALICE}`);
     assert.ok(
-      (linkedDetail.json.persona as { access: Array<{ scopeId: string; role: string; pinned?: boolean }> }).access.some(
-        (g) => g.scopeId === "channel:C_PUB" && g.role === "read" && g.pinned === true,
+      (
+        linkedDetail.json.persona as {
+          access: Array<{ scopeId: string; role: string; pinned?: boolean; label?: string }>;
+        }
+      ).access.some(
+        (g) => g.scopeId === "channel:C_PUB" && g.role === "read" && g.pinned === true && g.label === "#general",
       ),
     );
   } finally {

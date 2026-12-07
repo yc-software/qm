@@ -69,7 +69,6 @@ export async function openShare(
   let query = "";
   let access = type === "bot" ? "read" : "view";
   let selected: (DirectoryMatch & { email?: string }) | null = null;
-  let teams: TeamMatch[] = [];
   let pendingExposure: { message: string; confirmLabel: string; run: () => Promise<void> } | null = null;
   const names = new Map<string, string>();
   const person = (scope: string): string => (scope.startsWith("personal:") ? scopePerson(scope) : scope);
@@ -238,14 +237,13 @@ export async function openShare(
   const people = peopleSearch(
     async (term) => {
       error = "";
-      const [response, contexts] = await Promise.all([
+      const [response, matchedTeams, contexts] = await Promise.all([
         api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(term)}`),
+        listTeams(term).catch(swallowAs("share dialog: teams", [] as TeamMatch[])),
         ensureContexts(),
       ]);
       const lower = term.toLowerCase();
-      const teamMatches = teams
-        .filter((team) => team.name.toLowerCase().includes(lower) || team.id.toLowerCase().includes(lower))
-        .map(teamToMatch);
+      const teamMatches = matchedTeams.map(teamToMatch);
       const places = contexts
         .filter((c) => c.kind !== "personal" && c.name?.toLowerCase().includes(lower))
         .map((c) => ({ principalId: c.scopeId, scopeId: c.scopeId, displayName: c.name!, type: "context" }));
@@ -380,7 +378,7 @@ export async function openShare(
                           ${icon(Search, 16)}<input
                             id="app-people-query"
                             aria-label="Add people"
-                            placeholder=${`Add ${teams.length ? "people, teams, or channels" : "people or channels"} by ${offers.email ? "name or email" : "name"}`}
+                            placeholder=${`Add people, teams, or channels by ${offers.email ? "name or email" : "name"}`}
                             type="search"
                             autocomplete="off"
                             maxlength="254"
@@ -548,12 +546,8 @@ export async function openShare(
   draw();
   dialog.showModal();
   try {
-    const teamsPromise = listTeams().catch(swallowAs("share dialog: teams", [] as TeamMatch[]));
     if (type === "bot") {
-      const [loadedBot, loadedTeams] = await Promise.all([fetchBot(id), teamsPromise]);
-      teams = loadedTeams;
-      for (const team of teams) names.set(team.scopeId, team.name);
-      botAccess = loadedBot.access;
+      botAccess = (await fetchBot(id)).access;
       for (const entry of botAccess) if (entry.label) names.set(entry.scopeId, entry.label);
       publicAccess = false;
       externalSharing = false;
@@ -561,18 +555,13 @@ export async function openShare(
       grantees = personaGrantsOf(botAccess, owner);
       loaded = true;
     } else {
-      const [response, loadedTeams] = await Promise.all([
-        api<{
-          public?: boolean;
-          externalSharing?: boolean;
-          offers: typeof offers;
-          grantees: Grant[];
-          labels?: Record<string, string>;
-        }>(endpoint),
-        teamsPromise,
-      ]);
-      teams = loadedTeams;
-      for (const team of teams) names.set(team.scopeId, team.name);
+      const response = await api<{
+        public?: boolean;
+        externalSharing?: boolean;
+        offers: typeof offers;
+        grantees: Grant[];
+        labels?: Record<string, string>;
+      }>(endpoint);
       publicAccess = response.public === true;
       externalSharing = response.externalSharing !== false;
       offers = response.offers;

@@ -1,7 +1,7 @@
 import { ErrorCode, WebClient, type WebAPIPlatformError, type WebClientOptions } from "@slack/web-api";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage } from "../util/errors.ts";
 
 export type SlackWebClientFactory = (token: string, options: WebClientOptions) => Pick<WebClient, "apiCall">;
 
@@ -41,6 +41,6 @@ export async function workspaceSlackBotToken(deps: {
   slackInstallation: { get(): Promise<{ botToken?: string } | null> };
   slackEnvBotToken?: string;
 }): Promise<string> {
-  const managed = await deps.slackInstallation.get().catch(swallowAs("slack: workspace bot token", null));
+  const managed = await deps.slackInstallation.get();
   return managed?.botToken ?? deps.slackEnvBotToken ?? "";
 }
