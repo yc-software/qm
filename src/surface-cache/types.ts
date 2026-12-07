@@ -175,9 +175,11 @@ export interface SurfaceCache {
   claimMemoryBatch(
     tenant: Tenant,
     targets: readonly MemoryClaimTarget[],
-    opts?: { allOrNothing?: boolean },
+    opts?: {
+      allOrNothing?: boolean;
+      client?: { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
+    },
   ): Promise<string[]>;
-  releaseMemoryClaim(tenant: Tenant, targets: readonly MemoryClaimTarget[]): Promise<void>;
   readMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   revisedSince(container: string, since: number, opts?: RevisedSinceOpts): Promise<CachedMessage[]>;
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;

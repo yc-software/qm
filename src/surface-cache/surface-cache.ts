@@ -375,81 +375,36 @@ export function createPostgresSurfaceCache(
 
     async claimMemoryBatch(tenant, targets, opts = {}) {
       if (!targets.length) return [];
-      const args = [
-        tenant.id,
-        orgId,
-        targets.map((t) => t.surface),
-        targets.map((t) => t.account),
-        targets.map((t) => t.container),
-        targets.map((t) => t.ts),
-        targets.map((t) => t.editedAt ?? 0),
-      ];
-      if (opts.allOrNothing) {
-        const rows = await pg.forTenant(tenant).q(
-          `WITH requested AS (
-             SELECT DISTINCT surface, account, container, ts, edited_at
-             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[])
-               AS target(surface, account, container, ts, edited_at)
-           ),
-           matched AS (
-             SELECT m.surface, m.account, m.container, m.ts
-             FROM channel_messages m
-             JOIN requested r
-               ON m.tenant_id = $1 AND m.org_id = $2
-              AND m.surface = r.surface AND m.account = r.account
-              AND m.container = r.container AND m.ts = r.ts
-             WHERE ${PASSIVE_MEMORY_PREDICATE}
-               AND COALESCE(m.edited_at, 0) = r.edited_at
-             FOR UPDATE OF m
-           )
-           UPDATE channel_messages m
-           SET memory_claimed = TRUE
-           FROM matched
-           WHERE m.tenant_id = $1 AND m.org_id = $2
-             AND m.surface = matched.surface
-             AND m.account = matched.account
-             AND m.container = matched.container
-             AND m.ts = matched.ts
-             AND (SELECT count(*) FROM matched) = (SELECT count(*) FROM requested)
-           RETURNING m.ts`,
-          args,
-        );
-        return rows.map((r) => r.ts as string);
-      }
-      const rows = await pg.forTenant(tenant).q(
-        `UPDATE channel_messages m
+      const query = opts.client
+        ? async (sql: string, params: unknown[]) => (await opts.client!.query(sql, params)).rows
+        : pg.forTenant(tenant).q;
+      const rows = await query(
+        `WITH requested AS (
+           SELECT DISTINCT surface, account, container, ts, edited_at
+           FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[])
+             AS target(surface, account, container, ts, edited_at)
+         ),
+         matched AS (
+           SELECT m.surface, m.account, m.container, m.ts
+           FROM channel_messages m
+           JOIN requested r
+             ON m.tenant_id = $1 AND m.org_id = $2
+            AND m.surface = r.surface AND m.account = r.account
+            AND m.container = r.container AND m.ts = r.ts
+           WHERE ${PASSIVE_MEMORY_PREDICATE}
+             AND COALESCE(m.edited_at, 0) = r.edited_at
+           FOR UPDATE OF m
+         )
+         UPDATE channel_messages m
          SET memory_claimed = TRUE
-         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[])
-           AS target(surface, account, container, ts, edited_at)
+         FROM matched
          WHERE m.tenant_id = $1 AND m.org_id = $2
-           AND m.surface = target.surface
-           AND m.account = target.account
-           AND m.container = target.container
-           AND m.ts = target.ts
-           AND NOT m.memory_claimed
-           AND COALESCE(m.edited_at, 0) = target.edited_at
+           AND m.surface = matched.surface
+           AND m.account = matched.account
+           AND m.container = matched.container
+           AND m.ts = matched.ts
+           AND (NOT $8::boolean OR (SELECT count(*) FROM matched) = (SELECT count(*) FROM requested))
          RETURNING m.ts`,
-        args,
-      );
-      return rows.map((r) => r.ts as string);
-    },
-
-    async releaseMemoryClaim(tenant, targets) {
-      if (!targets.length) return;
-      await pg.forTenant(tenant).q(
-        `UPDATE channel_messages m
-         SET memory_claimed = FALSE
-         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[])
-           AS target(surface, account, container, ts, edited_at)
-         WHERE m.tenant_id = $1 AND m.org_id = $2
-           AND m.surface = target.surface
-           AND m.account = target.account
-           AND m.container = target.container
-           AND m.ts = target.ts
-           AND m.memory_claimed
-           AND NOT m.deleted
-           AND NOT m.handled
-           AND COALESCE(m.edited_at, 0) = target.edited_at`,
         [
           tenant.id,
           orgId,
@@ -458,8 +413,10 @@ export function createPostgresSurfaceCache(
           targets.map((t) => t.container),
           targets.map((t) => t.ts),
           targets.map((t) => t.editedAt ?? 0),
+          opts.allOrNothing === true,
         ],
       );
+      return rows.map((r) => r.ts as string);
     },
 
     async readMessages(container, opts = {}) {

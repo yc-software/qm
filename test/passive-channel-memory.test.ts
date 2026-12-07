@@ -293,23 +293,11 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   assert.match(await memory.read(scopeId("channel", "C_NEW")), /Budget locked at 50k/);
 });
 
-test("quiet window, malformed output retry, mid-flight edit guard, capture failure release, and post-claim edit work durably", async () => {
+test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX rollback, and post-claim edit work durably", async () => {
   const url = testDatabaseUrl();
   const surfaceCache = createPostgresSurfaceCache(url);
   const directory = createPostgresDirectoryStore(url);
-  const baseMemory = createPostgresMemoryService(url);
-
-  let failCaptureOnce = false;
-  const memory: typeof baseMemory = {
-    ...baseMemory,
-    async capture(...args) {
-      if (failCaptureOnce) {
-        failCaptureOnce = false;
-        throw new Error("transient store write error");
-      }
-      return baseMemory.capture(...args);
-    },
-  };
+  const memory = createPostgresMemoryService(url);
 
   assert.equal(
     await directory.replace(
@@ -320,19 +308,31 @@ test("quiet window, malformed output retry, mid-flight edit guard, capture failu
   );
   assert.equal(
     await directory.replaceChannels(
-      [{ channelId: "C_CAS", name: "cas", isPrivate: false }],
-      [{ channelId: "C_CAS", principalId: "maya@example.com" }],
+      [
+        { channelId: "C_CAS", name: "cas", isPrivate: false },
+        { channelId: "C_QUIET50", name: "quiet50", isPrivate: false },
+      ],
+      [
+        { channelId: "C_CAS", principalId: "maya@example.com" },
+        { channelId: "C_QUIET50", principalId: "maya@example.com" },
+      ],
       4000,
-      ["C_CAS"],
+      ["C_CAS", "C_QUIET50"],
     ),
     true,
   );
-  await surfaceCache.ingest([msg("C_CAS", "200.1", "Launch on Tuesday", { authorName: "Maya", createdAt: 10_000 })]);
+  await surfaceCache.ingest([
+    msg("C_CAS", "200.1", "Launch on Tuesday", { authorName: "Maya", createdAt: 10_000 }),
+    ...Array.from({ length: 50 }, (_, i) =>
+      msg("C_QUIET50", `300.${String(i).padStart(2, "0")}`, `Note ${i}`, { authorName: "Maya", createdAt: 10_000 }),
+    ),
+  ]);
 
   let now = 12_000;
   let mode: "malformed" | "fail" | "edit-midflight" | "normal" = "malformed";
   const errors: unknown[] = [];
   const { agent, calls } = recordingAgent(async (_system, prompt) => {
+    if (prompt.includes("Note 0")) return "[]";
     if (mode === "malformed") return "not valid json";
     if (mode === "fail") throw new Error("provider 503");
     if (mode === "edit-midflight") {
@@ -365,35 +365,49 @@ test("quiet window, malformed output retry, mid-flight edit guard, capture failu
 
   now = 20_000;
   await capture.tick();
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.equal(errors.length, 1);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
   mode = "fail";
   await capture.tick();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.equal(errors.length, 2);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
   mode = "edit-midflight";
   await capture.tick();
-  assert.equal(calls.length, 3);
-  assert.equal(await baseMemory.read(scopeId("channel", "C_CAS")), "");
-  assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
-
-  mode = "normal";
-  failCaptureOnce = true;
-  now = 40_000;
-  await capture.tick();
   assert.equal(calls.length, 4);
-  assert.equal(errors.length, 3);
+  assert.equal(await memory.read(scopeId("channel", "C_CAS")), "");
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
+  const admin = new pg.Client({ connectionString: ownerUrl(url).toString() });
+  await admin.connect();
+  try {
+    await admin.query(`
+      CREATE OR REPLACE FUNCTION fail_memory_facts_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'simulated memory_facts insert failure'; END $$;
+      CREATE TRIGGER test_fail_insert BEFORE INSERT ON memory_facts FOR EACH ROW EXECUTE FUNCTION fail_memory_facts_insert();
+    `);
+    mode = "normal";
+    now = 40_000;
+    await capture.tick();
+    assert.equal(calls.length, 5);
+    assert.equal(errors.length, 3);
+    assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
+    assert.equal(await memory.read(scopeId("channel", "C_CAS")), "");
+  } finally {
+    await admin.query(
+      "DROP TRIGGER IF EXISTS test_fail_insert ON memory_facts; DROP FUNCTION IF EXISTS fail_memory_facts_insert();",
+    );
+    await admin.end();
+  }
+
   await capture.tick();
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, true);
-  assert.match(await baseMemory.read(scopeId("channel", "C_CAS")), /Launch moved to Wednesday/);
-  assert.doesNotMatch(await baseMemory.read(scopeId("channel", "C_CAS")), /Tuesday/);
+  assert.match(await memory.read(scopeId("channel", "C_CAS")), /Launch moved to Wednesday/);
+  assert.doesNotMatch(await memory.read(scopeId("channel", "C_CAS")), /Tuesday/);
 
   await surfaceCache.ingest([
     msg("C_CAS", "200.1", "Launch moved to Thursday", { authorName: "Maya", editedAt: 50_000, createdAt: 10_000 }),
@@ -401,11 +415,11 @@ test("quiet window, malformed output retry, mid-flight edit guard, capture failu
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
   now = 60_000;
   await capture.tick();
-  assert.equal(calls.length, 6);
-  assert.match(await baseMemory.read(scopeId("channel", "C_CAS")), /Launch moved to Thursday/);
+  assert.equal(calls.length, 7);
+  assert.match(await memory.read(scopeId("channel", "C_CAS")), /Launch moved to Thursday/);
 });
 
-test("passive capture pages past >100 deferred rooms and isolates tenants strictly", async () => {
+test("passive capture pages past >100 deferred rooms, advances past failing rooms, and round-robins across tenants", async () => {
   const url = testDatabaseUrl();
   const tenantB = "22222222-2222-4222-8222-222222222222";
   const admin = new pg.Client({ connectionString: ownerUrl(url).toString() });
@@ -443,20 +457,29 @@ test("passive capture pages past >100 deferred rooms and isolates tenants strict
       );
       assert.equal(
         await directory.replaceChannels(
-          [{ channelId: "C_SHARED", name: "shared", isPrivate: false }],
-          [{ channelId: "C_SHARED", principalId: principal }],
+          [
+            { channelId: "C_BAD", name: "bad", isPrivate: false },
+            { channelId: "C_SHARED", name: "shared", isPrivate: false },
+          ],
+          [
+            { channelId: "C_BAD", principalId: principal },
+            { channelId: "C_SHARED", principalId: principal },
+          ],
           syncedAt,
-          ["C_SHARED"],
+          ["C_BAD", "C_SHARED"],
         ),
         true,
       );
       await surfaceCache.ingest([
+        msg("C_BAD", "200.1", "Poison batch", { authorId: slackId, authorName: author, createdAt: 100 }),
         msg("C_SHARED", "300.1", text, { authorId: slackId, authorName: author, createdAt: 100 }),
       ]);
     });
   }
 
+  const errors: unknown[] = [];
   const { agent } = recordingAgent((_system, prompt) => {
+    if (prompt.includes("Poison batch")) return "malformed";
     if (prompt.includes("Orion")) return JSON.stringify([{ text: "Alpha codename is Orion", sensitivity: "ordinary" }]);
     if (prompt.includes("Polaris"))
       return JSON.stringify([{ text: "Beta codename is Polaris", sensitivity: "ordinary" }]);
@@ -470,8 +493,10 @@ test("passive capture pages past >100 deferred rooms and isolates tenants strict
     directory,
     leaderLease: createNoopLeaderLease(),
     quietMs: 0,
+    onError: (e) => errors.push(e),
   }).tick();
 
+  assert.equal(errors.length, 2);
   const memA = await withTenant(testTenant.id, () => memory.read(scopeId("channel", "C_SHARED")));
   const memB = await withTenant(tenantB, () => memory.read(scopeId("channel", "C_SHARED")));
   assert.match(memA, /Alpha codename is Orion/);

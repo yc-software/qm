@@ -3082,7 +3082,7 @@ export function buildApp(
     : null;
   const passiveChannelCaptureIntervalMs =
     config.memoryCaptureQuietMs > 0
-      ? Math.min(PASSIVE_CAPTURE_SWEEP_MS, config.memoryCaptureQuietMs)
+      ? Math.max(1_000, Math.min(PASSIVE_CAPTURE_SWEEP_MS, config.memoryCaptureQuietMs))
       : PASSIVE_CAPTURE_SWEEP_MS;
   const passiveChannelCaptureSweeper = passiveChannelCapture
     ? createSweeper(() => passiveChannelCapture.tick(), passiveChannelCaptureIntervalMs, {
