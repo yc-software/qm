@@ -546,6 +546,34 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
   assert.deepEqual([r4.result.stopped, r4.result.reply, hasEnd(r4.entries)], [true, "", false]);
   assert.deepEqual(s5(r5), [true, undefined, "", 1, "Stop"]);
   assert.deepEqual(s5(r6), [true, undefined, "", 1, "Stop"]);
-  assert.ok(r6.entries.some((e) => e.kind === "ToolResult" && e.text === "Runtime change cancelled before execution."));
+  const f8 = () => sseOf([tb("s8", "finish_silently", { reason: "done" }), cmp("c8")]);
+  const f8s = () =>
+    sseOf([
+      tb("e8", "execute", { command: "echo ok", purpose: "test" }),
+      tb("s8", "finish_silently", { reason: "done" }),
+      cmp("c8"),
+    ]);
+  const r8 = await runCancel("c-silent-shut", f8s, ({ cancel, shutdown }) => ({
+    readOnly: false,
+    replyOptional: true,
+    shutdown: shutdown.signal,
+    tools: {
+      execute: async () => (
+        await new Promise((r) => setTimeout(r, 10)),
+        shutdown.abort(),
+        cancel.abort(),
+        { output: "ok", exitCode: 0 }
+      ),
+    } as unknown as AgentTurnInput["tools"],
+  }));
+  const r9 = await runCancel("c-silent-skip", f8, () => ({ readOnly: false, replyOptional: true }));
+  assert.ok(
+    r6.entries.some(
+      (e) =>
+        e.kind === "ToolResult" && e.text === "Runtime change cancelled before execution." && e.body.stopped === true,
+    ),
+  );
+  assert.ok(r8.entries.some((e) => e.kind === "ToolResult" && e.callId === "c8" && e.body.interrupted === true));
+  assert.ok(r9.entries.some((e) => e.kind === "ToolResult" && e.callId === "c8" && e.body.interrupted !== true));
   assert.deepEqual([r7.result.stopped, r7.result.silent, r7.entries.at(-1)?.kind === "Stop"], [undefined, true, false]);
 });
