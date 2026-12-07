@@ -15,7 +15,6 @@ import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
-import { rememberScopeEntries } from "./scope-labels";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
@@ -290,16 +289,6 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaOwnerScope(persona: PersonaView): string {
-  const detail = persona as Partial<PersonaDetail>;
-  const ownerGrant = detail.access?.find((g) => g.role === "owner");
-  if (ownerGrant) return ownerGrant.scopeId;
-  if (persona.createdBy && persona.createdBy === appState.me?.user && appState.me.personalScope)
-    return appState.me.personalScope;
-  if (persona.createdBy) return `personal:${persona.createdBy}`;
-  return appState.me?.personalScope ?? "";
-}
-
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
@@ -309,7 +298,7 @@ function personaActions(persona: PersonaView): TemplateResult {
 
 function sharePersona(persona: PersonaView): Promise<void> {
   return openShare(
-    { type: "bot", id: persona.id, title: persona.name, owner: personaOwnerScope(persona) },
+    { type: "bot", id: persona.id, title: persona.name },
     {
       onChange: () => {
         const host = appState.mainEl?.firstElementChild as HTMLElement | null;
@@ -448,9 +437,7 @@ function syncPersonaUrl(personaId: string | null, push = false, manage = false):
 }
 
 async function fetchPersona(id: string): Promise<PersonaDetail> {
-  const persona = (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
-  rememberScopeEntries(persona.access);
-  return persona;
+  return (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
 }
 
 function manageDeps(): ManageDeps {

@@ -1149,7 +1149,7 @@ test("GET /v1/personas/:id resolves UUID personal scopes from directory and stor
     const byScope = new Map(persona.access.map((entry) => [entry.scopeId, entry.label]));
     assert.equal(byScope.get(scopeId("personal", ALICE)), "Ada Lovelace");
     assert.equal(byScope.get(scopeId("personal", BOB)), "Blair Reeves");
-    assert.equal(byScope.get(scopeId("personal", CAROL)), CAROL);
+    assert.equal(byScope.get(scopeId("personal", CAROL)), undefined);
     assert.equal(byScope.get("channel:C_DES"), "#design");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

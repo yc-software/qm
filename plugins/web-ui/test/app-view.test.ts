@@ -15,9 +15,9 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppView,
 } from "../src/app-view.ts";
+import { friendlyPrincipal } from "../src/scope-labels.ts";
 
 const BLAIR = {
   user: "blair@example.com",

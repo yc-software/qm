@@ -24,7 +24,10 @@ test("a person's label is their name, then an email, and never a raw sign-in id"
   assert.equal(personLabel("oidc:issuer:ada", { displayName: "oidc:issuer:ada" }), UNKNOWN_PERSON);
   assert.equal(personLabel("oidc:issuer:ada", { displayName: "oidc:other:x" }), UNKNOWN_PERSON);
   assert.equal(personLabel("9a4cc3d9-d316-43c8-a524-0282ec0aff08"), UNKNOWN_PERSON);
-  assert.equal(personLabel("U123", { displayName: "9a4cc3d9-d316-43c8-a524-0282ec0aff08" }), "U123");
+  assert.equal(
+    personLabel("9a4cc3d9-d316-43c8-a524-0282ec0aff08", { displayName: "9a4cc3d9-d316-43c8-a524-0282ec0aff08" }),
+    UNKNOWN_PERSON,
+  );
   assert.equal(personLabel("U123"), "U123");
   assert.equal(personLabel("Organization"), "Organization");
   assert.equal(UNKNOWN_PERSON, "Unknown person");
@@ -47,6 +50,20 @@ test("labels prefer the directory, then the stored name, and survive a failing s
     ],
   );
   assert.deepEqual([...(await names.storedNames(["oidc:issuer:ada", "U1"]))], [["oidc:issuer:ada", "Ada"]]);
+  const uuid = "9a4cc3d9-d316-43c8-a524-0282ec0aff08";
+  let getManyCalls = 0;
+  const batched = createPersonNames({
+    users: { resolve: async () => new Map([[uuid, user("ada@example.com", { aliases: ["ada@example.com", "U1"] })]]) },
+    directory: {
+      get: async () => null,
+      getMany: async (ids) => {
+        getManyCalls++;
+        return new Map(ids.includes("U1") ? [["U1", { principalId: "U1", displayName: "Ada Lovelace" } as never]] : []);
+      },
+    },
+  });
+  assert.deepEqual([...(await batched.labels([uuid]))], [[uuid, "Ada Lovelace"]]);
+  assert.equal(getManyCalls, 1);
   const broken = createPersonNames({ users: { resolve: async () => Promise.reject(new Error("down")) } });
   assert.deepEqual([...(await broken.labels(["bo@example.com"]))], [["bo@example.com", "bo@example.com"]]);
 });

@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Archive, FileText, MessageSquarePlus, Package, Pencil, RotateCcw, SquareTerminal } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { friendlyPrincipal } from "./app-view";
+import { friendlyPrincipal } from "./scope-labels";
 import type { SkillItem } from "./composer";
 import { api } from "./core-bridge";
 import { icon } from "./icons";

@@ -798,23 +798,42 @@ test("share view names channel grantees the viewer can see, and leaves other cha
 });
 
 test("share view resolves personal display names alongside principal labels for UUID scopes", async () => {
+  const { app } = apiHarness();
+  const owner = personalScope("U1");
+  const grantee = personalScope("U2");
+  await app.deploy({ ownerScopeId: owner, createdBy: "U1", entrypoint: "x", files: [], name: "named" });
   const members = new Map([
     ["U1", { principalId: "U1", displayName: "Ada Lovelace", type: "internal" as const }],
     ["U2", { principalId: "U2", displayName: "Blair Reeves", type: "internal" as const }],
   ]);
-  const { app } = apiHarness({
+  const directory = {
     getMany: async (ids: readonly string[]) =>
       new Map(ids.flatMap((id) => (members.has(id) ? [[id, members.get(id)!]] : []))),
     get: async (id: string) => members.get(id) ?? null,
-    resolve: async () => ({ kind: "none" }),
-  } as Dir);
-  await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [], name: "named" });
-  const call = (handle: (ctx: ApiCtx) => Promise<void>, body: unknown) =>
-    callManage(handle, app, null, "named", body, externalSharingOn, "U1");
-  await call(shareApp, { scope: personalScope("U2"), access: "view" });
-  const { labels, names } = (await call(getAppShares, {})).body;
+  };
+  await callManage(shareApp, app, null, "named", { scope: grantee, access: "view" }, externalSharingOn, "U1");
+  const out: { body?: any } = {};
+  const ctx = {
+    res: {
+      getHeader() {},
+      writeHead() {},
+      end(d?: string) {
+        out.body = d ? JSON.parse(d) : undefined;
+      },
+    },
+    app,
+    method: "GET",
+    params: { type: "deploy", id: "named" },
+    body: {},
+    capability: null,
+    actor: { p: "U1", exp: Date.now() + 60_000 },
+    tenant,
+    secret: "test-secret",
+    deps: { ...testCore(), directory, control: createControlService(app), featureFlags: externalSharingOn },
+  } as unknown as ApiCtx;
+  await getAppShares(ctx);
   assert.deepEqual(
-    [labels[personalScope("U1")], labels[personalScope("U2")], names[personalScope("U1")], names[personalScope("U2")]],
+    [out.body.labels[owner], out.body.labels[grantee], out.body.names[owner], out.body.names[grantee]],
     ["personal:U1", "personal:U2", "Ada Lovelace", "Blair Reeves"],
   );
 });

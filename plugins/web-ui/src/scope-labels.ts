@@ -1,10 +1,32 @@
 import { api } from "./core-bridge.ts";
-import { friendlyPrincipal } from "./app-view.ts";
-import { appState } from "./shell-state.ts";
 
 const labels = new Map<string, string>();
 const displayNames = new Map<string, string>();
 const requested = new Set<string>();
+
+function isUuid(value: string): boolean {
+  if (value.length !== 36) return false;
+  for (let i = 0; i < 36; i++) {
+    const ch = value[i]!;
+    if (i === 8 || i === 13 || i === 18 || i === 23) {
+      if (ch !== "-") return false;
+    } else if (!((ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f") || (ch >= "A" && ch <= "F"))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function friendlyPrincipal(principal: string | undefined): string {
+  const local = (principal ?? "").split("@")[0]!.trim();
+  if (!local) return "Unknown owner";
+  if (local.includes(":") || isUuid(local)) return "Unknown person";
+  return local
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
+    .join(" ");
+}
 
 export async function loadScopeLabels(scopes: Iterable<string>): Promise<void> {
   const missing = [...new Set(scopes)].filter(
@@ -21,22 +43,11 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<void> {
 }
 
 export function scopePerson(scope: string): string {
-  const labeled = labels.get(scope);
-  if (labeled) return labeled.slice("personal:".length);
-  if (appState.me?.personalScope === scope) return appState.me.user;
-  return scope.slice("personal:".length);
-}
-
-export function scopeDisplayName(scope: string): string | null {
-  if (!scope.startsWith("personal:")) return null;
-  const named = displayNames.get(scope);
-  const mine = appState.me?.personalScope === scope ? appState.me.displayName?.trim() || null : null;
-  if (named && (!mine || named.toLowerCase() !== appState.me?.user.toLowerCase())) return named;
-  return mine ?? named ?? null;
+  return (labels.get(scope) ?? scope).slice("personal:".length);
 }
 
 export function scopePersonLabel(scope: string): string {
-  return scopeDisplayName(scope) ?? friendlyPrincipal(scopePerson(scope));
+  return displayNames.get(scope) ?? friendlyPrincipal(scopePerson(scope));
 }
 
 export function scopeName(scope: string | null): string | null {
@@ -51,14 +62,5 @@ export function rememberScopeLabels(
   for (const [scope, name] of Object.entries(names ?? {})) {
     const trimmed = name.trim();
     if (trimmed) displayNames.set(scope, trimmed);
-  }
-}
-
-export function rememberScopeEntries(entries: Iterable<{ scopeId?: string; label?: string }> | undefined): void {
-  for (const entry of entries ?? []) {
-    const label = entry.label?.trim();
-    if (!entry.scopeId || !label) continue;
-    if (entry.scopeId.startsWith("personal:")) displayNames.set(entry.scopeId, label);
-    else if (entry.scopeId.startsWith("channel:")) labels.set(entry.scopeId, label);
   }
 }

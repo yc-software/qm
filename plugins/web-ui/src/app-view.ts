@@ -136,27 +136,3 @@ export function filterApps(
       return appLatestAt(b) - appLatestAt(a) || appTitle(a).localeCompare(appTitle(b));
     });
 }
-
-export function isUuid(value: string): boolean {
-  if (value.length !== 36) return false;
-  for (let i = 0; i < 36; i++) {
-    const ch = value[i]!;
-    if (i === 8 || i === 13 || i === 18 || i === 23) {
-      if (ch !== "-") return false;
-    } else if (!((ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f") || (ch >= "A" && ch <= "F"))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function friendlyPrincipal(principal: string | undefined): string {
-  const local = (principal ?? "").split("@")[0]!.trim();
-  if (!local) return "Unknown owner";
-  if (local.includes(":") || isUuid(local)) return "Unknown person";
-  return local
-    .split(/[._-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
-    .join(" ");
-}

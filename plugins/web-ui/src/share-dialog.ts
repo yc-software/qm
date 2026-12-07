@@ -13,17 +13,8 @@ import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
 import { api } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
-import { ensureContexts, scopeChip, scopeGlyph } from "./contexts";
-import { friendlyPrincipal, isUuid } from "./app-view";
-import {
-  loadScopeLabels,
-  rememberScopeEntries,
-  rememberScopeLabels,
-  scopeDisplayName,
-  scopeName,
-  scopePerson,
-  scopePersonLabel,
-} from "./scope-labels";
+import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
+import { rememberScopeLabels, scopeName, scopePerson, scopePersonLabel } from "./scope-labels";
 import { errMessage } from "../../chassis/src/errors";
 import { peopleResults, peopleSearch, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
@@ -41,7 +32,7 @@ interface Shareable {
   type: "deploy" | "cron" | "skill" | "file" | "bot";
   id: string;
   title: string;
-  owner: string;
+  owner?: string;
 }
 
 interface PersonaAccessEntry {
@@ -53,10 +44,15 @@ interface PersonaAccessEntry {
 
 const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot" };
 
-function personaGrantsOf(access: PersonaAccessEntry[], owner: string): Grant[] {
+function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
   return access
-    .filter((entry) => entry.scopeId !== owner)
+    .filter((entry) => entry.role !== "owner")
     .map((entry) => ({ scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" }));
+}
+
+function plainScopeTitle(scope: string, fallback?: string | null): string {
+  const title = scopeTitle(scope, fallback);
+  return title.startsWith("#") ? title.slice(1) : title;
 }
 
 export async function openShare(
@@ -116,9 +112,11 @@ export async function openShare(
       const role: PersonaAccessEntry["role"] = isChannelOrGroup || value !== "manage" ? "read" : "write";
       const prev = botAccess.find((entry) => entry.scopeId === target);
       const keptRole = prev?.role === "owner" && role === "write" ? "owner" : role;
+      const label = prev?.label ?? names.get(target);
       const updated: PersonaAccessEntry = {
         scopeId: target,
         role: keptRole,
+        ...(label ? { label } : {}),
         ...(prev?.pinned ? { pinned: true } : {}),
       };
       next = prev ? botAccess.map((entry) => (entry.scopeId === target ? updated : entry)) : [...botAccess, updated];
@@ -130,7 +128,7 @@ export async function openShare(
       }),
     });
     botAccess = next;
-    return personaGrantsOf(botAccess, owner);
+    return personaGrantsOf(botAccess);
   };
   const change = async (scope: string, value: string, email?: string) => {
     if (busy) return;
@@ -216,6 +214,11 @@ export async function openShare(
       if (dialog.isConnected) draw();
     }
   };
+  const ownerEntries = (): Array<{ scopeId: string; label?: string }> => {
+    if (type === "bot") return botAccess.filter((entry) => entry.role === "owner");
+    return owner ? [{ scopeId: owner }] : [];
+  };
+  const botLabelOf = (scope: string): string | undefined => botAccess.find((entry) => entry.scopeId === scope)?.label;
   const people = peopleSearch(
     async (term) => {
       error = "";
@@ -226,8 +229,9 @@ export async function openShare(
       const places = contexts
         .filter((c) => c.kind !== "personal" && c.name?.toLowerCase().includes(term.toLowerCase()))
         .map((c) => ({ principalId: c.scopeId, scopeId: c.scopeId, displayName: c.name!, type: "context" }));
+      const owned = new Set(ownerEntries().map((entry) => entry.scopeId));
       return [...(response.matches ?? []), ...places]
-        .filter((match) => match.scopeId !== owner && !grantees.some((grant) => grant.scope === match.scopeId))
+        .filter((match) => !owned.has(match.scopeId) && !grantees.some((grant) => grant.scope === match.scopeId))
         .slice(0, 8);
     },
     () => draw(),
@@ -247,10 +251,38 @@ export async function openShare(
     const email = query.trim().toLowerCase();
     if (!externalSharing || !offers.email) return null;
     if (email.length > 254 || !/^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$/.test(email)) return null;
-    if (person(owner).toLowerCase() === email || grantees.some((g) => person(g.scope).toLowerCase() === email))
+    if (
+      ownerEntries().some((entry) => person(entry.scopeId).toLowerCase() === email) ||
+      grantees.some((g) => person(g.scope).toLowerCase() === email)
+    )
       return null;
     if (people.matches.some((m) => m.principalId.toLowerCase() === email)) return null;
     return email;
+  };
+  const rowIdentity = (
+    scope: string,
+    fallbackLabel?: string,
+  ): { avatar: TemplateResult; label: string; ariaTarget: string } => {
+    if (isOrgScope(scope)) {
+      const name = orgName();
+      return {
+        avatar: html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`,
+        label: name,
+        ariaTarget: name,
+      };
+    }
+    if (scope.startsWith("personal:")) {
+      const name = names.get(scope) ?? (fallbackLabel?.trim() || scopePersonLabel(scope));
+      return { avatar: avatarTpl({ key: scope, name }), label: name, ariaTarget: name };
+    }
+    const title = plainScopeTitle(scope, fallbackLabel ?? null);
+    return {
+      avatar: html`<span class="project-member-avatar" aria-hidden="true"
+        >${icon(scopeGlyph(scope, fallbackLabel ?? null), 16)}</span
+      >`,
+      label: title,
+      ariaTarget: scopeName(scope) ?? fallbackLabel ?? scope,
+    };
   };
   const permissionMenu = (value: string, label: string, update: (value: string) => void, removable = false) =>
     html`<fieldset class="permission-control" ?disabled=${busy}>
@@ -317,11 +349,15 @@ export async function openShare(
                             @click=${() => {
                               if (selected) {
                                 names.set(selected.scopeId, selected.displayName);
-                                if (selected.scopeId.startsWith("personal:") && selected.principalId) {
+                                if (selected.scopeId.startsWith("personal:")) {
                                   rememberScopeLabels(
-                                    { [selected.scopeId]: `personal:${selected.principalId}` },
+                                    selected.principalId
+                                      ? { [selected.scopeId]: `personal:${selected.principalId}` }
+                                      : undefined,
                                     { [selected.scopeId]: selected.displayName },
                                   );
+                                } else if (selected.scopeId.startsWith("channel:")) {
+                                  rememberScopeLabels({ [selected.scopeId]: selected.displayName });
                                 }
                                 void change(selected.scopeId, selected.email ? "view" : access, selected.email);
                               }
@@ -398,52 +434,19 @@ export async function openShare(
         }
         <div class="permission-section-label">People with access</div>
         <div class="project-member-list">
-          ${(() => {
-            const ownerIsPersonal = owner.startsWith("personal:");
-            const ownerName = ownerIsPersonal ? (names.get(owner) ?? scopePersonLabel(owner)) : "";
-            const ownerAvatar = ownerIsPersonal
-              ? avatarTpl({ key: owner, name: ownerName })
-              : html`<span class="project-member-avatar" aria-hidden="true"
-                  >${icon(isOrgScope(owner) ? Building2 : scopeGlyph(owner), 16)}</span
-                >`;
+          ${ownerEntries().map((entry) => {
+            const { avatar, label } = rowIdentity(entry.scopeId, entry.label);
             return html`<div class="permission-row">
-              ${ownerAvatar}<span class="permission-person-label" dir="auto"
-                >${ownerIsPersonal ? ownerName : scopeChip(owner)}</span
+              ${avatar}<span class="permission-person-label" dir="auto">${label}</span
               ><span class="permission-owner">Owner</span>
             </div>`;
-          })()}
+          })}
           ${grantees
             .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
             .map((grant) => {
-              let avatar: TemplateResult;
-              let label: TemplateResult | string;
-              let subtitle: string | null = null;
-              let ariaTarget: string;
-              if (isOrgGrant(grant)) {
-                const name = orgName();
-                avatar = html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
-                label = name;
-                ariaTarget = name;
-              } else if (grant.scope.startsWith("personal:")) {
-                const named = names.get(grant.scope) ?? scopeDisplayName(grant.scope);
-                const handle = person(grant.scope);
-                const readableHandle = handle && !handle.includes(":") && !isUuid(handle) ? handle : null;
-                const primary = named ?? readableHandle ?? friendlyPrincipal(handle);
-                if (named && readableHandle && readableHandle.toLowerCase() !== named.toLowerCase())
-                  subtitle = readableHandle;
-                avatar = avatarTpl({ key: grant.scope, name: primary });
-                label = primary;
-                ariaTarget = primary;
-              } else {
-                avatar = html`<span class="project-member-avatar" aria-hidden="true"
-                  >${icon(scopeGlyph(grant.scope), 16)}</span
-                >`;
-                label = scopeChip(grant.scope);
-                ariaTarget = scopeName(grant.scope) ?? grant.scope;
-              }
+              const { avatar, label, ariaTarget } = rowIdentity(grant.scope, botLabelOf(grant.scope));
               return html`<div class="permission-row">
-                ${avatar}<span class="permission-person-label" dir="auto"
-                  >${label}${subtitle ? html`<small>${subtitle}</small>` : nothing}</span
+                ${avatar}<span class="permission-person-label" dir="auto">${label}</span
                 >${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(
                   grant.permission === "write" ? "manage" : "view",
                   `Access for ${ariaTarget}`,
@@ -522,25 +525,19 @@ export async function openShare(
         `/api/personas/${encodeURIComponent(id)}`,
       );
       botAccess = response.persona.access ?? [];
-      if (!botAccess.some((entry) => entry.scopeId === owner)) {
-        const ownerEntry =
-          botAccess.find((entry) => entry.role === "owner" && entry.scopeId === appState.me?.personalScope) ??
-          botAccess.find((entry) => entry.role === "owner");
-        if (ownerEntry) owner = ownerEntry.scopeId;
+      const botLabels: Record<string, string> = {};
+      const botNames: Record<string, string> = {};
+      for (const entry of botAccess) {
+        const label = entry.label?.trim();
+        if (!label) continue;
+        if (entry.scopeId.startsWith("personal:")) botNames[entry.scopeId] = label;
+        else if (entry.scopeId.startsWith("channel:")) botLabels[entry.scopeId] = label;
       }
-      rememberScopeEntries(botAccess);
-      const unresolved = [owner, ...botAccess.map((entry) => entry.scopeId)].filter(
-        (scope) =>
-          (scope.startsWith("personal:") && !scopeDisplayName(scope)) ||
-          (scope.startsWith("channel:") && !scopeName(scope)),
-      );
-      if (unresolved.length) {
-        await loadScopeLabels(unresolved).catch((e) => reportHandledError("web:scope_labels", e));
-      }
+      rememberScopeLabels(botLabels, botNames);
       publicAccess = false;
       externalSharing = false;
       offers = { org: true, manage: true, email: false, public: false };
-      grantees = personaGrantsOf(botAccess, owner);
+      grantees = personaGrantsOf(botAccess);
       loaded = true;
     } else {
       const response = await api<{

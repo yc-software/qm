@@ -6,7 +6,7 @@ import { orgId } from "../config.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { APP_IS_NOT_A_PERSON, PrincipalLinkError } from "./principal-links.ts";
 import { fold, ts } from "./user-tenancy.ts";
-import { foundingUserId } from "../directory/person-refs.ts";
+import { foundingUserId, isUuid } from "../directory/person-refs.ts";
 import { movePersonalScope } from "./personal-scopes.ts";
 import { scopeId } from "../types.ts";
 import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
@@ -324,12 +324,15 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     async resolve(aliases) {
       const wanted = [...new Set(aliases.filter((a) => foldPrincipalId(a)))];
       if (!wanted.length) return new Map();
+      const folded = wanted.map(foldPrincipalId);
+      const uuids = folded.map((id) => (isUuid(id) ? id : null));
       const rows = await q(
-        `SELECT s.alias AS requested, ${COLUMNS}
-           FROM unnest($1::text[], $2::text[]) AS s(alias, folded)
-           JOIN user_links l ON l.alias_id = s.folded
-           JOIN users u ON u.id = l.user_id`,
-        [wanted, wanted.map(foldPrincipalId)],
+        `SELECT DISTINCT ON (s.alias) s.alias AS requested, ${COLUMNS}
+           FROM unnest($1::text[], $2::text[], $3::uuid[]) AS s(alias, folded, uid)
+           LEFT JOIN user_links l ON l.alias_id = s.folded
+           JOIN users u ON u.id = coalesce(l.user_id, s.uid)
+          ORDER BY s.alias, (l.user_id IS NOT NULL) DESC`,
+        [wanted, folded, uuids],
       );
       return new Map(rows.map((r) => [r.requested as string, toRecord(r)]));
     },

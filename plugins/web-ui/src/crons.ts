@@ -2,7 +2,6 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { Archive, Ellipsis, Pause, Pencil, Play, Plus, RotateCcw, Sparkles, Trash2 } from "lucide";
 import { openShare, shareButton } from "./share-dialog";
 import { cronDeliveryList } from "./cron-delivery";
-import { friendlyPrincipal } from "./app-view";
 import { draftFromSchedule, schedulePicker, type ScheduleDraft } from "./cron-schedule-picker";
 import { closeFormMenus, relTime, toggleFormMenu } from "./ui";
 import { api, userSendMessage } from "./core-bridge";
@@ -24,7 +23,7 @@ import {
 } from "./cron-format";
 import { tip } from "./tooltip";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
-import { rememberScopeLabels } from "./scope-labels";
+import { friendlyPrincipal, rememberScopeLabels } from "./scope-labels";
 
 export interface CronView {
   id: string;

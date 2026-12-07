@@ -29,14 +29,13 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppTab,
   type AppView,
 } from "./app-view";
 import { tip } from "./tooltip";
 import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { rememberScopeEntries, scopePersonLabel } from "./scope-labels";
+import { friendlyPrincipal, rememberScopeLabels, scopePersonLabel } from "./scope-labels";
 
 const APP_TABS: Array<{ value: AppTab; label: string }> = [
   { value: "yours", label: "Yours" },
@@ -942,7 +941,16 @@ async function refreshApps(): Promise<"updated" | "failed" | "superseded"> {
     const response = await api<{ apps?: AppView[] }>("/api/apps");
     if (seq !== appRefreshSeq) return "superseded";
     appList = response.apps ?? [];
-    rememberScopeEntries(appList.map((d) => ({ scopeId: d.ownerScopeId, label: d.ownerName })));
+    rememberScopeLabels(
+      undefined,
+      Object.fromEntries(
+        appList
+          .filter((d): d is AppView & { ownerScopeId: string; ownerName: string } =>
+            Boolean(d.ownerScopeId && d.ownerName),
+          )
+          .map((d) => [d.ownerScopeId, d.ownerName]),
+      ),
+    );
     appNotices = withAppListNotice(appNotices, "");
     return "updated";
   } catch (error) {

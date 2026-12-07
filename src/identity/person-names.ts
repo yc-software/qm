@@ -1,5 +1,5 @@
-import type { DirectoryStore } from "../directory/directory-store.ts";
-import { isTrustedSubject, samePerson } from "../directory/person.ts";
+import type { DirectoryMember, DirectoryStore } from "../directory/directory-store.ts";
+import { isTrustedSubject, personIds, samePerson } from "../directory/person.ts";
 import { isUuid } from "../directory/person-refs.ts";
 import { swallowAs } from "../util/errors.ts";
 import type { UserRecord, UserStore } from "./user-store.ts";
@@ -12,7 +12,7 @@ const isEmail = (value: string): boolean => /^[^\s@:]+@[^\s@]+$/.test(value.trim
 
 function realName(principalId: string, name: string | null | undefined): string | undefined {
   const trimmed = name?.trim();
-  if (!trimmed || samePerson(trimmed, principalId) || isTrustedSubject(trimmed) || isUuid(trimmed)) return undefined;
+  if (!trimmed || samePerson(trimmed, principalId) || isTrustedSubject(trimmed)) return undefined;
   return trimmed;
 }
 
@@ -36,14 +36,49 @@ export interface PersonNames {
 
 export function createPersonNames(deps: {
   users?: Pick<UserStore, "resolve">;
-  directory?: Pick<DirectoryStore, "get">;
+  directory?: Pick<DirectoryStore, "get"> & Partial<Pick<DirectoryStore, "getMany">>;
 }): PersonNames {
   const resolve = async (ids: readonly string[]): Promise<Map<string, UserRecord>> =>
     ids.length && deps.users
       ? await deps.users.resolve(ids).catch(swallowAs("person names: resolve users", new Map<string, UserRecord>()))
       : new Map();
-  const directoryName = async (id: string): Promise<string | undefined> =>
-    realName(id, (await deps.directory?.get(id).catch(swallowAs("person names: directory lookup", null)))?.displayName);
+  const directoryNames = async (
+    ids: readonly string[],
+    found: Map<string, UserRecord>,
+  ): Promise<Map<string, string>> => {
+    if (!ids.length || !deps.directory) return new Map();
+    const candidates = new Map(
+      ids.map((id) => [id, [...new Set([id, ...(found.get(id)?.aliases ?? []), ...personIds(id)])]]),
+    );
+    const all = [...new Set([...candidates.values()].flat())];
+    const members = deps.directory.getMany
+      ? await deps.directory
+          .getMany(all)
+          .catch(swallowAs("person names: directory lookup", new Map<string, DirectoryMember>()))
+      : new Map(
+          (
+            await Promise.all(
+              all.map(async (alias) => {
+                const member = await deps
+                  .directory!.get(alias)
+                  .catch(swallowAs("person names: directory lookup", null));
+                return member ? ([alias, member] as const) : null;
+              }),
+            )
+          ).filter((entry): entry is readonly [string, DirectoryMember] => entry !== null),
+        );
+    const listed = new Map<string, string>();
+    for (const [id, aliases] of candidates) {
+      for (const alias of aliases) {
+        const name = realName(id, members.get(alias)?.displayName);
+        if (name) {
+          listed.set(id, name);
+          break;
+        }
+      }
+    }
+    return listed;
+  };
   return {
     async storedNames(principalIds) {
       const found = await resolve(principalIds);
@@ -56,9 +91,10 @@ export function createPersonNames(deps: {
     },
     async labels(principalIds) {
       const ids = [...new Set(principalIds)];
-      const [found, listed] = await Promise.all([resolve(ids), Promise.all(ids.map(directoryName))]);
+      const found = await resolve(ids);
+      const listed = await directoryNames(ids, found);
       return new Map(
-        ids.map((id, i) => [id, personLabel(id, { displayName: listed[i], user: found.get(id) })] as const),
+        ids.map((id) => [id, personLabel(id, { displayName: listed.get(id), user: found.get(id) })] as const),
       );
     },
   };

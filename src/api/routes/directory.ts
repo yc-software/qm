@@ -1,9 +1,8 @@
 import { isPrincipalType, PRINCIPAL_TYPES, parseScopeId, scopeId, scopeLabel, personalScope } from "../../types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
-import { isUuid } from "../../directory/person-refs.ts";
-import { cleanDisplayName, type UserRecord } from "../../identity/user-store.ts";
-import { personLabel, UNKNOWN_PERSON } from "../../identity/person-names.ts";
+import { cleanDisplayName } from "../../identity/user-store.ts";
+import { createPersonNames, personLabel, UNKNOWN_PERSON } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -248,52 +247,23 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { channels });
 }
 
-type ScopeLabelCtx = Pick<ApiCtx, "app" | "capability"> & Partial<Pick<ApiCtx, "deps">>;
-
-async function refreshUnresolvedPersonalScopes(ctx: ScopeLabelCtx, scopes: readonly string[]): Promise<void> {
-  if (!ctx.deps?.identity?.refresh) return;
-  const needsRefresh = scopes.some((scope) => {
-    const parsed = parseScopeId(scope);
-    return parsed.kind === "personal" && isUuid(parsed.ref);
-  });
-  if (needsRefresh) await ctx.deps.identity.refresh().catch(swallowAs("scope labels: refresh identity", undefined));
-}
-
-export async function resolvePersonalScopeNames(
-  ctx: ScopeLabelCtx,
-  scopes: readonly string[],
-): Promise<Map<string, { ref: string; name?: string }>> {
-  const unique = [...new Set(scopes)].filter((scope) => scope.startsWith("personal:"));
-  if (!unique.length) return new Map();
-  await refreshUnresolvedPersonalScopes(ctx, unique);
-  const parsed = unique.map((scope) => [scope, parseScopeId(scope).ref] as const);
-  const refs = [...new Set(parsed.map(([, ref]) => ref).filter(Boolean))];
-  const [members, users] = await Promise.all([
-    refs.length && ctx.app?.directoryMembersFor
-      ? ctx.app
-          .directoryMembersFor(refs)
-          .catch(swallowAs("scope names: directory lookup", new Map<string, DirectoryMember>()))
-      : Promise.resolve(new Map<string, DirectoryMember>()),
-    refs.length && ctx.deps?.users?.resolve
-      ? ctx.deps.users.resolve(refs).catch(swallowAs("scope names: user lookup", new Map<string, UserRecord>()))
-      : Promise.resolve(new Map<string, UserRecord>()),
-  ]);
-  const resolved = new Map<string, { ref: string; name?: string }>();
-  for (const [scope, ref] of parsed) {
-    const label = personLabel(ref, { displayName: members.get(ref)?.displayName, user: users.get(ref) });
-    const name = label && label !== ref && label !== UNKNOWN_PERSON ? label : undefined;
-    resolved.set(scope, { ref, ...(name ? { name } : {}) });
-  }
-  return resolved;
-}
-
 export async function viewerScopeLabels(
-  ctx: ScopeLabelCtx,
+  ctx: Pick<ApiCtx, "app" | "capability"> & Partial<Pick<ApiCtx, "deps">>,
   viewer: string | undefined,
   scopes: string[],
 ): Promise<{ labels: Record<string, string>; names: Record<string, string> }> {
-  const [personal, visible] = await Promise.all([
-    resolvePersonalScopeNames(ctx, scopes),
+  const personalRefs = [
+    ...new Set(
+      scopes
+        .map((scope) => parseScopeId(scope))
+        .filter((parsed) => parsed.kind === "personal" && parsed.ref)
+        .map((parsed) => parsed.ref),
+    ),
+  ];
+  const [resolvedNames, visible] = await Promise.all([
+    personalRefs.length
+      ? createPersonNames({ users: ctx.deps?.users, directory: ctx.deps?.directory }).labels(personalRefs)
+      : Promise.resolve(new Map<string, string>()),
     viewer && scopes.some((scope) => scope.startsWith("channel:"))
       ? audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []))
       : Promise.resolve([]),
@@ -303,8 +273,11 @@ export async function viewerScopeLabels(
   for (const scope of scopes) {
     if (scope.startsWith("channel:")) continue;
     labels[scope] = scopeLabel(scope);
-    const name = personal.get(scope)?.name;
-    if (name) names[scope] = name;
+    const parsed = parseScopeId(scope);
+    if (parsed.kind === "personal") {
+      const name = resolvedNames.get(parsed.ref);
+      if (name && name !== UNKNOWN_PERSON && name !== parsed.ref) names[scope] = name;
+    }
   }
   for (const channel of visible) {
     const scope = scopeId("channel", channel.channelId);

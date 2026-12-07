@@ -1,11 +1,10 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { Plus } from "lucide";
 import type { CronView } from "./crons";
-import { friendlyPrincipal } from "./app-view";
 import { avatarTpl } from "./ui";
 import { icon } from "./icons";
 import { scopeChip } from "./contexts";
-import { scopePersonLabel } from "./scope-labels";
+import { friendlyPrincipal, scopePersonLabel } from "./scope-labels";
 import { sessionsState, sessionTitle } from "./sessions";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 

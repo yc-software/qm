@@ -48,7 +48,6 @@ let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
 let access = defaultAccess();
-let scopeLabelsReply: { labels: Record<string, string>; names?: Record<string, string> } = { labels: {}, names: {} };
 let shareReply: Record<string, unknown> | null = null;
 let personaGate: Promise<unknown> = Promise.resolve();
 
@@ -112,7 +111,6 @@ const { vite, dom, close } = await browserEnv({
         ],
       });
     }
-    if (path.startsWith("/api/scope-labels")) return json(scopeLabelsReply);
     if (path.startsWith("/api/shares/") && shareReply) return json(shareReply);
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
@@ -180,7 +178,6 @@ beforeEach(() => {
   disabled = false;
   accessError = false;
   access = defaultAccess();
-  scopeLabelsReply = { labels: {}, names: {} };
   shareReply = null;
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
@@ -628,46 +625,37 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
   assert.equal(section.querySelector("#persona-grantee-search"), null);
 });
 
-test("Share modal renders display names instead of raw UUIDs for bot and artifact shares", async () => {
-  const ownerUuid = "9a4cc3d9-d316-43c8-a524-0282ec0aff08";
-  const granteeUuid = "4e7b1a02-8c94-4f21-b630-55d19fa80312";
-  const fallbackUuid = "7c8e9f01-2345-4678-9abc-def012345678";
-  const ownerScope = `personal:${ownerUuid}`;
-  const granteeScope = `personal:${granteeUuid}`;
-  const fallbackScope = `personal:${fallbackUuid}`;
+test("Share modal renders display names, multiple bot owners, plain channel rows, and no raw UUIDs", async () => {
+  const ownerA = "personal:9a4cc3d9-d316-43c8-a524-0282ec0aff08";
+  const ownerB = "personal:4e7b1a02-8c94-4f21-b630-55d19fa80312";
+  const viewerScope = "personal:7c8e9f01-2345-4678-9abc-def012345678";
   access = [
-    { scopeId: ownerScope, role: "owner", label: "Ada Lovelace", personasEnabled: true },
-    { scopeId: granteeScope, role: "write", label: "Blair Reeves", personasEnabled: true },
-    { scopeId: fallbackScope, role: "read", personasEnabled: true },
+    { scopeId: ownerA, role: "owner", label: "Ada Lovelace", personasEnabled: true },
+    { scopeId: ownerB, role: "owner", label: "Blair Reeves", personasEnabled: true },
+    { scopeId: viewerScope, role: "read", personasEnabled: true },
     { scopeId: "channel:C9", role: "read", label: "#design", personasEnabled: true },
   ];
-  scopeLabelsReply = {
-    labels: { [fallbackScope]: "personal:casey@acme.com" },
-    names: { [fallbackScope]: "Casey Rivera" },
-  };
-  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
-  appState.me = {
-    user: "ada@acme.com",
-    personalScope: ownerScope,
-    displayName: "Ada Lovelace",
-    org: "acme",
-    companyName: "Acme",
-  };
-  await openShare({ type: "bot", id: "p-ada", title: "Ada", owner: ownerScope });
+  await openShare({ type: "bot", id: "p-ada", title: "Ada" });
   const botDialog = document.querySelector("dialog.share-dialog")!;
   const botRows = [...botDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
     (row) => [
       row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
       row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
+      row.querySelector(".permission-owner")?.textContent?.trim() ?? "",
     ],
   );
   assert.deepEqual(botRows, [
-    ["AL", "Ada Lovelace"],
-    ["BR", "Blair Reeves"],
-    ["CR", "Casey Riveracasey@acme.com"],
-    ["", "design"],
+    ["AL", "Ada Lovelace", "Owner"],
+    ["BR", "Blair Reeves", "Owner"],
+    ["UP", "Unknown person", ""],
+    ["", "design", ""],
   ]);
+  assert.equal(botDialog.querySelector(".scope-chip"), null);
+  assert.equal(
+    calls.some((c) => c.path.startsWith("/api/scope-labels")),
+    false,
+  );
   assert.doesNotMatch(botDialog.textContent ?? "", /9a4cc3d9|4e7b1a02|7c8e9f01/i);
   botDialog.remove();
 
@@ -690,8 +678,8 @@ test("Share modal renders display names instead of raw UUIDs for bot and artifac
   );
   assert.deepEqual(appRows, [
     ["DM", "Dana Mercer"],
-    ["BR", "Blair Reevesblair@acme.com"],
+    ["BR", "Blair Reeves"],
   ]);
-  assert.doesNotMatch(appDialog.textContent ?? "", /11112222|22223333|UOWNER/i);
+  assert.doesNotMatch(appDialog.textContent ?? "", /11112222|22223333|UOWNER|blair@acme\.com/i);
   appDialog.remove();
 });
