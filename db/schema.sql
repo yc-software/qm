@@ -2906,8 +2906,9 @@ CREATE TABLE public.persona_access (
     granted_at timestamp with time zone DEFAULT now() NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     pinned boolean DEFAULT false NOT NULL,
+    CONSTRAINT persona_access_ask_not_pinned CHECK ((NOT ((role = 'ask'::text) AND pinned))),
     CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text]))),
-    CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text])))
+    CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text, 'ask'::text])))
 );
 
 CREATE TABLE public.persona_versions (
@@ -5595,3 +5596,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-persona-access-ask-role', 'bb315d1c12819fbcd5d200623dc2dd7e2813883a9a5d7f0ab81b1194b8599e69');

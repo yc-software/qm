@@ -1,6 +1,6 @@
 import { isSharedScope, parseScopeId, type ScopeId } from "../types.ts";
 
-export const PERSONA_ROLES = ["read", "write", "owner"] as const;
+export const PERSONA_ROLES = ["ask", "read", "write", "owner"] as const;
 export type PersonaRole = (typeof PERSONA_ROLES)[number];
 
 const roleRank = (role: PersonaRole | null | undefined): number => (role ? PERSONA_ROLES.indexOf(role) + 1 : 0);

@@ -159,13 +159,16 @@ export function createCronShareMethods(
       return { toRecipient: `It posts as the persona ${name}.`, toSharer: `Their copy posts as the persona ${name}.` };
     const detail = await personas.detail(by, personaId);
     if (detail.status === "ok" && detail.value.role === "owner") {
+      const recipientScope = scopeId("personal", recipient);
       const access = [
-        ...detail.value.access.map((a) => ({
-          scopeId: a.scopeId,
-          role: a.role,
-          ...(a.pinned ? { pinned: true } : {}),
-        })),
-        { scopeId: scopeId("personal", recipient), role: "read" },
+        ...detail.value.access
+          .filter((a) => a.scopeId !== recipientScope)
+          .map((a) => ({
+            scopeId: a.scopeId,
+            role: a.role,
+            ...(a.pinned ? { pinned: true } : {}),
+          })),
+        { scopeId: recipientScope, role: "read" },
       ];
       if ((await personas.setAccess(by, personaId, access)).status === "ok")
         return {

@@ -56,6 +56,8 @@ export interface PersonaService {
   get(id: string): Promise<Persona | null>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
+  canAsk(principalId: string, personaId: string, contextScope?: ScopeId, tenant?: Tenant): Promise<boolean>;
+  askableFor(principalId: string, contextScope?: ScopeId, tenant?: Tenant): Promise<PersonaSummary[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   create(principalId: string, input: unknown): Promise<PersonaResult<PersonaView>>;
   suggest(principalId: string, brief: unknown): Promise<PersonaResult<PersonaSuggestion>>;
@@ -147,16 +149,20 @@ export function createPersonaService(deps: {
     (await suggestPersona(deps.suggestModel, [fields.name, fields.description, fields.instructions].join("\n").trim()))
       .icon;
 
-  async function granteeScopes(principalId: string, contextScope?: ScopeId, tenant = ambientTenant(), id?: string) {
+  async function granteeContext(principalId: string, contextScope?: ScopeId, tenant = ambientTenant(), id?: string) {
     const teams = (await deps.teams?.forTurn(tenant, "", [principalId])) ?? [];
-    return [
+    const grantees = [
       ...personIds(principalId).map((id) => scopeId("personal", id)),
       deps.orgScope,
       ...teams.map((team) => scopeId("team", team.id)),
       ...(await deps.memberOf(principalId, await store.sharedGrantees(tenant, id))),
       ...(isSharedScope(contextScope) ? [contextScope!] : []),
     ];
+    return { tenant, grantees };
   }
+
+  const granteeScopes = async (principalId: string, contextScope?: ScopeId, tenant?: Tenant, id?: string) =>
+    (await granteeContext(principalId, contextScope, tenant, id)).grantees;
 
   async function role(principalId: string, personaId: string, contextScope?: ScopeId) {
     const grantees = await granteeScopes(principalId, contextScope, undefined, personaId);
@@ -222,6 +228,16 @@ export function createPersonaService(deps: {
     async summaries(tenant, principalId, contextScope) {
       if (!(await enabledFor(principalId))) return [];
       return store.summariesFor(tenant, await granteeScopes(principalId, contextScope, tenant));
+    },
+    async canAsk(principalId, personaId, contextScope, tenant) {
+      if (!(await enabledFor(principalId))) return false;
+      const resolved = await granteeContext(principalId, contextScope, tenant, personaId);
+      return store.canAsk(resolved.tenant, resolved.grantees, personaId);
+    },
+    async askableFor(principalId, contextScope, tenant) {
+      if (!(await enabledFor(principalId))) return [];
+      const resolved = await granteeContext(principalId, contextScope, tenant);
+      return store.askableFor(resolved.tenant, resolved.grantees);
     },
     detail(principalId, id) {
       return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
@@ -325,11 +341,12 @@ export function createPersonaService(deps: {
               message: `scopeId must be personal:, team:, org:, channel: or group: (got ${target})`,
             };
           if (!PERSONA_ROLES.includes(e.role as PersonaRole))
-            return { status: "invalid", message: "role must be owner, write or read" };
-          if (isSharedScope(target) && e.role !== "read")
-            return { status: "invalid", message: "a channel or group can only be given read access" };
+            return { status: "invalid", message: "role must be owner, write, read or ask" };
+          if (isSharedScope(target) && e.role !== "read" && e.role !== "ask")
+            return { status: "invalid", message: "a channel or group can only be given read or ask access" };
           if (e.pinned !== undefined && typeof e.pinned !== "boolean")
             return { status: "invalid", message: "pinned must be a boolean" };
+          if (e.pinned && e.role === "ask") return { status: "invalid", message: "ask access cannot be pinned" };
           if (e.pinned && !isSharedScope(target))
             return { status: "invalid", message: "only a channel or group can be pinned" };
           entries.push({ scopeId: target, role: e.role as PersonaRole, ...(e.pinned ? { pinned: true } : {}) });

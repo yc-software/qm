@@ -94,6 +94,7 @@ const ROLE_HINTS: Record<PersonaRole, string> = {
   owner: "Manage access and credentials",
   write: "Change instructions and skills",
   read: "Chat with it",
+  ask: "Ask from another bot",
 };
 
 function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
@@ -236,6 +237,11 @@ function credentialsSection(persona: PersonaDetail, reload: (flash: Flash) => vo
   );
 }
 
+function channelDetail(persona: PersonaDetail, grant: PersonaGrant): string {
+  if (grant.role === "ask") return ROLE_LABELS.ask;
+  return grant.pinned ? `Pinned: QM answers as ${persona.name} here` : "";
+}
+
 function channelsSection(persona: PersonaDetail): TemplateResult {
   const owner = canSharePersona(persona.role);
   const channels = persona.access.filter((grant) => isSharedScopeId(grant.scopeId));
@@ -247,10 +253,10 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
               >${icon(scopeGlyph(grant.scopeId, grant.label ?? null), 14)}</span
             >`,
             grantLabel(grant),
-            grant.pinned ? `Pinned: QM answers as ${persona.name} here` : "",
+            channelDetail(persona, grant),
             owner ? `Remove ${grantLabel(grant)}` : null,
             () => void removeGrantee(persona, grant),
-            owner
+            owner && grant.role !== "ask"
               ? html`<button
                   class="btn persona-action"
                   type="button"
@@ -330,9 +336,12 @@ async function changeRole(persona: PersonaDetail, grant: PersonaGrant, value: st
   if (!role || role === grant.role) return;
   if (isMe(grant) && !window.confirm(`Change your own role on ${persona.name} to ${ROLE_LABELS[role]}?`)) return;
   const saved = await saveAccess(persona, (access) =>
-    access.map((g) => (g.scopeId === grant.scopeId ? { ...g, role } : g)),
+    access.map((g) => (g.scopeId === grant.scopeId ? { ...g, role, ...(role === "ask" ? { pinned: false } : {}) } : g)),
   );
-  if (saved) await md().openPersona(persona.id, "Access saved.");
+  if (saved) {
+    if (isMe(grant) && role === "ask") md().backToList();
+    else await md().openPersona(persona.id, "Access saved.");
+  }
 }
 
 async function togglePin(persona: PersonaDetail, grant: PersonaGrant): Promise<void> {

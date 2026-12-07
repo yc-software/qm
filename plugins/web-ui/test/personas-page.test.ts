@@ -621,3 +621,27 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
 });
+
+test("an owner grants Can ask in Access and share dialogs, and ask-only channels hide Pin", async () => {
+  const bo = "personal:bo@acme.com";
+  access = [
+    ...defaultAccess(),
+    { scopeId: bo, role: "read", label: "Bo Person", personasEnabled: true },
+    { scopeId: "channel:C10", role: "ask", label: "#sales", personasEnabled: true },
+  ];
+  const { main } = await openPersonaPage("Ada");
+  const row = (s: string) => [...main.querySelectorAll(".persona-item")].find((r) => r.textContent?.includes(s))!;
+  assert.equal(row("#sales").querySelector(".persona-action"), null);
+  assert.match(row("#sales").textContent ?? "", /Can ask/);
+  assert.ok(row("#design").querySelector(".persona-action"));
+  calls = [];
+  await pickRole(main, bo, "Can ask");
+  const want = access.map(({ scopeId, role }) => ({ scopeId, role: scopeId === bo ? "ask" : role }));
+  assert.deepEqual(putBody(), { access: want });
+  access = access.map((g) => (g.scopeId === bo ? { ...g, role: "ask" } : g));
+  button(main, "Add people").click();
+  await settle();
+  const dlg = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
+  assert.equal(dlg.querySelector(`[aria-label="Access for ${bo}"]`)?.textContent?.trim(), "Can ask");
+  dlg.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click();
+});

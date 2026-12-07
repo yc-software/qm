@@ -20,10 +20,11 @@ import { errMessage } from "../../chassis/src/errors";
 import { peopleResults, peopleSearch, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
+import { ROLE_LABELS, type PersonaRole } from "./bot-types";
 
 interface Grant {
   scope: string;
-  permission: "read" | "write";
+  permission: "read" | "write" | "ask";
   status?: "on" | "paused" | "edited";
 }
 
@@ -38,16 +39,33 @@ interface Shareable {
 
 interface PersonaAccessEntry {
   scopeId: string;
-  role: "owner" | "write" | "read";
+  role: PersonaRole;
   pinned?: boolean;
 }
 
 const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot" };
 
+function permissionOfRole(role: PersonaRole): Grant["permission"] {
+  if (role === "ask") return "ask";
+  if (role === "read") return "read";
+  return "write";
+}
+
+function roleForBotShare(value: string, isChannelOrGroup: boolean): PersonaRole {
+  if (value === "ask") return "ask";
+  return isChannelOrGroup || value !== "manage" ? "read" : "write";
+}
+
+function permissionValue(permission: Grant["permission"]): string {
+  if (permission === "write") return "manage";
+  if (permission === "ask") return "ask";
+  return "view";
+}
+
 function personaGrantsOf(access: PersonaAccessEntry[], owner: string): Grant[] {
   return access
     .filter((entry) => entry.scopeId !== owner)
-    .map((entry) => ({ scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" }));
+    .map((entry) => ({ scope: entry.scopeId, permission: permissionOfRole(entry.role) }));
 }
 
 export async function openShare(
@@ -104,13 +122,13 @@ export async function openShare(
     if (value === "none") {
       next = botAccess.filter((entry) => entry.scopeId !== target);
     } else {
-      const role: PersonaAccessEntry["role"] = isChannelOrGroup || value !== "manage" ? "read" : "write";
+      const role = roleForBotShare(value, isChannelOrGroup);
       const prev = botAccess.find((entry) => entry.scopeId === target);
       const keptRole = prev?.role === "owner" && role === "write" ? "owner" : role;
       const updated: PersonaAccessEntry = {
         scopeId: target,
         role: keptRole,
-        ...(prev?.pinned ? { pinned: true } : {}),
+        ...(keptRole !== "ask" && prev?.pinned ? { pinned: true } : {}),
       };
       next = prev ? botAccess.map((entry) => (entry.scopeId === target ? updated : entry)) : [...botAccess, updated];
     }
@@ -225,7 +243,10 @@ export async function openShare(
   const generalAccessNote = (): string => {
     const level = generalAccess();
     if (level === "public") return `${PUBLIC_ACCESS_NOTE}. No sign-in required`;
-    if (level === "org") return orgAccessNote(appState.me?.companyName);
+    if (level === "org")
+      return orgGrant()?.permission === "ask"
+        ? `Anyone signed in to ${orgName()} can ask`
+        : orgAccessNote(appState.me?.companyName);
     return "Only people with access can open";
   };
   const emailCandidate = (): string | null => {
@@ -243,6 +264,7 @@ export async function openShare(
         value,
         ariaLabel: label,
         options: [
+          ...(type === "bot" ? [{ value: "ask", label: ROLE_LABELS.ask }] : []),
           { value: "view", label: "Can view" },
           ...(offers.manage ? [{ value: "manage", label: "Can manage" }] : []),
           ...(removable ? [{ value: "none", label: "Remove access" }] : []),
@@ -382,7 +404,7 @@ export async function openShare(
               >${owner.startsWith("personal:") ? friendlyPrincipal(person(owner)) : scopeChip(owner)}</span
             ><span class="permission-owner">Owner</span>
           </div>
-          ${grantees.filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant)).map((grant) => html`<div class="permission-row">${avatarTpl({ key: grant.scope, name: isOrgGrant(grant) ? orgName() : person(grant.scope) })}<span class="permission-person-label">${isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? (grant.scope.startsWith("personal:") ? person(grant.scope) : scopeChip(grant.scope)))}${names.has(grant.scope) ? html`<small>${person(grant.scope)}</small>` : nothing}</span>${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(grant.permission === "write" ? "manage" : "view", `Access for ${grant.scope}`, (value) => void change(grant.scope, value), true)}</div>`)}
+          ${grantees.filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant)).map((grant) => html`<div class="permission-row">${avatarTpl({ key: grant.scope, name: isOrgGrant(grant) ? orgName() : person(grant.scope) })}<span class="permission-person-label">${isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? (grant.scope.startsWith("personal:") ? person(grant.scope) : scopeChip(grant.scope)))}${names.has(grant.scope) ? html`<small>${person(grant.scope)}</small>` : nothing}</span>${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(permissionValue(grant.permission), `Access for ${grant.scope}`, (value) => void change(grant.scope, value), true)}</div>`)}
         </div>
         ${
           offers.org
@@ -424,7 +446,7 @@ export async function openShare(
                       const grant = generalAccess() === "org" ? orgGrant() : undefined;
                       return grant
                         ? permissionMenu(
-                            grant.permission === "write" ? "manage" : "view",
+                            permissionValue(grant.permission),
                             `Access for ${orgName()}`,
                             (value) => void change(grant.scope, value),
                           )

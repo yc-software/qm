@@ -83,12 +83,15 @@ export interface PersonaStore {
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
+  canAsk(tenant: Tenant, grantees: readonly ScopeId[], id: string): Promise<boolean>;
+  askableFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
   fillIcon(tenant: Tenant, id: string, icon: ProjectIcon): Promise<boolean>;
 }
 
+const USE_ROLES = "role IN ('read', 'write', 'owner')";
 const BEST_ROLE = `(ARRAY['read','write','owner'])[MAX(array_position(ARRAY['read','write','owner'], role))]`;
 
 const PERSONA_SELECT = `SELECT p.*, u.primary_alias AS created_by_alias,
@@ -108,6 +111,12 @@ const NEVER_ICONED = `p.icon IS NULL
   AND NOT EXISTS (SELECT 1 FROM persona_versions v WHERE v.persona_id = p.id AND v.icon IS NOT NULL)`;
 
 const ms = (value: unknown): number => new Date(value as string).getTime();
+
+const toSummary = (r: Rows[number]): PersonaSummary => ({
+  id: r.id as string,
+  name: r.name as string,
+  description: r.description as string,
+});
 
 function toPersona(r: Rows[number]): Persona {
   return {
@@ -227,7 +236,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async access(id) {
       const rows = await q(
         `SELECT a.*, u.primary_alias AS granted_by_alias FROM persona_access a JOIN users u ON u.id = a.granted_by
-          WHERE a.persona_id = $1 ORDER BY array_position(ARRAY['owner','write','read'], a.role), a.grantee_scope_id`,
+          WHERE a.persona_id = $1 ORDER BY array_position(ARRAY['owner','write','read','ask'], a.role), a.grantee_scope_id`,
         [id],
       );
       return rows.map((r) => ({
@@ -284,7 +293,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async roles(grantees, id) {
       const rows = await q(
         `SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-          WHERE grantee_scope_id = ANY($1) AND ($2::text IS NULL OR persona_id = $2) GROUP BY persona_id`,
+          WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} AND ($2::text IS NULL OR persona_id = $2) GROUP BY persona_id`,
         [[...new Set(grantees)], id ?? null],
       );
       return new Map(rows.map((r) => [r.persona_id as string, r.role as PersonaRole]));
@@ -293,7 +302,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       const rows = await q(
         `SELECT p.*, u.primary_alias AS created_by_alias, best.role
            FROM (SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-                  WHERE grantee_scope_id = ANY($1) GROUP BY persona_id) best
+                  WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} GROUP BY persona_id) best
            JOIN personas p ON p.id = best.persona_id
            JOIN users u ON u.id = p.created_by
           ORDER BY lower(p.name), p.id`,
@@ -304,11 +313,30 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async summariesFor(tenant, grantees) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT p.id, p.name, p.description
+           FROM (SELECT DISTINCT persona_id FROM persona_access
+                  WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND ${USE_ROLES}) a
+           JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id ORDER BY lower(p.name), p.id`,
+        [tenant.id, [...new Set(grantees)]],
+      );
+      return rows.map(toSummary);
+    },
+    async canAsk(tenant, grantees, id) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          "SELECT 1 FROM persona_access WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND persona_id = $3 LIMIT 1",
+          [tenant.id, [...new Set(grantees)], id],
+        );
+      return rows.length > 0;
+    },
+    async askableFor(tenant, grantees) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT p.id, p.name, p.description
            FROM (SELECT DISTINCT persona_id FROM persona_access WHERE tenant_id = $1 AND grantee_scope_id = ANY($2)) a
            JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id ORDER BY lower(p.name), p.id`,
         [tenant.id, [...new Set(grantees)]],
       );
-      return rows.map((r) => ({ id: r.id as string, name: r.name as string, description: r.description as string }));
+      return rows.map(toSummary);
     },
     async ownerGrants() {
       const rows = await q(

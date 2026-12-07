@@ -14,8 +14,8 @@ The tables are defined in `db/schema.sql`, with foreign keys to `users(id)`. In 
 
 - `personas`: `id`, `name`, `description`, `instructions`, `icon` (JSONB, the project icon
   shape), `created_by UUID REFERENCES users(id)`, timestamps.
-- `persona_access`: one row per `(persona_id, grantee_scope_id)` with `role` owner, write
-  or read, `granted_by UUID REFERENCES users(id)`, `granted_at`. Deleting the persona
+- `persona_access`: one row per `(persona_id, grantee_scope_id)` with `role` owner, write,
+  read or ask, `granted_by UUID REFERENCES users(id)`, `granted_at`. Deleting the persona
   deletes its rows.
 - `persona_versions`: one row per
   `(persona_id, version)` holding the name, description, instructions and icon as they
@@ -37,11 +37,12 @@ notebook, and keychain grants to `persona:<id>`.
 | owner | everything below, plus share, attach credentials, delete                    |
 | write | edit name, description, instructions and icon; add or edit its skills; chat |
 | read  | chat; see its instructions, access list and attached credential names       |
+| ask   | ask through another bot; cannot open, chat with, wear or pin the persona    |
 
 Holders are people (`personal:`), teams (`team:`), the org (`org:`), Slack channels
 (`channel:`) or groups such as Slack group DMs (`group:`). A channel or group can only hold
-read, and its grant reaches conversations in it and the people currently in it, wherever they
-use the persona (membership comes from the synced rosters). A person's role is the
+read or ask (ask cannot be pinned), and its grant reaches conversations in it and the people
+currently in it, wherever they use the persona (membership comes from the synced rosters). A person's role is the
 highest one reaching them. Every persona keeps at least one owner.
 
 An owner can also **pin** a persona in a channel or group it's shared with (`pinned: true` on that
