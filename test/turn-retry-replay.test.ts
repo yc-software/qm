@@ -685,6 +685,34 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
     };
     assert.deepEqual(texts, expected[mode]);
   }
+  for (const fallback of [false, true]) {
+    let calls = 0;
+    const scenario = buildScenario(false, async (turn) => {
+      calls += 1;
+      const reply = fallback && calls === 1 ? "" : "plain continuation";
+      await turn.emit({ kind: "AgentMessage", text: reply });
+      return { reply, modelCalls: 1 };
+    });
+    const { orchestrator, runs, deliveries } = scenario;
+    const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+    const key0 = turnPostKeys(run.id).key(destination, 0);
+    const failed = await deliveries.enqueue({
+      destination,
+      text: "lost",
+      idempotencyKey: key0,
+      provenance: slackProv(key0, run.id),
+    });
+    await deliveries.fail(failed.id, "channel_not_found", Date.now());
+    await seedSlackTurn(scenario, run.id, [
+      { kind: "UserMessage", text: ASK },
+      { kind: "ToolCall", tool: "slack", callId: "f0", body: { action: "post" } },
+    ]);
+    await orchestrator.handleTurn(slackInput(run.id, 2));
+    assert.deepEqual(
+      (await deliveries.pending("slack")).map((d) => d.text),
+      ["plain continuation"],
+    );
+  }
 });
 
 test("a retry replays bare user Stop with its scope, silent tool results, and re-runs bare lease-loss cancels", async () => {

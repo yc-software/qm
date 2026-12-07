@@ -127,7 +127,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
           deliveries: deps.deliveries,
           destination: defaultDestination,
           text: action.post,
-          key: postKeys.key(defaultDestination, postKeys.take()),
+          key: { postKeys, ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}) },
           postProvenance,
           ...(result.retracted ? { retracted: result.retracted } : {}),
         });
@@ -154,7 +154,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
               deliveries: deps.deliveries,
               destination: defaultDestination,
               text: fallback,
-              key: postKeys.key(defaultDestination, postKeys.take()),
+              key: { postKeys, ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}) },
               postProvenance,
             });
             spine.surfaceOutboundCount += 1;

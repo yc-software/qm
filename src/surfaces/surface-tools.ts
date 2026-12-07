@@ -152,21 +152,55 @@ export function surfaceToolsActive(
   return !ctx.strictReadOnly && !!ctx.input.surfaceTools && !!ctx.defaultDestination;
 }
 
+async function enqueueSkippingFailed(ctx: {
+  destination: Destination;
+  postKeys: TurnPostKeys;
+  occupied?: Set<string>;
+  firstSeq?: number;
+  enqueueAt: (idempotencyKey: string) => Promise<Delivery>;
+}): Promise<Delivery> {
+  const nextKey = (seq?: number) => {
+    let key = ctx.postKeys.key(ctx.destination, seq ?? ctx.postKeys.take());
+    while (ctx.occupied?.has(key)) key = ctx.postKeys.key(ctx.destination, ctx.postKeys.take());
+    return key;
+  };
+  let key = nextKey(ctx.firstSeq);
+  let delivery = await ctx.enqueueAt(key);
+  while (delivery.failedReason) {
+    ctx.occupied?.add(key);
+    key = nextKey();
+    delivery = await ctx.enqueueAt(key);
+  }
+  return delivery;
+}
+
 export async function enqueueDirectReply(ctx: {
   deliveries: DeliveryStore;
   destination: Destination;
   text: string;
-  key: string;
+  key: string | { postKeys: TurnPostKeys; occupied?: Set<string> };
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
   retracted?: readonly string[];
 }): Promise<void> {
   const editNote = replyEditNote(ctx.retracted);
-  await reachEnqueue({
-    deliveries: ctx.deliveries,
-    destination: editNote ? { ...ctx.destination, editNote } : ctx.destination,
-    text: ctx.text,
-    idempotencyKey: ctx.key,
-    provenance: ctx.postProvenance(ctx.key),
+  const destination = editNote ? { ...ctx.destination, editNote } : ctx.destination;
+  const enqueueAt = (idempotencyKey: string) =>
+    reachEnqueue({
+      deliveries: ctx.deliveries,
+      destination,
+      text: ctx.text,
+      idempotencyKey,
+      provenance: ctx.postProvenance(idempotencyKey),
+    });
+  if (typeof ctx.key === "string") {
+    await enqueueAt(ctx.key);
+    return;
+  }
+  await enqueueSkippingFailed({
+    destination: ctx.destination,
+    postKeys: ctx.key.postKeys,
+    ...(ctx.key.occupied ? { occupied: ctx.key.occupied } : {}),
+    enqueueAt,
   });
 }
 
@@ -353,24 +387,21 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   ): Promise<SurfacePostResult> => {
     try {
       const target = await throughItsPoster(deps.deliveries, tenant, destination);
-      const enqueueAt = (idempotencyKey: string) =>
-        reachEnqueue({
-          deliveries: deps.deliveries,
-          destination: target,
-          text: postText,
-          ...(attachments?.length ? { attachments } : {}),
-          idempotencyKey,
-          provenance: postProvenance(idempotencyKey),
-        });
-      let idempotencyKey = postKeys.key(destination, seq);
-      while (spine.occupiedPostKeys?.has(idempotencyKey)) idempotencyKey = postKeys.key(destination, postKeys.take());
-      let delivery = await enqueueAt(idempotencyKey);
-      while (delivery.failedReason) {
-        spine.occupiedPostKeys?.add(idempotencyKey);
-        idempotencyKey = postKeys.key(destination, postKeys.take());
-        while (spine.occupiedPostKeys?.has(idempotencyKey)) idempotencyKey = postKeys.key(destination, postKeys.take());
-        delivery = await enqueueAt(idempotencyKey);
-      }
+      const delivery = await enqueueSkippingFailed({
+        destination,
+        postKeys,
+        ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}),
+        firstSeq: seq,
+        enqueueAt: (idempotencyKey) =>
+          reachEnqueue({
+            deliveries: deps.deliveries,
+            destination: target,
+            text: postText,
+            ...(attachments?.length ? { attachments } : {}),
+            idempotencyKey,
+            provenance: postProvenance(idempotencyKey),
+          }),
+      });
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);
       if (deliversOwnMessageTs(destination)) {
