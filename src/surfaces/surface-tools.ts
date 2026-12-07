@@ -171,10 +171,11 @@ function sameAttachments(
     xs.length === ys.length &&
     xs.every(
       (x, i) =>
+        Boolean(x.artifactId) &&
+        x.artifactId === ys[i]!.artifactId &&
         x.name === ys[i]!.name &&
         x.mimetype === ys[i]!.mimetype &&
-        x.sizeBytes === ys[i]!.sizeBytes &&
-        x.artifactId === ys[i]!.artifactId,
+        x.sizeBytes === ys[i]!.sizeBytes,
     )
   );
 }

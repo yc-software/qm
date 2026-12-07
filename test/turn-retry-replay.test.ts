@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
@@ -22,6 +23,7 @@ import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import { fileArtifactId } from "../src/files/file-artifact-store.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -816,62 +818,90 @@ test("out-of-order parallel posts reuse slot 0 interrupted delivery when slot 1 
   ]);
 });
 
-test("retrying an interrupted file post reuses the prior delivery across fresh blob uploads while a new file allocates a new slot", async () => {
+test("retrying an interrupted file post reuses identical uploads while distinct files or changed bytes allocate fresh slots", async () => {
+  const bytesMap: Record<string, Uint8Array> = {
+    "a/report.txt": Buffer.from("same-bytes"),
+    "b/report.txt": Buffer.from("diff-bytes"),
+  };
   const scenario = buildScenario(false, async (turn) => {
-    await turn.tools.post("same file", undefined, [{ file_id: "file-same" }]);
-    await turn.tools.post("other file", undefined, [{ file_id: "file-other" }]);
+    await turn.tools.post("same stored", undefined, [{ file_id: "file-same" }]);
+    await turn.tools.post("other stored", undefined, [{ file_id: "file-other" }]);
+    await turn.tools.post("same path", undefined, ["a/report.txt"]);
+    await turn.tools.post("diff path", undefined, ["b/report.txt"]);
     return { reply: "", modelCalls: 1 };
   });
-  const { orchestrator, runs, files, deliveries } = scenario;
+  const { orchestrator, runs, files, deliveries, sandbox } = scenario;
+  Object.assign(sandbox, {
+    provision: async () => ({ id: "sb-1", rootDir: "/root/workspace" }),
+    readFileBytes: async (_h: unknown, p: string) => bytesMap[p] ?? null,
+    listDir: async () => [],
+    removeDir: async () => {},
+    writeFile: async () => {},
+    writeFileBytes: async () => {},
+    readFile: async () => null,
+    teardown: async () => {},
+  });
   const owner = scopeId("personal", "U1");
-  await files.put({
-    id: "file-same",
-    ownerScopeId: owner,
-    createdBy: "U1",
-    name: "report.txt",
-    path: "artifacts/file-same/report.txt",
-    mimetype: "text/plain",
-    data: Buffer.from("same-bytes"),
-    direction: "out",
-  });
-  await files.put({
-    id: "file-other",
-    ownerScopeId: owner,
-    createdBy: "U1",
-    name: "report.txt",
-    path: "artifacts/file-other/report.txt",
-    mimetype: "text/plain",
-    data: Buffer.from("same-bytes"),
-    direction: "out",
-  });
+  for (const id of ["file-same", "file-other"])
+    await files.put({
+      id,
+      ownerScopeId: owner,
+      createdBy: "U1",
+      name: "report.txt",
+      path: `artifacts/${id}/report.txt`,
+      mimetype: "text/plain",
+      data: Buffer.from("same-bytes"),
+      direction: "out",
+    });
   const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
   const dest = { type: "slack", target: "slack:C1:100.1" };
+  const sameDigest = createHash("sha256").update("same-bytes").digest("hex");
+  const diffDigest = createHash("sha256").update("diff-bytes").digest("hex");
+  const samePathId = fileArtifactId(`${run.id}:${sameDigest}`, "out", 0);
+  const diffPathId = fileArtifactId(`${run.id}:${diffDigest}`, "out", 0);
   const d0 = await deliveries.enqueue({
     destination: dest,
-    text: "same file",
+    text: "same stored",
     attachments: [
       {
         name: "report.txt",
         mimetype: "text/plain",
         sizeBytes: 10,
-        blobId: "00000000000000000000000000000001",
+        blobId: "0".repeat(31) + "1",
         artifactId: "file-same",
       },
     ],
     idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:0`,
   });
+  const d1 = await deliveries.enqueue({
+    destination: dest,
+    text: "same path",
+    attachments: [
+      {
+        name: "report.txt",
+        mimetype: "text/plain",
+        sizeBytes: 10,
+        blobId: "0".repeat(31) + "2",
+        artifactId: samePathId,
+      },
+    ],
+    idempotencyKey: `post:${run.id}:slack:slack:C1:100.1:1`,
+  });
   await seedSlackTurn(scenario, run.id, [
     { kind: "UserMessage", text: ASK },
     { kind: "ToolCall", tool: "slack", callId: "c0", body: { action: "post" } },
     { kind: "ToolResult", tool: "slack", callId: "c0", isError: true, body: { interrupted: true, deliveryId: d0.id } },
+    { kind: "ToolCall", tool: "slack", callId: "c1", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "c1", isError: true, body: { interrupted: true, deliveryId: d1.id } },
   ]);
   const res = await orchestrator.handleTurn(slackInput(run.id, 2));
   assert.equal(res.status, "silent", res.reason);
+  const rows = await deliveries.pending("slack");
+  assert.equal(new Set(rows.map((d) => d.idempotencyKey)).size, 4);
   assert.deepEqual(
-    (await deliveries.pending("slack")).map((d) => [d.idempotencyKey, d.attachments?.[0]?.artifactId]).sort(),
-    [
-      [`post:${run.id}:slack:slack:C1:100.1:0`, "file-same"],
-      [`post:${run.id}:slack:slack:C1:100.1:1`, "file-other"],
-    ],
+    rows.map((d) => d.attachments?.[0]?.artifactId).sort(),
+    ["file-other", "file-same", diffPathId, samePathId].sort(),
   );
+  assert.equal(rows.find((d) => d.attachments?.[0]?.artifactId === "file-same")?.idempotencyKey, d0.idempotencyKey);
+  assert.equal(rows.find((d) => d.attachments?.[0]?.artifactId === samePathId)?.idempotencyKey, d1.idempotencyKey);
 });
