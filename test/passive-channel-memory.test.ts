@@ -185,8 +185,10 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
 
   await capture.tick();
   assert.equal(calls.length, 3);
-  assert.match(calls[0]!.prompt, /Maya Chen: Heads up @Sam Patel, staging deploys move to Friday 2pm PT/);
-  assert.match(calls[0]!.prompt, /Sam Patel: Uploaded Q4 runbook owned by Maya/);
+  const engCall = calls.find((call) => call.prompt.includes("staging deploys"));
+  assert.ok(engCall);
+  assert.match(engCall.prompt, /Maya Chen: Heads up @Sam Patel, staging deploys move to Friday 2pm PT/);
+  assert.match(engCall.prompt, /Sam Patel: Uploaded Q4 runbook owned by Maya/);
   assert.match(await memory.read(scopeId("channel", "C_ENG")), /Staging deploys moved to Friday 2pm PT/);
   assert.match(await memory.read(scopeId("group", "G_OPS")), /Pager rotation swaps to Omar next Monday/);
   assert.match(await memory.read(scopeId("group", gcGroup)), /Customer beta cutoff is December 18/);

@@ -138,7 +138,6 @@ export interface RecalledRoomMessage {
 }
 
 export interface PassiveMemoryCursor {
-  oldestTs: string;
   surface: string;
   account: string;
   container: string;
@@ -148,7 +147,6 @@ export interface PassiveMemoryBatch {
   surface: string;
   account: string;
   container: string;
-  oldestTs: string;
   latestAt: number;
   kind?: "channel" | "dm" | "group";
   messages: CachedMessage[];

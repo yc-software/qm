@@ -308,20 +308,19 @@ export function createPostgresSurfaceCache(
       const after = opts.after;
       const rows = await pg.forTenant(tenant).q(
         `WITH pending_containers AS (
-           SELECT surface, account, container, MIN(ts) AS oldest_ts,
+           SELECT surface, account, container,
                   MAX(GREATEST(COALESCE(edited_at, 0), created_at)) AS latest_at
            FROM channel_messages
-           WHERE tenant_id = $1 AND org_id = $2 AND ${PASSIVE_MEMORY_PREDICATE}
+           WHERE tenant_id = $1 AND org_id = $2
+             AND ${PASSIVE_MEMORY_PREDICATE}
+             AND ($5::text IS NULL OR (surface, account, container) > ($5::text, $6::text, $7::text))
            GROUP BY surface, account, container
-           HAVING $5::text IS NULL
-               OR (MIN(ts), surface, account, container) > ($5::text, $6::text, $7::text, $8::text)
-           ORDER BY oldest_ts ASC, surface ASC, account ASC, container ASC
+           ORDER BY surface ASC, account ASC, container ASC
            LIMIT $3
          )
          SELECT p.surface AS batch_surface,
                 p.account AS batch_account,
                 p.container AS batch_container,
-                p.oldest_ts AS batch_oldest_ts,
                 p.latest_at AS batch_latest_at,
                 s.kind AS batch_kind,
                 ${ALIASED_MESSAGE_COLUMNS}
@@ -338,13 +337,12 @@ export function createPostgresSurfaceCache(
            ORDER BY ts ASC
            LIMIT $4
          ) m
-         ORDER BY p.oldest_ts ASC, p.surface ASC, p.account ASC, p.container ASC, m.ts ASC`,
+         ORDER BY p.surface ASC, p.account ASC, p.container ASC, m.ts ASC`,
         [
           tenant.id,
           orgId,
           DEFAULT_READ_LIMIT,
           DEFAULT_SEARCH_LIMIT,
-          after?.oldestTs ?? null,
           after?.surface ?? null,
           after?.account ?? null,
           after?.container ?? null,
@@ -356,7 +354,6 @@ export function createPostgresSurfaceCache(
           surface: r.batch_surface as string,
           account: r.batch_account as string,
           container: r.batch_container as string,
-          oldestTs: r.batch_oldest_ts as string,
           latestAt: Number(r.batch_latest_at),
           ...(r.batch_kind === "channel" || r.batch_kind === "dm" || r.batch_kind === "group"
             ? { kind: r.batch_kind as "channel" | "dm" | "group" }

@@ -205,12 +205,11 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
 
     const maxEdit = messages.reduce((max, m) => Math.max(max, m.editedAt ?? 0), 0);
     const idempotencyKey = `passive:${batch.surface}:${batch.account}:${batch.container}:${messages[0]!.ts}:${messages[messages.length - 1]!.ts}:${maxEdit}`;
-    let beforeCommitCalled = false;
     await deps.memory.capture(
       scope,
       extracted.map((fact) => fact.text),
       clock(),
-      { actorId: scopeActor(scope), context: "conversation" },
+      { actorId: scopeActor(scope), context: "maintenance" },
       {
         mode: "automatic",
         audienceScopeId: scope,
@@ -219,7 +218,6 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         idempotencyKey,
         sensitivities: extracted.map((fact) => fact.sensitivity),
         beforeCommit: async (client) => {
-          beforeCommitCalled = true;
           if (signal.aborted) return false;
           const claimed = await deps.surfaceCache.claimMemoryBatch(tenant, targets, {
             client,
@@ -229,9 +227,6 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         },
       },
     );
-    if (!beforeCommitCalled && !signal.aborted) {
-      await deps.surfaceCache.claimMemoryBatch(tenant, targets, { allOrNothing: true });
-    }
   }
 
   async function sweepTenantPage(
@@ -295,7 +290,6 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     if (batches.length === PASSIVE_PAGE_SIZE) {
       const last = batches[batches.length - 1]!;
       return {
-        oldestTs: last.oldestTs,
         surface: last.surface,
         account: last.account,
         container: last.container,
