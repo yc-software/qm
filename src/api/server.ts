@@ -29,7 +29,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../auth/portal-identity.ts";
 import { errMessage } from "../util/errors.ts";
-import { canonicalScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { canonicalScopeId, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
 import {
@@ -404,12 +404,11 @@ function rawUrl(req: IncomingMessage): URL {
 
 function requestUrl(req: IncomingMessage): URL {
   const url = rawUrl(req);
-  if (url.pathname === "/v1/scope-labels" || url.pathname === "/v1/scope-labels/") return url;
   for (const key of ["scope", "scopeId"]) {
     if (!url.searchParams.has(key)) continue;
     const values = url.searchParams.getAll(key);
     url.searchParams.delete(key);
-    for (const value of values) url.searchParams.append(key, canonicalScopeId(value as ScopeId));
+    for (const value of values) url.searchParams.append(key, knownScopeId(value as ScopeId));
   }
   return url;
 }
