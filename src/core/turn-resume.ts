@@ -1,7 +1,7 @@
 import type { RuntimeChoice } from "../agent/agent.ts";
 import { unrecordedToolResult } from "../agent/context-compaction.ts";
 import type { RunStop } from "../runs/run-store.ts";
-import { isAgentReply, isOverheard, type Item, type NewItem } from "../sessions/items.ts";
+import { isAgentReply, isOverheard, stepMessage, type Item, type NewItem } from "../sessions/items.ts";
 import { isObj } from "../util/objects.ts";
 
 const differentTurn = (item: Item, turn: Item): boolean =>
@@ -14,11 +14,6 @@ export interface PartialTurn {
 
 function isResumeNote(e: Item): boolean {
   return e.body.resumeNote === true;
-}
-
-function stepMessageId(e: Item): string | undefined {
-  if (!isObj(e.body.wire) || !isObj(e.body.wire.message)) return undefined;
-  return typeof e.body.wire.message.id === "string" ? e.body.wire.message.id : undefined;
 }
 
 const isTurnStart = (e: Item): boolean => e.kind === "UserMessage" && !isOverheard(e) && !isResumeNote(e);
@@ -60,6 +55,12 @@ export interface RecordedTurn extends PartialTurn {
 export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn | null {
   const start = items.findIndex((e) => e.seq === userSeq);
   if (start < 0) return null;
+  const answeredCalls = new Set(
+    items
+      .slice(start + 1)
+      .filter((e) => !differentTurn(e, items[start]!) && e.kind === "ToolResult" && e.callId)
+      .map((e) => e.callId!),
+  );
   let workEntries = 0;
   let answer: RecordedTurn["answer"];
   let silentAnswer = false;
@@ -69,8 +70,8 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     const e = items[i]!;
     if (differentTurn(e, items[start]!)) continue;
     if (e.kind === "ToolCall" && e.callId) {
-      const msgId = stepMessageId(e);
-      if (msgId) callStepIds.set(e.callId, msgId);
+      const msgId = stepMessage(e)?.id;
+      if (typeof msgId === "string") callStepIds.set(e.callId, msgId);
     }
     if (e.kind === "Stop") {
       silentAnswer = false;
@@ -109,11 +110,17 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       if (isOverheard(e)) continue;
       if (!isResumeNote(e)) break;
     }
-    const laterStepCall = e.kind === "ToolCall" && !(silentStepId && stepMessageId(e) === silentStepId);
+    const sameStepSkipped =
+      e.kind === "ToolCall" &&
+      !!silentStepId &&
+      stepMessage(e)?.id === silentStepId &&
+      !!e.callId &&
+      answeredCalls.has(e.callId);
     if (
       silentAnswer &&
-      (laterStepCall ||
+      ((e.kind === "ToolCall" && !sameStepSkipped) ||
         e.kind === "SteeringMessage" ||
+        (e.kind === "Error" && e.errorCode === "steer_withheld") ||
         e.kind === "Reasoning" ||
         (e.kind === "Wake" &&
           e.wakeCause === "system" &&
