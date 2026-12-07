@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, request, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { isChatApiRoute, parseAllowedOrigins } from "../src/cors.ts";
 import { startWithFakeCore, type CoreHit } from "./fake-core.ts";
@@ -175,6 +175,25 @@ test("the chat API route set is exact on method and shape", () => {
   assert.ok(!isChatApiRoute("GET", "/api/runs/r1/events/extra"));
   assert.ok(!isChatApiRoute("POST", "/api/sessions/s1"));
   assert.ok(!isChatApiRoute("POST", "/api/sessions/s1/share"));
+  assert.ok(!isChatApiRoute("GET", "/api/runtime-config/"));
+  assert.ok(!isChatApiRoute("GET", "/api/files/f1/content/"));
+  assert.ok(!isChatApiRoute("GET", "/api/runs//events"));
+  assert.ok(isChatApiRoute("GET", "/api/sessions/a%2Fb/approvals"));
+});
+
+test("dot segments are resolved before the route set is consulted", async () => {
+  const grant = (path: string) =>
+    new Promise<string | undefined>((resolve, reject) => {
+      const req = request(base, { path, headers: { cookie: sessionCookie("U1"), origin: EMBEDDER } }, (res) => {
+        res.resume();
+        resolve(res.headers["access-control-allow-origin"]);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  assert.equal(await grant("/api/sessions/s1/../../memory"), undefined);
+  assert.equal(await grant("/api/files/by-name/%2e%2e/by-name/content"), undefined);
+  assert.equal(await grant("/api/memory/../sessions"), EMBEDDER);
 });
 
 test("boot refuses allowlist entries that would trust untrusted or downgraded origins", async () => {
