@@ -1,0 +1,77 @@
+import { item } from "./item-fixture.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { continuableMessages } from "../src/core-bridge.ts";
+import { harness, SESSION } from "./deep-link-boot-fixture.ts";
+
+const tess = { id: "tester", name: "Tess Ter" };
+const maya = { id: "maya", name: "Maya Chen" };
+const daniel = { id: "daniel", name: "Daniel Okafor" };
+
+const said = (seq: number, who: typeof tess, text: string) =>
+  item("UserMessage", { seq, createdAt: 1000 + seq, text, body: { speakerId: who.id, name: who.name } });
+const roster = (seq: number, action: "added" | "removed", by: typeof tess, members: Array<typeof tess>) =>
+  item("Wake", {
+    seq,
+    createdAt: 1000 + seq,
+    wakeCause: "system",
+    body: { kind: "members_changed", action, by, members },
+  });
+
+test("a shared chat names everyone but the viewer and notes who was added and who left", async () => {
+  const session = {
+    ...SESSION,
+    type: "group" as const,
+    scopeId: "group:web:tester:chat",
+    threadRef: "web:tester:chat",
+  };
+  const h = await harness({
+    path: `/s/${session.id}`,
+    session,
+    listSessions: [session],
+    items: [
+      said(0, tess, "Mine"),
+      item("AgentMessage", { seq: 1, createdAt: 1001, text: "First reply." }),
+      roster(2, "added", tess, [maya, daniel]),
+      said(3, maya, "Hers"),
+      said(4, maya, "Hers again"),
+      item("AgentMessage", { seq: 5, createdAt: 1005, text: "Second reply." }),
+      roster(6, "removed", daniel, [daniel]),
+      roster(7, "added", maya, [daniel, tess]),
+    ],
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    const rows = () =>
+      [...document.querySelectorAll(".message-stack .user-row")].map((row) => [
+        row.classList.contains("others-row"),
+        row.querySelector(".speaker-label > span[title]")?.textContent ?? null,
+      ]);
+    assert.deepEqual(rows(), [
+      [false, null],
+      [true, "Maya Chen"],
+      [true, null],
+    ]);
+    assert.deepEqual(
+      [...document.querySelectorAll(".members-note > span:last-child")].map((note) => note.textContent?.trim()),
+      ["You added Maya Chen and Daniel Okafor", "Daniel Okafor left", "Maya Chen added you and Daniel Okafor"],
+    );
+
+    const conversation = h.visibleConversation();
+    const agent = conversation.state.agent!;
+    agent.state.messages = continuableMessages(agent.state.messages, {
+      runId: "run-in-flight",
+      seq: null,
+      text: "Still being answered",
+      createdAt: 2000,
+      speakerId: daniel.id,
+      speaker: daniel.name,
+    }).messages;
+    conversation.drawActiveChat();
+    assert.deepEqual(rows().at(-1), [true, "Daniel Okafor"]);
+  } finally {
+    await h.close();
+  }
+});

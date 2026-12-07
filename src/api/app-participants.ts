@@ -1,7 +1,7 @@
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { isWebThread } from "../sessions/session-store.ts";
-import { isSharedChat } from "../sessions/shared-chat.ts";
+import { isSharedChat, membersChangedItem } from "../sessions/shared-chat.ts";
 import { personalScope, type Session } from "../types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps, ChatMembers } from "./app-types.ts";
@@ -51,6 +51,18 @@ export function createParticipantMethods(
     });
   }
 
+  async function recordMembers(
+    session: Session,
+    action: "added" | "removed",
+    by: string,
+    memberIds: readonly string[],
+  ): Promise<void> {
+    if (!memberIds.length) return;
+    const viewOf = await h.memberViews([by, ...memberIds]);
+    const named = (id: string) => ({ id, name: viewOf(id).displayName });
+    await deps.sessions.append({ sessionId: session.id }, membersChangedItem(action, named(by), memberIds.map(named)));
+  }
+
   async function current(sessionId: string, principalId: string) {
     const session = await h.sessionForViewer(sessionId, principalId);
     return { status: "ok" as const, chat: session && (await membersOf(session, principalId)) };
@@ -95,11 +107,9 @@ export function createParticipantMethods(
           .map((member) => ({ principalId: member.principalId, displayName: member.displayName }));
         if (gains.some((gain) => !audience?.includes(gain.principalId)))
           return { status: "confirm_audience" as const, gains };
-        await deps.sharedChats.share(
-          tenant,
-          session,
-          gains.map((gain) => gain.principalId),
-        );
+        const added = gains.map((gain) => gain.principalId);
+        await deps.sharedChats.share(tenant, session, added);
+        await recordMembers(session, "added", principalId, added);
         for (const gain of gains)
           h.recordAudit({
             at: Date.now(),
@@ -133,6 +143,7 @@ export function createParticipantMethods(
           (await deps.sharedChats.chatTree(session)).map((inScope) => inScope.id),
           memberId,
         );
+        await recordMembers(session, "removed", principalId, [memberId]);
         h.recordAudit({
           at: Date.now(),
           principalId,

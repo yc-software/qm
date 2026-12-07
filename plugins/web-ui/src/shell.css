@@ -1885,6 +1885,17 @@ a.navrow {
   text-align: center;
   padding: 2px 10px;
 }
+.members-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: start;
+}
+.members-note > .group-avatar-stack > .inbox-avatar {
+  border-color: var(--background);
+}
 .approval-record-row {
   display: block;
 }

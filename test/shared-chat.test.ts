@@ -115,6 +115,11 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  const people = { by: { id: "owner", name: "owner" }, members: [{ id: "member", name: "member" }] };
+  assert.deepEqual(
+    (await built.sessions.getItems(session.id)).flatMap((item) => (item.kind === "Wake" ? [item.body] : [])),
+    ["added", "removed"].map((action) => ({ kind: "members_changed", action, ...people })),
+  );
   const control = createControlService(built.app, built.scheduler);
   const removed = {
     actorId: "member",
@@ -165,6 +170,8 @@ test("a colleague added while the agent replies reads at once and their message 
     built.runtime.start();
     const queued = await say("member", shared, "can I jump in?", true);
     assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
+    const waiting = (await built.app.getRun(queued.runId!, "owner"))?.input;
+    assert.deepEqual([waiting?.speakerId, waiting?.speaker], ["member", "member"]);
     assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);
     const next = await say("member", shared, "and one more thing", true);
     const earlier = await say("owner", solo, "a follow-up queued before the switch", true);

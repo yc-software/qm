@@ -616,6 +616,8 @@ export interface RunPoll {
     seq: number | null;
     text: string;
     createdAt: number;
+    speakerId?: string;
+    speaker?: string;
     attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
   };
   result: {
@@ -713,6 +715,8 @@ export function continuableMessages(
       runId: input.runId,
       content: input.text,
       timestamp: input.createdAt,
+      ...(input.speakerId ? { speakerId: input.speakerId } : {}),
+      ...(input.speaker ? { speaker: input.speaker } : {}),
       ...(input.attachments?.length
         ? {
             attachments: input.attachments.map((attachment, index) => ({
@@ -2107,7 +2111,21 @@ interface TranscriptNotice {
   timestamp?: number;
 }
 
-export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice;
+interface NotedPerson {
+  id: string;
+  name: string;
+}
+
+interface MembersChangedNote {
+  role: "system-note";
+  note: "members_changed";
+  action: "added" | "removed";
+  by: NotedPerson;
+  members: NotedPerson[];
+  timestamp?: number;
+}
+
+export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote;
 
 export interface HistoryApprovalDecision {
   role: "approval-decision";
@@ -2187,6 +2205,21 @@ function goalCancelledNote(item: Item): GoalCancelledNote | null {
   if (item.kind !== "Wake" || item.body.kind !== "goal_cancelled" || typeof item.body.objective !== "string")
     return null;
   return { role: "system-note", note: "goal_cancelled", content: item.body.objective };
+}
+
+function notedPerson(value: unknown): NotedPerson | null {
+  const { id, name } = (value ?? {}) as Partial<NotedPerson>;
+  return typeof id === "string" && id && typeof name === "string" ? { id, name } : null;
+}
+
+function membersChangedNote(item: Item): MembersChangedNote | null {
+  const { kind, action, by, members } = item.body;
+  if (item.kind !== "Wake" || kind !== "members_changed" || (action !== "added" && action !== "removed")) return null;
+  const actor = notedPerson(by);
+  const people = Array.isArray(members) ? members.flatMap((member) => notedPerson(member) ?? []) : [];
+  return actor && people.length
+    ? { role: "system-note", note: "members_changed", action, by: actor, members: people }
+    : null;
 }
 
 function applyMessageEdit(out: AgentMessage[], edit: Item): void {
@@ -2515,6 +2548,10 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (membersChangedNote(e)) {
+      spillHeldPosts();
+      flushWork("", e.createdAt);
+      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
     } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
       applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {

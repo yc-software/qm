@@ -199,7 +199,8 @@ import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
-import { membersButtonTpl } from "./members";
+import { membersButtonTpl, peopleNames as listedNames } from "./members";
+import { groupAvatarStackTpl } from "./group-avatars";
 import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import {
@@ -417,15 +418,19 @@ export function createChatSurface(
 
   function updateSpeakerLabels(messages: AgentMessage[]): void {
     const names = new Set<string>();
+    const viewerId = appState.me?.user;
+    let someoneElse = false;
     for (const m of messages) {
-      const speaker = (m as { role?: string; speaker?: string }).speaker;
-      if ((m as { role?: string }).role === "user" && typeof speaker === "string" && speaker.trim())
-        names.add(speaker.trim());
+      const { role, speaker, speakerId } = m as { role?: string; speaker?: string; speakerId?: string };
+      if (role !== "user") continue;
+      if (typeof speaker === "string" && speaker.trim()) names.add(speaker.trim());
+      if (speakerId && viewerId && speakerId !== viewerId) someoneElse = true;
     }
     const viewer = appState.me?.displayName?.trim().toLowerCase();
     chatState.labelSpeakers =
       isSideChatSurface() ||
       isReadOnlySlackView() ||
+      someoneElse ||
       names.size > 1 ||
       (Boolean(viewer) && [...names].some((n) => n.toLowerCase() !== viewer));
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
@@ -441,9 +446,16 @@ export function createChatSurface(
 
   function speakerLabelFor(message: AgentMessage): string | undefined {
     if (!chatState.labelSpeakers) return undefined;
-    const speaker = (message as { speaker?: string }).speaker;
+    const { speaker, speakerId } = message as { speaker?: string; speakerId?: string };
     if (typeof speaker === "string" && speaker.trim()) return speaker.trim();
-    return isSideChatSurface() ? appState.me?.displayName || "You" : undefined;
+    if (isSideChatSurface()) return appState.me?.displayName || "You";
+    return speakerId && speakerId !== appState.me?.user ? speakerId.split("@")[0] : undefined;
+  }
+
+  function sentByViewer(message: AgentMessage): boolean {
+    const speakerId = (message as { speakerId?: string }).speakerId;
+    if (ctx.inbox || isSideChatSurface() || isReadOnlySlackView()) return false;
+    return Boolean(speakerId) && speakerId === appState.me?.user;
   }
 
   function speakerMember(message: AgentMessage): { principalId: string; avatarUrl?: string } | undefined {
@@ -463,13 +475,33 @@ export function createChatSurface(
   }
 
   function speakerLabelTpl(speaker: string | undefined, message: AgentMessage): TemplateResult | typeof nothing {
-    if (!speaker || continuedSpeakerRows.has(message)) return nothing;
+    if (!speaker || continuedSpeakerRows.has(message) || sentByViewer(message)) return nothing;
     const member = speakerMember(message);
     return html`<div class="speaker-label">
       ${avatarTpl({ key: member?.principalId ?? speaker, name: speaker, avatarUrl: member?.avatarUrl })}<span
         title=${speaker}
-        >${isSideChatSurface() || isReadOnlySlackView() ? speaker : speaker.split(/\s+/, 1)[0]!.toLowerCase()}</span
+        dir="auto"
+        >${speaker}</span
       >${speakerTime(message)}
+    </div>`;
+  }
+
+  function membersChangedNote(note: Extract<HistorySystemNote, { note: "members_changed" }>): TemplateResult {
+    const viewer = appState.me?.user;
+    const left = note.action === "removed" && note.members.every((member) => member.id === note.by.id);
+    const actor = note.by.id === viewer ? "You" : note.by.name;
+    const named = note.members
+      .toSorted((a, b) => Number(b.id === viewer) - Number(a.id === viewer))
+      .map((member) => ({ displayName: member.id === viewer ? "you" : member.name }));
+    const faces = (left ? [note.by] : note.members).map((person) => ({
+      principalId: person.id,
+      displayName: person.name,
+      avatarUrl: speakerAvatar(person.id),
+    }));
+    return html`<div class="system-note members-note">
+      ${groupAvatarStackTpl(faces)}<span dir="auto"
+        >${left ? `${actor} left` : `${actor} ${note.action} ${listedNames(named)}`}</span
+      >
     </div>`;
   }
   let transcriptRefreshGeneration = 0;
@@ -2064,14 +2096,15 @@ export function createChatSurface(
         (item) => item.kind === "SteeringMessage" || ["session", "sessions", "subagents"].includes(item.tool ?? ""),
       ) &&
       (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length));
-    if (!cacheable) return chatMessage(message, index, isStreaming);
+    if (!cacheable || (message as { note?: string }).note === "members_changed")
+      return chatMessage(message, index, isStreaming);
     const forkable = Boolean(!readOnly.active() && chatState.threadRef && chatState.sessionId && chatState.agent);
     const forking = pendingFork !== null;
     const speaker = speakerLabelFor(message);
     const speakerLabel =
       message.role === "assistant" && chatState.labelSpeakers
         ? Object.values(assistantSpeaker(message)).join("\n")
-        : speaker && `${speaker}\n${speakerMember(message)?.avatarUrl ?? ""}\n${continuedSpeakerRows.has(message)}`;
+        : `${chatState.labelSpeakers}\n${speaker ?? ""}\n${speakerMember(message)?.avatarUrl ?? ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
@@ -2170,7 +2203,7 @@ export function createChatSurface(
         });
       return html`
         <article
-          class="message-row user-row ${speaker ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
+          class="message-row user-row ${chatState.labelSpeakers ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
@@ -2214,6 +2247,10 @@ export function createChatSurface(
     }
     if (role === "system-note") {
       const note = message as unknown as HistorySystemNote;
+      if (note.note === "members_changed")
+        return html`<article class="message-row system-note-row" data-index=${index}>
+          ${membersChangedNote(note)}
+        </article>`;
       const row = (body: TemplateResult) => html`
         <article
           class="message-row system-note-row"
