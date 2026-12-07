@@ -11,7 +11,7 @@ import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
 import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
-import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
+import { returnsToParent } from "../sessions/session-syscalls.ts";
 
 function resolutionInput(ask: KeychainAsk, grant?: KeychainGrant): string {
   const approved = ask.status === "approved";
@@ -37,7 +37,7 @@ export interface AskResolutionDeps extends TriggerDeps {
   getCron?: (id: string) => Promise<Cron | null>;
   getAsk?: (id: string) => Promise<KeychainAsk | null>;
   getGrant?: (id: string) => Promise<KeychainGrant | null>;
-  getSession?: (threadRef: string) => Promise<Pick<Session, "parentSessionId"> | null>;
+  getSession: (threadRef: string) => Promise<Pick<Session, "parentSessionId"> | null>;
 }
 
 function fallbackText(ask: KeychainAsk): string {
@@ -70,11 +70,10 @@ export async function fireAskResolution(
       note: "the originating cron is unavailable or no longer authorizes this request",
     };
   }
-  const returnsToParent =
-    !!ask.requesterThreadRef &&
-    isSubagentThreadRef(ask.requesterThreadRef) &&
-    Boolean((await deps.getSession?.(ask.requesterThreadRef))?.parentSessionId);
-  const requesterDestination = returnsToParent ? undefined : ask.requesterDestination;
+  const toParent =
+    ask.requesterThreadRef !== undefined &&
+    returnsToParent(ask.requesterThreadRef, await deps.getSession(ask.requesterThreadRef));
+  const requesterDestination = toParent ? undefined : ask.requesterDestination;
   const destination = cron ? cron.destination : requesterDestination;
   const outcome = await runTrigger(deps, {
     ...cronTriggerAuthority(

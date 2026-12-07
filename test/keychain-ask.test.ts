@@ -484,6 +484,7 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,
       getAsk: async () => current,
+      getSession: async () => null as { parentSessionId?: string } | null,
     };
   };
   const texts = async (deps: ReturnType<typeof mkDeps>) => (await deps.deliveries.pending("slack")).map((d) => d.text);

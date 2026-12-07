@@ -40,6 +40,7 @@ async function fixture() {
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     getCron: (id) => crons.get(id),
+    getSession: async () => null,
     run: async (request) => {
       requests.push(request);
       return { status: "ok", reply: "dummy scheduled result" };

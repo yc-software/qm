@@ -50,6 +50,7 @@ async function fixture(run: (request: TurnRequest) => Promise<TurnResult>) {
     idempotency,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     getCron: (id) => crons.get(id),
+    getSession: async () => null,
     run,
   };
   return { crons, cron, deliveries, idempotency, ask, deps };

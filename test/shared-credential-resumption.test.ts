@@ -62,6 +62,7 @@ async function fixture(scope: ScopeId = "channel:C_SHARED") {
     currentScopeMembers: async () => state.members,
     getCron: (id) => crons.get(id),
     getGrant: (id) => k.getGrant(id),
+    getSession: async () => null,
     run: async (request) => {
       requests.push(request);
       return request.surface === "cron" ? { status: "silent" } : { status: "ok", reply: "dummy result" };

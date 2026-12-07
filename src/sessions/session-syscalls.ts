@@ -61,6 +61,10 @@ export function isSubagentThreadRef(threadRef: string): boolean {
   return threadRef.startsWith(SUBAGENT_THREAD_PREFIX);
 }
 
+export function returnsToParent(threadRef: string, session: Pick<Session, "parentSessionId"> | null): boolean {
+  return isSubagentThreadRef(threadRef) && Boolean(session?.parentSessionId);
+}
+
 export function requiresDelegation(
   request: Pick<OrchestratorInput, "surface" | "surfaceTools" | "conversation" | "swarm" | "surfaceOrigin">,
 ): boolean {

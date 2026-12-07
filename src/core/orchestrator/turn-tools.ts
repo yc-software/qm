@@ -4,7 +4,7 @@ import { createMonitorBroker, readBackgroundOutputTail } from "../../monitors/mo
 import { entitledScopes, principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { defaultPublishAudience } from "../../resolution/publish-audience.ts";
 import { supportsProcessSessions } from "../../sandbox/sandbox.ts";
-import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
+import { returnsToParent } from "../../sessions/session-syscalls.ts";
 import { scopeId as toScopeId, type Destination, type ScopeId, type Session } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import type { ArtifactRegistration } from "../attachments.ts";
@@ -92,7 +92,7 @@ export function createTurnBrokers(turn: {
           ...(input.botActor ? { botActor: true } : {}),
           threadRef: conversation.threadRef,
           ...(defaultDestination ? { destination: defaultDestination } : {}),
-          returnsToParent: isSubagentThreadRef(conversation.threadRef) && Boolean(session.parentSessionId),
+          returnsToParent: returnsToParent(conversation.threadRef, session),
           assertComputerUsable: assertDefaultUsable,
         })
       : undefined;
