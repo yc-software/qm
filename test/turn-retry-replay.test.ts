@@ -577,6 +577,8 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   const reachRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
   await seedSlackTurn(scenario, reachRun.id, [
     { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "r0", body: { action: "reach" } },
+    { kind: "ToolResult", tool: "slack", callId: "r0", body: { ok: true } },
     { kind: "AgentMessage", text: "reached", body: { surfaceReplyPending: true } },
   ]);
   const other = { type: "slack", target: "slack:C-OTHER:1.0" };
@@ -605,9 +607,10 @@ const slackProv = (fireKey: string, sourceRunId?: string) =>
 
 test("a resumed turn after a thrown enqueue seeds past settled posts and dedups unsettled ones", async () => {
   const destination = { type: "slack", target: "slack:C1:100.1" };
-  for (const lostResult of [false, true]) {
+  for (const mode of ["settled", "lost", "failed"] as const) {
+    const lostResult = mode !== "settled";
     const scenario = buildScenario(false, async (turn) => {
-      await turn.tools.post!(lostResult ? "sent at slot 1" : "after resume");
+      await turn.tools.post!(mode === "lost" ? "sent at slot 1" : "after resume");
       await turn.emit({ kind: "AgentMessage", text: "done" });
       return { reply: "done", modelCalls: 1 };
     });
@@ -620,6 +623,7 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
       idempotencyKey: key1,
       provenance: slackProv(key1, lostResult ? run.id : undefined),
     });
+    if (mode === "failed") await deliveries.fail(d1.id, "channel_not_found", Date.now());
     await seedSlackTurn(scenario, run.id, [
       { kind: "UserMessage", text: ASK },
       { kind: "ToolCall", tool: "slack", callId: "p0", body: { action: "post" } },
@@ -644,7 +648,12 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
     const texts = (await deliveries.pending("slack"))
       .filter((d) => d.idempotencyKey.startsWith(`post:${run.id}:`))
       .map((d) => d.text);
-    assert.deepEqual(texts, lostResult ? ["sent at slot 1"] : ["sent at slot 1", "after resume"]);
+    const expected = {
+      lost: ["sent at slot 1"],
+      failed: ["after resume"],
+      settled: ["sent at slot 1", "after resume"],
+    };
+    assert.deepEqual(texts, expected[mode]);
   }
 });
 

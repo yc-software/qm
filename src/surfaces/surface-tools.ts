@@ -185,28 +185,33 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
   const items = itemsForRun(ctx.turnItems, input.runId);
   const enqueues = surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
-  if (enqueues.succeeded > 0) return "settled";
   const keys = turnPostKeys(input.runId);
   const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
     idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
   });
   const runPosts = sessionDeliveries.filter((d) => d.idempotencyKey.startsWith(keys.postPrefix));
   if (runPosts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))) return "settled";
-  const expired = runPosts.find((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
-  if (expired) {
-    await reachEnqueue({
-      deliveries: deps.deliveries,
-      destination: expired.destination,
-      text: expired.text,
-      ...(expired.attachments?.length ? { attachments: expired.attachments } : {}),
-      idempotencyKey: expired.idempotencyKey,
-      provenance: expired.provenance ?? ctx.postProvenance(expired.idempotencyKey),
-    });
+  const expiredPosts = runPosts.filter((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
+  if (expiredPosts.length) {
+    for (const expired of expiredPosts)
+      await reachEnqueue({
+        deliveries: deps.deliveries,
+        destination: expired.destination,
+        text: expired.text,
+        ...(expired.attachments?.length ? { attachments: expired.attachments } : {}),
+        idempotencyKey: expired.idempotencyKey,
+        provenance: expired.provenance ?? ctx.postProvenance(expired.idempotencyKey),
+      });
     return "settled";
   }
-  const directKey = keys.key(defaultDestination, enqueues.completed);
-  const fallbackKey = keys.key(defaultDestination, enqueues.completed + 1);
-  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";
+  if (!runPosts.length && enqueues.succeeded > 0) return "settled";
+  const failedKeys = new Set(runPosts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
+  let nextSeq = enqueues.completed;
+  while (failedKeys.has(keys.key(defaultDestination, nextSeq))) nextSeq += 1;
+  const directKey = keys.key(defaultDestination, nextSeq);
+  const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
+  const unchecked = [directKey, fallbackKey].filter((k) => !failedKeys.has(k));
+  if (unchecked.length && (await deps.deliveries.existingKeys(unchecked)).size) return "settled";
   if (ctx.pendingSince !== undefined) return "nudge";
   const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
@@ -344,15 +349,20 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     attachments?: OutgoingAttachment[],
   ): Promise<SurfacePostResult> => {
     try {
-      const idempotencyKey = postKeys.key(destination, seq);
-      const delivery = await reachEnqueue({
-        deliveries: deps.deliveries,
-        destination: await throughItsPoster(deps.deliveries, tenant, destination),
-        text: postText,
-        ...(attachments?.length ? { attachments } : {}),
-        idempotencyKey,
-        provenance: postProvenance(idempotencyKey),
-      });
+      const target = await throughItsPoster(deps.deliveries, tenant, destination);
+      const enqueueAt = (n: number) => {
+        const idempotencyKey = postKeys.key(destination, n);
+        return reachEnqueue({
+          deliveries: deps.deliveries,
+          destination: target,
+          text: postText,
+          ...(attachments?.length ? { attachments } : {}),
+          idempotencyKey,
+          provenance: postProvenance(idempotencyKey),
+        });
+      };
+      let delivery = await enqueueAt(seq);
+      while (delivery.failedReason) delivery = await enqueueAt(postKeys.take());
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);
       if (deliversOwnMessageTs(destination)) {
