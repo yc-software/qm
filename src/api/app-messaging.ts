@@ -542,8 +542,8 @@ export function createMessagingMethods(
     directoryChannels() {
       return deps.directory.listChannels();
     },
-    directoryChannelsFor(principalId) {
-      return deps.directory.listChannelsFor(principalId);
+    directoryChannelsFor(principalId, channelIds) {
+      return deps.directory.listChannelsFor(principalId, channelIds);
     },
     directoryMember: async (principalId) => (await directoryMembersFor([principalId])).get(principalId) ?? null,
     directoryMembersFor,

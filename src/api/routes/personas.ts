@@ -124,23 +124,25 @@ async function granteeLabelsForAccess(
   access: ReadonlyArray<{ scopeId: string }>,
 ): Promise<Map<string, string>> {
   const sharedScopes: string[] = [];
-  const personalRefs: string[] = [];
+  const personalGrants: Array<{ scopeId: string; ref: string }> = [];
   for (const grant of access) {
     const { kind, ref } = parseScopeId(grant.scopeId);
     if (!ref) continue;
     if (kind === "team" || kind === "channel") sharedScopes.push(grant.scopeId);
-    else if (kind === "personal") personalRefs.push(ref);
+    else if (kind === "personal") personalGrants.push({ scopeId: grant.scopeId, ref });
   }
   const [sharedLabels, members] = await Promise.all([
     sharedScopes.length ? viewerScopeLabels(ctx, principalId, sharedScopes) : Promise.resolve({}),
-    personalRefs.length
-      ? ctx.app.directoryMembersFor(personalRefs).catch(swallowAs("persona grantee labels: directory", new Map()))
+    personalGrants.length
+      ? ctx.app
+          .directoryMembersFor(personalGrants.map((grant) => grant.ref))
+          .catch(swallowAs("persona grantee labels: directory", new Map()))
       : Promise.resolve(new Map()),
   ]);
   const labels = new Map<string, string>(Object.entries(sharedLabels));
-  for (const ref of personalRefs) {
-    const name = members.get(ref)?.displayName;
-    if (name) labels.set(scopeId("personal", ref), name);
+  for (const grant of personalGrants) {
+    const name = members.get(grant.ref)?.displayName;
+    if (name) labels.set(grant.scopeId, name);
   }
   return labels;
 }

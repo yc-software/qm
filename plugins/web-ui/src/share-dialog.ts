@@ -9,7 +9,7 @@ import {
 } from "../../chassis/src/app-access.ts";
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { Building2, Globe, Hash, Lock, Search, Share2, Users, X } from "lucide";
+import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
 import { api } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
@@ -21,12 +21,13 @@ import {
   listTeams,
   peopleResults,
   peopleSearch,
+  scopeAvatarTpl,
   teamToMatch,
   type DirectoryMatch,
   type TeamMatch,
 } from "./people-results";
 import { credentialExposureMessage, exposureConfirmTpl, updatePersonaAccess } from "./bot-pickers";
-import { ROLE_LABELS, ROLE_ORDER, type PersonaAccessInput, type PersonaRole } from "./bot-types";
+import { personaRoleMenuOptions, type PersonaAccessInput, type PersonaRole } from "./bot-types";
 import { appState } from "./shell-state";
 import { COPY_STATUS } from "./cron-delivery";
 
@@ -72,13 +73,7 @@ export async function openShare(
   let pendingExposure: { message: string; confirmLabel: string; run: () => Promise<void> } | null = null;
   const names = new Map<string, string>();
   const person = (scope: string): string => (scope.startsWith("personal:") ? scopePerson(scope) : scope);
-  const avatarFor = (scope: string, label: string, avatarUrl?: string) => {
-    if (scope.startsWith("team:"))
-      return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
-    if (scope.startsWith("channel:") || scope.startsWith("group:"))
-      return html`<span class="project-member-avatar" aria-hidden="true">${icon(Hash, 15)}</span>`;
-    return avatarTpl({ key: scope, name: label, avatarUrl });
-  };
+
   let busy = true;
   let loaded = false;
   let error = "";
@@ -280,15 +275,9 @@ export async function openShare(
     removable = false,
     scopeForRole = "",
   ) => {
-    const channelOnly = scopeForRole.startsWith("channel:") || scopeForRole.startsWith("group:");
     const options =
       type === "bot"
-        ? [
-            ...(channelOnly
-              ? [{ value: "read", label: ROLE_LABELS.read }]
-              : ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role] }))),
-            ...(removable ? [{ value: "none", label: "Remove access" }] : []),
-          ]
+        ? personaRoleMenuOptions({ scopeId: scopeForRole, removable })
         : [
             { value: "view", label: "Can view" },
             ...(offers.manage ? [{ value: "manage", label: "Can manage" }] : []),
@@ -322,7 +311,7 @@ export async function openShare(
                   selected
                     ? html`<div class="permission-invite">
                         <div class="permission-person">
-                          ${avatarFor(selected.scopeId, selected.displayName, selected.avatarUrl)}<span
+                          ${scopeAvatarTpl(selected.scopeId, selected.displayName, selected.avatarUrl)}<span
                             class="permission-person-label"
                             >${selected.displayName}<small
                               >${selected.type === "team" ? (selected.detail ?? "Team") : selected.principalId}</small
@@ -454,7 +443,7 @@ export async function openShare(
               const nonBotRole = grant.permission === "write" ? "manage" : "view";
               const roleValue = type === "bot" ? botRoleOf(grant.scope) : nonBotRole;
               return html`<div class="permission-row">
-                ${avatarFor(grant.scope, isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? person(grant.scope)))}<span
+                ${scopeAvatarTpl(grant.scope, isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? person(grant.scope)))}<span
                   class="permission-person-label"
                   >${label}${names.has(grant.scope) && !isOrgGrant(grant) ? html`<small>${subtitle}</small>` : nothing}</span
                 >${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(roleValue, `Access for ${grant.scope}`, (value) => void change(grant.scope, value), true, grant.scope)}

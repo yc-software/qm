@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { Building2, Plus, Users, X } from "lucide";
+import { Building2, Hash, Plus, Users, X } from "lucide";
 import { api } from "./core-bridge.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
@@ -40,12 +40,14 @@ export function teamToMatch(team: TeamMatch): DirectoryMatch {
   };
 }
 
-function matchAvatarTpl(person: DirectoryMatch): TemplateResult {
-  if (person.type === "team")
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 15)}</span>`;
-  if (person.type === "org")
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 15)}</span>`;
-  return avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl });
+export function scopeAvatarTpl(scopeId: string, label: string, avatarUrl?: string): TemplateResult {
+  if (scopeId.startsWith("org:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
+  if (scopeId.startsWith("team:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
+  if (scopeId.startsWith("channel:") || scopeId.startsWith("group:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Hash, 15)}</span>`;
+  return avatarTpl({ key: scopeId, name: label, avatarUrl });
 }
 
 export function peopleResults(
@@ -58,7 +60,7 @@ export function peopleResults(
     ${matches.map(
       (person) =>
         html` <button class="project-member-result" type="button" ?disabled=${busy} @click=${() => select(person)}>
-          ${matchAvatarTpl(person)}
+          ${scopeAvatarTpl(person.scopeId, person.displayName, person.avatarUrl)}
           <span class="project-member-name" dir="auto"
             >${person.displayName}${person.detail ? html` <small class="project-member-meta">${person.detail}</small>` : nothing}</span
           >${icon(Plus, 15)}

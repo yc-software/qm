@@ -1,15 +1,15 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { AlertTriangle, Building2, Hash, KeyRound, Lock, Search, Users, X } from "lucide";
+import { AlertTriangle, Hash, KeyRound, Lock, Search, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { api, ApiError } from "./core-bridge";
 import { icon } from "./icons";
-import { avatarTpl, menuSelect } from "./ui";
+import { menuSelect } from "./ui";
+import { scopeAvatarTpl } from "./people-results";
 import { appState } from "./shell-state";
 import {
-  ROLE_HINTS,
+  personaRoleMenuOptions,
   ROLE_LABELS,
-  ROLE_ORDER,
   type OwnCredential,
   type PersonaAccessInput,
   type PersonaDetail,
@@ -35,14 +35,6 @@ export async function updatePersonaAccess<T extends PersonaAccessInput>(
   return next;
 }
 
-function personaGrantAvatar(scopeId: string, avatarName: string, avatarUrl?: string): TemplateResult {
-  if (scopeId.startsWith("org:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
-  if (scopeId.startsWith("team:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
-  return avatarTpl({ key: scopeId, name: avatarName, avatarUrl });
-}
-
 export function personaAccessRowTpl(opts: {
   scopeId: string;
   label: string;
@@ -55,7 +47,7 @@ export function personaAccessRowTpl(opts: {
   onSelect?: (value: string | null) => void;
 }): TemplateResult {
   return html`<div class="permission-row project-member-row" data-scope=${opts.scopeId}>
-    ${opts.avatar ?? personaGrantAvatar(opts.scopeId, opts.avatarName ?? opts.label, opts.avatarUrl)}
+    ${opts.avatar ?? scopeAvatarTpl(opts.scopeId, opts.avatarName ?? opts.label, opts.avatarUrl)}
     <span class="permission-person-label" dir="auto">${opts.label}</span>
     ${
       opts.editable && opts.onSelect
@@ -63,10 +55,7 @@ export function personaAccessRowTpl(opts: {
             ${menuSelect({
               value: opts.role,
               ariaLabel: `Access for ${opts.label}`,
-              options: [
-                ...ROLE_ORDER.map((role) => ({ value: role, label: ROLE_LABELS[role], description: ROLE_HINTS[role] })),
-                { value: "none", label: "Remove access" },
-              ],
+              options: personaRoleMenuOptions({ scopeId: opts.scopeId, removable: true, hints: true }),
               onSelect: opts.onSelect,
             })}
           </fieldset>`

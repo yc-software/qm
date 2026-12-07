@@ -1425,10 +1425,6 @@ textarea.bot-inline-instructions:focus {
   min-width: 100%;
   max-width: min(360px, calc(100vw - 32px));
 }
-.resource-form.new-bot-form .permission-control .menu-popover {
-  left: auto;
-  right: 0;
-}
 .new-bot-slack-panel {
   display: flex;
   flex-direction: column;

@@ -217,10 +217,15 @@ async function suggestedPeople(ctx: ApiCtx): Promise<void> {
   });
 }
 
-async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer: string) {
-  const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
-  return (await ctx.app.directoryChannelsFor(viewer)).filter(
-    (channel) => inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === roomScope,
+async function audienceChannels(
+  ctx: Pick<ApiCtx, "app" | "capability">,
+  viewer: string,
+  channelIds?: readonly string[],
+) {
+  const audience = selfReadAudience(ctx.capability, viewer);
+  return (await ctx.app.directoryChannelsFor(viewer, channelIds)).filter(
+    (channel) =>
+      audience.inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === audience.roomScope,
   );
 }
 
@@ -293,35 +298,24 @@ export async function viewerScopeLabels(
         .filter(Boolean),
     ),
   ];
-  const needChannels = Boolean(channelIds.length && ctx.deps.directory);
-  const needTeams = Boolean(ctx.deps.teams && teamIds.length);
-  if (!needChannels && !needTeams) return labels;
-  const tenant = tenantOf(ctx as ApiCtx);
-  const [byId, memberships, teamNames] = await Promise.all([
-    needChannels
-      ? ctx.deps.directory.channelsByIds(tenant, channelIds).catch(swallowAs("scope labels: channel names", new Map()))
-      : Promise.resolve(new Map()),
-    needChannels
-      ? ctx.app.channelMemberships(channelIds, viewer!).catch(swallowAs("scope labels: channel memberships", new Map()))
-      : Promise.resolve(new Map()),
-    needTeams
-      ? ctx.deps.teams!.namesByIds(tenant, teamIds).catch(swallowAs("scope labels: team names", new Map()))
+  const [visibleChannels, teamNames] = await Promise.all([
+    channelIds.length
+      ? audienceChannels(ctx, viewer!, channelIds).catch(swallowAs("scope labels: channels", []))
+      : Promise.resolve([]),
+    ctx.deps.teams && teamIds.length
+      ? ctx.deps.teams
+          .namesByIds(tenantOf(ctx as ApiCtx), teamIds)
+          .catch(swallowAs("scope labels: team names", new Map()))
       : Promise.resolve(new Map<string, string>()),
   ]);
-  if (needChannels) {
-    const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer!);
-    for (const channelId of channelIds) {
-      const ch = byId.get(channelId);
-      if (!ch?.name) continue;
-      const scope = scopeId("channel", channelId);
-      const visible =
-        !ch.isPrivate || (memberships.get(channelId)?.member === true && (inOwnPrivate || scope === roomScope));
-      if (visible) labels[scope] = ch.name.startsWith("#") ? ch.name : `#${ch.name}`;
-    }
+  const requested = new Set(scopes);
+  for (const channel of visibleChannels) {
+    const scope = scopeId("channel", channel.channelId);
+    if (requested.has(scope)) labels[scope] = channel.name.startsWith("#") ? channel.name : `#${channel.name}`;
   }
   for (const [id, name] of teamNames) {
     const scope = scopeId("team", id);
-    if (scopes.includes(scope)) labels[scope] = name;
+    if (requested.has(scope)) labels[scope] = name;
   }
   return labels;
 }
