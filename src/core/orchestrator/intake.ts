@@ -182,11 +182,10 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           fromSession: false,
         };
     speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
-    const personSent = speaker.origin.kind !== "automation" && !speaker.fromSession;
-    const source = request && personSent ? messageSource(request) : undefined;
+    const source = request ? messageSource(request) : undefined;
     const by = {
       author,
-      ...(personSent ? { speakerId: author } : {}),
+      ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
       ...(samePerson(author, actor.id) ? {} : { authorName: speakerName(speaker, nameOf) }),
       ...(source ? { source } : {}),
     };
