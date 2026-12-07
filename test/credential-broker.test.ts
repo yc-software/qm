@@ -9,6 +9,7 @@ import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../src/credentials/keychain.ts";
 import { createPostgresCredentialUsageSink } from "../src/admin/postgres-credential-usage-sink.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import type { ReviewRecord } from "../src/auto-pilot/review.ts";
 
 import { installPrincipalLinks } from "../src/directory/person.ts";
 import { personalScope } from "../src/types.ts";
@@ -749,4 +750,52 @@ test("realBrokerFetch uses publicFetch and refuses private addresses before conn
   assert.equal(connAudited.length, 1);
   assert.match(connAudited[0]!, /redacted/);
   assert.doesNotMatch(connAudited[0]!, /conn-part1|conn-part2/);
+});
+
+test("an armed turn merges through the broker only the head core cleared", async () => {
+  const cleared = "a".repeat(40);
+  const reviews = {
+    get: async (id: string) =>
+      id === cleared ? ({ verdict: "accept", tier: { decision: "low-risk" } } as unknown as ReviewRecord) : null,
+  };
+  const call = (slug: string, method: string, url: string, body: string | undefined, armed = true) => {
+    const cap = captureFetch();
+    return brokerCredentialCall(
+      base({
+        claims: { ...claims([slug]), ...(armed ? { autoPilot: true as const } : {}) },
+        body: { credential: slug, method, url, ...(body ? { body } : {}) },
+        reader: reader({ slug, host: new URL(url).hostname, allowedMethods: ["GET", "POST", "PUT"] }),
+        fetchImpl: cap.fetch,
+        reviews,
+      }),
+    ).then((r) => ({ status: r.status, fetched: cap.calls.length }));
+  };
+  const rest = (head: string) =>
+    [
+      ["github", "PUT", "https://api.github.com/repos/o/r/pulls/7/merge", JSON.stringify({ sha: head })],
+      ["github", "PUT", "https://api.github.com/repos/o/r/pulls/7/%6Derge", JSON.stringify({ sha: head })],
+    ] as const;
+  const ok = { status: 200, fetched: 1 };
+  const held = { status: 403, fetched: 0 };
+  for (const [slug, method, url, body] of rest(cleared)) assert.deepEqual(await call(slug, method, url, body), ok, url);
+  for (const [slug, method, url, body] of rest("b".repeat(40))) {
+    assert.deepEqual(await call(slug, method, url, body), held, url);
+    assert.deepEqual(await call(slug, method, url, body, false), ok, `${url} unarmed`);
+  }
+  const graphql = JSON.stringify({
+    query: `mutation { mergePullRequest(input: {pullRequestId: "P", expectedHeadOid: "${cleared}"}) { clientMutationId } }`,
+  }).replace("mergeP", "merge\\u0050");
+  for (const [method, url, body] of [
+    ["PUT", "https://api.github.com/repos/o/r/pulls/7/merge", "{}"],
+    ["POST", "https://api.github.com/repos/o/r/merges", JSON.stringify({ base: "main", head: "x" })],
+    ["POST", "https://api.github.com/graphql", graphql],
+  ] as const)
+    assert.deepEqual(await call("github", method, url, body), held, `${url} ${body}`);
+  const gitlab = `https://gitlab.com/api/v4/projects/1/merge_requests/2/merge?sha=${cleared}`;
+  assert.deepEqual(await call("gitlab", "PUT", gitlab, undefined), held);
+  assert.deepEqual(
+    await call("github", "POST", "https://api.github.com/graphql", '{"query":"{ viewer { login } }"}'),
+    ok,
+  );
+  assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
 });

@@ -47,6 +47,7 @@ export interface CredentialCatalogTurn {
   aclGrantedServiceCredSlugs: () => Promise<ServiceCredGrants>;
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
+  reviewGate: boolean;
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
@@ -303,6 +304,7 @@ export async function registerServiceCredentials(
     authorizeServiceCredential,
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
+    reviewGate,
   } = catalog;
   const { scopeAttestation, sandboxTokenExpiry } = capability;
   if (strictReadOnly || !deps.serviceCreds) return undefined;
@@ -343,6 +345,7 @@ export async function registerServiceCredentials(
         {
           ...scopeAttestation,
           aud: CREDENTIAL_BROKER_AUD,
+          ...(reviewGate ? { autoPilot: true as const } : {}),
           ...(external
             ? {
                 runId: input.runId,
