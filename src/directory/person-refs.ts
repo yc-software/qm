@@ -27,8 +27,7 @@ export function foldPrincipalId(id: string | null | undefined): string {
 
 const founded = new Map<string, string>();
 
-export function foundingUserId(alias: string): string {
-  const key = foldPrincipalId(alias);
+function hashUserId(key: string): string {
   const bytes = createHash("sha256")
     .update(Buffer.from(USER_ID_NAMESPACE.replaceAll("-", ""), "hex"))
     .update(key)
@@ -37,7 +36,12 @@ export function foundingUserId(alias: string): string {
   bytes[6] = (bytes[6]! & 0x0f) | 0x80;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
-  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function foundingUserId(alias: string): string {
+  const key = foldPrincipalId(alias);
+  const id = hashUserId(key);
   founded.set(id, key);
   return id;
 }
@@ -48,6 +52,13 @@ export function knownUserId(id: string): string | undefined {
   if (linked || !key) return linked;
   if (isUuid(key)) return key.toLowerCase();
   return links ? undefined : foundingUserId(key);
+}
+
+export function lookupUserId(id: string): string {
+  const key = foldPrincipalId(id);
+  const known = knownUserId(key);
+  if (known || !key) return known ?? key;
+  return hashUserId(foldPrincipalId(links?.canonical(key) ?? key));
 }
 
 export function personUserId(id: string): string {
