@@ -279,6 +279,15 @@ test("teardown pauses the session and the next provision resumes it", async () =
   assert.equal(fake.createdCount(scopeName()), 1);
 });
 
+test("a session another core paused is resumed through the provider on this core's next provision", async () => {
+  const store = testMap<StoredManagedAgentsSandbox>();
+  const [warm, parking] = [make({ store }), make({ store })];
+  await warm.teardown(await warm.provision(scope), { keepWarm: true });
+  await parking.teardown(await parking.provision(scope));
+  assert.equal((await warm.run(await warm.provision(scope), "echo back")).stdout.trim(), "back");
+  assert.equal(fake.resumeCalls().length, 1);
+});
+
 test("resuming a session whose pause failed clears the stale pause error", async () => {
   const store = testMap<StoredManagedAgentsSandbox>();
   const create = async (options: Parameters<typeof fake.client.create>[0]) => ({

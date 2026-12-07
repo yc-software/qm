@@ -169,14 +169,14 @@ test("the durable store reconnects the same sandbox across backend instances", a
   assert.equal(fake.createdCount(scopeName()), 1);
 });
 
-test("exec on a paused sandbox auto-resumes", async () => {
-  const h = await sandbox.provision(scope);
-  await sandbox.writeFile(h, "keep.txt", "still here\n");
-  fake.pause(h.id);
-  const r = await sandbox.run(h, "cat keep.txt");
-  assert.equal(r.code, 0);
-  assert.equal(r.stdout, "still here\n");
-  assert.equal(fake.current(h.id)?.state, "running");
+test("a sandbox another core paused resumes for this core's next provision", async () => {
+  const store: DurableMap<StoredE2bSandbox> = testMap();
+  const [warm, parking] = [make({ store }), make({ store })];
+  const kept = await warm.provision(scope);
+  await warm.writeFile(kept, "keep.txt", "still here\n");
+  await warm.teardown(kept, { keepWarm: true });
+  await parking.teardown(await parking.provision(scope));
+  assert.equal((await warm.run(await warm.provision(scope), "cat keep.txt")).stdout, "still here\n");
 });
 
 test("scratch sandboxes are ephemeral and killed at release", async () => {

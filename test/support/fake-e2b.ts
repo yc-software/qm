@@ -118,7 +118,7 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
     if (r.expired) throw new E2bSandboxGoneError(r.sandboxId, "sandbox was not found");
 
     if (r.state === "paused") {
-      if (!r.autoPause) throw new E2bSandboxGoneError(r.sandboxId, "sandbox is paused and cannot auto-resume");
+      if (!r.autoResume) throw new E2bSandboxGoneError(r.sandboxId, "sandbox is paused and cannot auto-resume");
       r.state = "running";
     }
   };
@@ -173,6 +173,8 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
     trafficAccessToken: `traffic-${r.sandboxId}`,
     host: (port) => `${port}-${r.sandboxId}.e2b.test`,
     async runCommand(command, opts): Promise<E2bCommandResult> {
+      if (r.state === "paused" && !r.autoResume && !r.expired)
+        throw new E2bCommandLostError(r.sandboxId, "Sandbox is probably not running anymore");
       alive(r);
       if (opts?.timeoutMs) r.timeoutMs.push(opts.timeoutMs);
       if (r.loseNextCommand) {
