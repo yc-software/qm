@@ -1,10 +1,19 @@
-import { cardClass, choiceGroup, saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
+import {
+  cardClass,
+  choiceBones,
+  choiceGroup,
+  saveButton,
+  settingSkeleton,
+  settingStatus,
+  saveFooter,
+  reviewChange,
+} from "./setting-controls.ts";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { states, load, patternError, type GovernanceState } from "./governance-state.ts";
 import { putSetting } from "./setting-state.ts";
-import { pageHeader } from "./shared.ts";
+import { bone, pageHeader } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 
@@ -456,6 +465,17 @@ function draw() {
   render(view(), page.host);
 }
 
+const pending = () =>
+  failure
+    ? html`<p id="governance-loading" class="hint" role="status">${failure}</p>`
+    : settingSkeleton("Loading governance…", "sv-governance", [
+        choiceBones(3),
+        choiceBones(2),
+        choiceBones(2),
+        bone("100%", "120px"),
+        bone("100%", "120px"),
+      ]);
+
 function view() {
   const ready = data && loadedScope === page.scope;
   return html`<div id="view-governance">
@@ -467,7 +487,7 @@ function view() {
         ? html`${environmentNotice(data!)}
             <div class="governance-content">${shown().map((key) => cards[key]!(states.get(key)!))}</div>
             ${testerDialog()}`
-        : html`<p id="governance-loading" class="hint" role="status">${failure || "Loading settings…"}</p>`
+        : pending()
     }
   </div>`;
 }

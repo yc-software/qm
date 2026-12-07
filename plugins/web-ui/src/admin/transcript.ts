@@ -2,7 +2,7 @@ import { html, nothing, render } from "lit";
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
-import { pageHeader } from "./shared.ts";
+import { bone, boneOf, pageHeader, range, skeleton } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { loadScopes, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
@@ -112,13 +112,27 @@ export async function mount(page: AdminPage) {
   const id = page.session!;
   const limit = Number(page.params.get("limit")) || PAGE_SIZE;
   const within = page.scope.startsWith("org:") ? null : page.scope;
-  const back = pageHeader({
-    back: { label: "Conversations", href: page.href("history", { scope: within }) },
-    title: "Conversation",
-  });
+  const back = { label: "Conversations", href: page.href("history", { scope: within }) };
   render(
-    html`${back}
-      <div class="detail">Loading…</div>`,
+    html`${pageHeader({ back, title: "Conversation", context: bone(22) })}
+      <div class="detail">
+        ${skeleton(
+          "Loading transcript…",
+          html`<div class="transcript-stream">
+            ${range(6).map(
+              (i) =>
+                html`<div class="entry message-entry">
+                  <div class="who">
+                    <span class="entry-label">${boneOf(8, i)}</span><span class="when">${bone(6)}</span>
+                  </div>
+                  <div class="message-body">
+                    ${range(1 + (i % 3)).map((line) => html`<p>${boneOf(70, i + line)}</p>`)}
+                  </div>
+                </div>`,
+            )}
+          </div>`,
+        )}
+      </div>`,
     page.host,
   );
   const query = "scope=" + encodeURIComponent(page.scope);
@@ -130,7 +144,7 @@ export async function mount(page: AdminPage) {
   if (!page.current()) return;
   if (!result.ok)
     return render(
-      html`${back}
+      html`${pageHeader({ back, title: "Conversation" })}
         <div class="detail">
           ${
             result.data?.error === "locked"

@@ -1,5 +1,14 @@
-import { cardClass, choiceGroup, settingStatus, saveFooter, textField, toggleField } from "./setting-controls.ts";
-import { badge } from "./shared.ts";
+import {
+  cardClass,
+  choiceBones,
+  choiceGroup,
+  settingSkeleton,
+  settingStatus,
+  saveFooter,
+  textField,
+  toggleField,
+} from "./setting-controls.ts";
+import { badge, bone, boneOf, range, skeleton } from "./shared.ts";
 import { html, nothing, render } from "lit";
 import type { AdminPage } from "./sections.ts";
 import { putSetting } from "./setting-state.ts";
@@ -20,6 +29,7 @@ import {
 
 let page: AdminPage;
 let failure = "";
+let loading = false;
 const draw = () => page?.host.isConnected && render(template(), page.host);
 for (const owner of [...states.values(), connectors, installation]) owner.render = draw;
 for (const s of states.values()) s.save = () => save(s);
@@ -28,11 +38,17 @@ export async function mount(next: AdminPage) {
   page = next;
   Object.assign(context, { api: next.api, orgScope: () => next.orgScope });
   failure = "";
+  loading = true;
   draw();
-  if (next.view === "connectors") return connectors.load();
+  if (next.view === "connectors") {
+    await connectors.load();
+    if (next.current()) loading = false;
+    return draw();
+  }
   void installation.load();
   const r = await next.api("GET", "/api/scopes/" + encodeURIComponent(next.orgScope) + "?view=slack-settings");
   if (!next.current()) return;
+  loading = false;
   if (!r.ok) failure = r.status === 403 ? "You don't administer this scope." : r.data?.message || "Failed to load.";
   else loadScope(r.data, next.orgScope);
   if (states.get("ack-emoji")!.available) void emoji.load();
@@ -65,7 +81,44 @@ async function save(s: SlackSetting) {
   if (r?.ok) s.commit(body);
 }
 
+const connectorBones = (n: number) =>
+  range(n).map(
+    (i) =>
+      html`<div class="credential-row">
+        <div class="credential-main">
+          ${boneOf(10, i)}
+          <div class="hint">${boneOf(18, i + 2)}</div>
+        </div>
+        ${bone("84px", "20px")}
+      </div>`,
+  );
+
+function placeholder() {
+  if (page.view !== "connectors")
+    return settingSkeleton("Loading Slack settings…", "sv-slack-settings", [
+      bone("100%", "72px"),
+      choiceBones(2),
+      bone("100%", "150px"),
+      bone("100%", "34px"),
+    ]);
+  return skeleton(
+    "Loading connectors…",
+    range(2).map(
+      (i) =>
+        html`<section class="card">
+          <div class="head">
+            <h2>${boneOf(12, i)}</h2>
+            <p>${boneOf(64, i + 1)} ${boneOf(48, i + 3)}</p>
+          </div>
+          <div class="body">${connectorBones(2)}</div>
+        </section>`,
+    ),
+  );
+}
+
 function template() {
+  if (loading)
+    return html`<div id=${page.view === "connectors" ? "view-connectors" : "view-governance"}>${placeholder()}</div>`;
   return page.view === "connectors"
     ? html`<div id="view-connectors">${connectorsCard()}${builtIns()}</div>`
     : html`<div id="view-governance">

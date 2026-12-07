@@ -2,15 +2,73 @@ import { html, nothing, render } from "lit";
 import { copyText, relTime } from "../ui.ts";
 import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";
-import { pageHeader, table, card, badge, subline, matches } from "./shared.ts";
-import { keychain } from "./keychain.ts";
+import {
+  pageHeader,
+  table,
+  card,
+  badge,
+  bone,
+  skeleton,
+  skeletonTable,
+  subline,
+  matches,
+  type BoneColumn,
+} from "./shared.ts";
+import { keychain, userTabs } from "./keychain.ts";
 import { detail, grantOf, labelRole, userHref } from "./user-detail.ts";
 
 const failure = (r: any, fallback: string) =>
   r.status === 403 ? "You don't administer this scope." : r.data?.message || `${fallback} (${r.status}).`;
 
+const INVITATIONS_NOTE = "Access granted by email. Revoking ends access to this instance.";
+const ROSTER: BoneColumn[] = [
+  ["Principal", 16],
+  ["Role", 7],
+  ["Last seen", 8],
+  ["Sessions", 3],
+  ["Turns", 4],
+  ["", () => bone("190px", "24px")],
+];
+const INVITATIONS: BoneColumn[] = [
+  ["Email", 20],
+  ["Role", 7],
+  ["Expires", 14],
+  ["Invited by", 8],
+  ["Status", 6],
+  ["", () => bone("64px", "24px")],
+];
+const headersOf = (columns: BoneColumn[]) => columns.map(([header]) => header);
+
+function placeholder(page: AdminPage) {
+  if (page.view === "keychain") return keychain(page, null);
+  render(
+    html`${pageHeader({
+      tabs: userTabs(page),
+      count: bone(18),
+      search: { value: "", placeholder: "sign-in, role, scope, or app", onInput: () => {} },
+    })}${skeleton(
+      "Loading users…",
+      html`<div class="list-root">
+        ${card(
+          "Users",
+          "",
+          html`<div class="grant-form">
+              <div class="f grow"><label>${bone(4)}</label>${bone("100%", "34px")}</div>
+              <div class="f"><label>${bone(4)}</label>${bone("100%", "34px")}</div>
+              ${bone("86px", "34px")}
+            </div>
+            <p class="status"></p>
+            ${skeletonTable(ROSTER, 6)}`,
+        )}${card("Invitations", INVITATIONS_NOTE, skeletonTable(INVITATIONS, 2))}
+      </div>`,
+    )}`,
+    page.host,
+  );
+}
+
 export async function mount(page: AdminPage) {
   if (page.view === "user") return detail(page);
+  placeholder(page);
   const r = await page.api("GET", page.view === "keychain" ? "/api/keychain" : "/api/users");
   if (!page.current()) return;
   if (!r.ok) return render(html`<p class="empty">${failure(r, "Failed to load")}</p>`, page.host);
@@ -171,12 +229,7 @@ function users(page: AdminPage, initial: any) {
                 ${showOffboarded ? "Hide offboarded" : `Show offboarded (${offboarded})`}
               </button>`
             : nothing,
-          tabs: page.fullAdmin
-            ? [
-                { label: "Users", href: page.href("users"), active: true },
-                { label: "Keychain", href: page.href("keychain") },
-              ]
-            : undefined,
+          tabs: userTabs(page),
           search: {
             value: filter,
             placeholder: "sign-in, role, scope, or app",
@@ -221,7 +274,7 @@ function users(page: AdminPage, initial: any) {
                   : ""
               }
               ${table(
-                ["Principal", "Role", "Last seen", "Sessions", "Turns", ""],
+                headersOf(ROSTER),
                 roster.map((u: any) => [
                   {
                     node: html`${
@@ -269,9 +322,9 @@ function users(page: AdminPage, initial: any) {
           )}
           ${card(
             "Invitations",
-            "Access granted by email. Revoking ends access to this instance.",
+            INVITATIONS_NOTE,
             table(
-              ["Email", "Role", "Expires", "Invited by", "Status", ""],
+              headersOf(INVITATIONS),
               (data.externalUsers || [])
                 .filter((m: any) => matches(filter, m.email, m.role, m.invitedBy || "", m.status))
                 .map((m: any) => [

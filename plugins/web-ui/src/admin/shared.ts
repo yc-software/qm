@@ -10,6 +10,69 @@ export function badge(text: unknown, kind = "", title = "") {
 
 export const empty = (text: unknown) => html`<p class="empty">${text}</p>`;
 
+const SPREAD = [1, 0.7, 0.86, 0.6, 0.94, 0.76, 0.66, 0.9];
+
+export const bone = (width: number | string, height?: string) =>
+  html`<span
+    class=${"bone" + (height ? " tall" : "") + (width === "100%" ? " block" : "")}
+    aria-hidden="true"
+    style=${`width: ${typeof width === "number" ? Math.max(2, Math.round(width)) + "ch" : width}${height ? "; height: " + height : ""}`}
+  ></span>`;
+
+export const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.length]!);
+
+export const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+export const skeleton = (label: string, body: unknown) =>
+  html`<span class="skeleton-label" role="status">${label}</span>
+    <div class="skeleton" aria-hidden="true">${body}</div>`;
+
+export const pendingTable = (pending: boolean, headers: string[], rows: () => unknown[][], none: string) =>
+  pending
+    ? skeletonTable(
+        headers.map((header, i): BoneColumn => [header, i ? 7 : 18]),
+        3,
+      )
+    : table(headers, rows(), none);
+
+export type BoneColumn = [header: unknown, width: number | ((row: number) => unknown)];
+
+export const skeletonTable = (
+  columns: BoneColumn[],
+  rows = 10,
+  options: { className?: string; wrapClass?: string } = {},
+) =>
+  table(
+    columns.map(([header]) => header),
+    range(rows).map((r) =>
+      columns.map(([, width], c) => ({ node: typeof width === "function" ? width(r) : boneOf(width, r + c * 3) })),
+    ),
+    "",
+    undefined,
+    options,
+  );
+
+export function skeletonList(
+  rows = 10,
+  parts: { icon?: unknown; tag?: number; name?: number; preview?: number; time?: number } = {},
+) {
+  return html`<div class="dense-list">
+    ${range(rows).map(
+      (i) =>
+        html`<div class="dense-row">
+          ${parts.icon ? html`<span class="dense-icon">${parts.icon}</span>` : nothing}<span class="dense-name"
+            >${boneOf(parts.name ?? 18, i)}</span
+          ><span class="dense-preview"
+            >${parts.tag ? html`<span class="dense-tag">${bone(parts.tag)}</span>` : nothing}${boneOf(
+              parts.preview ?? 44,
+              i + 3,
+            )}</span
+          >${parts.time === 0 ? nothing : html`<span class="dense-time">${boneOf(parts.time ?? 7, i + 5)}</span>`}
+        </div>`,
+    )}
+  </div>`;
+}
+
 export const stacked = (primary: unknown, secondary: unknown) =>
   html`<div>
     <div class="primaryline">${primary}</div>
