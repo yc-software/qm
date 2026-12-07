@@ -16,6 +16,7 @@ export interface TurnRuntimeAuthTurn {
   strictReadOnly: boolean;
   allInternal: boolean;
   automatedTurn: boolean;
+  humanInput: boolean;
   modelAccount: ModelAccount;
   swarmBinding: Awaited<ReturnType<NonNullable<OrchestratorDeps["swarms"]>["binding"]>> | undefined;
   connectorEnv: Record<string, string>;
@@ -31,6 +32,7 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
     strictReadOnly,
     allInternal,
     automatedTurn,
+    humanInput,
     modelAccount: account,
     swarmBinding,
     connectorEnv,
@@ -50,14 +52,10 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
         authLabel: "api-key",
         account: "company" as const,
       };
-    const personal = await loadPersonalModelAuth(
-      userCredStore,
-      actor.id,
-      account,
-      account === "personal" || input.surface === "web" || automatedTurn
-        ? (runtime.modelId ?? input.model ?? purposeDefault?.modelId)
-        : (runtime.modelId ?? purposeDefault?.modelId),
-    );
+    const picked = runtime.modelId ?? input.model;
+    const personal =
+      (await loadPersonalModelAuth(userCredStore, actor.id, account, picked ?? purposeDefault?.modelId)) ??
+      (humanInput && picked ? undefined : await loadPersonalModelAuth(userCredStore, actor.id, account, undefined));
     if (!personal)
       throw new NonRetryableTurnError(
         "Your personal AI account is unavailable. Open Settings → AI access to reconnect Claude or ChatGPT / Codex, or choose company access. The chat cannot continue on company access.",

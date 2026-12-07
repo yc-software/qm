@@ -1435,6 +1435,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         strictReadOnly,
         allInternal,
         automatedTurn,
+        humanInput,
         modelAccount,
         swarmBinding,
         connectorEnv,
