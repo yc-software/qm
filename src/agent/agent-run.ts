@@ -330,6 +330,7 @@ export async function oneShot(
       opts?.signal?.removeEventListener("abort", onAbort);
       await recorded;
     }
+    if (opts?.signal?.aborted) return undefined;
     return piLastAssistantTextOrThrow(session) ?? "";
   } finally {
     removeIsolatedDirs({ agentDir, ephemeralCwd });

@@ -24,15 +24,12 @@ import type { Tenant } from "../tenants/context.ts";
 import { scopeActor, scopeId, type ScopeId } from "../types.ts";
 import { forEachConcurrent } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
-import { headSlice } from "../util/text.ts";
 import type { MemoryService } from "./memory-service.ts";
 import { MalformedExtractionError, extractChannelMessages, formatChannelMessages } from "./strategies/per-turn.ts";
 import type { MemoryChannelMessage } from "./strategy.ts";
 
 const PASSIVE_PAGE_SIZE = 100;
 const ROOM_CAPTURE_CONCURRENCY = 4;
-const MAX_PASSIVE_MESSAGE_CHARS = 8_000;
-const MAX_PASSIVE_BATCH_CHARS = 32_000;
 const LEADER_LEASE_KEY = "memory:passive-channel-capture";
 
 export interface PassiveChannelCapture {
@@ -86,6 +83,14 @@ function claimTargetsOf(
 
 const TERMINAL_PROVIDER_CODES = new Set(["bad_request", "context_too_long", "refusal"]);
 const TERMINAL_HTTP_STATUSES = new Set([400, 413, 422]);
+
+function isContextTooLongError(error: unknown): boolean {
+  if (error instanceof ProviderTurnError) return error.code === "context_too_long";
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: unknown; statusCode?: unknown };
+  const status = typeof record.status === "number" ? record.status : record.statusCode;
+  return status === 413;
+}
 
 function isTerminalExtractionError(error: unknown): boolean {
   if (error instanceof MalformedExtractionError) return true;
@@ -228,9 +233,8 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     memory: MemoryService,
     signal: AbortSignal,
   ): Promise<void> {
-    const processed: CachedMessage[] = [];
-    const extractable: MemoryChannelMessage[] = [];
-    let batchChars = 0;
+    if (signal.aborted || unconfiguredTenants.has(tenant.id)) return;
+    const entries: Array<{ message: CachedMessage; item?: MemoryChannelMessage }> = [];
     for (const message of batch.messages) {
       const member = memberForMessage(batch.surface, message.authorId, cache);
       const skipped =
@@ -238,45 +242,53 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
           ? !member || member.isBot || member.type !== "internal"
           : Boolean(member && (member.isBot || member.type !== "internal"));
       if (skipped) {
-        processed.push(message);
+        entries.push({ message });
         continue;
       }
       const rawText = formatMessageText(message, batch.surface, cache.namesBySlackId).trim();
       if (!rawText) {
-        processed.push(message);
+        entries.push({ message });
         continue;
       }
-      const text =
-        rawText.length > MAX_PASSIVE_MESSAGE_CHARS
-          ? headSlice(rawText, MAX_PASSIVE_MESSAGE_CHARS).toWellFormed()
-          : rawText.toWellFormed();
       const author = message.authorName || member?.displayName || message.authorId || "someone";
-      const lineChars = author.length + text.length + 3;
-      if (extractable.length > 0 && batchChars + lineChars > MAX_PASSIVE_BATCH_CHARS) break;
-      processed.push(message);
-      extractable.push({ author, text });
-      batchChars += lineChars;
+      entries.push({ message, item: { author, text: rawText.toWellFormed() } });
     }
 
-    const targets = claimTargetsOf(batch, processed);
-    if (!extractable.length) {
-      if (!signal.aborted && targets.length) await deps.surfaceCache.claimMemoryBatch(tenant, targets);
-      return;
-    }
-
+    let end = entries.length;
+    let processed: CachedMessage[];
+    let extractable: MemoryChannelMessage[];
+    let targets: MemoryClaimTarget[];
     let extracted: Awaited<ReturnType<typeof extractChannelMessages>>;
-    try {
-      extracted = await withModelRequestContext({ scopeId: scope }, () =>
-        extractChannelMessages(deps.agent, scope, extractable, signal),
-      );
-    } catch (error) {
-      if (signal.aborted) return;
-      if (isTerminalExtractionError(error)) {
-        onError(error, scope);
-        await deps.surfaceCache.claimMemoryBatch(tenant, targets, { allOrNothing: true });
+
+    for (;;) {
+      const slice = entries.slice(0, end);
+      processed = slice.map((entry) => entry.message);
+      extractable = slice.flatMap((entry) => (entry.item ? [entry.item] : []));
+      targets = claimTargetsOf(batch, processed);
+      if (!extractable.length) {
+        if (!signal.aborted && targets.length) await deps.surfaceCache.claimMemoryBatch(tenant, targets);
         return;
       }
-      throw error;
+      try {
+        extracted = await withModelRequestContext({ scopeId: scope }, () =>
+          extractChannelMessages(deps.agent, scope, extractable, signal),
+        );
+        break;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isContextTooLongError(error) && extractable.length > 1) {
+          const keep = Math.floor(extractable.length / 2);
+          let seen = 0;
+          end = slice.findIndex((entry) => entry.item !== undefined && ++seen === keep) + 1;
+          continue;
+        }
+        if (isTerminalExtractionError(error)) {
+          onError(error, scope);
+          await deps.surfaceCache.claimMemoryBatch(tenant, targets, { allOrNothing: true });
+          return;
+        }
+        throw error;
+      }
     }
     if (signal.aborted) return;
     if (extracted === undefined) {
@@ -456,10 +468,10 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
           const roundWork: ReadyRoomWork[] = [];
           for (const state of activeTenants) {
             if (controller.signal.aborted) return;
-            const capacity = PASSIVE_PAGE_SIZE - roundWork.length;
+            if (unconfiguredTenants.has(state.tenantId)) continue;
             const page = await inTenant(state.tenantId, async (tenant) => {
               try {
-                return await discoverTenantPage(tenant, state.cursor, capacity, controller.signal);
+                return await discoverTenantPage(tenant, state.cursor, PASSIVE_PAGE_SIZE, controller.signal);
               } catch (error) {
                 if (!controller.signal.aborted) onError(error);
                 return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
@@ -468,14 +480,16 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
               if (!controller.signal.aborted) onError(error);
               return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
             });
-            if (page.nextCursor) nextRound.push({ tenantId: state.tenantId, cursor: page.nextCursor });
+            if (page.nextCursor && !unconfiguredTenants.has(state.tenantId)) {
+              nextRound.push({ tenantId: state.tenantId, cursor: page.nextCursor });
+            }
             if (page.work.length) roundWork.push(...page.work);
             if (roundWork.length >= PASSIVE_PAGE_SIZE) {
               await drainWork(roundWork.splice(0), controller.signal);
             }
           }
           await drainWork(roundWork, controller.signal);
-          activeTenants = nextRound;
+          activeTenants = nextRound.filter((state) => !unconfiguredTenants.has(state.tenantId));
         }
       });
     } catch (error) {
