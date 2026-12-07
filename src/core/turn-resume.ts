@@ -100,7 +100,11 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       (e.kind === "ToolCall" ||
         e.kind === "SteeringMessage" ||
         e.kind === "Reasoning" ||
-        (e.kind === "Wake" && e.wakeCause === "system") ||
+        (e.kind === "Wake" &&
+          e.wakeCause === "system" &&
+          e.body.kind !== "goal_cancelled" &&
+          typeof e.body.text === "string" &&
+          (items[start]!.turnId === null || e.turnId === items[start]!.turnId)) ||
         (e.kind === "UserMessage" && isResumeNote(e)))
     ) {
       answer = undefined;

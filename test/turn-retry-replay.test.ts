@@ -742,6 +742,7 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
     { kind: "UserMessage", text: "overheard", body: { overheard: true } },
     { kind: "Retraction", targetSeq: 1, body: {} },
     { kind: "ElicitationResponse", elicitId: "e1", body: {} },
+    { kind: "Wake", wakeCause: "system", body: { kind: "goal_cancelled", objective: "ship", cancelledBy: "u1" } },
   ]);
   assert.deepEqual(
     [u.status, u.stopped, u.stopScope, n.status, n.stopped, n.stopScope, s.status],
@@ -752,8 +753,9 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
     silent("s2"),
     { kind: "ToolCall", tool: "execute", callId: "g1", body: { command: "ls" } },
   ]);
+  const w = await replaySlack([silent("s3"), { kind: "Wake", wakeCause: "system", body: { text: "keep going" } }]);
   const l = await replaySlack([{ kind: "Stop", body: { reason: "because the run was cancelled" } }]);
-  assert.deepEqual([g.stopped, l.stopped, turns.length], [undefined, undefined, 2]);
+  assert.deepEqual([g.stopped, w.stopped, l.stopped, turns.length], [undefined, undefined, undefined, 3]);
 
   const partialRun = (await runs.enqueue({ sessionId: conversation.threadRef, request: scenario.input(ASK) })).run;
   await signals.send(partialRun.id, { kind: "abort", reason: "by user", scope: "run" });
