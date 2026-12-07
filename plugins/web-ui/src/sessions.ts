@@ -52,6 +52,7 @@ import {
   updateSession,
   type PendingApproval,
   type CoreSession,
+  userSendMessage,
 } from "./core-bridge";
 import { deepLinkPath, isPlainLeftClick, sessionLink, UI_BASE } from "./deep-link";
 import {
@@ -2223,10 +2224,18 @@ export async function openSessionInto(
   if (meeting) {
     if (tracked) sessionsState.openingKey = null;
     conv.mountMeeting(s, (host, inPane) =>
-      mountMeetingNote(host, sessionTitle(s), s.id, meeting, inPane, () => {
-        void refreshSessions({ silent: true });
-        showMeetingsPage();
-      }),
+      mountMeetingNote(
+        host,
+        sessionTitle(s),
+        s.id,
+        meeting,
+        inPane,
+        () => {
+          void refreshSessions({ silent: true });
+          showMeetingsPage();
+        },
+        (prompt) => void startNewChat()?.state.agent?.prompt(userSendMessage(prompt)),
+      ),
     );
     renderList();
     return true;
