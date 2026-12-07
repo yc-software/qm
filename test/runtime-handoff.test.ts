@@ -311,7 +311,6 @@ test("a teamed owner's swarm worker can start its default computer mid-turn", as
   const team = { id: "eng", name: "Eng", isolatedInOpen: false, configured: false, present: new Set(["alice"]) };
   const teams: TeamStore = {
     list: async () => [],
-    listSummaries: async () => [],
     forTurn: async () => [team],
     isMember: async (_tenant, id) => id === "alice",
     memberTeams: async (_tenant, id, ids) => new Set(id === "alice" ? ids : []),

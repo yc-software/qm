@@ -1,4 +1,5 @@
 import type { TemplateResult } from "lit";
+import { isSharedScopeId } from "./core-bridge";
 import type { BotCron } from "./bot-presence";
 import type { ProjectIcon } from "./core-bridge";
 
@@ -57,7 +58,7 @@ export const ROLE_ORDER: PersonaRole[] = ["owner", "write", "read"];
 export function personaRoleMenuOptions(
   opts: { scopeId?: string; removable?: boolean; hints?: boolean } = {},
 ): Array<{ value: string; label: string; description?: string }> {
-  const channelOnly = Boolean(opts.scopeId?.startsWith("channel:") || opts.scopeId?.startsWith("group:"));
+  const channelOnly = Boolean(opts.scopeId && isSharedScopeId(opts.scopeId));
   const roles = channelOnly ? (["read"] as const) : ROLE_ORDER;
   return [
     ...roles.map((role) => ({

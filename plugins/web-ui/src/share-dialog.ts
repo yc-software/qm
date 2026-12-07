@@ -10,7 +10,7 @@ import {
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
-import { api } from "./core-bridge";
+import { api, isSharedScopeId } from "./core-bridge";
 import { avatarTpl, closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { ensureContexts, scopeChip } from "./contexts";
@@ -115,7 +115,7 @@ export async function openShare(
             : (current.find((entry) => isOrgScope(entry.scopeId))?.scopeId ?? `org:${appState.me?.org ?? "default"}`);
         if (value === "none") return current.filter((entry) => entry.scopeId !== target);
         let role: PersonaRole;
-        if (target.startsWith("channel:") || target.startsWith("group:")) role = "read";
+        if (isSharedScopeId(target)) role = "read";
         else if (value === "owner") role = "owner";
         else if (value === "write" || value === "manage") role = "write";
         else role = "read";
@@ -437,7 +437,7 @@ export async function openShare(
               const fallbackLabel = grant.scope.startsWith("personal:") ? person(grant.scope) : scopeChip(grant.scope);
               const label = isOrgGrant(grant) ? orgName() : (names.get(grant.scope) ?? fallbackLabel);
               const isTeam = grant.scope.startsWith("team:");
-              const isChannel = grant.scope.startsWith("channel:") || grant.scope.startsWith("group:");
+              const isChannel = isSharedScopeId(grant.scope);
               let subtitle = person(grant.scope);
               if (isTeam) subtitle = "Team";
               else if (isChannel) subtitle = "Slack channel";

@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { Building2, Hash, Plus, Users, X } from "lucide";
-import { api } from "./core-bridge.ts";
+import { Building2, Plus, Users, X } from "lucide";
+import { api, isSharedScopeId } from "./core-bridge.ts";
+import { scopeGlyph } from "./contexts.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
 import { tip } from "./tooltip.ts";
@@ -59,8 +60,8 @@ export function scopeAvatarTpl(scopeId: string, label: string, avatarUrl?: strin
     return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
   if (scopeId.startsWith("team:"))
     return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
-  if (scopeId.startsWith("channel:") || scopeId.startsWith("group:"))
-    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Hash, 15)}</span>`;
+  if (isSharedScopeId(scopeId))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(scopeGlyph(scopeId), 15)}</span>`;
   return avatarTpl({ key: scopeId, name: label, avatarUrl });
 }
 

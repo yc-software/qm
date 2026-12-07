@@ -1187,7 +1187,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
   try {
-    const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}&q=gp`);
+    const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}`);
     assert.equal(listedTeams.status, 200);
     assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 2 }]);
 
