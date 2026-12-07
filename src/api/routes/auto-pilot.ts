@@ -1,3 +1,4 @@
+import { AUTO_PILOT_REVIEW_AUD } from "../../auth/capability-token.ts";
 import { cleared } from "../../auto-pilot/review.ts";
 import { sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -14,5 +15,5 @@ async function reviewStatus(ctx: ApiCtx): Promise<void> {
 }
 
 export const autoPilotRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "GET", path: "/v1/auto-pilot/reviews/:id", auth: "either", handle: reviewStatus },
+  { method: "GET", path: "/v1/auto-pilot/reviews/:id", auth: { aud: AUTO_PILOT_REVIEW_AUD }, handle: reviewStatus },
 ];

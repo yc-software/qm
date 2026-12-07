@@ -29,7 +29,7 @@ async function core() {
 function computer(home = join(mkdtempSync(join(tmpdir(), "gate-")), "home"), url = "http://127.0.0.1:9") {
   const rootDir = join(home, "workspace");
   mkdirSync(rootDir, { recursive: true });
-  const env = { ...REVIEW_GATE_ENV, AGENT_API_URL: url, AGENT_API_TOKEN: "tok" };
+  const env = { ...REVIEW_GATE_ENV, AGENT_API_URL: url, AUTO_PILOT_REVIEW_TOKEN: "tok" };
   const handle: SandboxHandle = { id: "local", rootDir, env };
   const sandbox = {
     run: (h: SandboxHandle, command: string): Promise<ExecResult> => {
@@ -82,7 +82,7 @@ test("an armed computer names the skill on clone and holds a push until its comm
 
   assert.ok(
     (await c.sh("cd work && AGENT_API_URL= git push -q origin main")).stderr.includes(
-      "no QM address or token for this conversation",
+      "no QM address or review token on this computer",
     ),
   );
   c.qm.rejected.add(c.localHead);

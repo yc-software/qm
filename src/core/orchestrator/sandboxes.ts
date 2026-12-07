@@ -321,7 +321,12 @@ async function openResource(
     async (slot) => {
       const egressToken = crossScope ? await egressTokenForPolicy(egress) : egressTokenForTurn;
       const address = connectorEnv.AGENT_API_URL;
-      const shared = { ...(address ? { AGENT_API_URL: address } : {}), ...(reviewGate ? REVIEW_GATE_ENV : {}) };
+      const reviewToken = connectorEnv.AUTO_PILOT_REVIEW_TOKEN;
+      const shared = {
+        ...(address ? { AGENT_API_URL: address } : {}),
+        ...(reviewGate ? REVIEW_GATE_ENV : {}),
+        ...(reviewGate && reviewToken ? { AUTO_PILOT_REVIEW_TOKEN: reviewToken } : {}),
+      };
       const crossScopeEnv = Object.keys(shared).length ? shared : undefined;
       const env = crossScope ? crossScopeEnv : connectorEnv;
       const handle = await deps.sandbox.provision(crossScope ? resource.ownerScopeId : writableScopeId, {

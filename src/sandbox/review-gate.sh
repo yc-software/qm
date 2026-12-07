@@ -13,8 +13,11 @@ refuse() {
 }
 
 reviewed() {
-  [ -n "${AGENT_API_URL-}" ] && [ -n "${AGENT_API_TOKEN-}" ] || refuse "this computer cannot ask QM about commit $1: it has no QM address or token for this conversation, as on another scope's computer. Push it from a computer of this conversation's own scope."
-  status=$(curl -sS -o /dev/null -w '%{http_code}' -H "x-agent-capability: ${AGENT_API_TOKEN-}" "${AGENT_API_URL-}/v1/auto-pilot/reviews/$1") || status="no answer"
+  if [ -z "${AGENT_API_URL-}" ] || [ -z "${AUTO_PILOT_REVIEW_TOKEN-}" ]; then
+    status="no QM address or review token on this computer"
+  else
+    status=$(curl -sS -o /dev/null -w '%{http_code}' -H "x-agent-capability: $AUTO_PILOT_REVIEW_TOKEN" "$AGENT_API_URL/v1/auto-pilot/reviews/$1") || status="no answer"
+  fi
   case "$status" in
     200) return 0 ;;
     404) refuse "commit $1 has no review recorded by QM. Read the auto-pilot skill and run its review before this leaves the sandbox." ;;
