@@ -1,5 +1,5 @@
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { personIds } from "../directory/person.ts";
+import { personIds, samePerson } from "../directory/person.ts";
 import { validProjectIcon } from "../projects/project-store.ts";
 import { enabledPeople, type FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
@@ -146,8 +146,15 @@ function validateAccessEntries(
   }
   if (new Set(entries.map((entry) => entry.scopeId)).size !== entries.length)
     return { ok: false, message: "each scope may appear once" };
-  if (defaultOwner && !entries.some((entry) => entry.scopeId === defaultOwner))
-    entries.unshift({ scopeId: defaultOwner, role: "owner" });
+  if (defaultOwner) {
+    const ownerRef = parseScopeId(defaultOwner).ref;
+    const own = entries.find((entry) => {
+      const parsed = parseScopeId(entry.scopeId);
+      return parsed.kind === "personal" && Boolean(parsed.ref) && samePerson(parsed.ref, ownerRef);
+    });
+    if (!own) entries.unshift({ scopeId: defaultOwner, role: "owner" });
+    else if (own.role !== "owner") return { ok: false, message: "the creator must have owner access on a new persona" };
+  }
   if (!entries.some((entry) => entry.role === "owner"))
     return { ok: false, message: "a persona needs at least one owner" };
   const staysOwner = ({ scopeId: holder, role }: { scopeId: ScopeId; role: PersonaRole }) =>
@@ -327,8 +334,7 @@ export function createPersonaService(deps: {
           return { status: "invalid", message: e.message };
         throw e;
       }
-      const held = (await role(principalId, persona.id)) ?? "owner";
-      return { status: "ok", value: { ...persona, role: held } };
+      return { status: "ok", value: { ...persona, role: "owner" } };
     },
     async suggest(principalId, brief) {
       if (!(await enabledFor(principalId))) return { status: "disabled" };

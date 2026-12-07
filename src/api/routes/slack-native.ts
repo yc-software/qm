@@ -1,5 +1,5 @@
 import type { AuthTestResponse } from "@slack/web-api";
-import { slackApiCall } from "../../slack/web-client.ts";
+import { slackApiCall, workspaceSlackBotToken } from "../../slack/web-client.ts";
 import { personIds, samePerson } from "../../directory/person.ts";
 import { ACCOUNT_TYPES } from "../../connectors/oauth.ts";
 import type { ApiCtx } from "./route.ts";
@@ -26,8 +26,11 @@ export async function nativeSlackConnection(ctx: ApiCtx, principal = ctx.actor!.
       if (!member || member.type !== "internal" || !samePerson(member.principalId, principal)) continue;
       const installation = await ctx.deps.slackInstallation.get();
       let teamId = installation?.teamId;
-      if (!teamId && ctx.deps.slackEnvBotToken) {
-        const bot = await call("auth.test", undefined, ctx.deps.slackEnvBotToken);
+      const botToken = teamId
+        ? ""
+        : (installation?.botToken ?? (await workspaceSlackBotToken(ctx.deps, ctx.tenant?.id)));
+      if (!teamId && botToken) {
+        const bot = await call("auth.test", undefined, botToken);
         if (bot.ok) teamId = bot.team_id;
       }
       if (!teamId || teamId !== identity.team_id) continue;

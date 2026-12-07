@@ -5,7 +5,7 @@ import { slackApiCall, workspaceSlackBotToken, type SlackWebClientFactory } from
 import type { TeamStore } from "../teams/teams.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
-import { swallowAs } from "../util/errors.ts";
+import { reportFailure, swallowAs } from "../util/errors.ts";
 import type { PersonaResult, PersonaService, PersonaView } from "./persona-service.ts";
 import type { PersonaAccessEntry } from "./persona-store.ts";
 
@@ -19,8 +19,12 @@ interface SlackApiResponse {
 export interface PersonaSlackDeps {
   tenant: Tenant;
   personas: Pick<PersonaService, "create" | "pinnedIn">;
-  slackInstallation: { get(): Promise<{ botToken?: string } | null> };
+  slackInstallation: {
+    get(): Promise<{ botToken?: string } | null>;
+    status?(): Promise<{ configured: boolean; managed?: boolean }>;
+  };
   slackEnvBotToken?: string;
+  slackEnvTenant?: string | null;
   slackWebClient?: SlackWebClientFactory;
   teams?: Pick<TeamStore, "memberPrincipalIds">;
   isActive(principalId: string): boolean;
@@ -61,13 +65,25 @@ async function inviteAccessToSlackChannel(
   botToken: string,
   channelId: string,
   access: readonly PersonaAccessEntry[],
-): Promise<{ invited: number; principals: string[]; warning?: string }> {
+): Promise<{ invited: number; warning?: string }> {
   const personalRefs: string[] = [];
   const teamIds: string[] = [];
   for (const entry of access) {
     const { kind, ref } = parseScopeId(entry.scopeId);
     if (kind === "personal" && ref) personalRefs.push(ref);
     else if (kind === "team" && ref) teamIds.push(ref);
+  }
+  if (!personalRefs.length && !teamIds.length) return { invited: 0 };
+  if (deps.refreshIdentity) {
+    try {
+      await deps.refreshIdentity();
+    } catch (err) {
+      reportFailure("persona slack invite: identity refresh", err);
+      return {
+        invited: 0,
+        warning: "Channel created, but invitations were skipped because current account status could not be verified.",
+      };
+    }
   }
   let teamLookupFailed = false;
   const teamMembers =
@@ -77,14 +93,12 @@ async function inviteAccessToSlackChannel(
           return swallowAs("persona slack invite: team members", [] as string[])(err);
         })
       : [];
-  await deps.refreshIdentity?.().catch(swallowAs("persona slack invite: identity refresh", undefined));
   const principals = [...new Set([...personalRefs, ...teamMembers])].filter((pid) => deps.isActive(pid));
   const parts: string[] = [];
   if (teamLookupFailed) parts.push("team members could not be loaded");
   if (!principals.length)
     return {
       invited: 0,
-      principals: [],
       ...(parts.length ? { warning: `Channel created, but ${parts.join("; ")}.` } : {}),
     };
   const members = await deps
@@ -143,7 +157,6 @@ async function inviteAccessToSlackChannel(
     );
   return {
     invited: invitedPrincipals.length,
-    principals: invitedPrincipals,
     ...(parts.length ? { warning: `Channel created, but ${parts.join("; ")}.` } : {}),
   };
 }
@@ -170,7 +183,7 @@ export async function provisionPersonaSlackChannel(
       error: "invalid",
       message: `Slack channel name must be at most ${SLACK_CONVERSATIONS_CREATE_NAME_MAX} characters`,
     };
-  const botToken = await workspaceSlackBotToken(deps);
+  const botToken = await workspaceSlackBotToken(deps, deps.tenant.id);
   if (!botToken)
     return {
       ok: false,
@@ -191,6 +204,7 @@ export async function provisionPersonaSlackChannel(
       };
   }
   const isPrivate = rawPrivate ?? true;
+  const createdAt = Date.now();
   let createdChannel: SlackApiResponse;
   try {
     createdChannel = await slackApiCall<SlackApiResponse>(
@@ -226,10 +240,23 @@ export async function provisionPersonaSlackChannel(
   const createdId = createdChannel.channel.id;
   const createdName = createdChannel.channel.name || channelName;
   const createdPrivate = createdChannel.channel.is_private ?? isPrivate;
-  const archiveOrphan = () =>
-    slackApiCall(botToken, "conversations.archive", { channel: createdId }, deps.slackWebClient).catch(
-      swallowAs("persona create: rollback archive slack channel", null),
-    );
+  const archiveOrphan = async (): Promise<string | undefined> => {
+    try {
+      const res = await slackApiCall<SlackApiResponse>(
+        botToken,
+        "conversations.archive",
+        { channel: createdId },
+        deps.slackWebClient,
+      );
+      if (res.ok === true || res.error === "already_archived") return undefined;
+      const reason = res.error ?? "unknown";
+      reportFailure(`persona create: rollback archive slack channel ${createdId} (#${createdName})`, new Error(reason));
+      return reason;
+    } catch (err) {
+      reportFailure(`persona create: rollback archive slack channel ${createdId} (#${createdName})`, err);
+      return "request_failed";
+    }
+  };
   let created: PersonaResult<PersonaView>;
   try {
     created = await deps.personas.create(principalId, {
@@ -241,21 +268,29 @@ export async function provisionPersonaSlackChannel(
     throw error;
   }
   if (created.status !== "ok") {
-    await archiveOrphan();
+    const archiveError = await archiveOrphan();
+    if (archiveError && created.status === "invalid") {
+      return {
+        ok: false,
+        personaResult: {
+          status: "invalid",
+          message: `${created.message} (also could not archive Slack channel #${createdName} [${createdId}]: ${archiveError})`,
+        },
+      };
+    }
     return { ok: false, personaResult: created };
   }
-  const invite = await inviteAccessToSlackChannel(deps, botToken, createdId, access);
-  const roster = invite.principals.map((pid) => ({ channelId: createdId, principalId: pid }));
   await deps
     .upsertChannels(
       [{ channelId: createdId, name: createdName, isPrivate: createdPrivate }],
-      roster,
-      Date.now(),
-      [createdId],
+      [],
+      createdAt,
+      [],
       [],
       true,
     )
     .catch(swallowAs("persona create: directory upsert channel", false));
+  const invite = await inviteAccessToSlackChannel(deps, botToken, createdId, access);
   return {
     ok: true,
     persona: created.value,

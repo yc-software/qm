@@ -94,8 +94,9 @@ export async function startQm(
         };
   const server = createServer(built.app, {
     ...built,
-    slackEnvironmentState,
-    slackEnvBotToken: slackConfig?.botToken,
+    slackEnvironmentState: tenant ? slackEnvironmentState : "absent",
+    slackEnvBotToken: tenant ? slackConfig?.botToken : undefined,
+    slackEnvTenant: tenant ?? null,
     managedSlack,
     openaiApiKey: config.openaiApiKey,
     ...(env.PORTAL_SESSION_SECRET

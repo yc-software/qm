@@ -59,7 +59,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     [
       permissionsOf(ctx, user),
       app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
-      workspaceSlackConfigured(deps).catch(swallowAs("web: /me slack installation", false)),
+      workspaceSlackConfigured(deps, tenantOf(ctx).id).catch(swallowAs("web: /me slack installation", false)),
       modelAuthStatus(deps, user),
       resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
       starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),

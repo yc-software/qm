@@ -535,7 +535,7 @@ export function showNewPersonaForm(
     error: "",
     saving: false,
   };
-  const channels = channelSearch({ onUpdate: () => draw(), alive: () => host.isConnected });
+  const channels = channelSearch({ onUpdate: () => draw(), alive: () => host.isConnected, memberOnly: true });
   const cleanup = () => {
     if (state.timer) clearTimeout(state.timer);
     channels.clear();

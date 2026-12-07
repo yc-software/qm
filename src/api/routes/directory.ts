@@ -241,8 +241,17 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   const { principalId } = access;
   const typed = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
   const term = typed.startsWith("#") ? typed.slice(1) : typed;
-  const channels = (await audienceChannels(ctx, principalId))
-    .filter((channel) => channel.name.toLowerCase().includes(term))
+  let visible = (await audienceChannels(ctx, principalId)).filter((channel) =>
+    channel.name.toLowerCase().includes(term),
+  );
+  if (ctx.url.searchParams.get("member") === "1" && visible.length) {
+    const memberships = await ctx.app.channelMemberships(
+      visible.map((channel) => channel.channelId),
+      principalId,
+    );
+    visible = visible.filter((channel) => memberships.get(channel.channelId)?.member === true);
+  }
+  const channels = visible
     .sort(
       (a, b) => rankMatch(a.name, term) - rankMatch(b.name, term) || Number(a.name > b.name) - Number(a.name < b.name),
     )

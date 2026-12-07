@@ -220,9 +220,10 @@ export interface ChannelMatch {
   isPrivate: boolean;
 }
 
-async function searchDirectoryChannels(query = ""): Promise<ChannelMatch[]> {
+async function searchDirectoryChannels(query = "", memberOnly = false): Promise<ChannelMatch[]> {
+  const suffix = memberOnly ? "&member=1" : "";
   const response = await api<{ channels?: ChannelMatch[] }>(
-    `/api/directory/channels?q=${encodeURIComponent(query.trim())}`,
+    `/api/directory/channels?q=${encodeURIComponent(query.trim())}${suffix}`,
   );
   return response.channels ?? [];
 }
@@ -243,6 +244,7 @@ export function channelSearch(opts: {
   onUpdate: () => void;
   filter?: (channel: ChannelMatch) => boolean;
   alive?: () => boolean;
+  memberOnly?: boolean;
 }): ChannelSearch {
   let query = "";
   let channels: ChannelMatch[] = [];
@@ -260,7 +262,7 @@ export function channelSearch(opts: {
     error = "";
     if (isAlive()) opts.onUpdate();
     try {
-      const found = await searchDirectoryChannels(query);
+      const found = await searchDirectoryChannels(query, opts.memberOnly === true);
       if (request !== sequence || !isAlive()) return;
       channels = opts.filter ? found.filter(opts.filter) : found;
       loaded = true;

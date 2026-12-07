@@ -1,6 +1,7 @@
 import { ErrorCode, WebClient, type WebAPIPlatformError, type WebClientOptions } from "@slack/web-api";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { errMessage } from "../util/errors.ts";
 
 export type SlackWebClientFactory = (token: string, options: WebClientOptions) => Pick<WebClient, "apiCall">;
@@ -37,19 +38,36 @@ export async function slackApiCall<T = Record<string, unknown>>(
   }
 }
 
-export async function workspaceSlackBotToken(deps: {
-  slackInstallation: { get(): Promise<{ botToken?: string } | null> };
+export interface WorkspaceSlackDeps {
+  slackInstallation: {
+    get(): Promise<{ botToken?: string } | null>;
+    status?(): Promise<{ configured: boolean; managed?: boolean }>;
+  };
   slackEnvBotToken?: string;
-}): Promise<string> {
-  const managed = await deps.slackInstallation.get();
-  return managed?.botToken ?? deps.slackEnvBotToken ?? "";
+  slackEnvTenant?: string | null;
 }
 
-export async function workspaceSlackConfigured(deps: {
-  slackInstallation: { status?(): Promise<{ configured: boolean }>; get(): Promise<{ botToken?: string } | null> };
-  slackEnvBotToken?: string;
-}): Promise<boolean> {
-  if (deps.slackEnvBotToken) return true;
-  if (deps.slackInstallation.status) return (await deps.slackInstallation.status()).configured;
-  return Boolean((await deps.slackInstallation.get())?.botToken);
+export function envSlackEligible(deps: { slackEnvTenant?: string | null }, tenant?: Tenant | string): boolean {
+  if (deps.slackEnvTenant === undefined) return true;
+  const id = typeof tenant === "string" ? tenant : tenant?.id;
+  return deps.slackEnvTenant !== null && id === deps.slackEnvTenant;
+}
+
+export async function workspaceSlackBotToken(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<string> {
+  const managed = await deps.slackInstallation.get();
+  if (managed?.botToken) return managed.botToken;
+  if (!deps.slackEnvBotToken || !envSlackEligible(deps, tenant)) return "";
+  if (deps.slackInstallation.status && (await deps.slackInstallation.status()).managed) return "";
+  return deps.slackEnvBotToken;
+}
+
+export async function workspaceSlackConfigured(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<boolean> {
+  if (deps.slackInstallation.status) {
+    const status = await deps.slackInstallation.status();
+    if (status.configured) return true;
+    if (status.managed) return false;
+  } else if ((await deps.slackInstallation.get())?.botToken) {
+    return true;
+  }
+  return Boolean(deps.slackEnvBotToken && envSlackEligible(deps, tenant));
 }

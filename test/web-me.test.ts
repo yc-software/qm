@@ -194,4 +194,23 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
   assert.equal((await me(cookie)).slackConnected, undefined);
   const withSlack = await serve({ slackEnvBotToken: "synthetic-slack-bot-token" });
   assert.equal((await me(cookie, withSlack)).slackConnected, true);
+  const disabledManaged = await serve({
+    slackEnvBotToken: "synthetic-slack-bot-token",
+    slackInstallation: {
+      ...built.slackInstallation,
+      get: async () => null,
+      status: async () => ({ configured: false, managed: true }),
+    },
+  });
+  assert.equal((await me(cookie, disabledManaged)).slackConnected, undefined);
+  const multiTenantSlack = await serve({
+    slackEnvBotToken: "synthetic-slack-bot-token",
+    slackEnvTenant: null,
+  });
+  assert.equal((await me(cookie, multiTenantSlack)).slackConnected, undefined);
+  const otherTenantSlack = await serve({
+    slackEnvBotToken: "synthetic-slack-bot-token",
+    slackEnvTenant: "00000000-0000-4000-8000-0000000000bb",
+  });
+  assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
 });

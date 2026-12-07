@@ -3,12 +3,12 @@ import { bearerToken } from "../../request-tenant.ts";
 import { inTenant } from "../../../tenants/claim.ts";
 import { bootTenant } from "../../../tenants/boot.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
-import type { ApiCtx } from "../route.ts";
+import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
-import { workspaceSlackBotToken } from "../../../slack/web-client.ts";
+import { envSlackEligible, workspaceSlackBotToken } from "../../../slack/web-client.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 import emojiData from "emoji-datasource/emoji.json" with { type: "json" };
 
@@ -41,9 +41,10 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
   const branding = await resolveBranding(ctx.deps.config, scope, ctx.deps.brandingDefault);
   const name = ctx.url.searchParams.get("name")?.trim();
   const createUrl = slackBotManifestCreationUrl(name || branding.selfLabel);
+  const envEligible = envSlackEligible(ctx.deps, tenantOf(ctx));
   if (ctx.deps.managedSlack) {
     const status = await ctx.deps.slackInstallation.status();
-    if (!status.managed && ctx.deps.slackEnvironmentState === "configured") {
+    if (!status.managed && envEligible && ctx.deps.slackEnvironmentState === "configured") {
       return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
     }
     const installation = await ctx.deps.slackInstallation.get();
@@ -78,13 +79,13 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
   }
   const stored = await ctx.deps.slackInstallation.status();
   if (stored.managed) return sendJson(ctx.res, 200, { ...stored, source: "admin", createUrl });
-  if (ctx.deps.slackEnvironmentState === "configured") {
+  if (envEligible && ctx.deps.slackEnvironmentState === "configured") {
     return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
   }
   return sendJson(ctx.res, 200, {
     configured: false,
     managed: false,
-    source: ctx.deps.slackEnvironmentState === "partial" ? "invalid_environment" : "none",
+    source: envEligible && ctx.deps.slackEnvironmentState === "partial" ? "invalid_environment" : "none",
     createUrl,
   });
 }
@@ -152,7 +153,7 @@ export async function getSlackEmojiList(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  const botToken = await workspaceSlackBotToken(ctx.deps);
+  const botToken = await workspaceSlackBotToken(ctx.deps, tenantOf(ctx).id);
   if (!botToken) {
     const cached = await ctx.deps.config.getSlackEmojiCatalogDurable(scope);
     if (cached && Object.keys(cached.emoji).length) {

@@ -27,7 +27,8 @@ import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.t
 import { testTenant } from "./support/test-tenant.ts";
 import { resolveCapabilityDestination } from "../src/api/capability-destination.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
-import { ambientTenant } from "../src/tenants/context.ts";
+import { ambientTenant, withTenant } from "../src/tenants/context.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
@@ -1236,6 +1237,16 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     assert.deepEqual(String(inviteCall?.payload.users).split(",").sort(), ["U_ALICE_01", "U_BOB_0001"]);
 
     const personaId = (created.json.persona as { id: string }).id;
+    assert.equal((await built.app.channelMemberships(["C_NEW_1"], ALICE)).get("C_NEW_1")?.member, false);
+    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "vc-relations");
+    await built.app.upsertChannels(
+      [{ channelId: "C_NEW_1", name: "vc-relations", isPrivate: true }],
+      [{ channelId: "C_NEW_1", principalId: ALICE }],
+      Date.now() + 1000,
+      ["C_NEW_1"],
+      [],
+      true,
+    );
     const detail = await req("GET", `/v1/personas/${personaId}?principalId=${ALICE}`);
     const grants = (
       detail.json.persona as { access: Array<{ scopeId: string; role: string; label?: string; pinned?: boolean }> }
@@ -1248,6 +1259,23 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
         ["channel:C_NEW_1", "read", "#vc-relations", true],
       ],
     );
+
+    const bobAll = await req("GET", `/v1/directory/channels?principalId=${BOB}`);
+    assert.equal(bobAll.status, 200);
+    assert.ok((bobAll.json.channels as Array<{ channelId: string }>).some((c) => c.channelId === "C_PUB"));
+    const bobMember = await req("GET", `/v1/directory/channels?principalId=${BOB}&member=1`);
+    assert.equal(bobMember.status, 200);
+    assert.deepEqual(bobMember.json.channels, []);
+
+    const demotedCreator = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "Ownerless",
+      access: [
+        { scopeId: scopeId("personal", ALICE), role: "read" },
+        { scopeId: "team:ghost", role: "owner" },
+      ],
+    });
+    assert.equal(demotedCreator.status, 400);
 
     const nonMemberPriv = await req("POST", "/v1/personas", {
       principalId: BOB,
@@ -1340,10 +1368,12 @@ test("public Slack channel or org share with an attached personal credential req
     [
       { channelId: "C_PUB", name: "eng-launch", isPrivate: false },
       { channelId: "C_PRIV", name: "founders-only", isPrivate: true },
+      { channelId: "C_EXT_PRIV", name: "partner-deal", isPrivate: true, isExternal: true },
     ],
     [
       { channelId: "C_PUB", principalId: ALICE },
       { channelId: "C_PRIV", principalId: ALICE },
+      { channelId: "C_EXT_PRIV", principalId: ALICE },
     ],
     Date.now(),
   );
@@ -1386,6 +1416,21 @@ test("public Slack channel or org share with an attached personal credential req
     });
     assert.equal(unknownPrivacyBlocked.status, 409);
     assert.equal(unknownPrivacyBlocked.json.error, "confirm_credential_exposure");
+    assert.match(String(unknownPrivacyBlocked.json.message), /unverified channel #C_UNSYNCED/);
+
+    const extBlocked = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
+      principalId: ALICE,
+      access: [
+        { scopeId: scopeId("personal", ALICE), role: "owner" },
+        { scopeId: "channel:C_EXT_PRIV", role: "read" },
+      ],
+    });
+    assert.equal(extBlocked.status, 409);
+    assert.equal(extBlocked.json.error, "confirm_credential_exposure");
+    assert.equal(
+      extBlocked.json.message,
+      "People outside Acme in #partner-deal can use your github credential through Ops Bot.",
+    );
 
     const pubBlocked = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
       principalId: ALICE,
@@ -1428,12 +1473,31 @@ test("public Slack channel or org share with an attached personal credential req
       confirmPublicCredentialAccess: true,
     });
     assert.equal(attachConfirmed.status, 200);
+
+    const raceBot = ok(await personas.create(ALICE, { name: "Race Bot" }));
+    const [raceShare, raceAttach] = await Promise.all([
+      req("PUT", `/v1/personas/${raceBot.id}/access`, {
+        principalId: ALICE,
+        access: [
+          { scopeId: scopeId("personal", ALICE), role: "owner" },
+          { scopeId: scopeId("org", orgId()), role: "read" },
+        ],
+      }),
+      req("POST", `/v1/personas/${raceBot.id}/credentials`, {
+        principalId: ALICE,
+        credentialId: cred.id,
+      }),
+    ]);
+    assert.deepEqual(
+      [raceShare.status, raceAttach.status].sort((a, b) => a - b),
+      [200, 409],
+    );
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
 
-test("provisionPersonaSlackChannel archives the created Slack channel when persona creation fails", async () => {
+test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-closed identity refresh, and archive error reporting", async () => {
   const calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
   const res = await provisionPersonaSlackChannel(
     {
@@ -1448,6 +1512,7 @@ test("provisionPersonaSlackChannel archives the created Slack channel when perso
         apiCall: async (method: string, payload?: Record<string, unknown>) => {
           calls.push({ method, payload: payload ?? {} });
           if (method === "conversations.create") return { ok: true, channel: { id: "C_ORPHAN", name: "temp" } };
+          if (method === "conversations.archive") return { ok: false, error: "missing_scope" };
           return { ok: true };
         },
       }),
@@ -1461,5 +1526,159 @@ test("provisionPersonaSlackChannel archives the created Slack channel when perso
     { name: "temp" },
   );
   assert.equal(res.ok, false);
+  assert.ok("personaResult" in res && res.personaResult.status === "invalid");
+  assert.match(res.personaResult.message, /C_ORPHAN.*missing_scope/);
   assert.ok(calls.some((c) => c.method === "conversations.archive" && c.payload.channel === "C_ORPHAN"));
+
+  const disabledCalls: string[] = [];
+  const disabledRes = await provisionPersonaSlackChannel(
+    {
+      tenant: testTenant,
+      personas: {
+        create: async () => {
+          throw new Error("should not create");
+        },
+        pinnedIn: async () => new Map(),
+      },
+      slackInstallation: {
+        get: async () => null,
+        status: async () => ({ configured: false, managed: true }),
+      },
+      slackEnvBotToken: "synthetic-slack-bot-token",
+      slackWebClient: () => ({
+        apiCall: async (method: string) => {
+          disabledCalls.push(method);
+          return { ok: true };
+        },
+      }),
+      isActive: () => true,
+      directoryMembersFor: async () => new Map(),
+      upsertChannels: async () => true,
+    },
+    ALICE,
+    { name: "Blocked" },
+    [{ scopeId: scopeId("personal", ALICE), role: "owner" }],
+    { name: "blocked" },
+  );
+  assert.equal(disabledRes.ok, false);
+  assert.ok("error" in disabledRes && disabledRes.error === "slack_not_configured");
+  assert.equal(disabledCalls.length, 0);
+
+  const crossTenantRes = await withTenant("00000000-0000-4000-8000-0000000000bb", (otherTenant) =>
+    provisionPersonaSlackChannel(
+      {
+        tenant: otherTenant,
+        personas: {
+          create: async () => {
+            throw new Error("should not create");
+          },
+          pinnedIn: async () => new Map(),
+        },
+        slackInstallation: {
+          get: async () => null,
+          status: async () => ({ configured: false, managed: false }),
+        },
+        slackEnvBotToken: "synthetic-slack-bot-token",
+        slackEnvTenant: TEST_TENANT,
+        slackWebClient: () => ({
+          apiCall: async (method: string) => {
+            disabledCalls.push(method);
+            return { ok: true };
+          },
+        }),
+        isActive: () => true,
+        directoryMembersFor: async () => new Map(),
+        upsertChannels: async () => true,
+      },
+      ALICE,
+      { name: "CrossTenant" },
+      [{ scopeId: scopeId("personal", ALICE), role: "owner" }],
+      { name: "cross-tenant" },
+    ),
+  );
+  assert.equal(crossTenantRes.ok, false);
+  assert.ok("error" in crossTenantRes && crossTenantRes.error === "slack_not_configured");
+  assert.equal(disabledCalls.length, 0);
+
+  const multiTenantRes = await provisionPersonaSlackChannel(
+    {
+      tenant: testTenant,
+      personas: {
+        create: async () => {
+          throw new Error("should not create");
+        },
+        pinnedIn: async () => new Map(),
+      },
+      slackInstallation: {
+        get: async () => null,
+        status: async () => ({ configured: false, managed: false }),
+      },
+      slackEnvBotToken: "synthetic-slack-bot-token",
+      slackEnvTenant: null,
+      slackWebClient: () => ({
+        apiCall: async (method: string) => {
+          disabledCalls.push(method);
+          return { ok: true };
+        },
+      }),
+      isActive: () => true,
+      directoryMembersFor: async () => new Map(),
+      upsertChannels: async () => true,
+    },
+    ALICE,
+    { name: "MultiTenant" },
+    [{ scopeId: scopeId("personal", ALICE), role: "owner" }],
+    { name: "multi-tenant" },
+  );
+  assert.equal(multiTenantRes.ok, false);
+  assert.ok("error" in multiTenantRes && multiTenantRes.error === "slack_not_configured");
+  assert.equal(disabledCalls.length, 0);
+
+  const refreshCalls: string[] = [];
+  const refreshFailed = await provisionPersonaSlackChannel(
+    {
+      tenant: testTenant,
+      personas: {
+        create: async () => ({
+          status: "ok",
+          value: {
+            id: "p1",
+            name: "SkipInvite",
+            description: "",
+            instructions: "",
+            role: "owner",
+            version: 1,
+            createdBy: ALICE,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        }),
+        pinnedIn: async () => new Map(),
+      },
+      slackInstallation: { get: async () => null },
+      slackEnvBotToken: "synthetic-slack-bot-token",
+      slackWebClient: () => ({
+        apiCall: async (method: string) => {
+          refreshCalls.push(method);
+          if (method === "conversations.create") return { ok: true, channel: { id: "C_SKIP", name: "skip" } };
+          return { ok: true };
+        },
+      }),
+      isActive: () => true,
+      refreshIdentity: async () => {
+        throw new Error("directory unavailable");
+      },
+      directoryMembersFor: async () =>
+        new Map([[ALICE, { principalId: ALICE, slackId: "U_ALICE_01", displayName: "Alice", type: "internal" }]]),
+      upsertChannels: async () => true,
+    },
+    ALICE,
+    { name: "SkipInvite" },
+    [{ scopeId: scopeId("personal", ALICE), role: "owner" }],
+    { name: "skip" },
+  );
+  assert.equal(refreshFailed.ok, true);
+  assert.equal(refreshFailed.slackChannel.invited, 0);
+  assert.match(String(refreshFailed.slackWarning), /invitations were skipped/);
+  assert.ok(!refreshCalls.includes("conversations.invite"));
 });
