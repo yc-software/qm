@@ -275,6 +275,7 @@ export async function viewerScopeLabels(
 }
 
 async function scopeLabels(ctx: ApiCtx): Promise<void> {
+  if (ctx.capability?.botActor) return sendJson(ctx.res, 403, { error: "forbidden" });
   const viewer = personalCapability(ctx)?.actorId;
   const { labels, names } = await viewerScopeLabels(ctx, viewer, ctx.url.searchParams.getAll("scope"));
   return sendJson(ctx.res, 200, { labels, names });

@@ -771,7 +771,11 @@ function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
   );
 }
 
+const cronSharesSeq = new Map<string, number>();
+
 async function loadCronShares(id: string, refresh = false): Promise<void> {
+  const seq = (cronSharesSeq.get(id) ?? 0) + 1;
+  cronSharesSeq.set(id, seq);
   try {
     const [r] = await Promise.all([
       api<{
@@ -781,9 +785,11 @@ async function loadCronShares(id: string, refresh = false): Promise<void> {
       }>(`/api/shares/cron/${encodeURIComponent(id)}`),
       refresh ? refreshCrons() : Promise.resolve(true),
     ]);
+    if (cronSharesSeq.get(id) !== seq) return;
     rememberScopeLabels(r.labels, r.names);
     cronShares.set(id, r.grantees ?? []);
   } catch {
+    if (cronSharesSeq.get(id) !== seq) return;
     cronShares.set(id, []);
   }
   if (activeCronId !== id || appState.currentView !== "crons") return;

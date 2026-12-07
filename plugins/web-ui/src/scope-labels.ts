@@ -7,8 +7,10 @@ const displayNames = new Map<string, string>();
 const requested = new Set<string>();
 const pending = new Map<string, Promise<boolean>>();
 const MAX_SCOPE_QUERY_BYTES = 4096;
+let generation = 0;
 
 export function resetScopeLabels(): void {
+  generation += 1;
   labels.clear();
   displayNames.clear();
   requested.clear();
@@ -63,12 +65,14 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean
     if (inflight) waits.add(inflight);
     else if (!labels.has(scope) && !requested.has(scope)) missing.push(scope);
   }
+  const gen = generation;
   for (const batch of chunkScopes(missing)) {
     const query = batch.map((scope) => `scope=${encodeURIComponent(scope)}`).join("&");
     const request = api<{ labels: Record<string, string>; names?: Record<string, string> }>(
       `/api/scope-labels?${query}`,
     )
       .then((response) => {
+        if (gen !== generation) return false;
         rememberScopeLabels(response.labels, response.names);
         for (const scope of batch) requested.add(scope);
         return true;
@@ -78,7 +82,7 @@ export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean
         return false;
       })
       .finally(() => {
-        for (const scope of batch) pending.delete(scope);
+        for (const scope of batch) if (pending.get(scope) === request) pending.delete(scope);
       });
     for (const scope of batch) pending.set(scope, request);
     waits.add(request);

@@ -54,11 +54,47 @@ function personaGrantsOf(access: PersonaAccessEntry[]): Grant[] {
   return access.filter((entry) => entry.role !== "owner").map(grantOf);
 }
 
-export function disambiguateScopeLabel(scope: string, label: string, counts: ReadonlyMap<string, number>): string {
-  if (!scope.startsWith("personal:") || (counts.get(label) ?? 0) <= 1) return label;
-  const person = scopePerson(scope);
-  const readable = person && !person.includes(":") && !isUuid(person) && person.toLowerCase() !== label.toLowerCase();
-  return `${label} (${readable ? person : person.slice(-6)})`;
+export function disambiguateScopeLabels(
+  entries: ReadonlyArray<{ scope: string; label: string }>,
+): ReadonlyMap<string, string> {
+  const byLabel = new Map<string, string[]>();
+  for (const { scope, label } of entries) {
+    const group = byLabel.get(label) ?? [];
+    group.push(scope);
+    byLabel.set(label, group);
+  }
+  const out = new Map<string, string>();
+  for (const [label, scopes] of byLabel) {
+    if (scopes.length <= 1) {
+      for (const scope of scopes) out.set(scope, label);
+      continue;
+    }
+    const candidates = scopes.map((scope) => {
+      const person = scope.startsWith("personal:") ? scopePerson(scope) : "";
+      const readable = person && !person.includes(":") && !isUuid(person);
+      return { scope, person, readable };
+    });
+    const opaque = candidates.filter(
+      (c) => c.person && (!c.readable || c.person.toLowerCase() === label.toLowerCase()),
+    );
+    let suffixLen = 6;
+    while (
+      opaque.length > 1 &&
+      new Set(opaque.map((c) => c.person.slice(-suffixLen))).size < new Set(opaque.map((c) => c.person)).size
+    ) {
+      suffixLen += 4;
+    }
+    for (const { scope, person, readable } of candidates) {
+      if (!person) {
+        out.set(scope, label);
+      } else if (readable && person.toLowerCase() !== label.toLowerCase()) {
+        out.set(scope, `${label} (${person})`);
+      } else {
+        out.set(scope, `${label} (${person.slice(-suffixLen)})`);
+      }
+    }
+  }
+  return out;
 }
 
 export function scopeIdentity(scope: string, fallbackLabel?: string | null): { avatar: TemplateResult; label: string } {
@@ -451,16 +487,18 @@ export async function openShare(
             const rows = grantees
               .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
               .map((grant) => ({ grant, ...scopeIdentity(grant.scope) }));
-            const counts = new Map<string, number>();
-            for (const row of [...owners, ...rows]) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
+            const shownByScope = disambiguateScopeLabels([
+              ...owners.map(({ scope, label }) => ({ scope, label })),
+              ...rows.map(({ grant, label }) => ({ scope: grant.scope, label })),
+            ]);
             return html`${owners.map(({ scope, avatar, label }) => {
-              const shown = disambiguateScopeLabel(scope, label, counts);
+              const shown = shownByScope.get(scope) ?? label;
               return html`<div class="permission-row">
                 ${avatar}<span class="permission-person-label" dir="auto">${shown}</span
                 ><span class="permission-owner">Owner</span>
               </div>`;
             })}${rows.map(({ grant, avatar, label }) => {
-              const shown = disambiguateScopeLabel(grant.scope, label, counts);
+              const shown = shownByScope.get(grant.scope) ?? label;
               return html`<div class="permission-row">
                 ${avatar}<span class="permission-person-label" dir="auto">${shown}</span
                 >${grant.status ? html`<span class="badge">${COPY_STATUS[grant.status].label}</span>` : nothing}${permissionMenu(

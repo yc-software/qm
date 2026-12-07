@@ -9,6 +9,9 @@ export const UNKNOWN_PERSON = "Unknown person";
 
 const isOpaqueSignIn = (value: string): boolean => value.includes(":") || isUuid(value);
 
+const isOpaqueDisplayName = (value: string): boolean =>
+  isUuid(value) || (value.includes(":") && !value.includes(" ") && !value.includes("\t") && !value.includes("\n"));
+
 const isEmail = (value: string): boolean => /^[^\s@:]+@[^\s@]+$/.test(value.trim());
 
 function realName(
@@ -21,7 +24,7 @@ function realName(
     !trimmed ||
     samePerson(trimmed, principalId) ||
     isTrustedSubject(trimmed) ||
-    isOpaqueSignIn(trimmed) ||
+    isOpaqueDisplayName(trimmed) ||
     aliases?.some((alias) => samePerson(trimmed, alias))
   )
     return undefined;
@@ -32,9 +35,10 @@ export function personLabel(
   principalId: string,
   known: { displayName?: string | null; user?: Pick<UserRecord, "displayName" | "aliases"> | null } = {},
 ): string {
+  const aliases = known.user?.aliases;
   return (
-    realName(principalId, known.displayName) ??
-    realName(principalId, known.user?.displayName) ??
+    realName(principalId, known.displayName, aliases) ??
+    realName(principalId, known.user?.displayName, aliases) ??
     (isEmail(principalId) ? principalId.trim() : undefined) ??
     known.user?.aliases.find(isEmail) ??
     (isOpaqueSignIn(principalId) ? UNKNOWN_PERSON : principalId.trim())
@@ -83,7 +87,8 @@ export function createPersonNames(deps: {
       const found = await resolve(principalIds);
       const names = new Map<string, string>();
       for (const id of principalIds) {
-        const name = realName(id, found.get(id)?.displayName);
+        const user = found.get(id);
+        const name = realName(id, user?.displayName, user?.aliases);
         if (name) names.set(id, name);
       }
       return names;

@@ -14,7 +14,7 @@ import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker } from "./bot-pickers";
 import { scopeGlyph } from "./contexts";
-import { disambiguateScopeLabel, scopeIdentity } from "./share-dialog";
+import { disambiguateScopeLabels, scopeIdentity } from "./share-dialog";
 import { cronScheduleSummary } from "./cron-format";
 import { appState, can } from "./shell-state";
 import {
@@ -91,10 +91,10 @@ function accessRowTpl(
   persona: PersonaDetail,
   grant: PersonaGrant,
   lastOwner: boolean,
-  counts: ReadonlyMap<string, number>,
+  shownByScope: ReadonlyMap<string, string>,
 ): TemplateResult {
   const { avatar } = scopeIdentity(grant.scopeId, grant.label);
-  const label = disambiguateScopeLabel(grant.scopeId, grantLabel(grant), counts);
+  const label = shownByScope.get(grant.scopeId) ?? grantLabel(grant);
   const editable = canSharePersona(persona.role) && !lastOwner;
   return html`<div class="permission-row project-member-row" data-scope=${grant.scopeId}>
     ${avatar}
@@ -279,16 +279,14 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   const owner = canSharePersona(persona.role);
   const people = persona.access.filter((grant) => !isSharedScopeId(grant.scopeId));
   const owners = persona.access.filter((grant) => grant.role === "owner");
-  const counts = new Map<string, number>();
-  for (const grant of people) {
-    const label = grantLabel(grant);
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-  }
+  const shownByScope = disambiguateScopeLabels(
+    people.map((grant) => ({ scope: grant.scopeId, label: grantLabel(grant) })),
+  );
   return sectionTpl(
     "Who has access",
     owner ? rowAction("Add people", Plus, () => void md().sharePersona(persona)) : nothing,
     html`<div class="project-member-list persona-access-list">
-      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", counts))}
+      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", shownByScope))}
     </div>`,
     owner
       ? undefined

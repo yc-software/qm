@@ -75,6 +75,12 @@ test("labels prefer the directory, then the stored name, and survive a failing s
     [...(await resolvePersonalScopeNames({}, ["personal:ada@acme.test", `personal:${uuid}`, "personal:U_UNLISTED"]))],
     [["personal:ada@acme.test", "ada@acme.test"]],
   );
+  assert.equal(personLabel(uuid, { displayName: "Alex: Support" }), "Alex: Support");
+  assert.equal(
+    personLabel(uuid, { user: user("ada@example.com", { aliases: ["ada@example.com", "U1"], displayName: "U1" }) }),
+    "ada@example.com",
+  );
+  assert.equal(personLabel(uuid, { displayName: "11111111-1111-4111-8111-111111111111" }), UNKNOWN_PERSON);
   const broken = createPersonNames({ users: { resolve: async () => Promise.reject(new Error("down")) } });
   assert.deepEqual([...(await broken.labels(["bo@example.com"]))], [["bo@example.com", "bo@example.com"]]);
 });

@@ -240,4 +240,12 @@ test("linked copy owned by an OIDC recipient renders their resolved display name
   assert.equal(await sl.loadScopeLabels(many), true);
   assert.ok(scopeLabelPaths.length >= 2);
   assert.ok(scopeLabelPaths.every((p) => p.length <= 4200));
+  sl.resetScopeLabels();
+  holdScopeLabels = true;
+  const inflight = sl.loadScopeLabels(["channel:C_RESET"]);
+  sl.resetScopeLabels();
+  holdScopeLabels = false;
+  (releaseScopeLabels as (() => void) | null)?.();
+  assert.equal(await inflight, false);
+  assert.equal(sl.scopeName("channel:C_RESET"), null);
 });

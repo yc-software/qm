@@ -404,7 +404,7 @@ function rawUrl(req: IncomingMessage): URL {
 
 function requestUrl(req: IncomingMessage): URL {
   const url = rawUrl(req);
-  if (url.pathname === "/v1/scope-labels") return url;
+  if (url.pathname === "/v1/scope-labels" || url.pathname === "/v1/scope-labels/") return url;
   for (const key of ["scope", "scopeId"]) {
     if (!url.searchParams.has(key)) continue;
     const values = url.searchParams.getAll(key);
