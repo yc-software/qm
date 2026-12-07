@@ -175,8 +175,17 @@ export function createMessagingMethods(
     }
     const unknown = missing.filter((id) => !found.has(id));
     if (!unknown.length) return found;
+    if (deps.directory.getBySlackIds) {
+      const viaSlack = await deps.directory.getBySlackIds(unknown);
+      for (const id of unknown) {
+        const member = viaSlack.get(id);
+        if (member) found.set(id, member);
+      }
+    }
+    const unresolved = unknown.filter((id) => !found.has(id));
+    if (!unresolved.length) return found;
     const roster = new Map((await identityMembers()).map((member) => [personKey(member.principalId), member]));
-    for (const id of unknown) {
+    for (const id of unresolved) {
       const member = roster.get(personKey(id));
       if (member) found.set(id, member);
     }
@@ -542,8 +551,8 @@ export function createMessagingMethods(
     directoryChannels() {
       return deps.directory.listChannels();
     },
-    directoryChannelsFor(principalId) {
-      return deps.directory.listChannelsFor(principalId);
+    directoryChannelsFor(principalId, channelIds) {
+      return deps.directory.listChannelsFor(principalId, channelIds);
     },
     directoryMember: async (principalId) => (await directoryMembersFor([principalId])).get(principalId) ?? null,
     directoryMembersFor,
