@@ -83,7 +83,7 @@ export function createRegistryMemoryService(opts: {
     return slot.snapshot;
   }
 
-  function view(accesses: readonly MemoryDisclosure[] = []): MemoryService {
+  function view(accesses: readonly MemoryDisclosure[] = [], fixed?: Snapshot): MemoryService {
     const views = new WeakMap<MemoryService, MemoryService>();
     const disclose = (service: MemoryService): MemoryService => {
       if (!accesses.length) return service;
@@ -93,11 +93,12 @@ export function createRegistryMemoryService(opts: {
       return disclosed;
     };
     const serve = async (): Promise<Snapshot> => {
-      const { service, disabled } = await current();
+      const { service, disabled } = fixed ?? (await current());
       return { service: disclose(service), disabled: disabled.map(disclose) };
     };
     return {
-      withDisclosure: (next) => view([...accesses, next]),
+      withDisclosure: (next) => view([...accesses, next], fixed),
+      snapshot: async () => view(accesses, fixed ?? (await current())),
       async recall(scopeId, context) {
         const { service, disabled } = await serve();
         return alongside(

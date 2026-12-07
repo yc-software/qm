@@ -154,6 +154,7 @@ export interface MemoryService {
   ): Promise<CallToolResult>;
   withDisclosure?(access: MemoryDisclosure): MemoryService;
   recall(scopeId: ScopeId, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
+  snapshot?(): Promise<MemoryService>;
   allowsAutomaticNotebookCapture?(scopes: readonly ScopeId[]): Promise<ReadonlySet<ScopeId>>;
   capture(
     scopeId: ScopeId,

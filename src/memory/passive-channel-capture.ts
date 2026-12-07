@@ -174,11 +174,20 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
   let active: AbortController | undefined;
   let rotation = 0;
 
+  interface ReadyRoomWork {
+    tenantId: string;
+    batch: PassiveMemoryBatch;
+    scope: ScopeId;
+    cache: TenantMemberCache;
+    memory: MemoryService;
+  }
+
   async function processBatch(
     tenant: Tenant,
     batch: PassiveMemoryBatch,
     scope: ScopeId,
     cache: TenantMemberCache,
+    memory: MemoryService,
     signal: AbortSignal,
   ): Promise<void> {
     const { messages } = batch;
@@ -217,7 +226,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     const maxEdit = messages.reduce((max, m) => Math.max(max, m.editedAt ?? 0), 0);
     const idempotencyKey = `passive:${batch.surface}:${batch.account}:${batch.container}:${messages[0]!.ts}:${messages[messages.length - 1]!.ts}:${maxEdit}`;
     let beforeCommitRan = false;
-    await deps.memory.capture(
+    await memory.capture(
       scope,
       extracted.map((fact) => fact.text),
       clock(),
@@ -245,14 +254,14 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     }
   }
 
-  async function sweepTenantPage(
+  async function discoverTenantPage(
     tenant: Tenant,
     cursor: PassiveMemoryCursor | undefined,
     memberCaches: Map<string, TenantMemberCache>,
     signal: AbortSignal,
-  ): Promise<PassiveMemoryCursor | undefined> {
+  ): Promise<{ nextCursor?: PassiveMemoryCursor; work: ReadyRoomWork[] }> {
     const rooms = await deps.surfaceCache.readPendingPassiveMemoryRooms(tenant, cursor ? { after: cursor } : undefined);
-    if (!rooms.length || signal.aborted) return undefined;
+    if (!rooms.length || signal.aborted) return { work: [] };
 
     const slackRooms = rooms
       .filter((r) => r.surface === "slack" && r.kind !== "dm")
@@ -279,9 +288,10 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
       quietCandidates.push({ room, scope: eligibility.scope });
     }
 
+    const tenantMemory = quietCandidates.length ? ((await deps.memory.snapshot?.()) ?? deps.memory) : deps.memory;
     const allowedScopes =
-      quietCandidates.length && deps.memory.allowsAutomaticNotebookCapture
-        ? await deps.memory.allowsAutomaticNotebookCapture([...new Set(quietCandidates.map((c) => c.scope))])
+      quietCandidates.length && tenantMemory.allowsAutomaticNotebookCapture
+        ? await tenantMemory.allowsAutomaticNotebookCapture([...new Set(quietCandidates.map((c) => c.scope))])
         : undefined;
     for (const candidate of quietCandidates) {
       if (allowedScopes && !allowedScopes.has(candidate.scope)) {
@@ -295,6 +305,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
       await deps.surfaceCache.claimPendingMemoryRooms(tenant, ineligibleRooms);
     }
 
+    const work: ReadyRoomWork[] = [];
     if (readyRooms.length && !signal.aborted) {
       const byRoom = await deps.surfaceCache.readPendingPassiveMemoryMessages(
         tenant,
@@ -312,28 +323,36 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
           memberCaches.set(tenant.id, cache);
         }
         await hydratePageMembers(ready, deps.directory, cache);
-        await forEachConcurrent([...ready].reverse(), ROOM_CAPTURE_CONCURRENCY, async ({ batch, scope }) => {
-          if (signal.aborted) return;
-          try {
-            await processBatch(tenant, batch, scope, cache, signal);
-          } catch (error) {
-            if (signal.aborted) return;
-            onError(error, scope);
-          }
-        });
-        if (signal.aborted) return undefined;
+        for (const { batch, scope } of ready) {
+          work.push({ tenantId: tenant.id, batch, scope, cache, memory: tenantMemory });
+        }
       }
     }
 
     if (rooms.length === PASSIVE_PAGE_SIZE) {
       const last = rooms[rooms.length - 1]!;
       return {
-        surface: last.surface,
-        account: last.account,
-        container: last.container,
+        nextCursor: {
+          surface: last.surface,
+          account: last.account,
+          container: last.container,
+        },
+        work,
       };
     }
-    return undefined;
+    return { work };
+  }
+
+  async function drainWork(items: ReadyRoomWork[], signal: AbortSignal): Promise<void> {
+    if (!items.length || signal.aborted) return;
+    await forEachConcurrent([...items].reverse(), ROOM_CAPTURE_CONCURRENCY, async (item) => {
+      if (signal.aborted) return;
+      await inTenant(item.tenantId, (tenant) =>
+        processBatch(tenant, item.batch, item.scope, item.cache, item.memory, signal),
+      ).catch((error) => {
+        if (!signal.aborted) onError(error, item.scope);
+      });
+    });
   }
 
   async function run(): Promise<void> {
@@ -351,16 +370,22 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         let activeTenants: TenantSweepState[] = ordered.map(({ tenantId }) => ({ tenantId }));
         while (activeTenants.length && !controller.signal.aborted) {
           const nextRound: TenantSweepState[] = [];
+          const roundWork: ReadyRoomWork[] = [];
           for (const state of activeTenants) {
             if (controller.signal.aborted) return;
-            const nextCursor = await inTenant(state.tenantId, (tenant) =>
-              sweepTenantPage(tenant, state.cursor, memberCaches, controller.signal),
+            const page = await inTenant(state.tenantId, (tenant) =>
+              discoverTenantPage(tenant, state.cursor, memberCaches, controller.signal),
             ).catch((error) => {
               if (!controller.signal.aborted) onError(error);
-              return undefined;
+              return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };
             });
-            if (nextCursor) nextRound.push({ tenantId: state.tenantId, cursor: nextCursor });
+            if (page.nextCursor) nextRound.push({ tenantId: state.tenantId, cursor: page.nextCursor });
+            if (page.work.length) roundWork.push(...page.work);
+            if (roundWork.length >= PASSIVE_PAGE_SIZE) {
+              await drainWork(roundWork.splice(0), controller.signal);
+            }
           }
+          await drainWork(roundWork, controller.signal);
           activeTenants = nextRound;
         }
       });
