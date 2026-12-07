@@ -257,6 +257,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
       : new Map<string, { kind: "channel" | "group"; covers: boolean }>();
 
     const ineligibleTargets: MemoryClaimTarget[] = [];
+    const quietCandidates: Array<{ batch: PassiveMemoryBatch; scope: ScopeId }> = [];
     const ready: Array<{ batch: PassiveMemoryBatch; scope: ScopeId }> = [];
 
     for (const batch of batches) {
@@ -267,14 +268,19 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         continue;
       }
       if (deps.quietMs > 0 && clock() - batch.latestAt < deps.quietMs) continue;
-      if (
-        deps.memory.allowsAutomaticNotebookCapture &&
-        !(await deps.memory.allowsAutomaticNotebookCapture(eligibility.scope))
-      ) {
-        ineligibleTargets.push(...claimTargetsOf(batch));
+      quietCandidates.push({ batch, scope: eligibility.scope });
+    }
+
+    const allowedScopes =
+      quietCandidates.length && deps.memory.allowsAutomaticNotebookCapture
+        ? await deps.memory.allowsAutomaticNotebookCapture([...new Set(quietCandidates.map((c) => c.scope))])
+        : undefined;
+    for (const candidate of quietCandidates) {
+      if (allowedScopes && !allowedScopes.has(candidate.scope)) {
+        ineligibleTargets.push(...claimTargetsOf(candidate.batch));
         continue;
       }
-      ready.push({ batch, scope: eligibility.scope });
+      ready.push(candidate);
     }
 
     if (ineligibleTargets.length) {

@@ -112,8 +112,11 @@ export function createRegistryMemoryService(opts: {
           disabled.map((route) => route.query(scopeId, q, limit, context)),
         );
       },
-      async allowsAutomaticNotebookCapture(scopeId) {
-        return (await serve()).service.allowsAutomaticNotebookCapture?.(scopeId) ?? true;
+      async allowsAutomaticNotebookCapture(scopes) {
+        const { service } = await serve();
+        return service.allowsAutomaticNotebookCapture
+          ? service.allowsAutomaticNotebookCapture(scopes)
+          : new Set(scopes);
       },
       async capture(scopeId, facts, at, by, context) {
         const { service, disabled } = await serve();
