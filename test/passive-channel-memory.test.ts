@@ -8,6 +8,8 @@ import { createPassiveChannelCapture } from "../src/memory/passive-channel-captu
 import { DEFAULT_MEMORY_POLICY } from "../src/memory/policy.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
+import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
+import { withMemoryTidy } from "../src/memory/tidy.ts";
 import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT } from "../src/memory/strategies/per-turn.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresSurfaceCache, type IngestEvent } from "../src/surface-cache/surface-cache.ts";
@@ -522,10 +524,27 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
     return "[]";
   });
 
+  let registryReads = 0;
+  const tidiedScopes: string[] = [];
+  const wrappedMemory = withMemoryTidy(
+    createRegistryMemoryService({
+      defaultMemory: memory,
+      registry: {
+        current: async () => {
+          registryReads++;
+          return { version: "1", record: { schema: 1, brains: [] } };
+        },
+        resolve: async () => ({ config: { providers: [], routes: [] }, disabled: [] }),
+      },
+    }),
+    async (scope) => {
+      tidiedScopes.push(scope);
+    },
+  );
   const pagedFetched: string[] = [];
   await createPassiveChannelCapture({
     agent,
-    memory,
+    memory: wrappedMemory,
     surfaceCache: {
       ...surfaceCache,
       readPendingPassiveMemoryMessages(
@@ -547,6 +566,8 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
   );
 
   assert.equal(errors.length, 2);
+  assert.equal(registryReads, 3);
+  assert.deepEqual(tidiedScopes, [scopeId("channel", "C_SHARED"), scopeId("channel", "C_SHARED")]);
   const memA = await withTenant(testTenant.id, () => memory.read(scopeId("channel", "C_SHARED")));
   const memB = await withTenant(tenantB, () => memory.read(scopeId("channel", "C_SHARED")));
   assert.match(memA, /Alpha codename is Orion/);
