@@ -276,11 +276,11 @@ export function surfaceEnqueues(
         succeeded: false,
       });
     } else if (e.kind === "ToolResult") {
-      if (e.body.interrupted === true) continue;
-      if (typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
       if (!call) continue;
+      if (call.enqueues && typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
+      if (e.body.interrupted === true) continue;
       call.done = true;
       call.succeeded =
         !e.isError &&
