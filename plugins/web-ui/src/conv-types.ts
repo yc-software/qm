@@ -114,7 +114,7 @@ export interface ChatSurface {
   setPins(pins: import("./core-bridge").SessionPin[]): void;
   setGoal(goal: import("./goal-strip").GoalStripState | null): void;
   setTurnRuntime(runtime: TurnRuntime | null): void;
-  requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
+  revealBackground(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
   decidedTogether(approval: PendingApproval): boolean;
   resolveCommandApproval(decision: ApprovalDecision): Promise<void>;

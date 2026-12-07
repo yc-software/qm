@@ -538,7 +538,7 @@ export function openBackgroundInCanvas(s: CoreSession): boolean {
   const showing = paneShowing(s.id);
   if (showing) {
     activatePanel(showing);
-    paneContents.get(showing.id)?.conversation?.requestBackgroundPanel(s.id, s.threadRef);
+    paneContents.get(showing.id)?.conversation?.revealBackground(s.id, s.threadRef);
     return true;
   }
   const target = splitState.focusedId ?? dockApi.activePanel?.id ?? dockApi.panels[0]?.id ?? "";
@@ -547,7 +547,7 @@ export function openBackgroundInCanvas(s: CoreSession): boolean {
     params: { sessionId: s.id, threadRef: s.threadRef },
   });
   const opened = paneShowing(s.id);
-  if (opened) paneContents.get(opened.id)?.conversation?.requestBackgroundPanel(s.id, s.threadRef);
+  if (opened) paneContents.get(opened.id)?.conversation?.revealBackground(s.id, s.threadRef);
   renderList();
   return true;
 }

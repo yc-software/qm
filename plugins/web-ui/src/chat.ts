@@ -37,7 +37,6 @@ import { repeat } from "lit/directives/repeat.js";
 import { ref } from "lit/directives/ref.js";
 import { guard } from "lit/directives/guard.js";
 import {
-  Activity,
   ArrowDown,
   BookOpen,
   Search,
@@ -47,8 +46,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Clock3,
-  Cog,
   Copy,
   FileImage,
   FileText,
@@ -62,14 +59,11 @@ import {
   Play,
   Pencil,
   Pin,
-  Radar,
   RefreshCw,
   RotateCcw,
-  Target,
   Rocket,
   ScrollText,
   SquareTerminal as Terminal,
-  TriangleAlert,
   Wrench,
   X,
   type IconNode,
@@ -184,7 +178,6 @@ import {
   chipBadge,
   copyText,
   formatBytes,
-  relTime,
   sheenLabel,
   waveLoader,
 } from "./ui";
@@ -219,14 +212,12 @@ import {
   workingMark,
 } from "./sessions";
 import {
-  backgroundLabel,
   clearWorking,
   conversationBackground,
-  cronRowMeta,
   isAbandonedNewChat,
   markWorking,
   chatSurfaceOf,
-  watchActivityLabel,
+  type RowIndicators,
 } from "./session-list";
 import { liveTurnOf } from "./working-dot";
 import {
@@ -238,6 +229,27 @@ import {
 } from "./goal-strip";
 import { ackKey, subagentRows, subagentSummary, visibleSubagents, type SubagentRow } from "./subagent-activity";
 import { createSwarmStrip } from "./swarm-strip.ts";
+import {
+  ONGOING_FOLD,
+  failedMark,
+  ongoingAction,
+  ongoingChildren,
+  ongoingIconAction,
+  ongoingTray,
+  type OngoingKind,
+  type OngoingRow,
+} from "./ongoing-tray.ts";
+import {
+  countLabel,
+  cronGroup,
+  cronState,
+  cronTitle,
+  jobStatus,
+  sortedCrons,
+  watchHint,
+  watchStatus,
+  watchTitle,
+} from "./ongoing-labels.ts";
 import { newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { ephemeralEmptyTpl, ephemeralTopbarTpl } from "./ephemeral-chat";
 import { fireAndForgetHint } from "./fire-and-forget";
@@ -543,7 +555,7 @@ export function createChatSurface(
     detachActiveChat();
     chatState.agent = null;
     clearLiveWork();
-    resetBackgroundPanel();
+    resetBackground();
     chatState.host = null;
     chatState.threadRef = null;
     chatState.sessionId = null;
@@ -740,7 +752,7 @@ export function createChatSurface(
     });
     chatState.agent = agent;
     clearLiveWork();
-    resetBackgroundPanel();
+    resetBackground();
     chatState.resolvingApprovals.clear();
     openThinking.clear();
     const onWork = observeLiveWork(agent);
@@ -788,7 +800,7 @@ export function createChatSurface(
     ctx.composer.focusComposerEnd();
     ctx.ensureDeliveryStream();
     if (runningSince === undefined) void resumeTrackedRun(agent, threadRef, normalStreamFn, onWork);
-    consumeBackgroundPanelRequest();
+    consumeBackgroundReveal();
   }
 
   function currentTurnOptions(): TurnOptions {
@@ -1458,7 +1470,7 @@ export function createChatSurface(
       chatState.turnRuntime = null;
     }
     syncLocation();
-    resetBackgroundPanel();
+    resetBackground();
     const agent = new Agent({
       initialState: { systemPrompt: "", model: transcriptModel(), messages, tools: [] },
       convertToLlm: () => [],
@@ -1488,7 +1500,7 @@ export function createChatSurface(
     ctx.ensureDeliveryStream();
     const runningSince = s.working ? s.workingSince : undefined;
     void resumeTrackedRun(agent, s.threadRef, normalStreamFn, onWork, runningSince, s.workingRun);
-    consumeBackgroundPanelRequest();
+    consumeBackgroundReveal();
   }
 
   function mountReadOnlyPage(s: CoreSession, page: TranscriptPage): void {
@@ -1812,7 +1824,6 @@ export function createChatSurface(
                   This conversation is read-only here.${chatSurface ? ` Reply in ${chatSurface.label}.` : ""}
                 </div>`
           }
-          ${swarmUi.strip(roSession.id)} ${backgroundActivityStrip()}
           ${approvals.length ? ctx.composer.composerApprovalPanel(approvals) : nothing}
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
@@ -1828,7 +1839,8 @@ export function createChatSurface(
             </div>
           </section>
           <div class="chat-bottom-dock">
-            ${goalStrip(agent, { readOnly: true })} ${slackReply ?? nothing} ${scrollBottomButton()}
+            ${ongoingWork(agent, { readOnly: true, standalone: !slackReply })} ${slackReply ?? nothing}
+            ${scrollBottomButton()}
           </div>
         </div>
       `;
@@ -1841,8 +1853,7 @@ export function createChatSurface(
         status: liveWorkStatus(agent),
         busy: agent.state.isStreaming,
         showPrompts: !messages.length,
-        toolbar: html`${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
-        ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
+        toolbar: html`${ongoingWork(agent)} ${ctx.composer.queuedStrip(agent)}`,
         composer: ctx.composer.composerForm(agent),
         onPrompt: (prompt) => ctx.composer.fillSuggestedPrompt(prompt, agent),
         onDragEnter: (event) => ctx.composer.onDragEnter(event),
@@ -1900,8 +1911,7 @@ export function createChatSurface(
               </div>
             </section>
             <div class="chat-bottom-dock">
-              ${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
-              ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}
+              ${ongoingWork(agent)} ${ctx.composer.queuedStrip(agent)}
               ${showWelcome && welcome.hideComposer ? nothing : ctx.composer.composerForm(agent)}
               ${ctx.pane ? nothing : suggestions} ${scrollBottomButton()}
             </div>
@@ -2608,130 +2618,124 @@ export function createChatSurface(
     return Boolean(work && (workTimeline(work, finalText).length || work.pendingApprovals?.length));
   }
 
-  const bgPanel = {
-    requested: null as { sessionId: string | null; threadRef: string | null } | null,
-    open: false,
-    loading: false,
-    error: "",
+  const BACKGROUND_POLL_MS = 30_000;
+  const JOB_OUTPUT_POLL_MS = 2_500;
+  const BACKGROUND_KINDS = ["job", "watch", "cron"] as const;
+  const background = {
+    reveal: null as { sessionId: string | null; threadRef: string | null } | null,
     detail: null as SessionBackgroundView | null,
+    loaded: "",
+    error: "",
+    unfolded: new Set<OngoingKind>(),
     openJob: null as string | null,
     output: new Map<string, { text: string; cursor: number; state: "running" | "exited"; exitCode?: number }>(),
     timer: null as ReturnType<typeof setInterval> | null,
+    every: 0,
     fetchSeq: 0,
     epoch: 0,
   };
 
-  function requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void {
+  function revealBackground(sessionId: string | null, threadRef: string | null): void {
     const mounted = sessionId ? sessionId === chatState.sessionId : threadRef === chatState.threadRef;
-    if (mounted) {
-      openBackgroundPanel();
-      return;
-    }
-    bgPanel.requested = { sessionId, threadRef };
+    if (mounted) unfoldBackground();
+    else background.reveal = { sessionId, threadRef };
   }
 
-  function resetBackgroundPanel(): void {
-    if (bgPanel.timer) clearInterval(bgPanel.timer);
-    bgPanel.timer = null;
-    bgPanel.open = false;
-    bgPanel.loading = false;
-    bgPanel.error = "";
-    bgPanel.detail = null;
-    bgPanel.openJob = null;
-    bgPanel.output.clear();
-    bgPanel.fetchSeq++;
-    bgPanel.epoch++;
+  function unfoldBackground(): void {
+    for (const kind of BACKGROUND_KINDS) background.unfolded.add(kind);
+    drawActiveChat();
+  }
+
+  function resetBackground(): void {
+    armBackgroundTimer(0);
+    background.detail = null;
+    background.loaded = "";
+    background.error = "";
+    background.unfolded.clear();
+    background.openJob = null;
+    background.output.clear();
+    background.fetchSeq++;
+    background.epoch++;
     readOnly.clear();
   }
 
-  function consumeBackgroundPanelRequest(): void {
-    const req = bgPanel.requested;
-    bgPanel.requested = null;
+  function consumeBackgroundReveal(): void {
+    const req = background.reveal;
+    background.reveal = null;
     if (!req) return;
     const matches = req.sessionId ? req.sessionId === chatState.sessionId : req.threadRef === chatState.threadRef;
-    if (matches) openBackgroundPanel();
+    if (matches) unfoldBackground();
   }
 
-  function openBackgroundPanel(): void {
-    if (bgPanel.open) return;
-    bgPanel.open = true;
+  function armBackgroundTimer(every: number): void {
+    if (every === background.every) return;
+    if (background.timer) clearInterval(background.timer);
+    background.timer = every ? setInterval(() => void backgroundTick(), every) : null;
+    background.every = every;
+  }
+
+  function syncBackground(counts: RowIndicators["background"]): void {
+    const id = chatState.sessionId;
+    const signature = id && counts ? `${id}:${counts.jobs}:${counts.watches}:${counts.crons}` : "";
+    if (!signature) {
+      armBackgroundTimer(0);
+      background.detail = null;
+      background.loaded = "";
+      return;
+    }
+    armBackgroundTimer(background.openJob ? JOB_OUTPUT_POLL_MS : BACKGROUND_POLL_MS);
+    if (background.loaded === signature) return;
+    background.loaded = signature;
     void refreshBackgroundDetail();
-    bgPanel.timer = setInterval(() => void backgroundPanelTick(), 2_500);
-    redrawBackgroundPanel();
-  }
-
-  function closeBackgroundPanel(): void {
-    if (bgPanel.timer) clearInterval(bgPanel.timer);
-    bgPanel.timer = null;
-    bgPanel.open = false;
-    bgPanel.openJob = null;
-    redrawBackgroundPanel();
-  }
-
-  function toggleBackgroundPanel(): void {
-    if (bgPanel.open) closeBackgroundPanel();
-    else openBackgroundPanel();
-  }
-
-  function redrawBackgroundPanel(): void {
-    drawActiveChat();
   }
 
   async function refreshBackgroundDetail(): Promise<void> {
     const id = chatState.sessionId;
-    if (!id) {
-      bgPanel.detail = { jobs: [], watches: [], crons: [] };
-      return;
-    }
-    const seq = ++bgPanel.fetchSeq;
-    bgPanel.loading = !bgPanel.detail;
+    if (!id) return;
+    const seq = ++background.fetchSeq;
     try {
       const d = await api<SessionBackgroundView>(`/api/sessions/${encodeURIComponent(id)}/background`);
-      if (seq !== bgPanel.fetchSeq) return;
-      bgPanel.detail = d;
-      bgPanel.error = "";
+      if (seq !== background.fetchSeq) return;
+      background.detail = d;
+      background.error = "";
     } catch (e) {
-      if (seq !== bgPanel.fetchSeq) return;
-      bgPanel.error = errMessage(e, "Failed to load background activity.");
-    } finally {
-      if (seq === bgPanel.fetchSeq) {
-        bgPanel.loading = false;
-        redrawBackgroundPanel();
-      }
+      if (seq !== background.fetchSeq) return;
+      background.error = errMessage(e, "Failed to load background activity.");
     }
+    drawActiveChat();
   }
 
-  async function backgroundPanelTick(): Promise<void> {
+  async function backgroundTick(): Promise<void> {
+    if (document.hidden) return;
     await refreshBackgroundDetail();
-    if (bgPanel.openJob) await pollJobOutput(bgPanel.openJob);
-    const d = bgPanel.detail;
-    if (d) {
-      const row = sessionsState.list.find((r) =>
-        chatState.sessionId ? r.id === chatState.sessionId : r.threadRef === chatState.threadRef,
-      );
-      if (
-        row &&
-        ((row.backgroundJobs ?? 0) !== d.jobs.length ||
-          (row.watches ?? 0) !== d.watches.length ||
-          (row.crons ?? 0) !== d.crons.length)
-      ) {
-        await refreshSessions({ silent: true });
-        redrawBackgroundPanel();
-      }
+    if (background.openJob) await pollJobOutput(background.openJob);
+    const d = background.detail;
+    if (!d) return;
+    const row = sessionsState.list.find((r) =>
+      chatState.sessionId ? r.id === chatState.sessionId : r.threadRef === chatState.threadRef,
+    );
+    if (
+      row &&
+      ((row.backgroundJobs ?? 0) !== d.jobs.length ||
+        (row.watches ?? 0) !== d.watches.length ||
+        (row.crons ?? 0) !== d.crons.length)
+    ) {
+      await refreshSessions({ silent: true });
+      drawActiveChat();
     }
   }
 
   function toggleJobOutput(processId: string): void {
-    bgPanel.openJob = bgPanel.openJob === processId ? null : processId;
-    if (bgPanel.openJob && !bgPanel.output.has(processId)) void pollJobOutput(processId);
-    redrawBackgroundPanel();
+    background.openJob = background.openJob === processId ? null : processId;
+    if (background.openJob && !background.output.has(processId)) void pollJobOutput(processId);
+    drawActiveChat();
   }
 
   async function pollJobOutput(processId: string): Promise<void> {
     const id = chatState.sessionId;
     if (!id) return;
-    const epoch = bgPanel.epoch;
-    const prev = bgPanel.output.get(processId);
+    const epoch = background.epoch;
+    const prev = background.output.get(processId);
     let text = prev?.text ?? "";
     let cursor = prev?.cursor ?? 0;
     let state: "running" | "exited" = prev?.state ?? "running";
@@ -2747,125 +2751,130 @@ export function createChatSurface(
         exitCode = read.exitCode;
         if (read.chunk.length < 60_000) break;
       }
-      if (epoch !== bgPanel.epoch) return;
-      bgPanel.output.set(processId, { text, cursor, state, ...(exitCode !== undefined ? { exitCode } : {}) });
+      if (epoch !== background.epoch) return;
+      background.output.set(processId, { text, cursor, state, ...(exitCode !== undefined ? { exitCode } : {}) });
     } catch (e) {
       swallow("web-ui: background job output read", e);
     }
-    if (epoch !== bgPanel.epoch) return;
-    redrawBackgroundPanel();
+    if (epoch !== background.epoch) return;
+    drawActiveChat();
   }
 
-  function timeLeft(expiresAt: number): string {
-    const mins = Math.round((expiresAt - Date.now()) / 60_000);
-    if (mins <= 0) return "expiring";
-    if (mins < 60) return `${mins}m left`;
-    return `${Math.floor(mins / 60)}h ${mins % 60}m left`;
+  function folded(
+    kind: keyof typeof ONGOING_FOLD,
+    rows: OngoingRow[],
+    summary: Pick<OngoingRow, "title" | "detail" | "status" | "mark" | "alert" | "urgent">,
+    forceOpen = false,
+  ): OngoingRow[] {
+    if (rows.length <= ONGOING_FOLD[kind]) return rows;
+    const open = forceOpen || background.unfolded.has(kind);
+    const { detail, ...head } = summary;
+    return [
+      {
+        key: `fold:${kind}`,
+        kind,
+        ...head,
+        ...(detail && !open ? { detail } : {}),
+        open,
+        onClick: () => {
+          if (!background.unfolded.delete(kind)) background.unfolded.add(kind);
+          drawActiveChat();
+        },
+        below: open ? ongoingChildren(rows, summary.title) : nothing,
+      },
+    ];
   }
 
-  function backgroundActivityStrip(): TemplateResult | typeof nothing {
+  function listed(rows: OngoingRow[], kind: keyof typeof ONGOING_FOLD): OngoingRow[] {
+    return rows.length > ONGOING_FOLD[kind] ? rows.map((row) => ({ ...row, bare: true, depth: 1 })) : rows;
+  }
+
+  function backgroundRows(): OngoingRow[] {
     const counts = conversationBackground(sessionsState.list, chatState.sessionId, chatState.threadRef);
-    const row = counts ? backgroundLabel(counts.jobs, counts.watches, counts.crons) : null;
-    const live =
-      bgPanel.open && bgPanel.detail
-        ? backgroundLabel(bgPanel.detail.jobs.length, bgPanel.detail.watches.length, bgPanel.detail.crons.length)
-        : null;
-    const label = (live ?? row)?.label;
-    if (!label && !bgPanel.open) return nothing;
-    return html`
-      <section class="bg-activity ${bgPanel.open ? "expanded" : ""}">
-        <button
-          type="button"
-          class="bg-activity-strip"
-          aria-expanded=${String(bgPanel.open)}
-          @click=${toggleBackgroundPanel}
-        >
-          ${icon((live ?? row)?.jobs ? Cog : Activity, 13)}<span class="bg-activity-label"
-            >${label ?? "Background activity"}</span
-          >
-          <span class="bg-activity-toggle">${icon(ChevronRight, 14)}</span>
-        </button>
-        ${bgPanel.open ? backgroundPanelBody() : nothing}
-      </section>
-    `;
+    syncBackground(counts);
+    const d = background.detail;
+    if (!counts && !d) return [];
+    if (!d) {
+      const status = background.error ? "couldn't load" : undefined;
+      const pending = (kind: "job" | "watch" | "cron", title: string): OngoingRow => ({
+        key: `pending:${kind}`,
+        kind,
+        title,
+        ...(status ? { status, tip: background.error } : {}),
+      });
+      return [
+        ...(counts!.jobs ? [pending("job", countLabel(counts!.jobs, "background job"))] : []),
+        ...(counts!.watches ? [pending("watch", countLabel(counts!.watches, "watch", "watches"))] : []),
+        ...(counts!.crons ? [pending("cron", countLabel(counts!.crons, "cron"))] : []),
+      ];
+    }
+    const crons = cronGroup(d.crons);
+    return [
+      ...folded("job", listed(d.jobs.map(jobRow), "job"), {
+        title: countLabel(d.jobs.length, "background job"),
+        status: "running",
+      }),
+      ...folded("watch", listed(d.watches.map(watchRow), "watch"), {
+        title: countLabel(d.watches.length, "watch", "watches"),
+      }),
+      ...folded("cron", listed(sortedCrons(d.crons).map(cronRow), "cron"), {
+        title: countLabel(d.crons.length, "cron"),
+        status: crons.status,
+        ...(crons.detail ? { detail: crons.detail } : {}),
+        ...(crons.alert ? { alert: crons.alert } : {}),
+        ...(crons.running ? { mark: workingMark() } : {}),
+      }),
+    ];
   }
 
-  function backgroundPanelBody(): TemplateResult {
-    const d = bgPanel.detail;
-    const empty = d && d.jobs.length === 0 && d.watches.length === 0 && d.crons.length === 0;
-    return html`<div class="bg-panel" role="region" aria-label="Background activity">
-      ${bgPanel.error ? html`<div class="bg-panel-note">${bgPanel.error}</div>` : nothing}
-      ${!d && bgPanel.loading ? html`<div class="bg-panel-note">Loading…</div>` : nothing}
-      ${empty && !bgPanel.error ? html`<div class="bg-panel-note">Nothing running here anymore.</div>` : nothing}
-      ${d ? d.jobs.map((j) => backgroundJobRow(j)) : nothing}
-      ${d ? d.watches.map((w) => backgroundWatchRow(w)) : nothing}
-      ${d ? d.crons.map((c) => backgroundCronRow(c)) : nothing}
-    </div>`;
+  function jobRow(j: SessionBackgroundView["jobs"][number]): OngoingRow {
+    const open = background.openJob === j.processId;
+    const out = background.output.get(j.processId);
+    return {
+      key: `job:${j.processId}`,
+      kind: "job",
+      title: j.purpose ?? j.command,
+      mono: !j.purpose,
+      status: jobStatus(j, out),
+      tip: open ? "Hide output" : "Show live output",
+      open,
+      onClick: () => toggleJobOutput(j.processId),
+      below: open
+        ? html`<pre class="ongoing-output">${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>`
+        : nothing,
+    };
   }
 
-  function backgroundJobRow(j: SessionBackgroundView["jobs"][number]): TemplateResult {
-    const open = bgPanel.openJob === j.processId;
-    const out = bgPanel.output.get(j.processId);
-    const status =
-      out?.state === "exited"
-        ? `exited${out.exitCode !== undefined ? ` (${out.exitCode})` : ""}`
-        : timeLeft(j.expiresAt);
-    return html`
-      <div class="bg-row ${open ? "open" : ""}">
-        <button
-          type="button"
-          class="bg-row-head"
-          aria-expanded=${String(open)}
-          ${tip(open ? "Hide output" : "Show live output")}
-          @click=${() => toggleJobOutput(j.processId)}
-        >
-          ${icon(Terminal, 13)}
-          ${
-            j.purpose
-              ? html`<span class="bg-row-cmd bg-job-purpose">${j.purpose}</span>`
-              : html`<code class="bg-row-cmd">${j.command}</code>`
-          }
-          <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
-          <span class="bg-row-toggle">${icon(ChevronRight, 13)}</span>
-        </button>
-        ${open ? html`<pre class="bg-row-output">${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>` : nothing}
-      </div>
-    `;
-  }
-
-  function backgroundCronRow(c: SessionBackgroundView["crons"][number]): TemplateResult {
-    return html`
-      <div class="bg-row watch">
-        <a class="bg-row-head" href=${deepLinkPath(UI_BASE, "crons", null, null, c.id)}>
-          ${icon(Clock3, 13)}
-          <span class="bg-row-cmd">Cron: <bdi>${c.title ?? "scheduled task"}</bdi></span>
-          <span class="bg-row-meta">${cronRowMeta(c)}</span>
-        </a>
-      </div>
-    `;
-  }
-
-  function backgroundWatchRow(w: SessionBackgroundView["watches"][number]): TemplateResult {
-    const what = w.pattern ? `output matching /${w.pattern}/` : "any new output";
+  function watchRow(w: SessionBackgroundView["watches"][number]): OngoingRow {
     const note = w.instructions?.trim();
-    return html`
-      <div class="bg-row watch">
-        <div class="bg-row-head static">
-          ${icon(Radar, 13)}
-          <span class="bg-row-cmd">Watch: wakes on ${what}${note ? ` · “${note}”` : ""}</span>
-          <span class="bg-row-meta"
-            >armed ${relTime(w.createdAt)} · ${watchActivityLabel(w)} · ${timeLeft(w.expiresAt)}</span
-          >
-        </div>
-      </div>
-    `;
+    return {
+      key: `watch:${w.id}`,
+      kind: "watch",
+      title: watchTitle(w),
+      ...(note ? { detail: note } : {}),
+      status: watchStatus(w),
+      tip: watchHint(w),
+    };
+  }
+
+  function cronRow(c: SessionBackgroundView["crons"][number]): OngoingRow {
+    const state = cronState(c);
+    return {
+      key: `cron:${c.id}`,
+      kind: "cron",
+      title: cronTitle(c),
+      status: state.status,
+      tip: state.hint,
+      href: deepLinkPath(UI_BASE, "crons", null, null, c.id),
+      ...(state.alert ? { alert: state.alert } : {}),
+      ...(state.running ? { mark: workingMark() } : {}),
+    };
   }
 
   const swarmUi = createSwarmStrip(() => drawActiveChat());
   const SUBAGENT_ACK_KEY = "qm.subagentAck";
   const SUBAGENT_POLL_MS = 4000;
   const subagentUi = {
-    expanded: false,
     stops: new Map<string, SubagentStop>(),
     ticking: false,
     rowsRoot: null as string | null,
@@ -2918,20 +2927,6 @@ export function createChatSurface(
     }
   }
 
-  function subagentStopTpl(rootId: string, row: SubagentRow): TemplateResult | typeof nothing {
-    if (row.state !== "working") return nothing;
-    const { state: stop, error } = subagentUi.stops.get(row.session.id) ?? {};
-    return html`<button
-      type="button"
-      class="subagent-row-action"
-      title=${error ?? nothing}
-      ?disabled=${stop === "stopping"}
-      @click=${() => void stopSubagent(rootId, row)}
-    >
-      ${SUBAGENT_STOP_LABEL[stop ?? "idle"]}
-    </button>`;
-  }
-
   function acknowledgeSubagent(row: SubagentRow): void {
     subagentUi.acknowledged.add(ackKey(row));
     try {
@@ -2978,87 +2973,65 @@ export function createChatSurface(
       });
   }
 
-  const SUBAGENT_STATE_LABEL: Record<SubagentRow["state"], string> = {
-    working: "working",
-    waiting: "waiting",
-    done: "done",
-    failed: "failed",
-  };
-
-  function subagentRowTpl(rootId: string, row: SubagentRow): TemplateResult {
-    const now = Date.now();
-    const elapsed = goalElapsedLabel(row.startedAt, row.endedAt ?? now);
+  function subagentRow(rootId: string, row: SubagentRow, depth: number): OngoingRow {
+    const elapsed = goalElapsedLabel(row.startedAt, row.endedAt ?? Date.now());
     const approvals = unresolvedApprovals(subagentUi.approvals.get(row.session.id) ?? []);
-    const title = row.session.title?.trim() || "Subagent";
-    return html`<div class="subagent-row ${row.state}" style=${`--subagent-depth:${row.depth - 1}`}>
-      <button type="button" class="subagent-row-head" @click=${() => void openSessionById(row.session.id)}>
-        ${row.state === "working" ? workingMark() : nothing}
-        ${row.state === "failed" ? html`<span class="subagent-failed-mark">${icon(TriangleAlert, 12)}</span>` : nothing}
-        <span class="subagent-row-title" dir="auto">${title}</span>
-        ${
-          row.state === "working" && row.session.purpose
-            ? html`<span class="subagent-row-purpose" dir="auto">${row.session.purpose}</span>`
-            : nothing
-        }
-        <span class="subagent-row-meta"
-          >${row.state === "working" ? elapsed : `${SUBAGENT_STATE_LABEL[row.state]} · ${elapsed}`}</span
-        >
-      </button>
-      ${
-        row.state === "failed"
-          ? html`<button type="button" class="subagent-row-action" @click=${() => acknowledgeSubagent(row)}>
-              Dismiss
-            </button>`
-          : nothing
-      }
-      ${subagentStopTpl(rootId, row)}
-      ${
-        approvals.length
-          ? ctx.composer.composerApprovalPanel(approvals, (decision) =>
-              resolveSubagentApproval(row.session.id, decision),
-            )
-          : nothing
-      }
-    </div>`;
+    const working = row.state === "working";
+    const stop = working ? subagentUi.stops.get(row.session.id) : undefined;
+    let actions: TemplateResult | typeof nothing = nothing;
+    if (working)
+      actions = ongoingAction(SUBAGENT_STOP_LABEL[stop?.state ?? "idle"], () => void stopSubagent(rootId, row), {
+        disabled: stop?.state === "stopping",
+        ...(stop?.error ? { title: stop.error } : {}),
+      });
+    else if (row.state === "failed") actions = ongoingAction("Dismiss", () => acknowledgeSubagent(row));
+    return {
+      key: `subagent:${row.session.id}`,
+      kind: "subagent",
+      depth,
+      title: row.session.title?.trim() || "Subagent",
+      ...(working ? { mark: workingMark() } : {}),
+      ...(row.state === "failed" ? { mark: failedMark(), alert: "failed" } : {}),
+      ...(row.state === "waiting" ? { urgent: true } : {}),
+      ...(working && row.session.purpose ? { detail: row.session.purpose } : {}),
+      status: row.state === "waiting" ? "needs you" : elapsed,
+      onClick: () => void openSessionById(row.session.id),
+      actions,
+      actionsPinned: Boolean(stop),
+      below: approvals.length
+        ? ctx.composer.composerApprovalPanel(approvals, (decision) =>
+            resolveSubagentApproval(row.session.id, decision),
+          )
+        : nothing,
+    };
   }
 
-  function subagentStrip(): TemplateResult | typeof nothing {
+  function subagentOngoing(): OngoingRow[] {
     const rootId = chatState.sessionId;
     if (!rootId) {
       syncSubagentRowsRefresh(null);
-      return nothing;
+      return [];
     }
     const rows = visibleSubagents(subagentRows(sessionsState.list, rootId), subagentUi.acknowledged);
-    syncSubagentRowsRefresh(rows.some((row) => row.state === "working") ? rootId : null);
+    const working = rows.some((row) => row.state === "working");
+    const waiting = rows.some((row) => row.state === "waiting");
+    syncSubagentRowsRefresh(working ? rootId : null);
     pruneSubagentStops(rows);
     syncSubagentApprovals(rows);
-    subagentUi.ticking = rows.some((row) => row.state === "working" || row.state === "waiting");
+    subagentUi.ticking = working || waiting;
     syncWorkTicker();
-    if (!rows.length) return nothing;
-    const single = rows.length === 1;
-    const expanded = single || subagentUi.expanded || rows.some((row) => row.state === "waiting");
-    const failed = rows.some((row) => row.state === "failed");
-    return html`
-      <section class="bg-activity subagent-activity ${expanded ? "expanded" : ""} ${failed ? "has-failed" : ""}">
-        ${
-          single
-            ? nothing
-            : html`<button
-                type="button"
-                class="bg-activity-strip"
-                aria-expanded=${String(expanded)}
-                @click=${() => {
-                  subagentUi.expanded = !subagentUi.expanded;
-                  drawActiveChat();
-                }}
-              >
-                ${icon(Bot, 13)}<span class="bg-activity-label">${subagentSummary(rows)}</span>
-                <span class="bg-activity-toggle">${icon(ChevronRight, 14)}</span>
-              </button>`
-        }
-        ${expanded ? html`<div class="subagent-list ${single ? "single" : "bg-panel"}">${rows.map((row) => subagentRowTpl(rootId, row))}</div>` : nothing}
-      </section>
-    `;
+    const grouped = rows.length > ONGOING_FOLD.subagent;
+    return folded(
+      "subagent",
+      rows.map((row) => subagentRow(rootId, row, grouped ? row.depth : row.depth - 1)),
+      {
+        title: countLabel(rows.length, "subagent"),
+        ...subagentSummary(rows),
+        ...(working ? { mark: workingMark() } : {}),
+        ...(waiting ? { urgent: true } : {}),
+      },
+      waiting,
+    );
   }
 
   async function cancelGoal(agent: Agent, goal: GoalStripState): Promise<void> {
@@ -3103,54 +3076,56 @@ export function createChatSurface(
     }
   }
 
-  function goalStrip(agent: Agent, opts?: { readOnly?: boolean }): TemplateResult | typeof nothing {
-    const messages = visibleMessages(agent);
+  function goalRows(agent: Agent, readOnly: boolean): OngoingRow[] {
     const goal = currentGoal();
-    if (!goal) return nothing;
+    if (!goal || (goal.status !== "active" && goal.status !== "paused")) return [];
     const key = `${chatState.sessionId}:${goal.createdAt}`;
     const cancelling = goalCancels.has(key);
-    const workedMs = goalWorked(messages, goal);
+    const resuming = goalResumes.has(key);
     const paused = goal.status === "paused";
-    if (goal.status !== "active" && !paused) return nothing;
+    const resumable = !readOnly && !agent.state.isStreaming;
     let title = "Goal";
     if (paused) title = "Goal paused";
     else if (agent.state.isStreaming) title = "Pursuing goal";
-    const readOnly = opts?.readOnly === true;
-    return html`
-      <section class="goal-strip ${paused ? "paused" : ""}" aria-live="polite" title=${goal.objective}>
-        ${
-          readOnly || agent.state.isStreaming
-            ? html`<span class="goal-strip-icon">${icon(paused ? Pause : Target, 13)}</span>`
-            : html`<button
-                type="button"
-                class="chip-x goal-strip-resume"
-                aria-label="Resume goal"
-                ${tip("Resume goal")}
-                ?disabled=${goalResumes.has(key) || cancelling || !ctx.composer.readyToSend()}
-                @click=${() => void resumeGoalFromBar(agent, goal)}
-              >
-                ${icon(Play, 13)}
-              </button>`
-        }
-        <span class="goal-strip-title">${title}</span>
-        <span class="goal-strip-objective" dir="auto">${goalObjectiveLabel(goal.objective)}</span>
-        <span class="goal-strip-meta">${goalWorkedLabel(workedMs, goal.floor)}</span>
-        ${
-          readOnly
-            ? nothing
-            : html`<button
-                type="button"
-                class="chip-x"
-                aria-label="Cancel goal"
-                ${tip("Cancel goal")}
-                ?disabled=${cancelling || goalResumes.has(key)}
-                @click=${() => void cancelGoal(agent, goal)}
-              >
-                ${icon(X, 13)}
-              </button>`
-        }
-      </section>
-    `;
+    return [
+      {
+        key: "goal",
+        kind: "goal",
+        title,
+        ...(paused ? { mark: icon(Pause, 14) } : {}),
+        detail: goalObjectiveLabel(goal.objective),
+        status: goalWorkedLabel(goalWorked(visibleMessages(agent), goal), goal.floor),
+        tip: goal.objective,
+        actionsPinned: resumable,
+        actions: readOnly
+          ? nothing
+          : html`${
+              resumable
+                ? ongoingIconAction(Play, "Resume goal", () => void resumeGoalFromBar(agent, goal), {
+                    disabled: resuming || cancelling || !ctx.composer.readyToSend(),
+                  })
+                : nothing
+            }${ongoingIconAction(X, "Cancel goal", () => void cancelGoal(agent, goal), {
+              disabled: cancelling || resuming,
+            })}`,
+      },
+    ];
+  }
+
+  function ongoingWork(
+    agent: Agent,
+    opts: { readOnly?: boolean; standalone?: boolean } = {},
+  ): TemplateResult | typeof nothing {
+    const readOnly = opts.readOnly === true;
+    return ongoingTray(
+      [
+        ...goalRows(agent, readOnly),
+        ...(readOnly ? [] : subagentOngoing()),
+        ...swarmUi.rows(chatState.sessionId),
+        ...backgroundRows(),
+      ],
+      { standalone: opts.standalone === true },
+    );
   }
 
   function slackBranchFooter(roSession: CoreSession, agent: Agent): TemplateResult | typeof nothing {
@@ -3999,7 +3974,7 @@ export function createChatSurface(
     setPins,
     setGoal,
     setTurnRuntime,
-    requestBackgroundPanel,
+    revealBackground,
     activePendingApprovals,
     decidedTogether,
     resolveCommandApproval,

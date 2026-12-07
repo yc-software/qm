@@ -3,11 +3,9 @@ import {
   type CoreContext,
   type CoreProject,
   type CoreSession,
-  type SessionBackgroundView,
 } from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
 import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
-import { relTime } from "./ui.ts";
 import { appState, type Me } from "./shell-state.ts";
 
 type ProjectAwareContext = CoreContext & { project?: CoreProject };
@@ -285,10 +283,6 @@ export function backgroundLabel(
   return parts.length ? { jobs, watches, crons, goal: Boolean(goal), label: parts.join(" · ") } : null;
 }
 
-export function watchActivityLabel(w: { lastFiredAt?: number }): string {
-  return w.lastFiredAt ? `still watching · last check ${relTime(w.lastFiredAt)}` : "still watching";
-}
-
 export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | string | null): RowIndicators {
   const live = typeof liveThreads === "string" ? new Set([liveThreads]) : (liveThreads ?? new Set<string>());
   return {
@@ -305,19 +299,4 @@ export function conversationBackground(
 ): RowIndicators["background"] {
   const row = list.find((s) => (sessionId ? s.id === sessionId : Boolean(threadRef) && s.threadRef === threadRef));
   return row ? rowIndicators(row, null).background : null;
-}
-
-export function cronRowMeta(c: SessionBackgroundView["crons"][number]): string {
-  const next = c.nextFireAt ? `next fire ${nextFireIn(c.nextFireAt)}` : "paused";
-  if (!c.lastFire) return next;
-  if (c.lastFire.status === "running") return `${next} · running now`;
-  return `${next} · last ${c.lastFire.status ?? "fired"} ${relTime(c.lastFire.firedAt)}`;
-}
-
-function nextFireIn(at: number): string {
-  const mins = Math.round((at - Date.now()) / 60_000);
-  if (mins <= 0) return "due now";
-  if (mins < 60) return `in ${mins}m`;
-  if (mins < 1440) return `in ${Math.floor(mins / 60)}h ${mins % 60}m`;
-  return `in ${Math.floor(mins / 1440)}d`;
 }

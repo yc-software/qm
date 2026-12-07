@@ -54,7 +54,7 @@ async function openGoalBar(action: "resume" | "cancel", before: Status, after: S
   h.releaseSessions();
   await h.boot();
   const chat = h.visibleConversation();
-  const bar = () => chat.state.host?.querySelector(".goal-strip") ?? null;
+  const bar = () => chat.state.host?.querySelector(".ongoing-row.kind-goal") ?? null;
   await settle(() => Boolean(bar()));
   return { h, chat, posts, bar };
 }

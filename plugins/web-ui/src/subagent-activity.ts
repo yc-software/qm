@@ -83,14 +83,16 @@ export function ackKey(row: Pick<SubagentRow, "session" | "endedAt">): string {
   return `${row.session.id}@${row.endedAt ?? 0}`;
 }
 
-export function subagentSummary(rows: readonly SubagentRow[]): string {
+export function subagentSummary(rows: readonly SubagentRow[]): { status?: string; alert?: string } {
   const count = (state: SubagentState) => rows.filter((row) => row.state === state).length;
   const parts: string[] = [];
   const working = count("working");
   const waiting = count("waiting");
   const failed = count("failed");
-  if (working) parts.push(`${working} subagent${working === 1 ? "" : "s"} running`);
+  if (working) parts.push(`${working} working`);
   if (waiting) parts.push(`${waiting} need${waiting === 1 ? "s" : ""} you`);
-  if (failed) parts.push(`${failed} failed`);
-  return parts.join(", ");
+  return {
+    ...(parts.length ? { status: parts.join(" · ") } : {}),
+    ...(failed ? { alert: `${failed} failed` } : {}),
+  };
 }

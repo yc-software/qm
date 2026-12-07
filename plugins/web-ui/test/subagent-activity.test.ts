@@ -76,7 +76,7 @@ test("rows derive working, waiting, done and failed; done folds away, failed sta
   );
   assert.equal(rows[0]!.endedAt, null);
   assert.equal(rows[1]!.endedAt, 61_000);
-  assert.equal(subagentSummary(rows), "2 subagents running, 1 needs you, 1 failed");
+  assert.deepEqual(subagentSummary(rows), { status: "2 working · 1 needs you", alert: "1 failed" });
   const failed = rows[1]!;
   assert.deepEqual(
     visibleSubagents(rows, new Set([ackKey(failed)])).map((r) => r.session.id),
@@ -110,7 +110,7 @@ test("a working subagent under an idle one moves up to the nearest shown ancesto
       ["leaf", 2],
     ],
   );
-  assert.equal(subagentSummary(rows), "3 subagents running");
+  assert.deepEqual(subagentSummary(rows), { status: "3 working" });
 });
 
 test("a working subagent's clock starts at its current run, not its creation", () => {

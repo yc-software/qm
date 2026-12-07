@@ -98,10 +98,10 @@ test("swarm worker read-only view streams live activity, goal progress, swarm st
     await until(() => h.mainText().includes("Live output") && h.mainText().includes("Live findings"), "live streaming");
     assert.equal(document.querySelector("textarea"), null);
     assert.equal(document.querySelector(".fork-btn"), null);
-    const goalEl = document.querySelector(".goal-strip");
+    const goalEl = document.querySelector(".ongoing-row.kind-goal");
     assert.match(goalEl?.textContent ?? "", /Verify candidates/);
     assert.equal(goalEl?.querySelector("button"), null);
-    await until(() => Boolean(document.querySelector(".swarm-activity")), "swarm strip");
+    await until(() => Boolean(document.querySelector(".ongoing-row.kind-swarm")), "swarm row");
 
     phase = "idle";
     items = [c1, c2, item("AgentMessage", { seq: 3, createdAt: Date.now(), text: "First summary" })];

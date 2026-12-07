@@ -7,7 +7,6 @@ import {
   repliesAsViewer,
   surfaceOf,
   activityOf,
-  cronRowMeta,
   sidebarSessions,
   applySessionState,
   isAbandonedNewChat,
@@ -26,7 +25,6 @@ import {
   mergeFirstPage,
   upsertSessions,
   splitPinned,
-  watchActivityLabel,
   withPendingSession,
   withoutUnsentPending,
 } from "../src/session-list.ts";
@@ -546,12 +544,6 @@ test("backgroundLabel: jobs, watches and crons fold into one chip with a spoken 
   assert.equal(backgroundLabel(0, 0, 0), null, "nothing running, nothing to say");
 });
 
-test("watchActivityLabel: shows the last check as relative minutes, and omits it before the first check", () => {
-  assert.equal(watchActivityLabel({ lastFiredAt: Date.now() - 3 * 60_000 }), "still watching · last check 3m ago");
-  assert.equal(watchActivityLabel({ lastFiredAt: Date.now() - 30_000 }), "still watching · last check just now");
-  assert.equal(watchActivityLabel({}), "still watching");
-});
-
 test("rowIndicators: background counts flow through backgroundLabel — zero counts treated as absent", () => {
   const both = rowIndicators({ ...saved("1", "web:u:x"), backgroundJobs: 2, watches: 1 }, null);
   assert.deepEqual(both.background, {
@@ -681,21 +673,6 @@ test("sidebar excludes cron, webhook, and loop runs but keeps conversations", ()
   const runs = ["cron", "webhook", "loop"].map((surface) => ({ ...saved(surface, `${surface}:x`), surface }));
   assert.deepEqual(sidebarSessions([web, slack, ...runs]), [web, slack]);
   assert.deepEqual([...runs, slack].map(automationRunLabel), ["Cron run", "Webhook run", "Loop run", null]);
-});
-
-test("cronRowMeta shows the next fire and the last result of a session's cron", () => {
-  const now = Date.now();
-  assert.equal(cronRowMeta({ id: "c", nextFireAt: now + 10 * 60_000 + 1_000 }), "next fire in 10m");
-  assert.equal(cronRowMeta({ id: "c", nextFireAt: now + 62 * 60_000 + 1_000 }), "next fire in 1h 2m");
-  assert.equal(
-    cronRowMeta({
-      id: "c",
-      nextFireAt: now + 5 * 60_000 + 1_000,
-      lastFire: { firedAt: now - 3 * 60_000, status: "ok" },
-    }),
-    "next fire in 5m · last ok 3m ago",
-  );
-  assert.equal(cronRowMeta({ id: "c", lastFire: { firedAt: now - 1_000, status: "running" } }), "paused · running now");
 });
 
 test("a goal lights the background chip with time worked, then the floor", () => {

@@ -7,14 +7,11 @@ import { repeat } from "lit/directives/repeat.js";
 import {
   Archive,
   Ban,
-  Binoculars,
   Bot,
-  Target,
   ArchiveRestore,
   ChevronDown,
   ChevronRight,
   Clock3,
-  Cog,
   CornerLeftUp,
   EllipsisVertical,
   Folder,
@@ -144,6 +141,7 @@ import {
   splitState,
 } from "./split";
 import { liveTurnOf } from "./working-dot";
+import { ONGOING_ICON } from "./ongoing-tray.ts";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
@@ -1069,9 +1067,9 @@ export const workingMark = (): TemplateResult =>
   html`<span class="working-mark" ${ref(syncWorkingPulse)}>${workingWave()}</span>`;
 
 export function backgroundIcons(background: NonNullable<RowIndicators["background"]>): TemplateResult {
-  return html`${background.jobs > 0 ? icon(Cog, 11) : nothing}${background.watches > 0 ? icon(Binoculars, 11) : nothing}${
-    background.crons > 0 ? icon(Clock3, 11) : nothing
-  }${background.goal ? icon(Target, 11) : nothing}`;
+  return html`${background.jobs > 0 ? icon(ONGOING_ICON.job, 11) : nothing}${
+    background.watches > 0 ? icon(ONGOING_ICON.watch, 11) : nothing
+  }${background.crons > 0 ? icon(ONGOING_ICON.cron, 11) : nothing}${background.goal ? icon(ONGOING_ICON.goal, 11) : nothing}`;
 }
 
 function backgroundChip(s: CoreSession, ind: RowIndicators): TemplateResult | typeof nothing {
@@ -1093,7 +1091,7 @@ function openBackgroundInspector(e: Event, s: CoreSession): void {
   e.stopPropagation();
   e.preventDefault();
   if (openBackgroundInCanvas(s)) return;
-  mainConversation().requestBackgroundPanel(s.id || null, s.threadRef);
+  mainConversation().revealBackground(s.id || null, s.threadRef);
   void openSession(s);
 }
 

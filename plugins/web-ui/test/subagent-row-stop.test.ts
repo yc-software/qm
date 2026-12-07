@@ -82,17 +82,15 @@ function present<T>(value: T | null | undefined): T {
 
 const main = () => present(document.querySelector<HTMLElement>(".main"));
 const rowFor = (title: string) =>
-  [...main().querySelectorAll<HTMLElement>(".subagent-row")].find((row) =>
-    row.querySelector(".subagent-row-title")?.textContent?.includes(title),
+  [...main().querySelectorAll<HTMLElement>(".ongoing-row")].find((row) =>
+    row.querySelector(".ongoing-title")?.textContent?.includes(title),
   );
-const stopFor = (title: string) => rowFor(title)?.querySelector<HTMLButtonElement>(".subagent-row-action") ?? null;
+const stopFor = (title: string) => rowFor(title)?.querySelector<HTMLButtonElement>(".ongoing-action") ?? null;
 
 async function expandedStrip(h: Awaited<ReturnType<typeof strip>>): Promise<void> {
   h.releaseSessions();
   await h.boot();
   await h.sessionsReady();
-  await until(() => /2 subagents running/.test(main().textContent ?? ""));
-  present(main().querySelector<HTMLButtonElement>(".bg-activity-strip")).click();
   await until(() => stopFor("Schema lane") !== null && stopFor("Backfill lane") !== null);
 }
 
@@ -166,10 +164,10 @@ test("clicking a row opens that subagent", async () => {
   const h = await strip(fixture);
   try {
     await expandedStrip(h);
-    present(rowFor("Backfill lane")?.querySelector<HTMLButtonElement>(".subagent-row-head")).click();
+    present(rowFor("Backfill lane")?.querySelector<HTMLButtonElement>(".ongoing-main")).click();
     await until(() => location.pathname === "/s/lane-b");
     await until(() => h.requests.some((path) => path.startsWith("/api/sessions/lane-b")));
-    await until(() => main().querySelector(".subagent-row") === null);
+    await until(() => main().querySelector(".ongoing-row") === null);
     assert.equal(fixture.signals.length, 0);
   } finally {
     await h.close();
