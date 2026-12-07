@@ -1,8 +1,10 @@
 import { createSessionMailbox, type SessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
 import assert from "node:assert/strict";
+import type { CapabilityClaims } from "../../src/auth/capability-token.ts";
 import {
   createSessionSyscalls,
   sessionContextOf,
+  type SessionSyscallBinding,
   type SessionSyscallDeps,
 } from "../../src/sessions/session-syscalls.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session } from "../../src/types.ts";
@@ -20,6 +22,48 @@ export const actor: Principal = { id: "U1", type: "internal", displayName: "Alex
 export const scope: ScopeId = scopeId("personal", "U1");
 
 export const conversation: Conversation = { kind: "dm", threadRef: "slack:dm:D1", audience: [actor] };
+
+export function testCapability(b: Pick<SessionSyscallBinding, "session" | "scopeId" | "request">): CapabilityClaims {
+  const dest = b.request.origin?.kind === "automation" ? b.request.origin.destination : undefined;
+  const members = b.request.conversation.audience.length ? b.request.conversation.audience : [b.request.actor];
+  return {
+    actorId: b.request.actor.id,
+    scopeId: b.scopeId,
+    threadRef: b.session.threadRef,
+    sessionId: b.session.id,
+    audienceScopeId: dest?.audienceScopeId ?? b.scopeId,
+    internalAudience: b.request.surfaceOrigin?.audience !== "external" && members.every((p) => p.type === "internal"),
+    members,
+    ...(dest ? { destination: dest } : {}),
+    ...(b.request.botActor ? { botActor: true } : {}),
+    ...(b.request.scopeVersion ? { scopeVersion: b.request.scopeVersion } : {}),
+    exp: Date.now() + 60_000,
+  };
+}
+
+type TestSyscallDeps = Omit<SessionSyscallDeps, "roomAudience" | "conversations"> & {
+  roomAudience?: SessionSyscallDeps["roomAudience"];
+  conversations?: Partial<Pick<NonNullable<SessionSyscallDeps["conversations"]>, "canReadRoomSession">> &
+    Omit<NonNullable<SessionSyscallDeps["conversations"]>, "canReadRoomSession">;
+};
+
+export function testSessionSyscalls({ conversations, roomAudience, ...rest }: TestSyscallDeps) {
+  const factory = createSessionSyscalls({
+    ...rest,
+    roomAudience:
+      roomAudience ??
+      (async (c) => ({
+        internalRoom: c.internalAudience === true && !(c.members ?? []).some((p) => p.type !== "internal"),
+        members: c.members?.length ? c.members : [{ id: c.actorId, type: "internal" }],
+      })),
+    ...(conversations ? { conversations: { canReadRoomSession: async () => true, ...conversations } } : {}),
+  });
+  return {
+    ...factory,
+    forTurn: (b: Omit<SessionSyscallBinding, "capability"> & { capability?: CapabilityClaims }) =>
+      factory.forTurn({ ...b, capability: b.capability ?? testCapability(b) }),
+  };
+}
 
 export interface Rig {
   mailbox: SessionMailbox;
@@ -51,7 +95,7 @@ export async function rig(opts?: {
     const owner = await runs.get(ownerRunId);
     return !owner || owner.sessionId !== threadRef ? { mismatch: true } : { sent: true };
   };
-  const factory = createSessionSyscalls({
+  const factory = testSessionSyscalls({
     mailbox,
     sessions,
     runs,
@@ -134,7 +178,7 @@ export async function parentRun(r: Rig, botActor = false) {
     },
   });
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...run.request, runId: run.id },

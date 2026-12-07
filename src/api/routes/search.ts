@@ -1,3 +1,4 @@
+import { hydrateCapabilityMembers } from "../../auth/capability-token.ts";
 import { parseScopeId } from "../../types.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
@@ -9,13 +10,14 @@ async function search(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const query = typeof body.query === "string" ? body.query.trim() : "";
   if (!query) return sendJson(ctx.res, 400, { error: "bad_request", message: "query required" });
-  const { kind } = parseScopeId(ctx.capability.scopeId);
-  if ((kind === "channel" || kind === "group") && !ctx.capability.members?.length)
+  const capability = await hydrateCapabilityMembers(ctx.capability, ctx.deps.runs);
+  const { kind } = parseScopeId(capability.scopeId);
+  if ((kind === "channel" || kind === "group") && !capability.members?.length)
     return sendJson(ctx.res, 409, {
       error: "principal_set_unavailable",
       message: "search requires the complete principal set for a shared conversation",
     });
-  const { internalRoom, members: principals } = await ctx.app.roomAudience(ctx.capability);
+  const { internalRoom, members: principals } = await ctx.app.roomAudience(capability);
   if (!internalRoom || !principals.length)
     return sendJson(ctx.res, 403, {
       error: "internal_audience_required",
@@ -24,10 +26,10 @@ async function search(ctx: ApiCtx): Promise<void> {
   const result = await ctx.app.search({
     query,
     principals,
-    capability: ctx.capability,
+    capability,
     limit: typeof body.limit === "number" ? body.limit : undefined,
-    botActor: ctx.capability.botActor,
-    ownScopeBotWork: isOwnScopeBotWork(ctx.capability),
+    botActor: capability.botActor,
+    ownScopeBotWork: isOwnScopeBotWork(capability),
   });
   ctx.deps.auditLog.record(tenantOf(ctx), {
     at: Date.now(),

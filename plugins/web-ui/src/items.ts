@@ -33,6 +33,7 @@ export interface ItemColumns {
   hidden: boolean | null;
   externalId: string | null;
   throughSeq: number | null;
+  targetSeq: number | null;
   approved: boolean | null;
   blobSha: string | null;
   body: Record<string, unknown>;

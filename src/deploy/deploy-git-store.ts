@@ -372,7 +372,7 @@ async function writeFiles(root: string, files: DeployGitInputFile[]): Promise<vo
     const rel = normalizeRelPath(file.path);
     const target = resolve(root, rel);
     const back = relative(root, target);
-    if (back.startsWith("..") || isAbsolute(back)) throw new Error(`deploy git file escapes worktree: ${file.path}`);
+    if (back.startsWith("..") || isAbsolute(back)) throw new Error(`app git file escapes worktree: ${file.path}`);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, typeof file.data === "string" ? file.data : Buffer.from(file.data));
   }

@@ -9,9 +9,8 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
-import { renderList, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
-import { newChatDraftKey, saveDraft } from "./drafts";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
 import { projectIconTpl } from "./project-icon";
@@ -381,19 +380,13 @@ function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
   );
 }
 
-function askQm(prompt: string): void {
-  saveDraft(newChatDraftKey(appState.me?.user), prompt);
-  switchView("chats");
-  startNewChat();
-}
-
 function forkPersona(persona: PersonaView): void {
-  askQm(`Fork the ${persona.name} bot for me.`);
+  startChatWithDraft(`Fork the ${persona.name} bot for me.`);
 }
 
 function iconNotice(done: string, persona: PersonaView, warning?: string): Flash {
   if (!warning) return done;
-  const ask = () => askQm(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
+  const ask = () => startChatWithDraft(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
   return html`${done} ${warning} ${rowAction("Ask QM", Sparkles, ask)}`;
 }
 

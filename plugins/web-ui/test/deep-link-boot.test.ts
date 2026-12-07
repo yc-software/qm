@@ -392,7 +392,9 @@ async function openSearchHit(hit: Record<string, unknown>) {
   input.value = "linked";
   input.dispatchEvent(new InputEvent("input", { bubbles: true }));
   await until(
-    () => Boolean(document.querySelector(".chat-search-who.user, .chat-search-who.agent")),
+    () =>
+      Boolean(document.querySelector(".chat-search-row.chat")) &&
+      !document.querySelector(".chat-search-results")!.textContent!.includes("Searching"),
     "the hit is listed",
   );
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -425,9 +427,15 @@ test("opening a title-only search hit opens the chat at its latest messages", as
 
 const markdownFile = (path: string): Response | undefined => {
   if (path === "/api/files/doc1")
-    return Response.json({ id: "doc1", name: "housing index.md", mimetype: "text/markdown" });
+    return Response.json({
+      id: "doc1",
+      name: "housing index.md",
+      mimetype: "text/markdown",
+      openable: true,
+      createdAt: Date.UTC(2025, 2, 3),
+    });
   if (path.startsWith("/api/files/doc1/content")) return new Response("# Housing index");
-  if (path === "/api/files/pdf1") return Response.json({ id: "pdf1", name: "report.pdf", mimetype: "application/pdf" });
+  if (path === "/api/files/zip1") return Response.json({ id: "zip1", name: "report.zip", mimetype: "application/zip" });
   return undefined;
 };
 const stubShowModal = (): void => {
@@ -441,20 +449,22 @@ const viewerShows = async (): Promise<string | undefined> => {
   return shown();
 };
 
-test("a file link opens that file in the viewer with its Markdown rendered", async () => {
-  const h = await harness({ path: "/files?file=doc1", api: markdownFile });
-  stubShowModal();
-  const booted = h.boot();
-  try {
-    assert.equal(await viewerShows(), "# Housing index");
-    assert.equal(document.querySelector(".file-viewer-head strong")?.textContent, "housing index.md");
-  } finally {
-    h.releaseRemoteSplit();
-    h.releaseSessions();
-    await booted;
-    await h.close();
-  }
-});
+for (const path of ["/files/doc1", "/files?file=doc1"])
+  test(`${path} opens that file in the viewer with its Markdown rendered`, async () => {
+    const h = await harness({ path, api: markdownFile });
+    stubShowModal();
+    const booted = h.boot();
+    try {
+      assert.equal(await viewerShows(), "# Housing index");
+      assert.equal(document.querySelector(".file-viewer .mv-title strong")?.textContent, "housing index.md");
+      assert.equal(location.pathname + location.search, "/files/doc1");
+    } finally {
+      h.releaseRemoteSplit();
+      h.releaseSessions();
+      await booted;
+      await h.close();
+    }
+  });
 
 test("a file link clicked in a chat previews the file over that chat", async () => {
   const h = await harness({ path: "/s/sess-deep", api: markdownFile });
@@ -463,7 +473,7 @@ test("a file link clicked in a chat previews the file over that chat", async () 
   const opened = { opener: document.defaultView };
   document.defaultView!.open = (url) => (windows.push(url), opened as Window);
   const click = (file: string): boolean => {
-    const link = Object.assign(document.createElement("a"), { href: `/files?file=${file}`, target: "_blank" });
+    const link = Object.assign(document.createElement("a"), { href: `/files/${file}`, target: "_blank" });
     document.body.append(link);
     return !link.dispatchEvent(new document.defaultView!.MouseEvent("click", { bubbles: true, cancelable: true }));
   };
@@ -471,9 +481,9 @@ test("a file link clicked in a chat previews the file over that chat", async () 
     await h.boot();
     assert.equal(click("doc1"), true, "the link must not open the app in another window");
     assert.equal(await viewerShows(), "# Housing index");
-    assert.equal(click("pdf1"), true);
+    assert.equal(click("zip1"), true);
     await settle(() => windows.length > 0);
-    assert.deepEqual(windows, ["/api/files/pdf1/content/report.pdf"], "a file with no preview opens on its own");
+    assert.deepEqual(windows, ["/api/files/zip1/content/report.zip"], "a file with no preview opens on its own");
     assert.equal(opened.opener, null);
     assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
   } finally {

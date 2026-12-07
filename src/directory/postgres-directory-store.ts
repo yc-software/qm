@@ -286,6 +286,26 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rosterPrincipalIds("channel", channelId);
     },
 
+    async channelRosters(tenant, channelIds) {
+      const rosters = new Map<string, string[]>();
+      if (!channelIds.length) return rosters;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT c.channel_id, m.principal_id
+         FROM unnest($3::text[]) AS ids(channel_id)
+         JOIN directory_channels c ON c.tenant_id = $1 AND c.org_id = $2 AND c.channel_id = ids.channel_id
+         LEFT JOIN directory_channel_members m ON m.tenant_id = $1 AND m.org_id = $2 AND m.channel_id = c.channel_id
+         WHERE c.roster_known = TRUE AND c.is_external = FALSE`,
+        [tenant.id, orgId, [...new Set(channelIds)]],
+      );
+      for (const row of rows) {
+        const channelId = row.channel_id as string;
+        const list = rosters.get(channelId) ?? [];
+        if (row.principal_id != null) list.push(row.principal_id as string);
+        rosters.set(channelId, list);
+      }
+      return rosters;
+    },
+
     rosterPrincipalIds,
 
     async channelMembership(channelId, principalId) {
@@ -372,6 +392,16 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
     async list() {
       const rows = await q(`SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1`, [orgId]);
+      return rows.map(memberRow);
+    },
+
+    async people(tenant, limit) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT ${MEMBER_COLS} FROM directory_members
+         WHERE org_id = $1 AND type = 'internal' AND is_bot IS NOT TRUE AND btrim(display_name) <> ''
+         ORDER BY display_name_lc, principal_id LIMIT $2`,
+        [orgId, limit],
+      );
       return rows.map(memberRow);
     },
 

@@ -24,8 +24,15 @@ import { surfaceTool } from "./agent-tools/surface.ts";
 import { goalTools } from "./agent-tools/goal.ts";
 import { pageClientTools } from "./agent-tools/client.ts";
 import { mcpTools } from "./agent-tools/mcp.ts";
-import { withRetrySafety, withRuntimeBarrier, withToolApprovalGate, withToolSpan } from "./agent-tools/wrappers.ts";
+import {
+  withRetrySafety,
+  withRuntimeBarrier,
+  withToolApprovalGate,
+  withToolSpan,
+  withTurnClock,
+} from "./agent-tools/wrappers.ts";
 import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
+import type { TurnClock } from "./turn-wall-clock.ts";
 
 export interface ToolContextRef {
   documents?: DocumentInput[];
@@ -85,7 +92,9 @@ export interface ToolContextRef {
   stoppedCalls?: Set<string>;
   repoGuidesShown?: Set<string>;
   repoCheckpoints?: Set<string>;
+  codingSkillShown?: boolean;
   guideInContext?: (id: string) => boolean;
+  turnClock?: TurnClock;
 }
 
 export interface AgentToolsOptions {
@@ -184,7 +193,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const { surface } = surfaceTool(kit);
   const { createGoal, getGoal, updateGoal } = goalTools(kit);
   const { clientTools } = pageClientTools(kit);
-  const { attach, finishSilently, context, runtime, withdrawApproval } = turnTools(kit);
+  const { attach, finishSilently, context, runtime, withdrawApproval, editSideChatSource } = turnTools(kit);
 
   const tools = [
     ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
@@ -230,6 +239,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     ...(opts?.surfaceName === "web" ? [cardTool(kit)] : []),
     finishSilently,
     withdrawApproval,
+    ...(ref.current?.editSideChatSource ? [editSideChatSource] : []),
     { ...resourceTool("goal", { create: createGoal, get: getGoal, update: updateGoal }), handlesAbort: true },
     runtime,
     context,
@@ -247,9 +257,9 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   );
   const clientNames = new Set(clientTools.map((tool) => tool.name));
   return active.map((tool) => {
-    const wrapped = withRuntimeBarrier(
-      withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref),
-      kit,
+    const wrapped = withTurnClock(
+      withRuntimeBarrier(withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref), kit),
+      ref,
     );
     return clientNames.has(tool.name) ? wrapped : withRetrySafety(wrapped, retryMarks);
   });

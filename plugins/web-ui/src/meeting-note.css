@@ -80,6 +80,8 @@
 }
 .meeting-host {
   container: meeting-note / inline-size;
+  flex: 1;
+  min-height: 0;
 }
 .meeting-note {
   --meeting-text: max(min(12px, var(--chat-font-size)), calc(var(--chat-font-size) * var(--text-scale)));

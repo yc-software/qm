@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
+import { setDefaultBotIdentity } from "../src/slack/delivery.ts";
 import { SLACK_POST_SPLIT_LIMIT } from "../src/slack/lib.ts";
 
 const mixedFiles = [
@@ -25,6 +26,8 @@ async function deliver(
     updateError?: string;
     provenance?: Record<string, unknown>;
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
+    apps?: string[];
+    refuse?: string;
   } = {},
 ) {
   const delivery = {
@@ -44,7 +47,7 @@ async function deliver(
   const posts: Record<string, unknown>[] = [];
   const updates: Record<string, unknown>[] = [];
   const failures: Array<[string, string]> = [];
-  const marks: Array<{ channel: string; ts: string }> = [];
+  const marks: Array<{ channel: string; ts: string; app?: string }> = [];
   const probes: Record<string, unknown>[] = [];
   const history = row.history ?? [];
   const conversationsOpened: Record<string, unknown>[] = [];
@@ -55,6 +58,7 @@ async function deliver(
     };
   };
   const ackBodies: Array<Record<string, unknown>> = [];
+  const via: string[] = [];
   const core = {
     ...(row.readSurfaceMessages ? { readSurfaceMessages: row.readSurfaceMessages } : {}),
     getApproval: async () => row.approval ?? null,
@@ -81,7 +85,9 @@ async function deliver(
         history.push({ ts: "101.300", text: args.initial_comment, files: mixedFiles });
         return { files: [{ files: mixedFiles.map((_, index) => ({ id: `F${index + 1}` })) }] };
       },
-      info: async () => ({ file: { shares: { private: { C1: [{ ts: "101.300" }] } } } }),
+      info: async () => ({
+        file: { shares: { private: { C1: [{ ts: "101.300" }], D9: [{ ts: "101.300" }], G1: [{ ts: "101.300" }] } } },
+      }),
     },
     chat: {
       update: async (args: Record<string, unknown>) => {
@@ -96,7 +102,33 @@ async function deliver(
       },
     },
   };
+  const refused = (error: string) =>
+    Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { error } });
+  const refusable =
+    <T>(id: string, call: (args: Record<string, unknown>) => Promise<T>) =>
+    async (args: Record<string, unknown>) => {
+      via.push(id);
+      if (id !== "default" && row.refuse) throw refused(row.refuse);
+      return call(args);
+    };
+  const as = (id: string) => ({
+    ...client,
+    chat: {
+      update: refusable(id, client.chat.update),
+      delete: refusable(id, async () => ({ ok: true })),
+      postMessage: refusable(id, client.chat.postMessage),
+    },
+  });
+  const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
+    clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
+    forAccount: (app: string) =>
+      app === "default"
+        ? {}
+        : {
+            threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never,
+            ...(app.startsWith("persona:") ? { personaId: app.slice("persona:".length) } : {}),
+          },
     core: core as never,
     webUiPublicUrl,
     flow: {
@@ -109,7 +141,7 @@ async function deliver(
   });
 
   await deliverer.deliver(client, delivery as never);
-  return { acknowledgements, ackBodies, uploads, posts, updates, failures, marks, probes, conversationsOpened };
+  return { acknowledgements, ackBodies, uploads, posts, updates, failures, marks, probes, conversationsOpened, via };
 }
 
 test("webhook deliveries link their title to the webhook's settings, defaulting to Webhook", async () => {
@@ -280,6 +312,50 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.equal(await footer("Ada"), undefined);
   assert.equal(await footer("Bo"), "Answered as Ada");
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
+});
+
+test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot, and an edit keeps the name it was posted under", async (t) => {
+  setDefaultBotIdentity({ username: "Atom" });
+  t.after(() => setDefaultBotIdentity(undefined));
+  const ada = { id: "a", name: "Ada" };
+  const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
+    const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
+      apps: ["persona:a"],
+      ...row,
+    });
+    return [out.via.join(">"), (out.posts[0] ?? out.updates[0])?.username, out.failures[0]?.[1]];
+  };
+  const app = { id: "persona:a" };
+  const cases: [Record<string, unknown>, Parameters<typeof deliver>[4], unknown[]][] = [
+    [{ target: "C1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1:100.200", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ type: "principal", target: "U1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" }, account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1" }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
+    [{ type: "principal", target: "U1" }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", undefined, undefined]],
+    [{ persona: undefined, type: "principal", target: "U1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ persona: undefined, type: "principal", target: "U1" }, {}, ["default", "Atom", undefined]],
+    [{ target: "C1", account: app }, { refuse: "not_in_channel" }, ["persona:a", undefined, "not_in_channel"]],
+    [
+      { target: "C1", edit: { messageTs: "9.9" }, account: app },
+      { refuse: "cant_update_message" },
+      ["persona:a", undefined, "cant_update_message"],
+    ],
+  ];
+  for (const [destination, row, expected] of cases)
+    assert.deepEqual(await sent(destination, row), expected, JSON.stringify([destination, row]));
+  const tracked = async (target: string) =>
+    (await deliver({ persona: ada, target, account: app }, undefined, undefined, "Hi", { apps: ["persona:a"] })).marks;
+  assert.deepEqual(
+    [await tracked("C1"), await tracked("C1:100.200")],
+    [
+      [{ channel: "C1", ts: "separate-message", app: "persona:a" }],
+      [{ channel: "C1", ts: "100.200", app: "persona:a" }],
+    ],
+    "the app that posts keeps the thread, so a follow-up there reaches that app",
+  );
 });
 
 test("ordinary deliveries omit cron settings even with a configured web UI", async () => {

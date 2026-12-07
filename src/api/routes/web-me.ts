@@ -14,6 +14,7 @@ import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope } from "../../types.ts";
+import { personIds } from "../../directory/person.ts";
 
 export interface WebMeConfig {
   analytics?: { module: string; options?: unknown };
@@ -53,13 +54,16 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
-  const [permissions, slack, auth, branding, starters, teammate] = await Promise.all([
+  const [permissions, slack, auth, branding, starters, teammate, hasSentWebMessage] = await Promise.all([
     permissionsOf(ctx, user),
     app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
     modelAuthStatus(deps, user),
     resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
     starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
     deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
+    deps.sessions
+      .personHasSentWebMessage(tenantOf(ctx), personIds(user))
+      .catch(swallowAs("web: /me web message history", true)),
   ]);
   const generated = Boolean(deps.suggestedActivities);
   return sendJson(res, 200, {
@@ -80,6 +84,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     ),
     impersonatedBy: actor.imp ?? null,
     displayName: actor.n?.trim() || null,
+    hasSentWebMessage,
     ...(teammate ? { teammate } : {}),
     ...(generated ? { suggestedActivitiesGeneration: true } : {}),
     ...(starters.welcome ? { welcome: starters.welcome } : {}),

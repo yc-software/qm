@@ -58,6 +58,7 @@ export interface DeliveryStore {
   undeliveredTenants(type: string): Promise<ClaimedRow[]>;
   listShadow(opts?: { limit?: number }): Promise<Delivery[]>;
   ack(id: string, at: number, slackApiMs?: number, messageTs?: string): Promise<void>;
+  posted(tenant: Tenant, target: string, messageTs: string): Promise<Delivery | null>;
   claimHead(
     tenant: Tenant,
     type: string,
@@ -259,6 +260,15 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async get(id) {
       return deliveries.get(id) ?? null;
+    },
+    async posted(_tenant, target, messageTs) {
+      const channel = (t: string) => t.split(":")[0];
+      return (
+        [...deliveries.values()].find(
+          (d) =>
+            d.messageTs === messageTs && d.deliveredAt !== null && channel(d.destination.target) === channel(target),
+        ) ?? null
+      );
     },
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));

@@ -23,6 +23,9 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/sessions/:id/background", "/v1/sessions/:id/background"],
   ["GET /api/sessions/:id/background/:pid/output", "/v1/sessions/:id/background/:pid/output"],
   ["GET /api/sessions/:id/items/:seq", "/v1/sessions/:id/items/:seq"],
+  ["GET /api/sessions/:id/participants", "/v1/sessions/:id/participants"],
+  ["POST /api/sessions/:id/participants", "/v1/sessions/:id/participants"],
+  ["DELETE /api/sessions/:id/participants/:memberId", "/v1/sessions/:id/participants/:memberId"],
   ["GET /api/sessions/:id", "/v1/sessions/:id"],
   ["GET /api/search", "/v1/sessions/search"],
   ["GET /api/resources/search", "/v1/resources/search"],
@@ -136,6 +139,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/meetings", "/v1/web/meetings"],
   ["POST /api/meetings", "/v1/web/meetings"],
   ["GET /api/meeting-calendar", "/v1/web/meeting-calendar"],
+  ["GET /api/meeting-agenda", "/v1/web/meeting-agenda"],
   ["POST /api/meetings/:id/speech", "/v1/web/meetings/:id/speech"],
   ["POST /api/meetings/:id/stop", "/v1/web/meetings/:id/stop"],
   ["POST /api/meetings/:id/alive", "/v1/web/meetings/:id/alive"],
@@ -156,6 +160,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/contexts/:scope/ambient-policy", "/v1/contexts/:scope/ambient-policy"],
   ["PUT /api/contexts/:scope/ambient-policy", "/v1/contexts/:scope/ambient-policy"],
   ["GET /api/directory/resolve", "/v1/directory/resolve"],
+  ["GET /api/directory/suggested", "/v1/directory/suggested"],
   ["GET /api/scope-labels", "/v1/scope-labels"],
   ["POST /api/suggested-activities", "/v1/suggested-activities"],
   ["POST /api/suggested-activities/dismiss", "/v1/suggested-activities/dismiss"],
@@ -178,8 +183,11 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/apps/:id/restore", "/v1/apps/:id/restore"],
   ["POST /api/seeded-apps/:seed", "/v1/seeded-apps/:seed"],
   ["GET /api/app-pins", "/v1/app-pins"],
+  ["PUT /api/app-pins", "/v1/app-pins"],
   ["PUT /api/app-pins/:id", "/v1/app-pins/:id"],
   ["DELETE /api/app-pins/:id", "/v1/app-pins/:id"],
+  ["GET /api/todos", "/v1/todos"],
+  ["POST /api/todos/:id", "/v1/todos/:id"],
   ["POST /api/webhooks", "/v1/webhooks"],
   ["POST /api/webhooks/:id/update", "/v1/webhooks/:id/update"],
   ["POST /api/webhooks/:id/disable", "/v1/webhooks/:id/disable"],
@@ -262,7 +270,7 @@ export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
 
-const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal", "x-consent-clicker", "x-drop-owner"];
+const RELAY_IDENTITY_HEADERS = ["x-admin-actor", "x-as-principal"];
 
 interface BrowserRefusal {
   status: 401 | 403 | 503;

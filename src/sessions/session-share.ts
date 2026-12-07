@@ -32,7 +32,7 @@ interface ProjectedMessage {
   attachmentIds?: string[];
 }
 
-function attachmentIds(value: unknown): string[] {
+export function attachmentIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((file) =>
     file && typeof file === "object" && typeof file.artifactId === "string" ? [file.artifactId] : [],

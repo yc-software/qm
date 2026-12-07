@@ -1,10 +1,9 @@
 import { settingsSection as titledSection } from "./settings-layout";
 import "./onboarding-welcome";
 import "./slack-account";
-import { openModelConnectManager, type StatusResponse } from "./model-connect";
+import "./model-connect";
 import {
   alwaysSteer,
-  api,
   botRouting,
   fetchUiState,
   pinLatestPrompt,
@@ -20,6 +19,7 @@ import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName } from "./ui";
+import { modKey } from "./composer-input";
 import { personasState } from "./shell-state";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
@@ -356,7 +356,7 @@ function pinPromptRow(): TemplateResult {
 function sendWhileWorkingRow(): TemplateResult {
   return choiceRow(
     "Sending while QM is working",
-    "Steer folds your message into the running task instead of waiting for it to finish.",
+    `Steer folds your message into the running task instead of waiting for it to finish. Press ${modKey}↵ to do the other one for a single message.`,
     [
       { value: false, label: "Queue" },
       { value: true, label: "Steer" },
@@ -425,116 +425,6 @@ function sidebarGroupingRow(): TemplateResult {
     sessionsState.groupByActivity,
     setGroupByActivity,
   );
-}
-
-let aiStatus: StatusResponse | null = null;
-let aiError = "";
-let aiBusy = false;
-let aiSaving = false;
-let aiRevision = 0;
-
-function acceptAiStatus(status: StatusResponse): void {
-  aiRevision++;
-  aiStatus = status;
-  if (appState.me) {
-    appState.me.individualModelAuth = status.individualModelAuth;
-    appState.me.modelAuthConnected = status.connections.some(
-      (c) => status.account === "personal" || status.account === c.provider,
-    );
-  }
-  drawSettings();
-}
-
-window.addEventListener("model-account-changed", (event) => {
-  const status = (event as CustomEvent<StatusResponse>).detail;
-  if (status) {
-    aiBusy = false;
-    acceptAiStatus(status);
-  }
-});
-
-async function loadAiStatus(): Promise<void> {
-  if (aiSaving) return;
-  const revision = ++aiRevision;
-  aiBusy = true;
-  aiError = "";
-  drawSettings();
-  try {
-    const status = await api<StatusResponse>("/api/user-model-auth/status");
-    if (revision !== aiRevision) return;
-    acceptAiStatus(status);
-  } catch (error) {
-    aiError = errMessage(error);
-  }
-  aiBusy = false;
-  drawSettings();
-}
-
-async function chooseAiAccount(account: "company" | "anthropic" | "openai"): Promise<void> {
-  if (aiBusy || aiSaving) return;
-  if (
-    account === aiStatus?.account &&
-    (account === "company" || aiStatus.connections.some((c) => c.provider === account))
-  )
-    return;
-  if (account !== "company" && !aiStatus?.connections.some((c) => c.provider === account)) {
-    openModelConnectManager(account);
-    return;
-  }
-  aiSaving = true;
-  aiError = "";
-  drawSettings();
-  try {
-    const status = await api<StatusResponse>("/api/user-model-auth/account", {
-      method: "POST",
-      body: JSON.stringify({
-        account: account === "company" ? "company" : "personal",
-        provider: account === "company" ? undefined : account,
-      }),
-    });
-    acceptAiStatus(status);
-    window.dispatchEvent(new CustomEvent("model-account-changed", { detail: status }));
-  } catch (error) {
-    aiError = errMessage(error);
-  }
-  aiSaving = false;
-  drawSettings();
-}
-
-function aiAccountsRow(): TemplateResult {
-  return html`
-    <div class="settings-row">
-      <div class="settings-row-copy">
-        <div class="settings-row-title">AI access</div>
-        <div class="settings-row-note">Use company access or your own subscription.</div>
-        ${aiError ? html`<div class="settings-row-error" role="alert">${aiError} <button class="settings-theme-link" ?disabled=${aiSaving} @click=${loadAiStatus}>Retry</button></div>` : nothing}
-      </div>
-      <div class="settings-ai-controls">
-        <div class="settings-choice" role="group" aria-label="AI access">
-          ${(
-            [
-              ["company", "Company"],
-              ["anthropic", "Claude"],
-              ["openai", "ChatGPT / Codex"],
-            ] as const
-          ).map(
-            ([value, label]) => html`
-              <button
-                type="button"
-                class="settings-choice-option ${aiStatus?.account === value ? "selected" : ""}"
-                aria-pressed=${aiStatus?.account === value}
-                ?disabled=${aiBusy || aiSaving || !aiStatus || (value === "company" && aiStatus.required)}
-                @click=${() => void chooseAiAccount(value)}
-              >
-                ${label}
-              </button>
-            `,
-          )}
-        </div>
-        ${aiStatus?.account === "anthropic" || aiStatus?.account === "openai" ? html`<button class="settings-theme-link" ?disabled=${aiBusy || aiSaving} @click=${() => openModelConnectManager(aiStatus!.account as "anthropic" | "openai")}>Connection settings</button>` : nothing}
-      </div>
-    </div>
-  `;
 }
 
 function desktopRow(): TemplateResult {
@@ -659,7 +549,7 @@ function settingsNav(section: string): TemplateResult {
 function generalPane(): TemplateResult {
   return html`
     <div class="settings-general">
-      ${titledSection("Plan", aiAccountsRow())} ${titledSection("Appearance", themeRow())}
+      ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)} ${titledSection("Appearance", themeRow())}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
@@ -727,5 +617,4 @@ export function renderSettings(): void {
   if (section !== settingsRoute(SETTINGS_BASE).view) history.replaceState(null, "", SETTINGS_BASE);
   drawSettings();
   if (section !== "general") void mountAdmin();
-  void loadAiStatus();
 }

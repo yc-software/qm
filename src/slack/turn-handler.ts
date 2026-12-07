@@ -50,7 +50,7 @@ import type { BotIdentity, Directory } from "./directory.ts";
 import type { Mirror } from "./mirror.ts";
 import type { ConversationSerializer } from "./conversation-view.ts";
 import { reactionTallies } from "./conversation-view.ts";
-import type { SlackMessageEvent, SlackReactionEvent } from "./payloads.ts";
+import type { SlackHistoryMessage, SlackMessageEvent, SlackReactionEvent } from "./payloads.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { AckEmojiPicker } from "./ack-emoji.ts";
 import { slackSurfaceOrigin } from "../surfaces/slack/adapter.ts";
@@ -118,6 +118,7 @@ function channelLocation(
 export function createTurnHandler(deps: {
   accountId?: string;
   personaId?: string;
+  siblings?(): BotIdentity[];
   externalAccess?: ExternalSlackAccess;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
@@ -163,7 +164,8 @@ export function createTurnHandler(deps: {
     before?: string,
   ): Promise<boolean> {
     const cached = threads.get(channel, threadTs);
-    if (cached !== undefined) return cached;
+    const others = deps.siblings?.() ?? [];
+    if (cached === false || (cached && !others.length)) return cached;
     try {
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
@@ -175,11 +177,18 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const present = threadHasBotStake(messages, ids.botUserId, ids.ownBotId);
+      const latest = (bot: BotIdentity) =>
+        messages.reduce(
+          (at: string, m: SlackHistoryMessage) =>
+            m.ts && m.ts > at && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m.ts : at,
+          "",
+        );
+      const mine = latest(ids);
+      const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
-      return present;
-    } catch {
-      return false;
+      return present && !others.some((s) => latest(s) > mine);
+    } catch (error) {
+      return swallowAs("slack: thread stake read", false)(error);
     }
   }
 
@@ -198,7 +207,7 @@ export function createTurnHandler(deps: {
       (classified.actor.isExternalGuest || classified.actor.isBot || !inc.userId || inc.synthetic)
     )
       return;
-    if (deps.personaId && inc.unprompted) return;
+    if (deps.personaId && inc.synthetic) return;
     if (deps.externalAccess && inc.unprompted) inc = { ...inc, unprompted: false };
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
@@ -255,6 +264,7 @@ export function createTurnHandler(deps: {
       threadTs: replyThreadTs,
       reactable: () => allowedTs,
       ...(deps.webUiPublicUrl ? { webUiPublicUrl: deps.webUiPublicUrl } : {}),
+      appPersonaId: deps.personaId,
       ...(core.readSurfaceMessages ? { readSurfaceMessages: core.readSurfaceMessages.bind(core) } : {}),
       ...(deps.onEngaged ? { onEngaged: deps.onEngaged } : {}),
       ...(deps.onSettled ? { onSettled: deps.onSettled } : {}),

@@ -11,7 +11,7 @@ import { createDecisionBackend } from "./decisions/providers.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
-import { slackApprovalCardRoute } from "./slack/approval-cards.ts";
+import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
@@ -45,11 +45,13 @@ import { createLoopIngress, type LoopIngressService, type LoopIngress, type Ingr
 import { createGmailPushClient } from "./loops/gmail-push.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
+import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "./memory/tidy.ts";
 import { createRuntimeService } from "./agent/runtime-control.ts";
 import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
+  isSubagentThreadRef,
   sessionTreeWorking,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
@@ -329,6 +331,7 @@ import { createMemoryStrategy } from "./memory/strategy.ts";
 import { createOrchestrator, egressClaimAllowingControlPlane, type OrchestratorDeps } from "./core/orchestrator.ts";
 import {
   mintCapabilityToken,
+  hydrateCapabilityMembers,
   CAPABILITY_TTL_MS,
   CREDENTIAL_BROKER_AUD,
   APP_CREDENTIAL_TTL_MS,
@@ -353,6 +356,7 @@ import { createReaper, REAPER_LEASE_KEY, type Reaper } from "./runs/reaper.ts";
 import { createSweeper as createUntrackedSweeper } from "./util/sweeper.ts";
 import { createPostgresProcessRegistry, type ProcessRegistry } from "./processes/process-registry.ts";
 import { createSessionWork } from "./sessions/session-work.ts";
+import { createSharedChats, managedGroupsOf } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
@@ -471,6 +475,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
   suggestedActivities?: ReturnType<typeof createSuggestedActivityService>;
+  todos?: ReturnType<typeof createTodoService>;
   app: App;
   brokeredTools: readonly BrokeredLayerTool[];
   deploymentLayerStore: DeploymentLayerStore;
@@ -920,12 +925,17 @@ export function buildApp(
       ? createSdkRenderClient({ apiKey: config.renderSandbox.apiKey, workspaceId: config.renderSandbox.workspaceId })
       : undefined;
   const renderBaseStore = processMap<StoredRenderBase>("render_sandbox_bases");
+  const renderImages = [
+    config.renderSandbox.image,
+    ...Object.values(config.sandboxImages).map((refs) => refs.render),
+  ].filter((ref): ref is string => !!ref);
   const renderBaseFor = (client: NonNullable<typeof renderClient>, image: string, chosenImage?: string) =>
     createRenderBase({
       client,
       store: renderBaseStore,
       image,
       ...(chosenImage ? { chosenImage } : {}),
+      keepImages: renderImages,
       hold: (work) => leaderLease.hold(`render:sandbox-base:${image}`, work),
       onError: sandboxOnError,
     });
@@ -1648,7 +1658,8 @@ export function buildApp(
           lock: advisoryLock,
           signals: runSignals,
           ...(processes ? { sweepProcesses: () => processReaper!.sweepNow() } : {}),
-          authorize: async (claims) => {
+          authorize: async (rawClaims) => {
+            const claims = await hydrateCapabilityMembers(rawClaims, runs);
             await identity.refresh();
             return (
               identity.isInternal(identity.classify(claims.actorId)) &&
@@ -1865,6 +1876,21 @@ export function buildApp(
     isActiveMember,
     advisoryLock,
   });
+  const sharedChats = createSharedChats({
+    sessions,
+    files,
+    acl,
+    runs,
+    get approvals() {
+      return approvals;
+    },
+    advisoryLock,
+    member: (principalId) => {
+      const principal = identity.classify(principalId);
+      return identity.isInternal(principal) ? principal : null;
+    },
+  });
+  const managedGroups = managedGroupsOf(projects, sharedChats.directory);
   const personaStore = createPostgresPersonaStore(databaseUrl);
   const personas = createPersonaService({
     store: personaStore,
@@ -1874,7 +1900,7 @@ export function buildApp(
     sessions,
     isActive: isActiveMember,
     memberOf: (principalId, scopes) =>
-      currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
+      currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot
@@ -1883,6 +1909,7 @@ export function buildApp(
           routeModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_route"),
         }
       : {}),
+    hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
   });
   const personaHandover = createPersonaHandover({
     store: personaStore,
@@ -1890,17 +1917,17 @@ export function buildApp(
     orgAdmins: async () => (await admin.listGrants(ambientTenant())).filter((grant) => grant.role === "org_admin"),
     auditLog,
   });
-  const canReadScope = createCanReadScope({ managedGroups: projects, directory, identity, teams, sessions, personas });
-  const canWriteScope = createCanWriteScope({ managedGroups: projects, directory, identity, teams, personas });
+  const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
+  const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
   const isOrgAdmin = async (principalId: string): Promise<boolean> =>
     (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
-  const canManageScope = createCanManageScope({ managedGroups: projects, directory, identity, sessions, personas });
+  const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
   const managesArtifactHome = createManagesArtifactHome(
-    { managedGroups: projects, directory, identity, teams, personas },
+    { managedGroups, directory, identity, teams, personas },
     canManageScope,
   );
-  const currentScopeMembers = createCurrentScopeMembers({ managedGroups: projects, directory, identity });
-  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups: projects, directory, identity });
+  const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
+  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups, directory, identity });
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
   membership.canUseSandboxScope = async (actorId, scopeId) =>
@@ -2041,9 +2068,9 @@ export function buildApp(
       const generic = genericChatApprovalCardRoute(request);
       if (generic) return generic;
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
-      const home = (await sessions.get(sessionId))?.surface;
-      if (home === "web" || home === "swarm") return undefined;
-      return slackApprovalCardRoute(request);
+      const session = await sessions.get(sessionId);
+      if (session?.surface === "web" || session?.surface === "swarm") return undefined;
+      return slackApprovalCard({ personas, errors }, request, session);
     },
   );
   let securityScreener = overrides.securityScreener;
@@ -2075,8 +2102,8 @@ export function buildApp(
     const scope = resolution.scopeFor(request.conversation, request.actor);
     if (!(await canActInScope(request, scope))) throw new Error("session actor no longer has scope access");
     const ref = request.conversation.channelRef;
-    if (request.conversation.kind !== "group" || !ref || !projects.recognizes(ref)) return request;
-    const version = await projects.version(ref);
+    if (request.conversation.kind !== "group" || !ref || !managedGroups.recognizes(ref)) return request;
+    const version = await managedGroups.version(ref);
     const audience = await currentScopeMembers(scope);
     if (
       !version ||
@@ -2118,9 +2145,11 @@ export function buildApp(
     prepareRequest: prepareSessionRequest,
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
+    roomAudience: (capability) => app.roomAudience(capability),
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
+      canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
     },
     async validateRuntime(input, scope) {
@@ -2150,14 +2179,17 @@ export function buildApp(
     },
   });
   const uiState = artifactMap<PersistedUiState>("web_ui_state");
+  const cachedMessages: Pick<SurfaceCache, "readMessages"> = {
+    readMessages: (container, opts) => surfaceCache.readMessages(container, opts),
+  };
   const surfaces = createSurfaceRegistry({
     surfaces: [
-      createSlackSurface({ deliveries }),
+      createSlackSurface({ deliveries, surfaceCache: cachedMessages }),
       ...(config.genericChat
         ? [
             createGenericChatSurface({
               deliveries,
-              surfaceCache: { readMessages: (container, opts) => surfaceCache.readMessages(container, opts) },
+              surfaceCache: cachedMessages,
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
             }),
@@ -2242,8 +2274,8 @@ export function buildApp(
     resolveSessionRuntime,
     directory,
     isCurrentSharedScopeMember,
-    currentScopeMembers: createCurrentScopeMembers({ managedGroups: projects, directory, identity }, true),
-    managedGroups: projects,
+    currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
+    managedGroups,
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
@@ -2412,6 +2444,8 @@ export function buildApp(
     directory,
     ...(emailAuthMembers?.length ? { emailAuthMembers } : {}),
     projects,
+    managedGroups,
+    sharedChats,
     personas,
     personaHandover,
     environments,
@@ -2546,8 +2580,7 @@ export function buildApp(
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
   runs.onTerminal((run) => {
-    if (run.sessionId.startsWith("agent:main:subagent:"))
-      void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
+    if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
     void wakeForUnreadMail(subagentMail, run).catch(swallowAs("sessions: unread mail wake", undefined));
   });
   const sweepSessionReturns = async () => {
@@ -2594,7 +2627,8 @@ export function buildApp(
           unansweredReply: genericChatNotices.unanswered,
           guestReply: genericChatNotices.guest,
           turns: genericChatTurns,
-          registerGroup: (groupId, principalIds) => directory.upsertGroup(groupId, principalIds, GENERIC_CHAT),
+          registerGroup: (groupId, principalIds, observedAt) =>
+            directory.upsertGroup(groupId, principalIds, GENERIC_CHAT, observedAt),
           onAction: createGenericChatApprovals({
             client: genericChatClient,
             app,
@@ -2800,7 +2834,8 @@ export function buildApp(
   });
   const scheduler = createScheduler({
     admittedWork,
-    skipFire: async (cron) => (await memoryTidy.skipFire(cron)) ?? suggestedActivities.skipFire(cron),
+    skipFire: async (cron) =>
+      (await memoryTidy.skipFire(cron)) ?? (await suggestedActivities.skipFire(cron)) ?? todos.skipFire(cron),
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime, "cron"),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
@@ -2831,6 +2866,7 @@ export function buildApp(
     enabled: config.suggestedActivitiesEnabled === true,
     ...(config.suggestedActivitiesContext ? { context: config.suggestedActivitiesContext } : {}),
   });
+  const todos = createTodoService({ store: artifactMap<TodoProfile>("todo_profiles"), sessions, crons, scheduler });
   cronChanged.notify = (id) => scheduler.notifyChanged(id);
   orchestratorDeps.control = createControlService(app, scheduler);
   orchestratorDeps.validateScheduledRuntime = (scope, choice, purpose) =>
@@ -3244,6 +3280,7 @@ export function buildApp(
     appPageViews,
     browserSessionStore,
     ...(config.suggestedActivitiesEnabled && config.backgroundWorkEnabled ? { suggestedActivities } : {}),
+    ...(config.backgroundWorkEnabled ? { todos } : {}),
     drain,
     uiState,
     ...(apns ? { apns } : {}),

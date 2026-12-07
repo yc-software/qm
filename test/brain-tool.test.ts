@@ -4,10 +4,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { zeroUsage } from "../src/model/model-runtime.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { Agent } from "../src/agent/agent.ts";
+import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
-import { turnToolRef } from "../src/agent/turn-open.ts";
+import { openTurnPrompt, turnToolRef } from "../src/agent/turn-open.ts";
+import { createGrindMeter } from "../src/agent/goal.ts";
+import { createStepRecorder, recordingTools } from "../src/agent/step-recorder.ts";
+import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { turnAuthority } from "../src/memory/memory-service.ts";
@@ -23,9 +27,21 @@ import { withBrainTools } from "../src/resolution/turn-context.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { mintCapabilityToken } from "../src/auth/capability-token.ts";
+import { createPostgresEnvironmentStore } from "../src/environments/environment-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { previouslyShown } from "../src/memory/recall-delta.ts";
 
 type Row = Record<string, unknown>;
-type Step = { search: string } | { call: { server?: string; tool: string; args?: Row } } | "revoke" | "crash";
+type Step =
+  | ((turn: AgentTurnInput) => Promise<void>)
+  | { search: string }
+  | { memory: string }
+  | { call: { server?: string; tool: string; args?: Row } }
+  | "revoke"
+  | "crash";
 interface Call {
   tool: string;
   args: Row;
@@ -60,12 +76,22 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
   const calls: Call[] = [];
   const failures = new Map<string, CallToolResult | number>();
   const pages: Row[] = [];
+  const facts = new Map<string, string>();
+  const access: Row = { member: null, groups: [], audience: null, relaxation: "none" };
+  const serverInfo = { name: "gbrain", version: "0.60.704.0" };
   const server = await startMcpTestServer(t, {
     tools: contractListing,
+    serverInfo,
     clients: { qm: "brain-secret" },
     call: async (tool, args, _authorization, actor) => {
       calls.push({ tool, args, ...(actor ? { actor } : {}) });
-      if (tool === "memory_recall") return { content: [] };
+      if (tool === "memory_recall") {
+        const text = facts.get(String(args.source_id ?? "dm"));
+        return {
+          ...gbrainAnswer({ facts: text ? [{ id: "1", text, arm: "ranked", own_page: false }] : [] }),
+          _meta: { access },
+        };
+      }
       const failure = failures.get(String(args.query ?? tool));
       if (typeof failure === "number") await sleep(failure);
       else if (failure) return failure;
@@ -76,35 +102,83 @@ async function gbrain(t: { after(fn: () => Promise<void>): void }) {
       return gbrainAnswer({ tool, args, results: [PRIYA] });
     },
   });
-  return Object.assign(server, { calls, failures, pages });
+  return Object.assign(server, { calls, failures, pages, facts, serverInfo, access });
 }
 
 async function brainApp(t: { after(fn: () => Promise<void>): void }, config = testConfig()) {
   const [acme, beta] = await Promise.all([gbrain(t), gbrain(t)]);
   const script: Step[] = [];
-  const runs: Array<{ prompt: string; environment?: string; texts: string[] }> = [];
+  const runs: Array<{ prompt: string; environment: string; history: string; texts: string[] }> = [];
   const mock = createMockAgent();
   const agent: Agent = {
     ...mock,
     async runTurn(input) {
-      const tools = createAgentTools(turnToolRef(input), input.mcpTools?.length ? { mcpTools: input.mcpTools } : {});
-      const run = { prompt: input.systemPrompt, environment: input.environment, texts: [] as string[] };
+      const ref = turnToolRef(input);
+      const writes: Promise<unknown>[] = [];
+      const recorder = createStepRecorder(input, (write) => {
+        writes.push(write());
+      });
+      ref.emit = recorder.emit;
+      const tools = recordingTools(
+        createAgentTools(ref, { controlTools: true, ...(input.mcpTools?.length ? { mcpTools: input.mcpTools } : {}) }),
+        () => recorder,
+      );
+      const { modelPrompt } = await openTurnPrompt({
+        entry: { ref: turnToolRef(input) },
+        turn: input,
+        continueTurn: true,
+        grindMeter: createGrindMeter(),
+      });
+      const run = {
+        prompt: input.systemPrompt,
+        environment: modelPrompt,
+        history: JSON.stringify(reconstructMessagesFromHistory(input.history)),
+        texts: [] as string[],
+      };
       runs.push(run);
       if (script[0] === "crash") throw new NonRetryableTurnError(String(script.shift()));
       if (!script.length) return mock.runTurn(input);
       await input.emit({ kind: "UserMessage", text: input.input, author: input.runtimeActorId ?? null, body: {} });
       for (const step of script.splice(0)) {
+        if (typeof step === "function") {
+          await step(input);
+          continue;
+        }
         if (typeof step === "string") {
           await admin("DELETE", "/v1/admin/memory-registry/bindings/acme");
           continue;
         }
-        const tool = tools.find(({ name }) => name === ("search" in step ? "tool_search" : "mcp_call"));
+        let name: string;
+        let params: Row;
+        if ("memory" in step) {
+          name = "memory";
+          params = { action: "search", query: step.memory };
+        } else if ("search" in step) {
+          name = "tool_search";
+          params = { query: step.search };
+        } else {
+          name = "mcp_call";
+          params = step.call;
+        }
+        const tool = tools.find((candidate) => candidate.name === name);
         if (!tool) {
           run.texts.push("[no connector tools]");
           continue;
         }
-        const params = "search" in step ? { query: step.search } : step.call;
-        const result = await tool.execute(randomUUID(), params as never, undefined, undefined, {} as never);
+        const id = randomUUID();
+        if ("memory" in step)
+          recorder.assistant({
+            role: "assistant",
+            content: [{ type: "toolCall", id, name: tool.name, arguments: params }],
+            api: "anthropic-messages",
+            model: "test",
+            provider: "anthropic",
+            usage: zeroUsage(),
+            stopReason: "toolUse",
+            timestamp: Date.now(),
+          });
+        const result = await tool.execute(id, params as never, undefined, undefined, {} as never);
+        await Promise.all(writes);
         run.texts.push(result.content.map((block) => ("text" in block ? block.text : "")).join("\n"));
       }
       await input.emit({ kind: "AgentMessage", text: "done" });
@@ -155,7 +229,7 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
     });
     return runs.length > before ? runs.at(-1)! : undefined;
   };
-  return { built, acme, beta, admin, bind, turn };
+  return { built, acme, beta, admin, bind, turn, base: `http://localhost:${(server.address() as AddressInfo).port}` };
 }
 
 const lookups = (brain: { calls: Call[] }) => {
@@ -174,6 +248,244 @@ const MENTION = { text: "Lunch with <@U2>?" };
 const U2 = [{ principalId: "U2", displayName: "Priya Raman", type: "internal" as const }];
 const WIDGET = "acme:default:companies/widget-co — Widget Co";
 const asks = (brain: { calls: Call[] }, tool: string) => brain.calls.filter((call) => call.tool === tool);
+
+test("a captionless personal turn keeps the earlier conversation out of automatic MCP reads", async (t) => {
+  const { acme, turn } = await brainApp(t);
+  const conversation = { kind: "dm" as const, threadRef: "dm:U1:captionless" };
+  await turn([], { conversation, text: "Remember the previous fixture message" });
+  const before = acme.calls.length;
+  await turn([], { conversation, text: "Attachment envelope", envelopeWrapped: true, displayText: "" });
+  assert.deepEqual(
+    acme.calls.slice(before).filter(({ tool }) => tool === "query" || tool === "memory_recall"),
+    [],
+  );
+});
+
+test("the same member recalls only the room and company sources in an internal channel turn", async (t) => {
+  const config = testConfig();
+  const { acme, beta, turn, admin, built, base } = await brainApp(t, config);
+  acme.facts.set("dm", "Private train ticket");
+  beta.facts.set("atlas", "Atlas room milestone");
+  beta.facts.set("company", "Company picnic timetable");
+  await admin("PUT", "/v1/admin/memory-registry/brains/beta", {
+    preset: "gbrain-scope-v5",
+    url: "https://brain.beta.example/mcp",
+    clientId: "qm",
+    clientSecret: "brain-secret",
+    label: "Shared",
+  });
+  for (const [id, scope] of [
+    ["atlas", "channel:C1"],
+    ["company", "org"],
+  ])
+    await admin("PUT", `/v1/admin/memory-registry/bindings/${id}`, { brain: "beta", scope, sourceId: id });
+  assert.match((await turn([]))!.environment!, /Private train ticket/);
+  assert.equal(beta.calls.length, 0);
+  const dmCalls = acme.calls.length;
+  const members = [{ externalId: "U1" }, { externalId: "U2" }];
+  const room = { kind: "channel" as const, channelRef: "C1", audience: members, publishMembers: members };
+  const unknown = await turn([], { conversation: { ...room, threadRef: "unconfirmed-room" } });
+  assert.doesNotMatch(unknown!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
+  assert.equal(beta.calls.length, 0);
+  await built.directory.replace(
+    members.map(({ externalId: id }) => ({ principalId: id, displayName: id, type: "internal" })),
+  );
+  const syncRoom = (isPrivate: boolean) =>
+    built.directory.replaceChannels(
+      [
+        { channelId: "C1", name: "atlas", isPrivate },
+        { channelId: "C2", name: "other", isPrivate: true },
+      ],
+      ["C1", "C2"].flatMap((channelId) => members.map(({ externalId }) => ({ channelId, principalId: externalId }))),
+      undefined,
+      ["C1", "C2"],
+    );
+  await syncRoom(false);
+  const visible = (await turn([], { conversation: { ...room, threadRef: "internal-room" } }))!.environment!;
+  assert.match(visible, /Atlas room milestone/);
+  assert.match(visible, /Company picnic timetable/);
+  assert.doesNotMatch(visible, /Private train ticket/);
+  assert.deepEqual(beta.calls.map(({ tool, args, actor }) => [tool, args.source_id, actor]).sort(), [
+    ["memory_recall", "atlas", "U1"],
+    ["memory_recall", "company", "U1"],
+  ]);
+  const guest = {
+    ...room,
+    threadRef: "guest-room",
+    publishMembers: [...members, { externalId: "V1", isExternalGuest: true }],
+  };
+  assert.doesNotMatch(
+    (await turn([], { conversation: guest }))!.environment ?? "",
+    /Private train ticket|Atlas room milestone|Company picnic timetable/,
+  );
+  assert.equal(beta.calls.length, 2);
+  assert.equal(acme.calls.length, dmCalls);
+  beta.serverInfo.version = "0.60.703.0";
+  const older = await turn([], { conversation: { ...room, threadRef: "before-scope-contract" } });
+  assert.doesNotMatch(older!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
+  assert.equal(beta.calls.length, 2);
+  beta.serverInfo.version = "0.60.704.0";
+  beta.access.member = "linked-member";
+  const asMember = await turn([], { conversation: { ...room, threadRef: "wrong-client" } });
+  assert.doesNotMatch(asMember!.environment ?? "", /Atlas room milestone|Company picnic timetable/);
+  assert.equal(beta.calls.length, 4);
+  beta.access.member = null;
+  await built.featureFlags.setEnabled("team_scopes", "org:default-org", true, "admin");
+  await built.teams!.apply(testTenant, { id: "eng", addMembers: ["U1", "U2"] }, "admin");
+  await admin("PUT", "/v1/admin/memory-registry/bindings/eng", { brain: "beta", scope: "team:eng", sourceId: "eng" });
+  beta.facts.set("eng", "Engineering team handbook");
+  const teamRoom = { ...room, audience: [members[0]!], threadRef: "team-room" };
+  const token = await mintCapabilityToken(
+    {
+      actorId: "U1",
+      scopeId: "channel:C1",
+      audienceScopeId: "channel:C1",
+      exp: Date.now() + 60_000,
+      internalAudience: true,
+      personAuthority: true,
+      memory: { read: ["team:eng", "team:ops", "channel:C1"] },
+      members: members.map(({ externalId }) => ({ id: externalId, type: "internal", teamIds: ["eng"] })),
+    },
+    TEST_CAPABILITY_SECRET,
+  );
+  const search = async () => {
+    const searched = await fetch(`${base}/v1/memory/search`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-agent-capability": token },
+      body: JSON.stringify({ query: "handbook" }),
+    });
+    const response = await searched.text();
+    assert.equal(searched.status, 200, response);
+    return response;
+  };
+  await built.memory.capture(
+    "channel:C1",
+    ["Local room handbook"],
+    Date.now(),
+    { actorId: "U1", context: "conversation" },
+    { mode: "explicit" },
+  );
+  for (const isPrivate of [false, true]) {
+    await syncRoom(isPrivate);
+    const automatic = await turn([], { conversation: { ...teamRoom, isPrivate, threadRef: `team-${isPrivate}` } });
+    assert.equal(automatic!.environment.includes("Engineering team handbook"), isPrivate);
+    const calls: number = beta.calls.length;
+    const response = await search();
+    assert.match(response, /Local room handbook/);
+    assert.doesNotMatch(response, /Engineering team handbook|Atlas room milestone/);
+    assert.equal(beta.calls.length, calls);
+  }
+  const outsider = {
+    ...teamRoom,
+    isPrivate: true,
+    threadRef: "not-all-engineers",
+    publishMembers: [...members, { externalId: "U3" }],
+  };
+  assert.doesNotMatch((await turn([], { conversation: outsider }))!.environment!, /Engineering team handbook/);
+  await built.teams!.apply(testTenant, { id: "ops", addMembers: ["U1", "U2"] }, "admin");
+  await admin("PUT", "/v1/admin/memory-registry/bindings/ops", { brain: "beta", scope: "team:ops", sourceId: "ops" });
+  const reads: unknown[] = [];
+  await turn(
+    [
+      async ({ tools }) => {
+        const rosters = t.mock.method(built.directory, "conversationMembers");
+        const teamReads = t.mock.method(built.teams!, "forTurn");
+        const modelSearch = async () => (await tools.memorySearch("handbook"))!.hits.join("\n");
+        reads.push(await modelSearch());
+        await built.teams!.apply(testTenant, { id: "eng", drop: ["U2"] }, "admin");
+        reads.push(await modelSearch(), rosters.mock.callCount(), teamReads.mock.callCount());
+        teamReads.mock.restore();
+        rosters.mock.restore();
+        const unavailable = t.mock.method(built.teams!, "forTurn", async () => {
+          throw new Error("team store unavailable");
+        });
+        reads.push(await modelSearch());
+        unavailable.mock.restore();
+      },
+    ],
+    { conversation: { ...teamRoom, isPrivate: true, threadRef: "model-team-search" } },
+  );
+  assert.match(String(reads[0]), /Engineering team handbook/);
+  assert.doesNotMatch(String(reads[1]), /Engineering team handbook/);
+  assert.deepEqual(reads.slice(2, 4), [2, 2]);
+  assert.match(String(reads[4]), /Atlas room milestone/);
+  await built.memory.capture(
+    "channel:C1",
+    ["Atlas notebook milestone"],
+    Date.now(),
+    { actorId: "U1", context: "conversation" },
+    { mode: "explicit" },
+  );
+  const explicit = (await turn([{ memory: "milestone" }], {
+    conversation: { ...room, threadRef: "internal-room" },
+    text: "milestone",
+  }))!;
+  assert.match(explicit.texts.join("\n"), /Atlas room milestone/);
+  assert.match(explicit.texts.join("\n"), /Atlas notebook milestone/);
+  assert.equal(explicit.environment.split("## What you remember").length - 1, 1);
+  const session = (await built.sessions.getByThread("internal-room"))!;
+  const screens = (await built.sessions.listLlmRequests(session.id)).filter((rec) => rec.model === "mock-security");
+  assert.ok(screens.some((rec) => rec.promptHash === null));
+  assert.doesNotMatch(JSON.stringify(screens), /Atlas room milestone/);
+  await t.test("a member's DM recalls the room notebook and messages without its bound brain", async () => {
+    const roomItems = await built.sessions.getItems(session.id);
+    assert.ok(previouslyShown(roomItems).some((row) => row.scope === "channel:C1" && row.id));
+    assert.ok(previouslyShown(roomItems).every((row) => !row.provider));
+    assert.ok(roomItems.every((item) => item.body.roomSources === undefined));
+    const cache = createPostgresSurfaceCache(config.databaseUrl!);
+    try {
+      await cache.ingest([{ container: "C1", ts: "100.1", text: "Atlas message milestone", createdAt: Date.now() }]);
+    } finally {
+      await cache.close();
+    }
+    const before = beta.calls.length;
+    const threadRef = "dm:U1:atlas";
+    const dm = (await turn([{ memory: "milestone" }], { conversation: { kind: "dm", threadRef }, text: "milestone" }))!;
+    for (const output of [dm.environment, dm.texts.join("\n")]) {
+      assert.match(output, /Atlas notebook milestone/);
+      assert.match(output, /Atlas message milestone/);
+      assert.doesNotMatch(output, /Atlas room milestone|Company picnic timetable/);
+    }
+    assert.equal(beta.calls.length, before);
+    const dmItems = await built.sessions.getItems((await built.sessions.getByThread(threadRef))!.id);
+    assert.deepEqual(dmItems.find((item) => item.kind === "UserMessage")?.body.roomSources, ["channel:C1"]);
+    const shown = previouslyShown(dmItems).filter((row) => row.scope === "channel:C1");
+    assert.ok(shown.some((row) => row.id) && shown.some((row) => row.ts === "100.1"));
+    assert.ok(shown.every((row) => !row.provider));
+  });
+  await admin("PUT", "/v1/admin/memory-registry/bindings/atlas", {
+    brain: "beta",
+    scope: "channel:C1",
+    sourceId: "replacement",
+  });
+  beta.facts.set("replacement", "Revised room milestone");
+  const rebound = (await turn([], { conversation: { ...room, threadRef: "internal-room" } }))!;
+  assert.match(rebound.environment, /Revised room milestone/);
+  assert.match(rebound.history, /Prep me for Priya/);
+  const searches = JSON.parse(rebound.history).filter((message: { role: string }) => message.role === "toolResult");
+  assert.match(JSON.stringify(searches), /Atlas notebook milestone/);
+  assert.doesNotMatch(rebound.history + rebound.environment, /Atlas room milestone/);
+  const environments = createPostgresEnvironmentStore(testDatabaseUrl());
+  await environments.create({ id: "channel:C2" });
+  await environments.attach("channel:C1", "channel:C2", "admin");
+  await admin("PUT", "/v1/admin/memory-registry/bindings/foreign", {
+    brain: "beta",
+    scope: "channel:C2",
+    sourceId: "foreign",
+  });
+  beta.facts.set("foreign", "Other room handbook");
+  const foreign = await turn([], { conversation: { ...teamRoom, threadRef: "attached-room" } });
+  assert.doesNotMatch(foreign!.environment ?? "", /Other room handbook/);
+  const before = beta.calls.length;
+  const blob = await built.blobTransfer.put(Buffer.from("Attached notes"));
+  const attachmentOnly = await turn([], {
+    conversation: { ...room, threadRef: "wrapped-empty" },
+    text: "",
+    attachments: [{ name: "notes.txt", mimetype: "text/plain", blobId: blob.blobId, sizeBytes: blob.sizeBytes }],
+  });
+  assert.ok(attachmentOnly);
+  assert.equal(beta.calls.length, before);
+});
 
 test("the person's own DM gets each brain's read-only tools through the connector bridge, called as them with the arguments as sent and acting_user pinned to them", async (t) => {
   const { acme, turn } = await brainApp(t);
@@ -249,10 +561,7 @@ test("a brain sharing a connector's id is listed beside it, a tool whose cleaned
     description: "Who someone is",
     inputSchema: { type: "object", properties: { query: {}, intent: {} }, required: ["query"] },
   };
-  const connector = connectorTool({ id: "acme", name: "Acme", readOnly: false }, undefined, {
-    ...whoisTool,
-    name: "search",
-  });
+  const connector = connectorTool({ id: "acme", name: "Acme", readOnly: false }, {}, { ...whoisTool, name: "search" });
   const brains = ["acme", "team", "mine"].map((id) => ({
     id,
     label: id,

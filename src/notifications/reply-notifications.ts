@@ -1,5 +1,6 @@
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
+import { plainMentions } from "../sessions/mention-text.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { scopeId } from "../types.ts";
@@ -59,7 +60,7 @@ export function watchReplyNotices(deps: {
     const notices = claims.map((claim) => ({
       principalId: claim.principalId,
       threadRef: event.threadRef,
-      notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: claim.text.trim() },
+      notice: { sessionId, title: claim.title?.trim() || UNTITLED, body: plainMentions(claim.text).trim() },
     }));
     for (const { principalId, notice } of notices)
       deps.bus.emit({

@@ -1,6 +1,7 @@
 import { grantStanding, type AdminGrant } from "../../../admin/admin-grant-store.ts";
 import { AdminError, trustedSubjectPrincipal } from "../../../admin/admin-service.ts";
 import { inTenant } from "../../../tenants/claim.ts";
+import { isTenantId } from "../../../tenants/context.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { personKey, samePerson, samePersonMatcher } from "../../../directory/person.ts";
 import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
@@ -264,13 +265,15 @@ export async function offboardTrustedSubject(ctx: ApiCtx): Promise<void> {
   const input = isObj(body) ? body : null;
   if (
     !input ||
-    Object.keys(input).some((k) => k !== "subject" && k !== "apply") ||
+    Object.keys(input).some((k) => k !== "subject" && k !== "apply" && k !== "tenant") ||
     typeof input.subject !== "string" ||
-    !["boolean", "undefined"].includes(typeof input.apply)
+    !["boolean", "undefined"].includes(typeof input.apply) ||
+    (input.tenant !== undefined && !isTenantId(input.tenant))
   )
     return sendJson(res, 400, {
       error: "bad_request",
-      message: "body is { subject: string, apply?: boolean }; omit apply to preview",
+      message:
+        "body is { subject: string, apply?: boolean, tenant?: string }; omit apply to preview, omit tenant for every workspace",
     });
   let principalId: string;
   try {
@@ -281,7 +284,9 @@ export async function offboardTrustedSubject(ctx: ApiCtx): Promise<void> {
   }
   const apply = input.apply === true;
   const workspaces = [];
-  for (const { id, brandName } of await tenantsFor(principalId)) {
+  for (const { id, brandName } of (await tenantsFor(principalId)).filter(
+    ({ id }) => input.tenant === undefined || id === input.tenant,
+  )) {
     const workspace = { tenant: id, ...(brandName ? { name: brandName } : {}) };
     try {
       const result = await inTenant(id, async (tenant) => {

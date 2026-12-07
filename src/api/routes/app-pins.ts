@@ -33,7 +33,7 @@ async function pinsFor(ctx: ApiCtx, person: string) {
     store: ctx.deps.appPins,
     lock: ctx.deps.advisoryLock,
     origins: webUiOrigins(ctx.deps.publicWebUrl),
-    defaultSeeds: (await inboxPreviewEnabled(ctx.deps, person)) ? ["calendar"] : [],
+    defaultSeeds: (await inboxPreviewEnabled(ctx.deps, person)) ? ["todos", "calendar"] : [],
   });
 }
 
@@ -74,6 +74,19 @@ export const appPinRoutes: ReadonlyArray<Route<ApiCtx>> = withInternalAudience([
     actor: "person",
     auth: "either",
     handle: pinsRoute((ctx, person, pins) => pins.list(person, accessFor(ctx, person))),
+  },
+  {
+    method: "PUT",
+    path: "/v1/app-pins",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    handle: async (ctx) => {
+      const order = (ctx.body as { order?: unknown } | null)?.order;
+      if (!Array.isArray(order) || !order.every((id) => typeof id === "string"))
+        return sendJson(ctx.res, 400, { error: "invalid_order", message: "order must be a list of pin ids" });
+      return pinsRoute((ctx, person, pins) => pins.reorder(person, order, accessFor(ctx, person)))(ctx);
+    },
   },
   {
     method: "PUT",

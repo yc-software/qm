@@ -321,10 +321,15 @@ test("the personal-account picker preserves composer choices and saves context d
 
     button('[data-loadout-section="add"]').click();
     await tick();
-    const catalog = [...host.querySelectorAll(".loadout-submenu .menu-option")];
-    assert.equal(catalog.length, 2);
-    assert.match(catalog[0]!.textContent ?? "", /Delta/);
-    button(".loadout-back").click();
+    const catalog = [...host.querySelectorAll(".loadout-submenu .menu-option")].map((item) =>
+      item.getAttribute("aria-label"),
+    );
+    assert.ok(catalog.includes("Use Beta"), "presets stay findable in the full model list");
+    assert.ok(catalog.includes("Add Delta to presets"));
+    button('[aria-label="Use Beta"]').click();
+    assert.equal(composer!.currentModelOption()?.value, "beta");
+    assert.equal(composer!.state.effortLevel, "xhigh");
+    button(".loadout-button").click();
 
     pick("Beta").click();
     assert.equal(composer!.currentModelOption()?.value, "beta");
@@ -424,7 +429,7 @@ test("the personal-account picker preserves composer choices and saves context d
     button(".loadout-back").hidden = true;
     const search = host.querySelector<HTMLInputElement>(".loadout-search input")!;
     const results = [...host.querySelectorAll<HTMLButtonElement>(".loadout-submenu .menu-option")];
-    assert.equal(results.length, 2);
+    assert.equal(results.length, 5);
     search.focus();
     search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
     assert.equal(document.activeElement, results.at(-1));

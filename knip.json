@@ -33,7 +33,6 @@
         "scripts/tenant.ts",
         "superserve/templates/qm-agent.ts",
         "superserve/templates/verify-qm-agent.ts",
-        "docs/qa/resource-search-demo.mjs",
         "apps-seed/*/server.mjs",
         "apps-seed/*/public/app.js"
       ],
@@ -65,6 +64,8 @@
     "plugins/web-ui": {
       "entry": [
         "src/shared-session.ts",
+        "src/shell.ts",
+        "src/sessions.ts",
         "src/lazy-katex.ts",
         "src/lazy-hljs.ts",
         "src/hljs-lang-stub.ts",

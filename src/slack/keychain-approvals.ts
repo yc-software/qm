@@ -81,6 +81,7 @@ export async function deliverKeychainCard(
   delivery: { idempotencyKey?: string; destination: { keychainAskId?: string } },
   channel: string,
   threadTs: string | undefined,
+  appPersonaId: string | undefined,
   webUrl?: string,
 ): Promise<void> {
   const id = delivery.destination.keychainAskId!;
@@ -89,7 +90,8 @@ export async function deliverKeychainCard(
   const card = keychainApprovalMessage(view, await keychainApprovalOrigin(view, client, webUrl));
   const key = `ask:${id}:notice`;
   if (delivery.idempotencyKey === key) {
-    await postWithVerify(client, { ...slackReplyArgs(channel, card.text, threadTs), blocks: card.blocks }, key, {
+    const args = slackReplyArgs(channel, card.text, threadTs, { appPersonaId });
+    await postWithVerify(client, { ...args, blocks: card.blocks }, key, {
       verifyFirst: true,
     });
     return;

@@ -1,5 +1,6 @@
 import { item } from "./item-fixture.ts";
 import { browserEnv } from "./browser-env.ts";
+import { welcomeThreadRef } from "../src/welcome-session.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import type { CoreContext, CoreSession, TranscriptPage } from "../src/core-bridge.ts";
@@ -48,6 +49,7 @@ interface HarnessOptions {
   items?: unknown[];
   savedCanvas?: boolean;
   welcome?: boolean;
+  sentWebMessage?: boolean;
   permissions?: string[];
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
@@ -88,7 +90,7 @@ export function connectWidget(): HTMLElement {
 }
 
 export async function harness(opts: HarnessOptions): Promise<Harness> {
-  const session = opts.session ?? SESSION;
+  const session = opts.session ?? (opts.welcome ? { ...SESSION, threadRef: welcomeThreadRef("tester") } : SESSION);
   let transcriptStatus = opts.transcriptStatus;
   const requests: string[] = [];
   const inFlight = new Set<Promise<Response>>();
@@ -174,6 +176,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
           { kind: "partner-chat", label: "Community chat" },
         ],
         ...(opts.welcome ? { welcome: welcomeSeeds } : {}),
+        ...(opts.sentWebMessage ? { hasSentWebMessage: true } : {}),
       });
     if (path === "/api/composio/slack/complete")
       return Response.json({ connected: true, user: "Alice", workspace: "Acme" });
