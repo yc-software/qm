@@ -18,7 +18,7 @@ import { friendlyPrincipal } from "./app-view";
 import { rememberScopeLabels, scopePerson } from "./scope-labels";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import {
-  listTeams,
+  createTeamDirectory,
   peopleResults,
   peopleSearch,
   scopeAvatarTpl,
@@ -229,12 +229,13 @@ export async function openShare(
       if (dialog.isConnected) draw();
     }
   };
+  const teamDir = createTeamDirectory();
   const people = peopleSearch(
     async (term) => {
       error = "";
       const [response, matchedTeams, contexts] = await Promise.all([
         api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(term)}`),
-        listTeams(term).catch(swallowAs("share dialog: teams", [] as TeamMatch[])),
+        teamDir.match(term).catch(swallowAs("share dialog: teams", [] as TeamMatch[])),
         ensureContexts(),
       ]);
       const lower = term.toLowerCase();

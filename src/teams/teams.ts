@@ -97,11 +97,12 @@ export function createPostgresTeamStore(
       const term = query.trim().toLowerCase();
       const bounded = limit !== undefined && Number.isSafeInteger(limit) && limit > 0;
       const rows = await pg.forTenant(tenant).q(
-        `SELECT t.team_id, t.name,
-           (SELECT count(*)::int FROM team_members m WHERE m.tenant_id = t.tenant_id AND m.team_id = t.team_id) AS member_count
+        `SELECT t.team_id, t.name, count(m.principal_id)::int AS member_count
          FROM teams t
+         LEFT JOIN team_members m ON m.tenant_id = t.tenant_id AND m.team_id = t.team_id
          WHERE t.tenant_id = $1
            AND ($2 = '' OR strpos(lower(t.name), $2) > 0 OR strpos(lower(t.team_id), $2) > 0)
+         GROUP BY t.tenant_id, t.team_id, t.name
          ORDER BY
            CASE
              WHEN $2 = '' THEN 0

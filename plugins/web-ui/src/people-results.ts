@@ -21,13 +21,27 @@ export interface TeamMatch {
   memberCount: number;
 }
 
-export async function listTeams(query = "", limit?: number): Promise<TeamMatch[]> {
-  const params = new URLSearchParams();
-  if (query.trim()) params.set("q", query.trim());
-  if (limit !== undefined) params.set("limit", String(limit));
-  const suffix = params.size ? `?${params}` : "";
-  const response = await api<{ teams?: TeamMatch[] }>(`/api/directory/teams${suffix}`);
-  return response.teams ?? [];
+export function createTeamDirectory() {
+  let pending: Promise<TeamMatch[]> | null = null;
+  const load = (): Promise<TeamMatch[]> => {
+    if (!pending)
+      pending = api<{ teams?: TeamMatch[] }>("/api/directory/teams")
+        .then((response) => response.teams ?? [])
+        .catch((err) => {
+          pending = null;
+          throw err;
+        });
+    return pending;
+  };
+  return {
+    load,
+    async match(query: string): Promise<TeamMatch[]> {
+      const term = query.trim().toLowerCase();
+      const teams = await load();
+      if (!term) return teams;
+      return teams.filter((team) => team.name.toLowerCase().includes(term) || team.id.toLowerCase().includes(term));
+    },
+  };
 }
 
 export function teamToMatch(team: TeamMatch): DirectoryMatch {

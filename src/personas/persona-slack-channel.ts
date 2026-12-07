@@ -1,6 +1,6 @@
 import { SLACK_CONVERSATIONS_CREATE_NAME_MAX, slackChannelSlug } from "../../plugins/chassis/src/slack-channel-slug.ts";
 import type { DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
-import { directorySlackId, personIds } from "../directory/person.ts";
+import { directorySlackId } from "../directory/person.ts";
 import { slackApiCall, workspaceSlackBotToken, type SlackWebClientFactory } from "../slack/web-client.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -23,10 +23,7 @@ export interface PersonaSlackDeps {
   slackEnvBotToken?: string;
   slackWebClient?: SlackWebClientFactory;
   teams?: Pick<TeamStore, "memberPrincipalIds">;
-  directory: {
-    getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
-    getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
-  };
+  directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   upsertChannels(
     channels: DirectoryChannel[],
     channelMembers: Array<{ channelId: string; principalId: string }>,
@@ -78,21 +75,13 @@ async function inviteAccessToSlackChannel(
       : [];
   const principals = [...new Set([...personalRefs, ...teamMembers])];
   if (!principals.length) return { invited: 0, principals: [] };
-  const aliases = [...new Set(principals.flatMap((pid) => personIds(pid)))];
-  const [directoryMembers, bySlackId] = await Promise.all([
-    deps.directory
-      .getMany(aliases)
-      .catch(swallowAs("persona slack invite: directory members", new Map<string, DirectoryMember>())),
-    deps.directory
-      .getBySlackIds(aliases)
-      .catch(swallowAs("persona slack invite: directory slack ids", new Map<string, DirectoryMember>())),
-  ]);
+  const members = await deps
+    .directoryMembersFor(principals)
+    .catch(swallowAs("persona slack invite: directory members", new Map<string, DirectoryMember>()));
   const principalBySlackId = new Map<string, string>();
   let missingSlackCount = 0;
   for (const pid of principals) {
-    const matched = personIds(pid)
-      .map((alias) => directoryMembers.get(alias) ?? bySlackId.get(alias))
-      .find((member) => member !== undefined);
+    const matched = members.get(pid);
     const slackId = directorySlackId(matched);
     if (slackId) {
       if (!principalBySlackId.has(slackId)) principalBySlackId.set(slackId, matched?.principalId ?? pid);

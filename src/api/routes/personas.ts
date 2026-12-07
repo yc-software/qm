@@ -234,7 +234,7 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
       ...(ctx.deps.slackEnvBotToken ? { slackEnvBotToken: ctx.deps.slackEnvBotToken } : {}),
       ...(ctx.deps.slackWebClient ? { slackWebClient: ctx.deps.slackWebClient } : {}),
       ...(ctx.deps.teams ? { teams: ctx.deps.teams } : {}),
-      directory: ctx.deps.directory,
+      directoryMembersFor: (ids) => ctx.app.directoryMembersFor(ids),
       upsertChannels: (...args) => ctx.app.upsertChannels(...args),
     },
     principalId,

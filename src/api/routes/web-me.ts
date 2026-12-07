@@ -7,7 +7,7 @@ import { starterActivities } from "../../suggestions/company-seeds.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
-
+import { workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgScope } from "./shared.ts";
 import { modelAuthStatus } from "./user-model-auth.ts";
@@ -59,12 +59,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     [
       permissionsOf(ctx, user),
       app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
-      deps.slackEnvBotToken
-        ? Promise.resolve(true)
-        : deps.slackInstallation
-            .status()
-            .then((s) => s.configured)
-            .catch(swallowAs("web: /me slack installation", false)),
+      workspaceSlackConfigured(deps).catch(swallowAs("web: /me slack installation", false)),
       modelAuthStatus(deps, user),
       resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
       starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),

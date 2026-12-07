@@ -12,8 +12,8 @@ import { resetContextModel } from "./context-model";
 import { resetPersonaSlack } from "./persona-slack";
 import { channelSearch, personaAccessRowTpl, type ChannelMatch, type ChannelSearch } from "./bot-pickers";
 import {
+  createTeamDirectory,
   LISTED_PEOPLE,
-  listTeams,
   peopleResults,
   peopleSearch,
   searchInternalPeople,
@@ -550,12 +550,13 @@ export function showNewPersonaForm(
     search.clear();
     closeFormMenus();
   };
+  const teamDir = createTeamDirectory();
   const search = peopleSearch(
     async (term) => {
       const lower = term.toLowerCase();
       const granted = new Set([selfOwnerScope(), ...state.grants.map((grant) => grant.scopeId)]);
       const [matchedTeams, people] = await Promise.all([
-        listTeams(term).catch(swallowAs("new bot: team search", [] as TeamMatch[])),
+        teamDir.match(term).catch(swallowAs("new bot: team search", [] as TeamMatch[])),
         searchInternalPeople(term),
       ]);
       const teamMatches = matchedTeams.map(teamToMatch);
@@ -595,11 +596,12 @@ export function showNewPersonaForm(
   };
   draw();
   host.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')?.focus();
-  void listTeams("", LISTED_PEOPLE)
+  void teamDir
+    .load()
     .catch(swallowAs("new bot: teams", [] as TeamMatch[]))
     .then((loadedTeams) => {
       if (!host.isConnected) return;
-      state.teams = loadedTeams;
+      state.teams = loadedTeams.slice(0, LISTED_PEOPLE);
       draw();
     });
 }

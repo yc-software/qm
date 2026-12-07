@@ -44,3 +44,12 @@ export async function workspaceSlackBotToken(deps: {
   const managed = await deps.slackInstallation.get();
   return managed?.botToken ?? deps.slackEnvBotToken ?? "";
 }
+
+export async function workspaceSlackConfigured(deps: {
+  slackInstallation: { status?(): Promise<{ configured: boolean }>; get(): Promise<{ botToken?: string } | null> };
+  slackEnvBotToken?: string;
+}): Promise<boolean> {
+  if (deps.slackEnvBotToken) return true;
+  if (deps.slackInstallation.status) return (await deps.slackInstallation.status()).configured;
+  return Boolean((await deps.slackInstallation.get())?.botToken);
+}
