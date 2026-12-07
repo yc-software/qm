@@ -165,6 +165,24 @@ export async function openShare(
     rememberBotAccess(botAccess);
     return personaGrantsOf(botAccess);
   };
+  type ShareResponse = {
+    owner?: string;
+    public?: boolean;
+    externalSharing?: boolean;
+    offers?: typeof offers;
+    grantees: Grant[];
+    labels?: Record<string, string>;
+    names?: Record<string, string>;
+    invitation?: { emailProblem?: string };
+  };
+  const applyShareResponse = (response: ShareResponse) => {
+    if (response.owner) owner = response.owner;
+    publicAccess = response.public === true;
+    if (response.externalSharing !== undefined) externalSharing = response.externalSharing !== false;
+    if (response.offers) offers = response.offers;
+    grantees = response.grantees;
+    rememberScopeLabels(response.labels, response.names);
+  };
   const change = async (scope: string, value: string, email?: string) => {
     if (busy) return;
     closeFormMenus();
@@ -176,19 +194,11 @@ export async function openShare(
         grantees = await updateBotShare(scope, value);
         hooks.onChange?.();
       } else {
-        const response = await api<{
-          public?: boolean;
-          grantees: Grant[];
-          labels?: Record<string, string>;
-          names?: Record<string, string>;
-          invitation?: { emailProblem?: string };
-        }>(endpoint, {
+        const response = await api<ShareResponse>(endpoint, {
           method: "POST",
           body: JSON.stringify({ ...(email ? { email } : { scope }), access: value }),
         });
-        publicAccess = response.public === true;
-        grantees = response.grantees;
-        rememberScopeLabels(response.labels, response.names);
+        applyShareResponse(response);
         hooks.onChange?.();
         if (response.invitation?.emailProblem)
           error = `Access granted, but no invitation email was sent: ${response.invitation.emailProblem}`;
@@ -217,18 +227,7 @@ export async function openShare(
       hooks.onChange?.();
       return;
     }
-    const response = await api<{
-      public?: boolean;
-      grantees: Grant[];
-      labels?: Record<string, string>;
-      names?: Record<string, string>;
-    }>(endpoint, {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-    publicAccess = response.public === true;
-    grantees = response.grantees;
-    rememberScopeLabels(response.labels, response.names);
+    applyShareResponse(await api<ShareResponse>(endpoint, { method: "POST", body: JSON.stringify(body) }));
     hooks.onChange?.();
   };
   const changeGeneral = async (next: GeneralAccess) => {
@@ -546,21 +545,7 @@ export async function openShare(
       grantees = personaGrantsOf(botAccess);
       loaded = true;
     } else {
-      const response = await api<{
-        owner?: string;
-        public?: boolean;
-        externalSharing?: boolean;
-        offers: typeof offers;
-        grantees: Grant[];
-        labels?: Record<string, string>;
-        names?: Record<string, string>;
-      }>(endpoint);
-      if (response.owner) owner = response.owner;
-      publicAccess = response.public === true;
-      externalSharing = response.externalSharing !== false;
-      offers = response.offers;
-      grantees = response.grantees;
-      rememberScopeLabels(response.labels, response.names);
+      applyShareResponse(await api<ShareResponse>(endpoint));
       loaded = true;
     }
   } catch (e) {
