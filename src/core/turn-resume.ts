@@ -49,7 +49,7 @@ export function overtaken(items: readonly Item[], partial: PartialTurn, runId: s
 }
 
 export interface RecordedTurn extends PartialTurn {
-  answer?: { seq: number; text: string; stopped?: true; cancelled?: true; surfaceReplyPending?: true };
+  answer?: { seq: number; text: string; stopped?: true; bareStop?: true; cancelled?: true; surfaceReplyPending?: true };
 }
 
 export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn | null {
@@ -61,11 +61,13 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     const e = items[i]!;
     if (differentTurn(e, items[start]!)) continue;
     if (e.kind === "Stop") {
-      if (e.body.cancelled !== true && (!answer || !answer.stopped)) {
+      if (!answer || !answer.stopped) {
         answer = {
           seq: e.seq,
-          text: "",
+          text: answer?.surfaceReplyPending ? answer.text : "",
           stopped: true,
+          bareStop: true,
+          ...(answer?.surfaceReplyPending ? { surfaceReplyPending: true } : {}),
         };
       }
       continue;

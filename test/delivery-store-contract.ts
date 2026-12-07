@@ -89,7 +89,11 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     provenance: { ...sourced.provenance!, fireKey: "post:run_1:slack:C1:1.0:1", sourceRunId: "run_1" },
   });
   assert.deepEqual(
-    (await store.listBySourceSession("source-session", "agent:main:cron:c1", { turnKey: "run_1" })).map((e) => e.id),
+    (
+      await store.listBySourceSession("source-session", "agent:main:cron:c1", {
+        idempotencyKey: { prefix: "post:run_1:", exact: "ack:run_1" },
+      })
+    ).map((e) => e.id),
     [forRun.id],
   );
   await store.ack(forRun.id, 334);

@@ -641,18 +641,21 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
 test("a retry replays bare user Stop with its scope, while re-running bare lease-loss cancels", async () => {
   const scenario = buildScenario();
   const { orchestrator, runs, signals, deliveries, turns } = scenario;
-  const replaySlack = async (items: NewItem[], scope?: "session" | "run") => {
+  const replaySlack = async (items: NewItem[], abort?: { scope?: "session" | "run" }) => {
     const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-    if (scope) await signals.send(run.id, { kind: "abort", reason: "by user", scope });
+    if (abort) await signals.send(run.id, { kind: "abort", reason: "by user", ...abort });
     await seedSlackTurn(scenario, run.id, [{ kind: "UserMessage", text: ASK }, ...items]);
     return orchestrator.handleTurn(slackInput(run.id, 2));
   };
-  const userRetry = await replaySlack([{ kind: "Stop", body: { reason: "by user" } }], "session");
+  const userRetry = await replaySlack([{ kind: "Stop", body: { reason: "by user" } }], { scope: "session" });
   assert.deepEqual([userRetry.status, userRetry.stopped, userRetry.stopScope], ["silent", true, "session"]);
-  const nudgeStop = await replaySlack([
-    { kind: "AgentMessage", text: "draft" },
-    { kind: "Stop", body: { reason: "by user" } },
-  ]);
+  const nudgeStop = await replaySlack(
+    [
+      { kind: "AgentMessage", text: "draft" },
+      { kind: "Stop", body: { reason: "by user" } },
+    ],
+    {},
+  );
   assert.deepEqual(
     [
       nudgeStop.status,
@@ -663,24 +666,16 @@ test("a retry replays bare user Stop with its scope, while re-running bare lease
     ],
     ["silent", true, "tree", 0, 0],
   );
-  const leaseCancel = await replaySlack([
-    { kind: "Stop", body: { reason: "because the run was cancelled", cancelled: true } },
-  ]);
+  const leaseCancel = await replaySlack([{ kind: "Stop", body: { reason: "because the run was cancelled" } }]);
   assert.deepEqual([leaseCancel.stopped, turns.length], [undefined, 1]);
 
   const partialRun = (await runs.enqueue({ sessionId: conversation.threadRef, request: scenario.input(ASK) })).run;
   await signals.send(partialRun.id, { kind: "abort", reason: "by user", scope: "run" });
-  const webSession = await scenario.sessions.getOrCreateByThread(
-    conversation.threadRef,
-    "dm",
-    scopeId("personal", actor.id),
-  );
-  const [u] = await scenario.sessions.appendMany({ sessionId: webSession.id, turnId: partialRun.id }, [
+  await seedWebTurn(scenario, partialRun.id, [
     { kind: "UserMessage", text: ASK },
     { kind: "AgentMessage", text: "half", body: { stopped: true } },
     { kind: "Stop", body: { reason: "by user" } },
   ]);
-  await runs.noteTurnUserSeq(partialRun.id, u!.seq);
   const partialRetry = await orchestrator.handleTurn(scenario.input(ASK, { runId: partialRun.id, attempt: 2 }));
   assert.deepEqual(
     [partialRetry.status, partialRetry.reply, partialRetry.stopped, partialRetry.stopScope],

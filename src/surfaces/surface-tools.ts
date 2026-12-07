@@ -50,10 +50,10 @@ import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
+  itemsForRun,
   nextPostOrdinal,
-  surfaceEnqueues,
-  parseNonNegativeOrdinal,
   stripAckPrefix,
+  surfaceEnqueues,
   turnPostKeys,
   type TurnPostKeys,
 } from "../core/orchestrator/turn-helpers.ts";
@@ -184,24 +184,16 @@ export async function replayRecordedSurfaceAnswer(ctx: {
 }): Promise<"settled" | "nudge"> {
   const { deps, input, defaultDestination } = ctx;
   if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination || !input.runId) return "settled";
-  const items = ctx.turnItems.filter((item) => item.turnId === null || item.turnId === input.runId);
-  const { succeeded } = surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName);
-  if (succeeded > 0) return "settled";
-  const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
-    turnKey: input.runId,
-  });
+  const items = itemsForRun(ctx.turnItems, input.runId);
+  if (surfaceEnqueues(items, ctx.pendingSince ?? ctx.userSeq, ctx.surfaceName).succeeded > 0) return "settled";
   const keys = turnPostKeys(input.runId);
-  const destPrefix = `post:${input.runId}:${defaultDestination.type}:${defaultDestination.target}:`;
-  if (
-    sessionDeliveries.some(
-      (d) =>
-        !d.failedReason &&
-        d.idempotencyKey.startsWith(destPrefix) &&
-        parseNonNegativeOrdinal(d.idempotencyKey.slice(destPrefix.length)) !== undefined,
-    )
-  )
+  const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
+    idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
+  });
+  const destPrefix = keys.destPrefix(defaultDestination);
+  if (sessionDeliveries.some((d) => !d.failedReason && keys.ordinalOf(d.idempotencyKey, destPrefix) !== undefined))
     return "settled";
-  const nextSeq = Math.max(nextPostOrdinal(sessionDeliveries, input.runId), succeeded);
+  const nextSeq = nextPostOrdinal(sessionDeliveries, keys);
   const directKey = keys.key(defaultDestination, nextSeq);
   const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
   if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";

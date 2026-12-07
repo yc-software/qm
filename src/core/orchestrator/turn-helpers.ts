@@ -296,50 +296,64 @@ export function surfaceEnqueues(
   };
 }
 
-export function parseNonNegativeOrdinal(tail: string): number | undefined {
+export function itemsForRun(items: readonly Item[], runId: string | undefined): Item[] {
+  return runId ? items.filter((item) => item.turnId === null || item.turnId === runId) : [...items];
+}
+
+function parseNonNegativeOrdinal(tail: string): number | undefined {
   if (!tail) return undefined;
   const seq = Number(tail);
   return Number.isInteger(seq) && seq >= 0 && String(seq) === tail ? seq : undefined;
-}
-
-export function nextPostOrdinal(
-  deliveries: readonly Pick<Delivery, "id" | "idempotencyKey" | "failedReason">[],
-  turnKey: string,
-  opts?: { settledIds?: ReadonlySet<string>; dedupUnsettled?: boolean; floor?: number },
-): number {
-  const prefix = `post:${turnKey}:`;
-  let settledNext = opts?.floor ?? 0;
-  let unsettledMin: number | undefined;
-  for (const d of deliveries) {
-    if (!d.idempotencyKey.startsWith(prefix)) continue;
-    const seq = parseNonNegativeOrdinal(d.idempotencyKey.slice(d.idempotencyKey.lastIndexOf(":") + 1));
-    if (seq === undefined) continue;
-    if (!opts?.settledIds || !opts.dedupUnsettled || opts.settledIds.has(d.id) || d.failedReason) {
-      if (seq + 1 > settledNext) settledNext = seq + 1;
-    } else if (unsettledMin === undefined || seq < unsettledMin) {
-      unsettledMin = seq;
-    }
-  }
-  return unsettledMin !== undefined && unsettledMin >= settledNext ? unsettledMin : settledNext;
 }
 
 export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
+  destPrefix(destination: Destination): string;
+  ordinalOf(key: string, prefix?: string): number | undefined;
+  readonly postPrefix: string;
   readonly ackKey: string;
 }
 
 export function turnPostKeys(turnKey: string): TurnPostKeys {
   let next = 0;
+  const postPrefix = `post:${turnKey}:`;
+  const destPrefix = (destination: Destination) => `${postPrefix}${destination.type}:${destination.target}:`;
   return {
+    postPrefix,
     ackKey: `ack:${turnKey}`,
     seed(completed) {
       next = completed;
     },
     take: () => next++,
-    key: (destination, seq) => `post:${turnKey}:${destination.type}:${destination.target}:${seq}`,
+    destPrefix,
+    key: (destination, seq) => `${destPrefix(destination)}${seq}`,
+    ordinalOf(key, prefix = postPrefix) {
+      if (!key.startsWith(prefix)) return undefined;
+      const tail = prefix === postPrefix ? key.slice(key.lastIndexOf(":") + 1) : key.slice(prefix.length);
+      return parseNonNegativeOrdinal(tail);
+    },
   };
+}
+
+export function nextPostOrdinal(
+  deliveries: readonly Pick<Delivery, "id" | "idempotencyKey" | "failedReason">[],
+  keys: Pick<TurnPostKeys, "ordinalOf">,
+  opts?: { settledIds?: ReadonlySet<string>; floor?: number },
+): number {
+  let settledNext = opts?.floor ?? 0;
+  let unsettledMin: number | undefined;
+  for (const d of deliveries) {
+    const seq = keys.ordinalOf(d.idempotencyKey);
+    if (seq === undefined) continue;
+    if (!opts?.settledIds || opts.settledIds.has(d.id) || d.failedReason) {
+      if (seq + 1 > settledNext) settledNext = seq + 1;
+    } else if (unsettledMin === undefined || seq < unsettledMin) {
+      unsettledMin = seq;
+    }
+  }
+  return unsettledMin !== undefined && unsettledMin >= settledNext ? unsettledMin : settledNext;
 }
 
 export function deliveryCandidatesFor(

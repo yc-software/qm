@@ -91,10 +91,7 @@ export async function recordStoppedTurn(
         },
       })
     : null;
-  const note = await turn.emit({
-    kind: "Stop",
-    body: { reason, ...(cancelled ? { cancelled: true } : {}) },
-  });
+  const note = await turn.emit({ kind: "Stop", body: { reason } });
   return note ?? answer;
 }
 

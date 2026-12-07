@@ -103,7 +103,7 @@ test("distinct posts in one turn each get their own key and all deliver", async 
   assert.equal(new Set(rows.map((d) => d.idempotencyKey)).size, 2);
 });
 
-test("completedSurfaceEnqueues counts only completed surface enqueue calls after the interrupted user entry", () => {
+test("surfaceEnqueues counts only completed surface enqueue calls after the interrupted user entry", () => {
   const entry = (seq: number, item: NewItem) => storedItem(item, { sessionId: "s", seq, createdAt: seq });
   const call = (seq: number, tool: string, callId: string, body: Record<string, unknown>) =>
     entry(seq, { kind: "ToolCall", tool, callId, body });
@@ -140,18 +140,13 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     0,
     "slack",
   );
+  const r1 = turnPostKeys("r1");
   assert.equal(
-    nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], "r1", {
-      settledIds: new Set(),
-      dedupUnsettled: afterRead.interrupted,
-    }),
+    nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], r1, afterRead.interrupted ? { settledIds: new Set() } : {}),
     0,
   );
-  assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], "r1"), 2);
-  assert.equal(
-    nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], "r1", { settledIds: new Set(), dedupUnsettled: true }),
-    1,
-  );
+  assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], r1), 2);
+  assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], r1, { settledIds: new Set() }), 1);
 
   const noCallIds = [
     entry(0, { kind: "UserMessage", text: "!go" }),

@@ -33,11 +33,14 @@ export async function replayRecordedAnswer(
   console.error(
     `[orchestrator] turn.already_answered attempt=${input.attempt} run=${input.runId} thread=${conversation.threadRef} answerSeq=${recordedAnswer.seq}`,
   );
+  const abort =
+    recordedAnswer.stopped === true && recordedAnswer.cancelled !== true && input.runId && deps.signals
+      ? (await deps.signals.pending(input.runId)).find(({ signal }) => signal.kind === "abort")
+      : undefined;
+  if (recordedAnswer.bareStop && !abort) return undefined;
   const stopScope =
     recordedAnswer.stopped === true && recordedAnswer.cancelled !== true
-      ? ((input.runId && deps.signals
-          ? (await deps.signals.pending(input.runId)).find(({ signal }) => signal.kind === "abort")?.signal.scope
-          : undefined) ?? ("tree" as const))
+      ? (abort?.signal.scope ?? ("tree" as const))
       : undefined;
   const stopped = recordedAnswer.stopped ? { stopped: true, ...(stopScope ? { stopScope } : {}) } : {};
   const surfaceTools = surfaceToolsActive({ input, strictReadOnly, defaultDestination });

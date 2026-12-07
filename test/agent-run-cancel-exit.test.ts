@@ -72,7 +72,7 @@ test("a mid-prompt cancel takes the stopped exit and persists the stopped partia
     );
     const finalEntry = sink.entries.at(-1);
     assert.equal(finalEntry?.kind, "Stop");
-    assert.deepEqual(finalEntry?.body, { reason: "because the run was cancelled", cancelled: true });
+    assert.deepEqual(finalEntry?.body, { reason: "because the run was cancelled" });
   } finally {
     globalThis.fetch = realFetch;
   }

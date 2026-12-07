@@ -77,7 +77,7 @@ export interface DeliveryStore {
   listBySourceSession(
     sourceSessionId: string,
     sourceThreadRef: string,
-    opts?: { limit?: number; turnKey?: string },
+    opts?: { limit?: number; idempotencyKey?: { prefix: string; exact?: string } },
   ): Promise<Delivery[]>;
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
@@ -300,14 +300,10 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
           (d) => d.provenance?.sourceSessionId === sourceSessionId || d.provenance?.sourceThreadRef === sourceThreadRef,
         )
         .sort((a, b) => a.createdAt - b.createdAt);
-      if (opts?.turnKey) {
-        const postPrefix = `post:${opts.turnKey}:`;
-        const ackKey = `ack:${opts.turnKey}`;
+      if (opts?.idempotencyKey) {
+        const { prefix, exact } = opts.idempotencyKey;
         return match.filter(
-          (d) =>
-            d.provenance?.sourceRunId === opts.turnKey ||
-            d.idempotencyKey.startsWith(postPrefix) ||
-            d.idempotencyKey === ackKey,
+          (d) => d.idempotencyKey.startsWith(prefix) || (exact !== undefined && d.idempotencyKey === exact),
         );
       }
       const limit = Math.max(1, opts?.limit ?? 20);
