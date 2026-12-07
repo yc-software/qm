@@ -42,7 +42,7 @@ export const participantSessionsSql = (
   `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, p.pinned AS p_pinned, p.color AS p_color,
           p.read_at AS p_read_at,
           (SELECT count(*) FROM items m
-            WHERE m.tenant_id = ${TENANT} AND m.session_id = s.id AND m.kind IN ${USER_KINDS}
+            WHERE m.tenant_id = ${TENANT} AND m.session_id = s.id AND m.body ? 'mentions' AND m.kind IN ${USER_KINDS}
               AND m.created_at > to_timestamp(COALESCE(p.read_at, 0) / 1000.0)
               AND m.body->'mentions' ?| ${people}::text[]) AS p_mentions,
           (SELECT ${msOf("MAX(e.created_at)")} FROM items e

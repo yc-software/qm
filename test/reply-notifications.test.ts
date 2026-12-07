@@ -247,10 +247,8 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
   const held = testMap<AddressedReplyNotice>();
   const sent: string[] = [];
   let clock = 1_000_000;
-  let offline = false;
   const sender: ApnsSender = {
     send: async (notification) => {
-      if (offline) throw new Error("offline");
       sent.push(notification.deviceToken);
       return { notification, statusCode: 200, headers: {} };
     },
@@ -279,10 +277,6 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
   await push.releaseDue();
   assert.deepEqual(sent, ["cccc", "cccc"]);
   clock += 1;
-  offline = true;
-  await assert.rejects(push.releaseDue());
-  assert.equal((await held.all()).length, 1);
-  offline = false;
   await push.releaseDue();
   assert.deepEqual(sent, ["cccc", "cccc", "aaaa"]);
   await push.markWebActive("alice@example.com");

@@ -159,8 +159,11 @@ export function createApnsPush(deps: {
       const unread = await deps.unread(
         due.map(([, { principalId, notice }]) => ({ principalId, sessionId: notice.sessionId })),
       );
-      await deliverAll(due.flatMap(([, held], i) => (unread[i] ? [held] : [])));
-      await deps.held.deleteMany(due.map(([id]) => id));
+      try {
+        await deliverAll(due.flatMap(([, held], i) => (unread[i] ? [held] : [])));
+      } finally {
+        await deps.held.deleteMany(due.map(([id]) => id));
+      }
     },
   };
 }
