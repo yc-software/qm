@@ -21,11 +21,12 @@ export interface TeamMatch {
   memberCount: number;
 }
 
-export function createTeamDirectory() {
+export function createTeamDirectory(opts: { memberOnly?: boolean } = {}) {
+  const path = opts.memberOnly ? "/api/directory/teams?member=1" : "/api/directory/teams";
   let pending: Promise<TeamMatch[]> | null = null;
   const load = (): Promise<TeamMatch[]> => {
     if (!pending)
-      pending = api<{ teams?: TeamMatch[] }>("/api/directory/teams")
+      pending = api<{ teams?: TeamMatch[] }>(path)
         .then((response) => response.teams ?? [])
         .catch((err) => {
           pending = null;

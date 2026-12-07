@@ -229,7 +229,7 @@ export async function openShare(
       if (dialog.isConnected) draw();
     }
   };
-  const teamDir = createTeamDirectory();
+  const teamDir = createTeamDirectory({ memberOnly: type !== "bot" });
   const people = peopleSearch(
     async (term) => {
       error = "";

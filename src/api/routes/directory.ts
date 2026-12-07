@@ -267,7 +267,16 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
 async function teamsFor(ctx: ApiCtx): Promise<void> {
   const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list teams" });
   if (!access) return;
-  const rows = (await ctx.deps.teams?.list(tenantOf(ctx))) ?? [];
+  const tenant = tenantOf(ctx);
+  let rows = (await ctx.deps.teams?.list(tenant)) ?? [];
+  if (ctx.url.searchParams.get("member") === "1" && rows.length) {
+    const memberIds = await ctx.deps.teams!.memberTeams(
+      tenant,
+      access.principalId,
+      rows.map((team) => team.id),
+    );
+    rows = rows.filter((team) => memberIds.has(team.id));
+  }
   const teams = rows
     .map((team) => ({
       id: team.id,

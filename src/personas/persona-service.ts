@@ -1,10 +1,18 @@
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { personIds, samePerson } from "../directory/person.ts";
+import { personIds } from "../directory/person.ts";
 import { validProjectIcon } from "../projects/project-store.ts";
 import { enabledPeople, type FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
-import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
+import {
+  actsAsScope,
+  canonicalScopeId,
+  isSharedScope,
+  parseScopeId,
+  personaSlackAccount,
+  scopeId,
+  wornPersona,
+} from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
 import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
@@ -128,13 +136,14 @@ function validateAccessEntries(
   const entries: PersonaAccessEntry[] = [];
   for (const entry of access as unknown[]) {
     const e = (entry ?? {}) as Record<string, unknown>;
-    const target = typeof e.scopeId === "string" ? e.scopeId.trim() : "";
-    const parsed = parseScopeId(target);
+    const raw = typeof e.scopeId === "string" ? e.scopeId.trim() : "";
+    const parsed = parseScopeId(raw);
     if (!parsed.kind || !GRANTEE_KINDS.has(parsed.kind) || !parsed.ref)
       return {
         ok: false,
-        message: `scopeId must be personal:, team:, org:, channel: or group: (got ${target})`,
+        message: `scopeId must be personal:, team:, org:, channel: or group: (got ${raw})`,
       };
+    const target = canonicalScopeId(raw);
     if (!PERSONA_ROLES.includes(e.role as PersonaRole))
       return { ok: false, message: "role must be owner, write or read" };
     if (isSharedScope(target) && e.role !== "read")
@@ -147,11 +156,7 @@ function validateAccessEntries(
   if (new Set(entries.map((entry) => entry.scopeId)).size !== entries.length)
     return { ok: false, message: "each scope may appear once" };
   if (defaultOwner) {
-    const ownerRef = parseScopeId(defaultOwner).ref;
-    const own = entries.find((entry) => {
-      const parsed = parseScopeId(entry.scopeId);
-      return parsed.kind === "personal" && Boolean(parsed.ref) && samePerson(parsed.ref, ownerRef);
-    });
+    const own = entries.find((entry) => entry.scopeId === defaultOwner);
     if (!own) entries.unshift({ scopeId: defaultOwner, role: "owner" });
     else if (own.role !== "owner") return { ok: false, message: "the creator must have owner access on a new persona" };
   }

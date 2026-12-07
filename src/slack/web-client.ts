@@ -6,6 +6,10 @@ import { errMessage } from "../util/errors.ts";
 
 export type SlackWebClientFactory = (token: string, options: WebClientOptions) => Pick<WebClient, "apiCall">;
 
+export function slackWebClientFactory(slackApiUrl: string): SlackWebClientFactory {
+  return (token, options) => new WebClient(token, { ...options, slackApiUrl });
+}
+
 export function slackWebClient(
   token: string,
   factory: SlackWebClientFactory = (token, options) => new WebClient(token, options),

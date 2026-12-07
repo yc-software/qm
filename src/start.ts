@@ -8,7 +8,13 @@ import { createServer } from "./api/server.ts";
 import { dockerDaemonFailure } from "./deploy/docker-deploy-provider.ts";
 import { errMessage, reportFailureAs, swallowAs } from "./util/errors.ts";
 import { sleep } from "./util/async.ts";
-import { slackAccountConfigsFromEnv, slackPluginConfigFromEnv, startSlackPlugin } from "./slack/index.ts";
+import {
+  normalizeSlackApiUrl,
+  slackAccountConfigsFromEnv,
+  slackPluginConfigFromEnv,
+  startSlackPlugin,
+} from "./slack/index.ts";
+import { slackWebClientFactory } from "./slack/web-client.ts";
 import { createSlackRuntimeReconciler } from "./surfaces/slack-runtime.ts";
 import { createTenantSlackRuntimes } from "./surfaces/slack-tenants.ts";
 import type { SlackPluginConfig } from "./slack/config.ts";
@@ -67,6 +73,7 @@ export async function startQm(
     });
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
   const slackConfig = slackPluginConfigFromEnv(env);
+  const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
   let slackEnvironmentState: "absent" | "configured" | "partial" =
     env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
   if (slackConfig) slackEnvironmentState = "configured";
@@ -97,6 +104,7 @@ export async function startQm(
     slackEnvironmentState: tenant ? slackEnvironmentState : "absent",
     slackEnvBotToken: tenant ? slackConfig?.botToken : undefined,
     ...(tenant ? { slackEnvTenant: tenant } : {}),
+    ...(slackApiUrl ? { slackWebClient: slackWebClientFactory(slackApiUrl) } : {}),
     managedSlack,
     openaiApiKey: config.openaiApiKey,
     ...(env.PORTAL_SESSION_SECRET

@@ -1161,9 +1161,18 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   );
 
   const slackCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  const refreshForces: Array<boolean | undefined> = [];
+  const realRefresh = built.identity.refresh.bind(built.identity);
   let nameTaken = false;
   const server = createInsecureTestServer(built.app, {
     ...testCore(built),
+    identity: {
+      ...built.identity,
+      refresh: (force?: boolean) => {
+        refreshForces.push(force);
+        return realRefresh(force);
+      },
+    },
     slackEnvBotToken: "synthetic-slack-bot-token",
     slackEnvTenant: TEST_TENANT,
     slackWebClient: () => ({
@@ -1195,6 +1204,12 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}`);
     assert.equal(listedTeams.status, 200);
     assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    const aliceMemberTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}&member=1`);
+    assert.equal(aliceMemberTeams.status, 200);
+    assert.deepEqual(aliceMemberTeams.json.teams, []);
+    const bobMemberTeams = await req("GET", "/v1/directory/teams?principalId=bob@acme.test&member=1");
+    assert.equal(bobMemberTeams.status, 200);
+    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
 
     const badAccess = await req("POST", "/v1/personas", {
       principalId: ALICE,
@@ -1233,6 +1248,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     assert.match(String(created.json.slackWarning), /1 person has no linked Slack account/);
     const createCall = slackCalls.find((c) => c.method === "conversations.create" && c.payload.is_private === true);
     assert.ok(createCall);
+    assert.ok(refreshForces.includes(true));
     const inviteCall = slackCalls.find((c) => c.method === "conversations.invite");
     assert.equal(inviteCall?.payload.force, true);
     assert.deepEqual(String(inviteCall?.payload.users).split(",").sort(), ["U_ALICE_01", "U_BOB_0001"]);
@@ -1277,6 +1293,19 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
       ],
     });
     assert.equal(demotedCreator.status, 400);
+
+    const rawOwner = await req("POST", "/v1/personas", {
+      principalId: ALICE,
+      name: "AliasOwner",
+      access: [{ scopeId: `personal:${ALICE}`, role: "owner" }],
+    });
+    assert.equal(rawOwner.status, 201, JSON.stringify(rawOwner.json));
+    const rawOwnerDetail = await req(
+      "GET",
+      `/v1/personas/${(rawOwner.json.persona as { id: string }).id}?principalId=${ALICE}`,
+    );
+    assert.equal(rawOwnerDetail.status, 200);
+    assert.equal((rawOwnerDetail.json.persona as { role: string }).role, "owner");
 
     const nonMemberPriv = await req("POST", "/v1/personas", {
       principalId: BOB,

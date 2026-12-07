@@ -265,7 +265,7 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
       ...(ctx.deps.slackWebClient ? { slackWebClient: ctx.deps.slackWebClient } : {}),
       ...(ctx.deps.teams ? { teams: ctx.deps.teams } : {}),
       isActive: (id) => ctx.deps.identity.isInternal(ctx.deps.identity.classify(id)),
-      refreshIdentity: () => ctx.deps.identity.refresh(),
+      refreshIdentity: () => ctx.deps.identity.refresh(true),
       directoryMembersFor: (ids) => ctx.app.directoryMembersFor(ids),
       upsertChannels: (...args) => ctx.app.upsertChannels(...args),
     },
