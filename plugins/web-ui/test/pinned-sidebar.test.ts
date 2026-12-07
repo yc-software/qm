@@ -110,3 +110,12 @@ test("the Apps page pin button pins without opening the app, and at the limit as
   assert.equal(dialog?.querySelectorAll("li").length, 2);
   assert.ok(!calls.some((c) => c.startsWith("DELETE /api/app-pins/b")));
 });
+
+test("loading pins with To-dos starts its list once, before it is opened", async () => {
+  await vite.ssrLoadModule("/src/todos-app.ts");
+  pins = [pin("seed:todos", "To-dos", "seed_pending", { seed: "todos" })];
+  await refreshPins();
+  await refreshPins();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((c) => c.startsWith("GET /api/todos")).length, 1);
+});
