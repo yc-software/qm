@@ -15,12 +15,14 @@ import { GENERIC_CHAT, parseGenericChatRef } from "../surfaces/generic-chat/prot
 import { inTenant } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { scopeActor, scopeId, type ScopeId } from "../types.ts";
+import { forEachConcurrent } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
 import type { MemoryService } from "./memory-service.ts";
 import { extractChannelMessages, formatChannelMessages } from "./strategies/per-turn.ts";
 import type { MemoryChannelMessage } from "./strategy.ts";
 
 const PASSIVE_PAGE_SIZE = 100;
+const ROOM_CAPTURE_CONCURRENCY = 4;
 const LEADER_LEASE_KEY = "memory:passive-channel-capture";
 
 export interface PassiveChannelCapture {
@@ -310,15 +312,16 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
           memberCaches.set(tenant.id, cache);
         }
         await hydratePageMembers(ready, deps.directory, cache);
-        for (const { batch, scope } of ready) {
-          if (signal.aborted) return undefined;
+        await forEachConcurrent([...ready].reverse(), ROOM_CAPTURE_CONCURRENCY, async ({ batch, scope }) => {
+          if (signal.aborted) return;
           try {
             await processBatch(tenant, batch, scope, cache, signal);
           } catch (error) {
-            if (signal.aborted) return undefined;
+            if (signal.aborted) return;
             onError(error, scope);
           }
-        }
+        });
+        if (signal.aborted) return undefined;
       }
     }
 

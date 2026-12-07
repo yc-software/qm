@@ -409,15 +409,35 @@ export function createPostgresSurfaceCache(
     async claimPendingMemoryRooms(tenant, rooms) {
       if (!rooms.length) return;
       await pg.forTenant(tenant).q(
-        `UPDATE channel_messages m
+        `WITH batch AS (
+           SELECT r.surface, r.account, r.container, m.ts
+           FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+           CROSS JOIN LATERAL (
+             SELECT ts
+             FROM channel_messages
+             WHERE tenant_id = $1 AND org_id = $2
+               AND surface = r.surface AND account = r.account AND container = r.container
+               AND ${PASSIVE_MEMORY_PREDICATE}
+             ORDER BY ts ASC
+             LIMIT $6
+           ) m
+         )
+         UPDATE channel_messages m
          SET memory_claimed = TRUE
-         FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+         FROM batch b
          WHERE m.tenant_id = $1 AND m.org_id = $2
-           AND m.surface = r.surface
-           AND m.account = r.account
-           AND m.container = r.container
-           AND ${PASSIVE_MEMORY_PREDICATE}`,
-        [tenant.id, orgId, rooms.map((r) => r.surface), rooms.map((r) => r.account), rooms.map((r) => r.container)],
+           AND m.surface = b.surface
+           AND m.account = b.account
+           AND m.container = b.container
+           AND m.ts = b.ts`,
+        [
+          tenant.id,
+          orgId,
+          rooms.map((r) => r.surface),
+          rooms.map((r) => r.account),
+          rooms.map((r) => r.container),
+          DEFAULT_SEARCH_LIMIT,
+        ],
       );
     },
 
