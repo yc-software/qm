@@ -849,10 +849,14 @@ test("two of the deployment's bots in one channel each leave the other's convers
   );
 });
 
-test("a persona app leaves a thread to a sibling app that also has a stake in it", async () => {
-  const [mention, reply] = [{ text: "&lt;@UBOT&gt; hi" }, { user: "UADA" }];
-  const readHistory = async (_c: unknown, _ch: string, t: string) => ({ raw: t === "1" ? [mention, reply] : [reply] });
-  const base = { directory: {}, mirror: {}, ids: { ...ids, botUserId: "UADA" }, threads: createThreadTracker() };
-  const handler = createTurnHandler({ ...base, personaId: "a", siblings: () => [ids], readHistory } as any);
-  assert.deepEqual(await Promise.all(["1", "2"].map((t) => handler.botHasStakeInThread({}, "C1", t))), [false, true]);
+test("of two apps with a stake in a thread, the one engaged last follows it up", async () => {
+  const [ada, qm] = [{ user: "UADA" }, { text: "&lt;@UBOT&gt; and you?" }];
+  const order = (t: string) => (t === "1" ? [ada, qm] : [qm, ada]).map((m, i) => ({ ...m, ts: `${t}.${i}` }));
+  const readHistory = async (_c: unknown, _ch: string, t: string) => ({ raw: order(t) });
+  const deps = () => ({ directory: {}, mirror: {}, threads: createThreadTracker(), readHistory });
+  const adaIds = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
+  const persona = createTurnHandler({ ...deps(), ids: adaIds, personaId: "a", siblings: () => [ids] } as any);
+  const shared = createTurnHandler({ ...deps(), ids, siblings: () => [adaIds] } as any);
+  const held = (h: TurnHandler) => Promise.all(["1", "2"].map((t) => h.botHasStakeInThread({}, "C1", t)));
+  assert.deepEqual([...(await held(persona)), ...(await held(shared))], [false, true, true, false]);
 });

@@ -50,7 +50,7 @@ import type { BotIdentity, Directory } from "./directory.ts";
 import type { Mirror } from "./mirror.ts";
 import type { ConversationSerializer } from "./conversation-view.ts";
 import { reactionTallies } from "./conversation-view.ts";
-import type { SlackMessageEvent, SlackReactionEvent } from "./payloads.ts";
+import type { SlackHistoryMessage, SlackMessageEvent, SlackReactionEvent } from "./payloads.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { AckEmojiPicker } from "./ack-emoji.ts";
 import { slackSurfaceOrigin } from "../surfaces/slack/adapter.ts";
@@ -164,7 +164,8 @@ export function createTurnHandler(deps: {
     before?: string,
   ): Promise<boolean> {
     const cached = threads.get(channel, threadTs);
-    if (cached === false || (cached && !deps.personaId)) return cached;
+    const others = deps.siblings?.() ?? [];
+    if (cached === false || (cached && !others.length)) return cached;
     try {
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
@@ -176,12 +177,18 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const present = cached || threadHasBotStake(messages, ids.botUserId, ids.ownBotId);
+      const latest = (bot: BotIdentity) =>
+        messages.reduce(
+          (at: string, m: SlackHistoryMessage) =>
+            m.ts && m.ts > at && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m.ts : at,
+          "",
+        );
+      const mine = latest(ids);
+      const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
-      const deferTo = deps.personaId ? (deps.siblings?.() ?? []) : [];
-      return present && !deferTo.some((s) => threadHasBotStake(messages, s.botUserId, s.ownBotId));
-    } catch {
-      return false;
+      return present && !others.some((s) => latest(s) > mine);
+    } catch (error) {
+      return swallowAs("slack: thread stake read", false)(error);
     }
   }
 
