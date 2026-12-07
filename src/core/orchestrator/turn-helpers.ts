@@ -331,7 +331,8 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     take: () => next++,
     key: (destination, seq) => `${postPrefix}${destination.type}:${destination.target}:${seq}`,
     ordinalOf(key) {
-      return key.startsWith(postPrefix) ? parseNonNegativeOrdinal(key.slice(key.lastIndexOf(":") + 1)) : undefined;
+      if (!key.startsWith(postPrefix) || key.endsWith(":interim")) return undefined;
+      return parseNonNegativeOrdinal(key.slice(key.lastIndexOf(":") + 1));
     },
   };
 }

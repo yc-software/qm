@@ -2677,7 +2677,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             screenSwarmMessage,
           });
           const mcpTools = await turnMcpTools;
-          if (input.shutdown?.aborted) return { reply: "", stopped: true as const };
+          if (input.shutdown?.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
 
           dispatchTrace ??= startDispatchTrace();
           const turnRun = deps.agent.runTurn({
@@ -2924,7 +2924,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           }
           await mirrored;
           if (segment.runtimeHandoff && turnAbort.signal.aborted)
-            return { ...segment, stopped: true as const, reply: "" };
+            return {
+              ...segment,
+              stopped: true as const,
+              ...(input.cancel?.aborted || input.shutdown?.aborted ? { interrupted: true as const } : {}),
+              reply: "",
+            };
           return {
             ...segment,
             ...(segment.reply ? { reply: absoluteAppLinks(segment.reply, deps.publicWebUrl) } : {}),
@@ -2970,8 +2975,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const text = fb?.text.trim();
           return fb?.closed && text ? text : undefined;
         })();
+        if (input.shutdown?.aborted && result.interrupted)
+          return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
-        const cancelStopped = input.cancel?.aborted === true && result.stopped === true && !result.stopScope;
+        const cancelStopped = result.interrupted === true;
 
         const outcome = deriveTurnOutcome({
           ...(reply !== undefined ? { reply } : {}),

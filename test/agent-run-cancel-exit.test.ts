@@ -479,7 +479,7 @@ test("a user Stop racing worker shutdown keeps stopScope and records Stop", asyn
       recordLlmRequest: () => (shutdown.abort(), cancel.abort()),
     }),
   );
-  assert.deepEqual([result.stopped, result.stopScope], [true, "tree"]);
+  assert.deepEqual([result.stopped, result.interrupted, result.stopScope], [true, undefined, undefined]);
   assert.deepEqual(
     entries.filter((e) => e.kind !== "UserMessage").map((e) => [e.kind, e.body]),
     [["Stop", { reason: "by user" }]],

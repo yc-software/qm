@@ -125,11 +125,7 @@ test("with maxClaims set, repeated lease-expiry reaps PARK the poison pill inste
   assert.match(parked?.result?.reason ?? "", /suspected crash loop/);
 });
 
-async function deployCut(
-  runs: RunStore,
-  fatal = false,
-  result: TurnResult = { status: "silent", stopped: true },
-): Promise<void> {
+async function deployCut(runs: RunStore, fatal = false, result: TurnResult = { status: "queued" }): Promise<void> {
   const started = Promise.withResolvers<void>();
   const orchestrator = {
     async handleTurn(input: OrchestratorInput) {
@@ -156,9 +152,9 @@ test("a turn that finished during shutdown cannot be claimed again", async () =>
   for (const [i, result] of (
     [
       { status: "silent", stopped: false },
+      { status: "silent", stopped: true },
       { status: "ok", reply: "partial", stopped: true },
       { status: "silent", stopped: true, stopScope: "session" },
-      { status: "silent", stopped: true, stopScope: "tree" },
     ] as TurnResult[]
   ).entries()) {
     const { run } = await runs.enqueue({ sessionId: `settled-${i}`, request: turn });
@@ -169,7 +165,7 @@ test("a turn that finished during shutdown cannot be claimed again", async () =>
   const queued = (await runs.enqueue({ sessionId: "queued", request: turn })).run;
   await deployCut(runs, false, { status: "queued", runId: queued.id });
   const requeued = await runs.get(queued.id);
-  assert.deepEqual([requeued?.status, requeued?.lastStop], ["pending", null]);
+  assert.deepEqual([requeued?.status, requeued?.lastStop], ["pending", { kind: "shutdown" }]);
 });
 
 test("deploy handbacks do not count toward the claim cap; crash reclaims after them still park", async () => {
@@ -344,7 +340,7 @@ test("shutdown cancels before handback and holds the run until the turn unwinds"
       await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
       await cleanup;
       await sessions.append(writer, { kind: "Stop" });
-      return { status: "silent" as const, stopped: true };
+      return { status: "queued" as const };
     },
   } as unknown as Orchestrator;
   const worker = createWorker({ runs, orchestrator, leaseTtlMs: 5_000, heartbeatIntervalMs: 5, pollMs: 5 });
@@ -466,7 +462,7 @@ test("shutdown aborts the blocked step before the handback, and the next worker 
         blocked.resolve();
         await new Promise<void>((resolve) => input.cancel!.addEventListener("abort", () => resolve(), { once: true }));
         events.push("abort");
-        return { status: "silent" as const, stopped: true };
+        return { status: "queued" as const };
       }
       events.push(`resume@${input.attempt}`);
       events.push("step2");
@@ -984,7 +980,7 @@ test("a deploy during a park wait stops the turn as a deploy", async () => {
     async handleTurn(input: OrchestratorInput) {
       started.resolve();
       await new Promise((resolve) => input.shutdown!.addEventListener("abort", resolve, { once: true }));
-      return { status: "silent" as const, sessionId: "t-park", stopped: true };
+      return { status: "queued" as const, sessionId: "t-park" };
     },
   } as unknown as Orchestrator;
   const worker = createWorker({ runs, orchestrator, leaseTtlMs: 5_000, pollMs: 5 });

@@ -137,7 +137,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
       }
     }
     if (spine.surfaceOutboundCount === 0 && !result.pendingApprovals?.length) {
-      if (input.cancel?.aborted || input.shutdown?.aborted) return { ...result, stopped: true };
+      if (input.cancel?.aborted || input.shutdown?.aborted) return { ...result, stopped: true, interrupted: true };
       const nudgeHistory = filterHistory(forModelContext((await historyWindow()).items));
       result = await runAgentTurn(
         input.addressed

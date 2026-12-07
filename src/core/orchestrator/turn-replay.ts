@@ -38,10 +38,7 @@ export async function replayRecordedAnswer(
       ? (await deps.signals.pending(input.runId)).find(({ signal }) => signal.kind === "abort")
       : undefined;
   if (recordedAnswer.bareStop && !abort) return undefined;
-  const stopScope =
-    recordedAnswer.stopped === true && recordedAnswer.cancelled !== true
-      ? (abort?.signal.scope ?? ("tree" as const))
-      : undefined;
+  const stopScope = abort?.signal.scope;
   const stopped = recordedAnswer.stopped ? { stopped: true, ...(stopScope ? { stopScope } : {}) } : {};
   const surfaceTools = surfaceToolsActive({ input, strictReadOnly, defaultDestination });
   if (recordedAnswer.surfaceReplyPending && !surfaceTools) return { status: "silent", sessionId: session.id };

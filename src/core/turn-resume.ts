@@ -93,16 +93,16 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
     }
     if (e.kind === "UserMessage") {
       if (isOverheard(e)) continue;
-      if (isResumeNote(e)) {
-        if (silentAnswer) {
-          answer = undefined;
-          silentAnswer = false;
-        }
-        continue;
-      }
-      break;
+      if (!isResumeNote(e)) break;
     }
-    if (silentAnswer && e.kind !== "ToolResult") {
+    if (
+      silentAnswer &&
+      (e.kind === "ToolCall" ||
+        e.kind === "SteeringMessage" ||
+        e.kind === "Reasoning" ||
+        (e.kind === "Wake" && e.wakeCause === "system") ||
+        (e.kind === "UserMessage" && isResumeNote(e)))
+    ) {
       answer = undefined;
       silentAnswer = false;
     }

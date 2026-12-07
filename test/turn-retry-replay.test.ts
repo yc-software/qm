@@ -428,7 +428,7 @@ for (const addressed of [false, true])
     });
     for (const attempt of [2, 3])
       await scenario.orchestrator.handleTurn({ ...req, runId: run.id, attempt, resumeCause: { kind: "shutdown" } });
-    assert.deepEqual([first.stopped, prompts.length, prompts[1] !== prompts[0]], [true, 2, true]);
+    assert.deepEqual([first.status, prompts.length, prompts[1] !== prompts[0]], ["queued", 2, true]);
     assert.deepEqual(
       (await scenario.deliveries.pending("slack")).map((d) => d.text),
       addressed ? [ANSWER] : [],
@@ -679,12 +679,14 @@ test("a retry replays bare user Stop with its scope, silent tool results, and re
   );
   assert.deepEqual(
     [n.status, n.stopped, n.stopScope, (await deliveries.pending("slack")).length, turns.length],
-    ["silent", true, "tree", 0, 0],
+    ["silent", true, undefined, 0, 0],
   );
   const s = await replaySlack([
     { kind: "AgentMessage", text: "draft", body: { surfaceReplyPending: true } },
     { kind: "ToolResult", tool: "finish_silently", callId: "s1", body: { silent: true } },
     { kind: "UserMessage", text: "overheard", body: { overheard: true } },
+    { kind: "Retraction", targetSeq: 1, body: {} },
+    { kind: "ElicitationResponse", elicitId: "e1", body: {} },
   ]);
   assert.deepEqual([s.status, (await deliveries.pending("slack")).length, turns.length], ["silent", 0, 0]);
   const g = await replaySlack([

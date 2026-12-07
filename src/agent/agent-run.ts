@@ -1104,7 +1104,8 @@ export function createAgent(opts?: AgentOptions): Agent {
           );
           return result(reply, {
             stopped: true,
-            ...(userAborted ? { stopScope: abortScope ?? "tree" } : {}),
+            ...(!userAborted ? { interrupted: true } : {}),
+            ...(userAborted && abortScope ? { stopScope: abortScope } : {}),
           });
         }
 
