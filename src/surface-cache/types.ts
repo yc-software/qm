@@ -143,12 +143,15 @@ export interface PassiveMemoryCursor {
   container: string;
 }
 
-export interface PassiveMemoryBatch {
+export interface PassiveMemoryRoom {
   surface: string;
   account: string;
   container: string;
   latestAt: number;
   kind?: "channel" | "dm" | "group";
+}
+
+export interface PassiveMemoryBatch extends PassiveMemoryRoom {
   messages: CachedMessage[];
 }
 
@@ -167,10 +170,12 @@ export interface SurfaceCache {
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
   claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;
-  readPendingPassiveMemoryBatches(
+  readPendingPassiveMemoryRooms(tenant: Tenant, opts?: { after?: PassiveMemoryCursor }): Promise<PassiveMemoryRoom[]>;
+  readPendingPassiveMemoryMessages(
     tenant: Tenant,
-    opts?: { after?: PassiveMemoryCursor },
-  ): Promise<PassiveMemoryBatch[]>;
+    rooms: readonly PassiveMemoryCursor[],
+  ): Promise<Map<string, CachedMessage[]>>;
+  claimPendingMemoryRooms(tenant: Tenant, rooms: readonly PassiveMemoryCursor[]): Promise<void>;
   claimMemoryBatch(
     tenant: Tenant,
     targets: readonly MemoryClaimTarget[],

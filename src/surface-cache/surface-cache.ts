@@ -304,7 +304,7 @@ export function createPostgresSurfaceCache(
       return claimRows(pg, "claim_passive_memory_tenants", [orgId]);
     },
 
-    async readPendingPassiveMemoryBatches(tenant, opts = {}) {
+    async readPendingPassiveMemoryRooms(tenant, opts = {}) {
       const after = opts.after;
       const rows = await pg.forTenant(tenant).q(
         `WITH RECURSIVE pending_containers(surface, account, container, n) AS (
@@ -313,7 +313,7 @@ export function createPostgresSurfaceCache(
              FROM channel_messages
              WHERE tenant_id = $1 AND org_id = $2
                AND ${PASSIVE_MEMORY_PREDICATE}
-               AND ($5::text IS NULL OR (surface, account, container) > ($5::text, $6::text, $7::text))
+               AND ($4::text IS NULL OR (surface, account, container) > ($4::text, $5::text, $6::text))
              ORDER BY surface ASC, account ASC, container ASC
              LIMIT 1
            )
@@ -331,12 +331,7 @@ export function createPostgresSurfaceCache(
            ) AS next_room
            WHERE p.n < $3
          )
-         SELECT p.surface AS batch_surface,
-                p.account AS batch_account,
-                p.container AS batch_container,
-                latest.latest_at AS batch_latest_at,
-                s.kind AS batch_kind,
-                ${ALIASED_MESSAGE_COLUMNS}
+         SELECT p.surface, p.account, p.container, latest.latest_at, s.kind
          FROM pending_containers p
          CROSS JOIN LATERAL (
            SELECT GREATEST(COALESCE(edited_at, 0), created_at) AS latest_at
@@ -350,49 +345,80 @@ export function createPostgresSurfaceCache(
          LEFT JOIN channel_state s
            ON s.tenant_id = $1 AND s.org_id = $2
           AND s.surface = p.surface AND s.account = p.account AND s.container = p.container
-         CROSS JOIN LATERAL (
-           SELECT ${MESSAGE_COLUMNS}
-           FROM channel_messages
-           WHERE tenant_id = $1 AND org_id = $2
-             AND surface = p.surface AND account = p.account AND container = p.container
-             AND ${PASSIVE_MEMORY_PREDICATE}
-           ORDER BY ts ASC
-           LIMIT $4
-         ) m
-         ORDER BY p.surface ASC, p.account ASC, p.container ASC, m.ts ASC`,
+         ORDER BY p.surface ASC, p.account ASC, p.container ASC`,
         [
           tenant.id,
           orgId,
           DEFAULT_READ_LIMIT,
-          DEFAULT_SEARCH_LIMIT,
           after?.surface ?? null,
           after?.account ?? null,
           after?.container ?? null,
         ],
       );
-      const grouped = new Map<string, ReturnType<typeof batchOf>>();
-      function batchOf(r: Record<string, unknown>) {
-        return {
-          surface: r.batch_surface as string,
-          account: r.batch_account as string,
-          container: r.batch_container as string,
-          latestAt: Number(r.batch_latest_at),
-          ...(r.batch_kind === "channel" || r.batch_kind === "dm" || r.batch_kind === "group"
-            ? { kind: r.batch_kind as "channel" | "dm" | "group" }
-            : {}),
-          messages: [] as CachedMessage[],
-        };
-      }
+      return rows.map((r) => ({
+        surface: r.surface as string,
+        account: r.account as string,
+        container: r.container as string,
+        latestAt: Number(r.latest_at),
+        ...(r.kind === "channel" || r.kind === "dm" || r.kind === "group"
+          ? { kind: r.kind as "channel" | "dm" | "group" }
+          : {}),
+      }));
+    },
+
+    async readPendingPassiveMemoryMessages(tenant, rooms) {
+      const grouped = new Map<string, CachedMessage[]>();
+      if (!rooms.length) return grouped;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT r.surface AS batch_surface,
+                r.account AS batch_account,
+                r.container AS batch_container,
+                ${ALIASED_MESSAGE_COLUMNS}
+         FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+         CROSS JOIN LATERAL (
+           SELECT ${MESSAGE_COLUMNS}
+           FROM channel_messages
+           WHERE tenant_id = $1 AND org_id = $2
+             AND surface = r.surface AND account = r.account AND container = r.container
+             AND ${PASSIVE_MEMORY_PREDICATE}
+           ORDER BY ts ASC
+           LIMIT $6
+         ) m
+         ORDER BY r.surface ASC, r.account ASC, r.container ASC, m.ts ASC`,
+        [
+          tenant.id,
+          orgId,
+          rooms.map((r) => r.surface),
+          rooms.map((r) => r.account),
+          rooms.map((r) => r.container),
+          DEFAULT_SEARCH_LIMIT,
+        ],
+      );
       for (const r of rows) {
         const key = `${r.batch_surface as string}\0${r.batch_account as string}\0${r.batch_container as string}`;
-        let batch = grouped.get(key);
-        if (!batch) {
-          batch = batchOf(r);
-          grouped.set(key, batch);
+        let list = grouped.get(key);
+        if (!list) {
+          list = [];
+          grouped.set(key, list);
         }
-        batch.messages.push(rowToMessage(r));
+        list.push(rowToMessage(r));
       }
-      return [...grouped.values()];
+      return grouped;
+    },
+
+    async claimPendingMemoryRooms(tenant, rooms) {
+      if (!rooms.length) return;
+      await pg.forTenant(tenant).q(
+        `UPDATE channel_messages m
+         SET memory_claimed = TRUE
+         FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+         WHERE m.tenant_id = $1 AND m.org_id = $2
+           AND m.surface = r.surface
+           AND m.account = r.account
+           AND m.container = r.container
+           AND ${PASSIVE_MEMORY_PREDICATE}`,
+        [tenant.id, orgId, rooms.map((r) => r.surface), rooms.map((r) => r.account), rooms.map((r) => r.container)],
+      );
     },
 
     async claimMemoryBatch(tenant, targets, opts = {}) {

@@ -370,10 +370,22 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
     ]);
   });
 
+  const fetchedRooms: string[][] = [];
+  const trackedCache = {
+    ...surfaceCache,
+    readPendingPassiveMemoryMessages(
+      tenant: Parameters<typeof surfaceCache.readPendingPassiveMemoryMessages>[0],
+      rooms: Parameters<typeof surfaceCache.readPendingPassiveMemoryMessages>[1],
+    ) {
+      fetchedRooms.push(rooms.map((r) => r.container));
+      return surfaceCache.readPendingPassiveMemoryMessages(tenant, rooms);
+    },
+  };
+
   const capture = createPassiveChannelCapture({
     agent,
     memory,
-    surfaceCache,
+    surfaceCache: trackedCache,
     directory,
     leaderLease: createNoopLeaderLease(),
     quietMs: 5_000,
@@ -383,6 +395,7 @@ test("uniform quiet window, malformed retry, mid-flight edit guard, atomic TX ro
 
   await capture.tick();
   assert.equal(calls.length, 0);
+  assert.deepEqual(fetchedRooms, []);
 
   now = 20_000;
   await capture.tick();
@@ -509,15 +522,29 @@ test("passive capture pages past >100 deferred rooms, advances past failing room
     return "[]";
   });
 
+  const pagedFetched: string[] = [];
   await createPassiveChannelCapture({
     agent,
     memory,
-    surfaceCache,
+    surfaceCache: {
+      ...surfaceCache,
+      readPendingPassiveMemoryMessages(
+        tenant: Parameters<typeof surfaceCache.readPendingPassiveMemoryMessages>[0],
+        rooms: Parameters<typeof surfaceCache.readPendingPassiveMemoryMessages>[1],
+      ) {
+        pagedFetched.push(...rooms.map((r) => r.container));
+        return surfaceCache.readPendingPassiveMemoryMessages(tenant, rooms);
+      },
+    },
     directory,
     leaderLease: createNoopLeaderLease(),
     quietMs: 0,
     onError: (e) => errors.push(e),
   }).tick();
+  assert.equal(
+    pagedFetched.some((c) => c.startsWith("C_DEFER_")),
+    false,
+  );
 
   assert.equal(errors.length, 2);
   const memA = await withTenant(testTenant.id, () => memory.read(scopeId("channel", "C_SHARED")));

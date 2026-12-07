@@ -8,6 +8,7 @@ import type {
   MemoryClaimTarget,
   PassiveMemoryBatch,
   PassiveMemoryCursor,
+  PassiveMemoryRoom,
   SurfaceCache,
 } from "../surface-cache/types.ts";
 import { GENERIC_CHAT, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
@@ -32,7 +33,11 @@ export interface PassiveChannelCaptureDeps {
   memory: MemoryService;
   surfaceCache: Pick<
     SurfaceCache,
-    "claimPassiveMemoryTenants" | "readPendingPassiveMemoryBatches" | "claimMemoryBatch"
+    | "claimPassiveMemoryTenants"
+    | "readPendingPassiveMemoryRooms"
+    | "readPendingPassiveMemoryMessages"
+    | "claimPendingMemoryRooms"
+    | "claimMemoryBatch"
   >;
   directory: Pick<DirectoryStore, "getMany" | "getBySlackIds" | "rosterCoverage">;
   leaderLease: LeaderLease;
@@ -64,20 +69,24 @@ function claimTargetsOf(batch: PassiveMemoryBatch): MemoryClaimTarget[] {
   }));
 }
 
+function roomKey(room: PassiveMemoryCursor): string {
+  return `${room.surface}\0${room.account}\0${room.container}`;
+}
+
 function roomEligibility(
-  batch: PassiveMemoryBatch,
+  room: PassiveMemoryRoom,
   coverage: ReadonlyMap<string, { kind: "channel" | "group"; covers: boolean }>,
 ): RoomEligibility {
-  if (batch.kind === "dm") return { status: "ineligible" };
-  if (batch.surface === "slack") {
-    const info = coverage.get(batch.container);
+  if (room.kind === "dm") return { status: "ineligible" };
+  if (room.surface === "slack") {
+    const info = coverage.get(room.container);
     if (!info) return { status: "defer" };
-    return info.covers ? { status: "eligible", scope: scopeId(info.kind, batch.container) } : { status: "ineligible" };
+    return info.covers ? { status: "eligible", scope: scopeId(info.kind, room.container) } : { status: "ineligible" };
   }
-  if (batch.surface === GENERIC_CHAT) {
-    const parsed = parseGenericChatRef(batch.container);
+  if (room.surface === GENERIC_CHAT) {
+    const parsed = parseGenericChatRef(room.container);
     if (!parsed || parsed.kind !== "group") return { status: "ineligible" };
-    return { status: "eligible", scope: scopeId("group", batch.container) };
+    return { status: "eligible", scope: scopeId("group", room.container) };
   }
   return { status: "ineligible" };
 }
@@ -240,35 +249,32 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     memberCaches: Map<string, TenantMemberCache>,
     signal: AbortSignal,
   ): Promise<PassiveMemoryCursor | undefined> {
-    const batches = await deps.surfaceCache.readPendingPassiveMemoryBatches(
-      tenant,
-      cursor ? { after: cursor } : undefined,
-    );
-    if (!batches.length || signal.aborted) return undefined;
+    const rooms = await deps.surfaceCache.readPendingPassiveMemoryRooms(tenant, cursor ? { after: cursor } : undefined);
+    if (!rooms.length || signal.aborted) return undefined;
 
-    const slackRooms = batches
-      .filter((b) => b.surface === "slack" && b.kind !== "dm")
-      .map((b) => ({
-        id: b.container,
-        ...(b.kind === "channel" || b.kind === "group" ? { kind: b.kind } : {}),
+    const slackRooms = rooms
+      .filter((r) => r.surface === "slack" && r.kind !== "dm")
+      .map((r) => ({
+        id: r.container,
+        ...(r.kind === "channel" || r.kind === "group" ? { kind: r.kind } : {}),
       }));
     const coverage = slackRooms.length
       ? await deps.directory.rosterCoverage(tenant, slackRooms)
       : new Map<string, { kind: "channel" | "group"; covers: boolean }>();
 
-    const ineligibleTargets: MemoryClaimTarget[] = [];
-    const quietCandidates: Array<{ batch: PassiveMemoryBatch; scope: ScopeId }> = [];
-    const ready: Array<{ batch: PassiveMemoryBatch; scope: ScopeId }> = [];
+    const ineligibleRooms: PassiveMemoryCursor[] = [];
+    const quietCandidates: Array<{ room: PassiveMemoryRoom; scope: ScopeId }> = [];
+    const readyRooms: Array<{ room: PassiveMemoryRoom; scope: ScopeId }> = [];
 
-    for (const batch of batches) {
-      const eligibility = roomEligibility(batch, coverage);
+    for (const room of rooms) {
+      const eligibility = roomEligibility(room, coverage);
       if (eligibility.status === "defer") continue;
       if (eligibility.status === "ineligible") {
-        ineligibleTargets.push(...claimTargetsOf(batch));
+        ineligibleRooms.push(room);
         continue;
       }
-      if (deps.quietMs > 0 && clock() - batch.latestAt < deps.quietMs) continue;
-      quietCandidates.push({ batch, scope: eligibility.scope });
+      if (deps.quietMs > 0 && clock() - room.latestAt < deps.quietMs) continue;
+      quietCandidates.push({ room, scope: eligibility.scope });
     }
 
     const allowedScopes =
@@ -277,36 +283,47 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         : undefined;
     for (const candidate of quietCandidates) {
       if (allowedScopes && !allowedScopes.has(candidate.scope)) {
-        ineligibleTargets.push(...claimTargetsOf(candidate.batch));
+        ineligibleRooms.push(candidate.room);
         continue;
       }
-      ready.push(candidate);
+      readyRooms.push(candidate);
     }
 
-    if (ineligibleTargets.length) {
-      await deps.surfaceCache.claimMemoryBatch(tenant, ineligibleTargets);
+    if (ineligibleRooms.length) {
+      await deps.surfaceCache.claimPendingMemoryRooms(tenant, ineligibleRooms);
     }
 
-    if (ready.length && !signal.aborted) {
-      let cache = memberCaches.get(tenant.id);
-      if (!cache) {
-        cache = emptyMemberCache();
-        memberCaches.set(tenant.id, cache);
+    if (readyRooms.length && !signal.aborted) {
+      const byRoom = await deps.surfaceCache.readPendingPassiveMemoryMessages(
+        tenant,
+        readyRooms.map((r) => r.room),
+      );
+      const ready: Array<{ batch: PassiveMemoryBatch; scope: ScopeId }> = [];
+      for (const { room, scope } of readyRooms) {
+        const messages = byRoom.get(roomKey(room));
+        if (messages?.length) ready.push({ batch: { ...room, messages }, scope });
       }
-      await hydratePageMembers(ready, deps.directory, cache);
-      for (const { batch, scope } of ready) {
-        if (signal.aborted) return undefined;
-        try {
-          await processBatch(tenant, batch, scope, cache, signal);
-        } catch (error) {
+      if (ready.length && !signal.aborted) {
+        let cache = memberCaches.get(tenant.id);
+        if (!cache) {
+          cache = emptyMemberCache();
+          memberCaches.set(tenant.id, cache);
+        }
+        await hydratePageMembers(ready, deps.directory, cache);
+        for (const { batch, scope } of ready) {
           if (signal.aborted) return undefined;
-          onError(error, scope);
+          try {
+            await processBatch(tenant, batch, scope, cache, signal);
+          } catch (error) {
+            if (signal.aborted) return undefined;
+            onError(error, scope);
+          }
         }
       }
     }
 
-    if (batches.length === PASSIVE_PAGE_SIZE) {
-      const last = batches[batches.length - 1]!;
+    if (rooms.length === PASSIVE_PAGE_SIZE) {
+      const last = rooms[rooms.length - 1]!;
       return {
         surface: last.surface,
         account: last.account,

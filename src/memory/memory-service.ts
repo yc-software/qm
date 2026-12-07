@@ -49,7 +49,7 @@ export interface MemoryRecallContext extends MemoryOutcomeSink {
   startedAt?: number;
 }
 
-export interface MemoryCommitClient {
+interface MemoryCommitClient {
   query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
