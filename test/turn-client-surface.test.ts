@@ -110,15 +110,16 @@ test("an unknown client surface is refused", async () => {
   assert.equal((await postTurn({ clientSurface: "watch" }, "web:alice:client-surface-bad")).status, 400);
 });
 
-test("a conversation keeps the first client that sent to it, each message keeps its own, and legacy ones stay unknown", async () => {
-  const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: string, surface = "web") => ({
-    surface,
-    ...(clientSurface ? { clientSurface } : {}),
-    actor: { externalId: "U1" },
-    conversation: { kind: "dm" as const, threadRef },
-    text,
-    origin: { kind: "human" as const },
-  });
+const say = (text: string, clientSurface: ClientSurface | undefined, threadRef: string, surface = "web") => ({
+  surface,
+  ...(clientSurface ? { clientSurface } : {}),
+  actor: { externalId: "U1" },
+  conversation: { kind: "dm" as const, threadRef },
+  text,
+  origin: { kind: "human" as const },
+});
+
+test("each message keeps the source it was sent from, with a client only under the web surface", async () => {
   const environments: string[] = [];
   const mock = createMockAgent();
   const { app, sessions, runtime } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "client-origin-")) }), {
@@ -140,14 +141,9 @@ test("a conversation keeps the first client that sent to it, each message keeps 
     const threadRef = "web:U1:client-origin";
     await app.turn(say("steer from embedded", "browser", threadRef));
     await app.turn(say("embedded again", "embedded", threadRef));
-    await app.turn(say("from slack", undefined, threadRef, "slack"));
+    await app.turn(say("from slack", "embedded", threadRef, "slack"));
     assert.match(environments[1]!, /embedded/i, "the model hears about the switch even after an embedded steer");
     const session = (await sessions.getByThread(threadRef))!;
-    assert.equal(session.clientSurface, "browser");
-    const summary = (await sessions.scopeSessionSummaries(session.scopeId, false, { limit: 10 })).find(
-      (s) => s.id === session.id,
-    )!;
-    assert.deepEqual([summary.surface, summary.clientSurface], ["web", "browser"]);
     const sources = (await sessions.getItems(session.id)).filter(isUserItem).map((item) => item.body.source);
     assert.deepEqual(sources, [
       { surface: "web", client: "browser" },
@@ -155,19 +151,20 @@ test("a conversation keeps the first client that sent to it, each message keeps 
       { surface: "web", client: "embedded" },
       { surface: "slack" },
     ]);
-
-    const spawned = (await app.spawnSession("U1", { scopeId: session.scopeId }))!.session;
-    const forked = (await app.forkSession(session.id, "U1"))!.session;
-    await sessions.getOrCreateByThread("web:U1:legacy", "dm", session.scopeId, undefined, "web");
-    for (const ref of [spawned.threadRef, forked.threadRef, "web:U1:legacy"]) {
-      assert.equal((await sessions.getByThread(ref))?.clientSurface, undefined);
-      await app.turn(say("first real message", "embedded", ref));
-      await app.turn(say("later message", "ios", ref));
-    }
-    assert.equal((await sessions.getByThread(spawned.threadRef))?.clientSurface, "embedded");
-    assert.equal((await sessions.getByThread(forked.threadRef))?.clientSurface, "embedded");
-    assert.equal((await sessions.getByThread("web:U1:legacy"))?.clientSurface, undefined);
   } finally {
     await runtime.stop();
   }
+});
+
+test("a conversation summary takes its source from the first message, or its surface for older conversations", async () => {
+  const { app, sessions } = built;
+  await app.turn(say("first", "embedded", "web:U1:summary-source"));
+  await app.turn(say("second", "ios", "web:U1:summary-source"));
+  const current = (await sessions.getByThread("web:U1:summary-source"))!;
+  const older = await sessions.getOrCreateByThread("web:U1:summary-older", "dm", current.scopeId, undefined, "web");
+  await sessions.append({ sessionId: older.id }, { kind: "UserMessage", text: "from before sources" });
+  const summaries = await sessions.scopeSessionSummaries(current.scopeId, false, { limit: 50 });
+  const sourceOf = (id: string) => summaries.find((s) => s.id === id)?.source;
+  assert.deepEqual(sourceOf(current.id), { surface: "web", client: "embedded" });
+  assert.deepEqual(sourceOf(older.id), { surface: "web" });
 });

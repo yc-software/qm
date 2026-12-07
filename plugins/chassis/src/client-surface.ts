@@ -17,29 +17,29 @@ export interface ClientSurfaceSnapshot {
   desktopName?: string;
 }
 
-export interface MessageSource {
-  surface?: string;
-  client?: ClientSurface;
-}
+export type MessageSource = { surface: "web"; client?: ClientSurface } | { surface: string; client?: never };
 
 export function isClientSurface(value: unknown): value is ClientSurface {
   return typeof value === "string" && (CLIENT_SURFACES as readonly string[]).includes(value);
 }
 
 export function messageSource(surface?: string | null, client?: unknown): MessageSource | undefined {
-  const source: MessageSource = {
-    ...(surface ? { surface } : {}),
-    ...(isClientSurface(client) ? { client } : {}),
-  };
-  return source.surface || source.client ? source : undefined;
+  if (!surface) return undefined;
+  return surface === "web" && isClientSurface(client) ? { surface, client } : { surface };
 }
 
-export function conversationSourceLabel(surface?: string | null, clientSurface?: string | null): string | null {
-  if (isClientSurface(clientSurface)) return CLIENT_SURFACE_LABELS[clientSurface];
-  if (!surface) return null;
-  if (surface === "web") return "Web";
-  if (surface === "slack") return "Slack";
-  return surface.charAt(0).toUpperCase() + surface.slice(1);
+export function readMessageSource(stored: unknown): MessageSource | undefined {
+  if (!stored || typeof stored !== "object") return undefined;
+  const { surface, client } = stored as { surface?: unknown; client?: unknown };
+  return typeof surface === "string" ? messageSource(surface, client) : undefined;
+}
+
+export function messageSourceLabel(source: MessageSource | undefined): string | null {
+  if (!source) return null;
+  if (source.client) return CLIENT_SURFACE_LABELS[source.client];
+  if (source.surface === "web") return "Web";
+  if (source.surface === "slack") return "Slack";
+  return source.surface.charAt(0).toUpperCase() + source.surface.slice(1);
 }
 
 export function clientSurfaceOf(headers: Record<string, string | string[] | undefined>): ClientSurface {

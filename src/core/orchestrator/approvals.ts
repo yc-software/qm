@@ -1,4 +1,4 @@
-import { messageSource } from "../../../plugins/chassis/src/client-surface.ts";
+import { messageSource, readMessageSource } from "../../../plugins/chassis/src/client-surface.ts";
 import type { ApprovedToolCall, SteeredApproval } from "../../agent/agent.ts";
 import { samePerson } from "../../directory/person.ts";
 import type { DurableMap } from "../../persistence/durable-map.ts";
@@ -508,9 +508,7 @@ export const approvalDecisionSource = (request: {
   approval?: TurnRequest["approval"];
   surface?: string;
   clientSurface?: TurnRequest["clientSurface"];
-}) =>
-  messageSource(request.approval?.source?.surface, request.approval?.source?.client) ??
-  messageSource(request.surface, request.clientSurface);
+}) => readMessageSource(request.approval?.source) ?? messageSource(request.surface, request.clientSurface);
 
 async function decideApproval(
   turn: ApprovalDecisionTurn,

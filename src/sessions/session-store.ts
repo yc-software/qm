@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ClientSurface } from "../../plugins/chassis/src/client-surface.ts";
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
@@ -256,8 +256,7 @@ export interface SessionSummary {
   origin: SessionOrigin;
   scopeId: ScopeId;
   threadRef: string;
-  surface?: string;
-  clientSurface?: ClientSurface;
+  source?: MessageSource;
   turns: number;
   messages: number;
   lastActivity: number;
@@ -402,8 +401,6 @@ export class DuplicateCallError extends Error {
 }
 
 interface SessionFacts {
-  clientSurface?: ClientSurface;
-  awaitingClient?: true;
   surfaceBinding?: Session["surfaceBinding"];
   context?: SpawnMeta;
   ephemeral?: true;

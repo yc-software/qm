@@ -1,5 +1,5 @@
 import { html, nothing, render } from "lit";
-import { conversationSourceLabel } from "../../../chassis/src/client-surface.ts";
+import { messageSource, messageSourceLabel, readMessageSource } from "../../../chassis/src/client-surface.ts";
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
@@ -63,12 +63,12 @@ function units(data: Row) {
 const head = (label: unknown, at: number, extra: unknown = nothing) =>
   html`<span class="entry-label">${label}</span>${extra}<span class="when">${formatMessageTime(at)}</span>`;
 
-function itemSource(item: Item): string | null {
-  const source = item.body.source as { surface?: unknown; client?: unknown } | undefined;
-  return conversationSourceLabel(
-    typeof source?.surface === "string" ? source.surface : undefined,
-    typeof source?.client === "string" ? source.client : undefined,
-  );
+const itemSource = (item: Item): string | null => messageSourceLabel(readMessageSource(item.body.source));
+
+function conversationSource(data: Row): string | null {
+  if (data.hasMore) return null;
+  const first: Item | undefined = (data.items || []).find((e: Item) => e.kind === "UserMessage");
+  return messageSourceLabel(readMessageSource(first?.body.source) ?? messageSource(data.session.surface));
 }
 
 function unit(u: Row, session: Row) {
@@ -170,7 +170,7 @@ export async function mount(page: AdminPage) {
         title: data.origin?.label || "Conversation",
         context: [
           shortName(scope),
-          conversationSourceLabel(session.surface, session.clientSurface),
+          conversationSource(data),
           session.createdAt ? "created " + relTime(session.createdAt) : "",
         ]
           .filter(Boolean)

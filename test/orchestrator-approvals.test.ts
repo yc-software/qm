@@ -522,12 +522,10 @@ for (const approved of [true, false]) {
   test(`${approved ? "approving" : "denying"} while the requester's next turn runs hands the decision to that run`, async () => {
     const { app, sessions, signals } = freshApp();
     const args = { to: "a@example.com", body: approved ? "hi" : "bye" };
-    const raised = await app.turn(
-      dm(`!declared-noted ${JSON.stringify(args)}`, { surface: "web", clientSurface: "browser" }),
-    );
+    const raised = await app.turn(dm(`!declared-noted ${JSON.stringify(args)}`));
     const { requestId } = raised.pendingApprovals![0]!;
     const hold = `live-${approved}`;
-    const holding = app.turn(dm(`!hold ${hold}`, { surface: "web", clientSurface: "browser" }));
+    const holding = app.turn(dm(`!hold ${hold}`));
     let live = mockHeldTurns.get(hold);
     for (let i = 0; !live && i < 200; i++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -570,9 +568,7 @@ for (const approved of [true, false]) {
       mockHeldTurns.release(hold);
       await holding;
     }
-    const session = (await sessions.get(raised.sessionId!))!;
-    assert.equal(session.clientSurface, "browser");
-    const items = await sessions.getItems(session.id);
+    const items = await sessions.getItems(raised.sessionId!);
     const decision = items.find((item) => item.kind === "ElicitationResponse" && item.elicitId === requestId);
     assert.deepEqual(decision?.body.source, { surface: "web", client: "embedded" });
   });
@@ -804,12 +800,10 @@ test("accepted approval decisions are durably recorded in the conversation", asy
   for (const approved of [false, true]) {
     const { app, sessions, runs } = await withCommandRules(freshApp());
     const command = "git push --force origin main";
-    const first = await app.turn(dm(`!run ${command}`, { clientSurface: "browser" }));
+    const first = await app.turn(dm(`!run ${command}`));
     const requestId = first.pendingApprovals![0]!.requestId;
-    const source = { surface: "web", client: "embedded" as const };
+    const source = { surface: "web" as const, client: "embedded" as const };
     await app.turn(dm(`!run ${command}`, { clientSurface: "embedded", approval: { requestId, approved, source } }));
-    const session = (await sessions.get(first.sessionId!))!;
-    assert.deepEqual([session.surface, session.clientSurface], ["test", "browser"]);
     const decisions = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ElicitationResponse");
     assert.equal(decisions.length, 1);
     const replay = (await runs.list()).find((run) => run.request.approval?.requestId === requestId);

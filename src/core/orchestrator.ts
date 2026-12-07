@@ -842,15 +842,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalGrantsFor,
       });
       const screenedPeople = screenedRoster(rosterMembers, previousNames, screenedClean ? shownPeople : []);
-      const firstClient =
-        isPersonAuthored(input.origin.kind) &&
-        !sessionTurn &&
-        !input.approval &&
-        !(input.proactiveOpener && !input.text.trim())
-          ? input.clientSurface
-          : undefined;
       const sessionMode = {
-        ...(firstClient ? { clientSurface: firstClient } : {}),
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
       };
