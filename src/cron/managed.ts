@@ -12,6 +12,15 @@ export interface ManagedCronClaim {
   arming?: boolean;
 }
 
+export async function personalManagedProfile<T extends ManagedCronClaim>(
+  store: Pick<DurableMap<T>, "get">,
+  cron: Pick<Cron, "id" | "owner" | "ownerScopeId">,
+): Promise<T | undefined> {
+  if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
+  const profile = await store.get(cron.owner);
+  return profile?.cronId === cron.id ? profile : undefined;
+}
+
 type ManagedCronDeps<T> = { store: DurableMap<T>; crons: CronStore; scheduler: Pick<Scheduler, "notifyChanged"> };
 
 export async function claimManagedCron<T extends ManagedCronClaim>(

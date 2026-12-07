@@ -75,10 +75,11 @@ import type {
   PendingApproval,
   PendingApprovalRecord,
 } from "../types.ts";
-import { actsAsScope, isSystemActor, scopeId as toScopeId, scopeLabel } from "../types.ts";
+import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeLabel } from "../types.ts";
 import {
   desktopClientForTurn,
   introducesUser,
+  isOwnWork,
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
@@ -202,7 +203,7 @@ import { createSessionTitles } from "./session-title.ts";
 import {
   itemsForRun,
   resolveTurnDelivery,
-  filterConnectorSkills,
+  filterAvailableSkills,
   recentPrincipalDeliveryNote,
   renderTitleTranscript,
   replayableRequest,
@@ -288,7 +289,7 @@ import { surfaceToolPrompt, turnCapabilities } from "../surfaces/registry.ts";
 import { BOT_REQUESTER_APPROVAL_NOTE, unavailableApprovalRefusal } from "./approval-requester.ts";
 import { handleModelBudgetCap } from "./orchestrator/model-budget.ts";
 
-export { egressClaimAllowingControlPlane, filterConnectorSkills } from "./orchestrator/turn-helpers.ts";
+export { egressClaimAllowingControlPlane, filterAvailableSkills } from "./orchestrator/turn-helpers.ts";
 export type { Orchestrator, OrchestratorDeps, OrchestratorInput, SurfaceContextPuller } from "./orchestrator/types.ts";
 
 const ACTIVITY_KINDS = new Set<ItemKind>([
@@ -654,6 +655,30 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (admissionRefusal) return admissionRefusal;
 
       const scopeId = deps.resolution.scopeFor(conversation, actor);
+      const delegatingRequest =
+        sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
+      const parentRequest = sessionTurn ? delegatingRequest : input;
+      const delegatedAccount =
+        sessionTurn || input.swarm
+          ? (parentRequest?.actor.id === actor.id && parentRequest.modelAccount) || "company"
+          : undefined;
+      const ownWorkTurn =
+        !external &&
+        !!deps.userModelCredentials &&
+        (delegatedAccount
+          ? input.botActor !== true
+          : isOwnWork({
+              actorId: actor.id,
+              scopeId,
+              typed: humanInput,
+              botActor: input.botActor,
+              personaId: input.personaId,
+            }));
+      const modelAccount = ownWorkTurn
+        ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
+        : "company";
+      if (modelAccount !== (input.modelAccount ?? "company") && input.runId && input.runLeaseToken)
+        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;
@@ -951,11 +976,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 !!storedSession?.parentSessionId || !!swarmBinding?.member.parentId,
               ),
               ...(input.model ? { runtime: { modelId: input.model } } : {}),
-              runtimePinned:
-                !external &&
-                humanInput &&
-                !!deps.userModelCredentials &&
-                (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company") !== "company",
+              runtimePinned: modelAccount !== "company",
               continueTurn: (input.attempt ?? 1) > 1,
               scopeLabel: scopeId,
               conversation: conversation.kind,
@@ -1135,12 +1156,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
-      const configuredProviders =
+      const [configuredProviders, reviewGate] = await Promise.all([
         !external && deps.resolveConnectorClient
-          ? await configuredConnectorProviders(deps.resolveConnectorClient).catch(
+          ? configuredConnectorProviders(deps.resolveConnectorClient).catch(
               swallowAs("orchestrator: configured connector providers", []),
             )
-          : [];
+          : [],
+        deps.featureFlags?.enabled("auto_pilot", personalScope(actor.id)) ?? false,
+      ]);
       const {
         aclGrantedServiceCredSlugs,
         orgWideAudience,
@@ -1165,6 +1188,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         context,
         configuredProviders,
         appConnections,
+        reviewGate,
         securityPolicy,
         enforceScreen,
         classifyAs,
@@ -1177,7 +1201,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         .sort();
       if (otherSkillSources.length)
         systemPrompt += `\n\nAdditional skill sources: ${otherSkillSources.map(scopeLabel).join(", ")}. Use skills list/search with source to discover their authorized skills; read with the same source.`;
-      const nativeSkills = filterConnectorSkills(skillSourceContext.skills, configuredProviders, appConnections);
+      const nativeSkills = filterAvailableSkills(
+        skillSourceContext.skills,
+        configuredProviders,
+        appConnections,
+        reviewGate,
+      );
       turnContextBlocks["Skills"] = skillsIndex(nativeSkills);
       const transferId = turnFileId(input.runId, input.attempt);
       const turnSessionKey = hashId([conversation.threadRef], 24);
@@ -1419,11 +1448,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         actor,
         session,
         scopeId,
-        external,
         strictReadOnly,
         allInternal,
         automatedTurn,
         humanInput,
+        modelAccount,
         swarmBinding,
         connectorEnv,
       });
@@ -1553,6 +1582,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         egressTokenForPolicy,
         openResourceAccess: !external && (personAuthorityTurn || openOwnerKeychain),
         visibleSkillsForTurn,
+        reviewGate,
       });
       if (input.shutdown?.aborted)
         return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
@@ -1884,6 +1914,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
+          reviewGate,
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
@@ -2427,7 +2458,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           (keys ? personalModelId(requested, keys) : requested) === routed;
         const requestedModel = input.model ?? purposeDefault?.modelId;
         let { userProviderKeys, userModelOverride, personalAuth, authLabel } = await initialRuntimeAuth;
+        Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
         if (
+          humanInput &&
           (input.surface === "web" || purposeDefault) &&
           personalAuth &&
           requestedModel &&
@@ -2466,6 +2499,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           agentSwitch = lifetime;
           switchedRuntime = choice;
           ({ userProviderKeys, userModelOverride, personalAuth, authLabel } = await loadRuntimeAuth(choice));
+          Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
           requestedRuntime = userModelOverride ? { ...choice, modelId: userModelOverride } : choice;
         };
         if (restoredRuntime) await adoptRuntime(restoredRuntime.choice, restoredRuntime.lifetime);

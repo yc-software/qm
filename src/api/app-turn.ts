@@ -37,6 +37,7 @@ import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
 import {
   desktopClientForTurn,
+  isOwnWork,
   isPersonAuthored,
   isSessionTurn,
   spokenByPerson,
@@ -391,11 +392,16 @@ export function createTurnMethods(
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&
         deps.userModelCredentials &&
-        origin.kind === "human" &&
-        !sessionTurn
-          ? await deps.config.getModelAccountDurable(actor.id)
+        isOwnWork({
+          actorId: actor.id,
+          scopeId: conversationScope(req.conversation, actor.id),
+          typed: origin.kind === "human" && !sessionTurn,
+          botActor: req.botActor,
+          personaId: req.personaId,
+        })
+          ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
           : "company";
-      const individualAuth = modelAccount !== "company";
+      const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
       const runtimePurpose = turnRuntimePurpose(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
@@ -453,7 +459,7 @@ export function createTurnMethods(
         actor,
         conversation,
         origin,
-        modelAccount: origin.kind === "human" ? modelAccount : ("company" as const),
+        modelAccount,
         text: req.text,
         ...(req.gatewayContext ? { gatewayContext: req.gatewayContext } : {}),
         ...(req.proactiveOpener ? { proactiveOpener: true } : {}),
