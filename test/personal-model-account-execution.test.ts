@@ -287,18 +287,34 @@ test("a person's subagents, their completion wakes and cron fires run on that pe
       actor: { externalId: "U1" },
       conversation: { kind: "dm", threadRef: "cron:U1:digest" },
       text: "send the digest",
-      origin: { kind: "automation" },
+      origin: { kind: "automation", fire: true },
       async: true,
     });
+    const others = await Promise.all(
+      (["webhook", "loop", "slack"] as const).map((surface) =>
+        built.app.turn({
+          surface,
+          actor: { externalId: "U1" },
+          conversation: { kind: "dm", threadRef: `${surface}:U1:company` },
+          text: "handle the event",
+          origin: { kind: "automation", ...(surface === "slack" ? {} : { fire: true as const }) },
+          async: true,
+        }),
+      ),
+    );
     const child = (await built.sessions.get(opened.sessionId))!;
     await settle(async () =>
       (await built.runs.list({ threadRef: child.threadRef })).some((run) => run.status === "done"),
     );
     await settle(async () => (await built.runs.get(fired.runId!))?.status === "done");
-    await settle(async () => turns.length >= 4);
+    for (const other of others) await settle(async () => (await built.runs.get(other.runId!))?.status === "done");
+    await settle(async () => turns.length >= 7);
+    const company = turns.filter((turn) => turn.session.threadRef.endsWith(":U1:company"));
+    assert.equal(company.length, 3);
+    assert.ok(company.every((turn) => turn.providerKeys === undefined));
     assert.deepEqual(
-      turns.map((turn) => turn.providerKeys),
-      turns.map(() => personal),
+      turns.filter((turn) => !company.includes(turn)).map((turn) => turn.providerKeys),
+      turns.filter((turn) => !company.includes(turn)).map(() => personal),
     );
     assert.ok(turns.some((turn) => turn.runtime?.modelId === "codex/gpt-5.6-terra"));
   } finally {

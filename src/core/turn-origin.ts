@@ -19,6 +19,10 @@ export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "dele
   return !!input.sessionSenderId || !!input.delegatingRunId;
 }
 
+export function isCronFire(input: { surface?: string; origin?: TurnOrigin }): boolean {
+  return input.surface === "cron" && input.origin?.kind === "automation" && input.origin.fire === true;
+}
+
 export function runStarter(
   input: Pick<TurnRequest, "origin" | "sessionSenderId" | "delegatingRunId">,
   sentByParent: boolean,

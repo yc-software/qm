@@ -37,6 +37,7 @@ import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
 import {
   desktopClientForTurn,
+  isCronFire,
   isPersonAuthored,
   isSessionTurn,
   spokenByPerson,
@@ -391,7 +392,7 @@ export function createTurnMethods(
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&
         deps.userModelCredentials &&
-        (origin.kind === "human" || origin.kind === "automation")
+        (origin.kind === "human" || sessionTurn || isCronFire({ surface: req.surface, origin }))
           ? await deps.config.getModelAccountDurable(actor.id)
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";

@@ -79,6 +79,7 @@ import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeL
 import {
   desktopClientForTurn,
   introducesUser,
+  isCronFire,
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
@@ -597,7 +598,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
       const ownWorkTurn =
-        humanInput || personFireTurn || (input.botActor !== true && delegatedOrigin?.kind === "human");
+        humanInput ||
+        (personFireTurn && isCronFire(input)) ||
+        (input.botActor !== true && delegatedOrigin?.kind === "human");
       const modelAccount =
         !external && ownWorkTurn && deps.userModelCredentials
           ? (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
