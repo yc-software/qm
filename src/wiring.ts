@@ -2381,7 +2381,11 @@ export function buildApp(
       createdAt: Date.now(),
     }));
   };
-  const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, { liveFallback });
+  const passiveMemoryEnabled = config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only";
+  const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, {
+    liveFallback,
+    claimMemoryOnIngest: !passiveMemoryEnabled,
+  });
   const channelPolicy: ChannelPolicyStore = createPostgresChannelPolicyStore(databaseUrl);
   const ambientJudgments: AmbientJudgmentStore = createPostgresAmbientJudgmentStore(databaseUrl);
   const ackEmojiPicks: AckEmojiPickStore = createPostgresAckEmojiPickStore(databaseUrl);
@@ -3055,31 +3059,31 @@ export function buildApp(
   const DEPLOY_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
   const deployMaintenanceSweeper = createSweeper(() => app.maintainApps(), DEPLOY_MAINTENANCE_INTERVAL_MS);
   const liveEditPublishSweeper = createSweeper(() => app.publishDueLiveEdits(), 10_000);
-  const passiveChannelCapture =
-    config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only"
-      ? createPassiveChannelCapture({
-          agent,
-          memory,
-          surfaceCache,
-          directory,
-          leaderLease,
-          quietMs: config.memoryCaptureQuietMs,
-          onError: (e, scope) =>
-            recordAmbientError(
-              {
-                category: "memory",
-                code: "passive_capture_failed",
-                message: errMessage(e),
-                scopeLabel: scope ?? orgScope,
-              },
-              e,
-            ),
-        })
-      : null;
-  const passiveChannelCaptureIntervalMs = Math.max(
-    1_000,
-    Math.min(30_000, config.memoryCaptureQuietMs > 0 ? Math.floor(config.memoryCaptureQuietMs / 2) : 15_000),
-  );
+  const PASSIVE_CAPTURE_SWEEP_MS = 30_000;
+  const passiveChannelCapture = passiveMemoryEnabled
+    ? createPassiveChannelCapture({
+        agent,
+        memory,
+        surfaceCache,
+        directory,
+        leaderLease,
+        quietMs: config.memoryCaptureQuietMs,
+        onError: (e, scope) =>
+          recordAmbientError(
+            {
+              category: "memory",
+              code: "passive_capture_failed",
+              message: errMessage(e),
+              scopeLabel: scope ?? orgScope,
+            },
+            e,
+          ),
+      })
+    : null;
+  const passiveChannelCaptureIntervalMs =
+    config.memoryCaptureQuietMs > 0
+      ? Math.min(PASSIVE_CAPTURE_SWEEP_MS, config.memoryCaptureQuietMs)
+      : PASSIVE_CAPTURE_SWEEP_MS;
   const passiveChannelCaptureSweeper = passiveChannelCapture
     ? createSweeper(() => passiveChannelCapture.tick(), passiveChannelCaptureIntervalMs, {
         label: "passive-channel-memory",

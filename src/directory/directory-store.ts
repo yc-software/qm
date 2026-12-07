@@ -91,6 +91,10 @@ export interface DirectoryStore {
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
+  rosterCoverage(
+    tenant: Tenant,
+    rooms: readonly { id: string; kind?: "channel" | "group" }[],
+  ): Promise<Map<string, { kind: "channel" | "group"; covers: boolean }>>;
   replaceGroups(
     groupMembers: GroupMembership[],
     syncedAt?: number,

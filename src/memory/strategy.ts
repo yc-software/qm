@@ -9,7 +9,6 @@ import { createAgentOnlyStrategy } from "./strategies/agent-only.ts";
 export interface MemoryChannelMessage {
   author: string;
   text: string;
-  ts?: string;
 }
 
 export interface MemoryStrategy {

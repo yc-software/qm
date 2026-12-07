@@ -277,6 +277,30 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
     },
 
+    async rosterCoverage(tenant, rooms) {
+      const out = new Map<string, { kind: "channel" | "group"; covers: boolean }>();
+      const channelIds = [...new Set(rooms.filter((r) => r.kind !== "group").map((r) => r.id))];
+      const groupIds = [...new Set(rooms.filter((r) => r.kind !== "channel").map((r) => r.id))];
+      if (!channelIds.length && !groupIds.length) return out;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT 'channel' AS kind, channel_id AS id, roster_known, is_external
+         FROM directory_channels
+         WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])
+         UNION ALL
+         SELECT 'group' AS kind, group_id AS id, roster_known, FALSE AS is_external
+         FROM directory_groups
+         WHERE tenant_id = $1 AND org_id = $2 AND group_id = ANY($4::text[])`,
+        [tenant.id, orgId, channelIds, groupIds],
+      );
+      for (const row of rows) {
+        out.set(row.id as string, {
+          kind: row.kind as "channel" | "group",
+          covers: rosterCoversAudience(row),
+        });
+      }
+      return out;
+    },
+
     async channelMemberIds(channelId) {
       const known = await q(
         "SELECT roster_known, observed_at FROM directory_channels WHERE org_id = $1 AND channel_id = $2",

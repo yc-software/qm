@@ -16,41 +16,14 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 type QuarantineReleaseApproval = Awaited<ReturnType<typeof createApprovalLedger>>["quarantineReleaseApprovals"][number];
 
-const OVERHEARD_LOOKUP_CHUNK = 500;
-
-async function unmirroredOverheard(
-  overheard: readonly OverheardEntryPayload[] | undefined,
-  mirroredSurface: string | undefined,
-  deps: OrchestratorDeps,
-  conversation: OrchestratorInput["conversation"],
-): Promise<MemoryChannelMessage[]> {
+function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined): MemoryChannelMessage[] {
   if (!overheard?.length) return [];
-  const human = overheard.filter((entry) => !entry.sourceRole && entry.text.trim().length > 0);
-  if (!human.length) return [];
-  let remaining = human;
-  const container = conversation.channelRef ?? conversation.threadRef;
-  if (mirroredSurface && deps.surfaceCache && container) {
-    const timestamps = [...new Set(human.map((entry) => entry.ts))];
-    const seen = new Set<string>();
-    for (let i = 0; i < timestamps.length; i += OVERHEARD_LOOKUP_CHUNK) {
-      const chunk = timestamps.slice(i, i + OVERHEARD_LOOKUP_CHUNK);
-      const cached = await deps.surfaceCache
-        .readMessages(container, {
-          surface: mirroredSurface,
-          timestamps: chunk,
-          noFallback: true,
-          includeDeleted: true,
-        })
-        .catch(swallowAs("memory capture: check mirrored overheard", []));
-      for (const m of cached) seen.add(m.ts);
-    }
-    if (seen.size) remaining = human.filter((entry) => !seen.has(entry.ts));
-  }
-  return remaining.map((entry) => ({
-    author: entry.name || entry.speakerId || "someone",
-    text: entry.mentions ? resolveMentions(entry.text, new Map(Object.entries(entry.mentions))) : entry.text,
-    ts: entry.ts,
-  }));
+  return overheard
+    .filter((entry) => !entry.sourceRole && entry.text.trim().length > 0)
+    .map((entry) => ({
+      author: entry.name || entry.speakerId || "someone",
+      text: entry.mentions ? resolveMentions(entry.text, new Map(Object.entries(entry.mentions))) : entry.text,
+    }));
 }
 
 export function startMemoryCapture(turn: {
@@ -73,7 +46,6 @@ export function startMemoryCapture(turn: {
   turnInput: string;
   reply: string;
   overheard?: readonly OverheardEntryPayload[];
-  mirroredSurface?: string;
   spine: SpineState;
 }): void {
   const {
@@ -96,7 +68,6 @@ export function startMemoryCapture(turn: {
     turnInput,
     reply,
     overheard,
-    mirroredSurface,
     spine,
   } = turn;
   if (
@@ -108,11 +79,11 @@ export function startMemoryCapture(turn: {
     onTurnEnd
   ) {
     const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
+    const capturedOverheard = humanOverheard(overheard);
     const prior = pendingCaptures.get(memoryScopeId);
     const capture = (async () => {
       if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
       try {
-        const capturedOverheard = await unmirroredOverheard(overheard, mirroredSurface, deps, input.conversation);
         await onTurnEnd({
           scopeId: memoryScopeId,
           conversationScopeId: scopeId,

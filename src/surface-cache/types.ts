@@ -137,13 +137,19 @@ export interface RecalledRoomMessage {
   matched: boolean;
 }
 
+export interface PassiveMemoryCursor {
+  oldestTs: string;
+  surface: string;
+  account: string;
+  container: string;
+}
+
 export interface PassiveMemoryBatch {
   surface: string;
   account: string;
   container: string;
+  oldestTs: string;
   kind?: "channel" | "dm" | "group";
-  slackRoomKind?: "channel" | "group";
-  rosterCoversAudience?: boolean;
   messages: CachedMessage[];
 }
 
@@ -164,9 +170,14 @@ export interface SurfaceCache {
   claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;
   readPendingPassiveMemoryBatches(
     tenant: Tenant,
-    opts?: { containerLimit?: number; batchLimit?: number },
+    opts?: { after?: PassiveMemoryCursor },
   ): Promise<PassiveMemoryBatch[]>;
-  markMemoryClaimed(tenant: Tenant, targets: readonly MemoryClaimTarget[]): Promise<string[]>;
+  claimMemoryBatch(
+    tenant: Tenant,
+    targets: readonly MemoryClaimTarget[],
+    opts?: { allOrNothing?: boolean },
+  ): Promise<string[]>;
+  releaseMemoryClaim(tenant: Tenant, targets: readonly MemoryClaimTarget[]): Promise<void>;
   readMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   revisedSince(container: string, since: number, opts?: RevisedSinceOpts): Promise<CachedMessage[]>;
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;

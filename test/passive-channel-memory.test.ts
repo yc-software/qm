@@ -35,10 +35,9 @@ function msg(container: string, ts: string, text: string, extra: Partial<IngestE
   return { container, ts, subtype: "", authorId: "U01MAYA01", text, kind: "channel", createdAt: 10, ...extra };
 }
 
-test("startMemoryCapture uses shared-room prompt and captures unmirrored human overheard without duplicating mirrored rows", async () => {
+test("startMemoryCapture uses shared-room prompt and captures unmirrored human overheard messages into room scope", async () => {
   const url = testDatabaseUrl();
   const memory = createPostgresMemoryService(url);
-  const surfaceCache = createPostgresSurfaceCache(url);
   const { agent, calls } = recordingAgent((_system, prompt) =>
     JSON.stringify(
       prompt.includes("deploy freeze starts Thursday")
@@ -46,18 +45,16 @@ test("startMemoryCapture uses shared-room prompt and captures unmirrored human o
         : [],
     ),
   );
-  const strategy = createPerTurnStrategy({ agent, memory });
+  const strategy = createPerTurnStrategy({ agent, memory, captureQuietMs: 0 });
   const room = scopeId("channel", "C_OVERHEARD");
   const pending = new Map<ReturnType<typeof scopeId>, Promise<void>>();
-
-  await surfaceCache.ingest([msg("C_OVERHEARD", "100.1", "Already mirrored note", { authorId: "U02SAM002" })]);
-
   const actor = { id: "maya@example.com", type: "internal" as const, displayName: "Maya" };
+
   startMemoryCapture({
     tenant: testTenant,
-    deps: { surfaceCache, errors: { record() {} } } as unknown as Parameters<typeof startMemoryCapture>[0]["deps"],
+    deps: { errors: { record() {} } } as unknown as Parameters<typeof startMemoryCapture>[0]["deps"],
     input: {
-      surface: "slack",
+      surface: "api",
       origin: { kind: "human" },
       actor,
       conversation: { kind: "channel", channelRef: "C_OVERHEARD", threadRef: "C_OVERHEARD:1.0" },
@@ -77,35 +74,30 @@ test("startMemoryCapture uses shared-room prompt and captures unmirrored human o
     useMemory: true,
     turnInput: "Any updates?",
     reply: "All clear.",
-    mirroredSurface: "slack",
     overheard: [
-      { overheard: true, ts: "100.1", name: "Sam", text: "Already mirrored note" },
       { overheard: true, ts: "100.2", sourceRole: "bot", name: "DeployBot", text: "Bot build noise" },
       {
         overheard: true,
         ts: "100.3",
         name: "Sam",
-        text: "<@U01MAYA01> deploy freeze starts Thursday 4pm PT",
+        text: "<@U01MAYA01> deploy freeze starts Thursday at 4pm PT",
         mentions: { U01MAYA01: "Maya" },
       },
     ],
-    spine: {} as Parameters<typeof startMemoryCapture>[0]["spine"],
+    spine: { turnUserEntrySeq: 1 } as Parameters<typeof startMemoryCapture>[0]["spine"],
   });
-  await pending.get(room);
+
+  await Promise.all(pending.values());
 
   assert.equal(calls.length, 1);
   assert.notEqual(calls[0]!.system, MEMORY_EXTRACTION_PROMPT);
-  assert.match(calls[0]!.prompt, /Recent channel messages before this turn:/);
-  assert.match(calls[0]!.prompt, /Sam: @Maya deploy freeze starts Thursday 4pm PT/);
-  assert.doesNotMatch(calls[0]!.prompt, /Already mirrored note/);
+  assert.match(calls[0]!.prompt, /Sam: @Maya deploy freeze starts Thursday at 4pm PT/);
   assert.doesNotMatch(calls[0]!.prompt, /Bot build noise/);
   assert.match(await memory.read(room), /Deploy freeze starts Thursday at 4pm PT/);
-
-  await strategy.onTurnEnd!({ scopeId: personalScope("maya@example.com"), input: "hello", reply: "hi" });
-  assert.equal(calls[1]!.system, MEMORY_EXTRACTION_PROMPT);
+  assert.equal(await memory.read(personalScope("maya@example.com")), "");
 });
 
-test("passive channel capture extracts Slack channels, MPDMs, and Generic Chat groups strictly into room memory_facts", async () => {
+test("passive capture extracts verified Slack channels, Slack groups, and Generic Chat groups strictly into each room", async () => {
   const url = testDatabaseUrl();
   const surfaceCache = createPostgresSurfaceCache(url);
   const directory = createPostgresDirectoryStore(url);
@@ -123,51 +115,62 @@ test("passive channel capture extracts Slack channels, MPDMs, and Generic Chat g
   );
   assert.equal(
     await directory.replaceChannels(
-      [{ channelId: "C_ENG", name: "engineering", isPrivate: false }],
-      [{ channelId: "C_ENG", principalId: "maya@example.com" }],
+      [{ channelId: "C_ENG", name: "eng", isPrivate: false }],
+      [
+        { channelId: "C_ENG", principalId: "maya@example.com" },
+        { channelId: "C_ENG", principalId: "sam@example.com" },
+      ],
       1000,
       ["C_ENG"],
     ),
     true,
   );
   assert.equal(
-    await directory.replaceGroups([{ groupId: "G_OPS", principalId: "sam@example.com" }], 1000, ["G_OPS"], ["G_OPS"]),
+    await directory.replaceGroups(
+      [
+        { groupId: "G_OPS", principalId: "maya@example.com" },
+        { groupId: "G_OPS", principalId: "sam@example.com" },
+      ],
+      1000,
+      ["G_OPS"],
+    ),
     true,
   );
 
   const gcGroup = chatContainer({ account: "acc1", kind: "group", chat: "team-ops" });
   await surfaceCache.ingest([
     msg("C_ENG", "1700000001.000100", "Heads up <@U02SAM002>, staging deploys move to Friday 2pm PT", {
-      createdAt: 1000,
+      authorId: "U01MAYA01",
+      authorName: "Maya Chen",
     }),
     msg("C_ENG", "1700000002.000100", "Uploaded Q4 runbook owned by Maya", {
-      subtype: "file_share",
       authorId: "U02SAM002",
-      createdAt: 1001,
+      authorName: "Sam Patel",
+      subtype: "file_share",
     }),
     msg("G_OPS", "1700000003.000100", "Pager rotation swaps to Omar next Monday", {
-      subtype: "thread_broadcast",
-      broadcast: true,
-      authorId: "U02SAM002",
+      authorId: "U01MAYA01",
+      authorName: "Maya Chen",
       kind: "group",
-      createdAt: 1002,
     }),
-    msg(gcGroup, "1700000004.00000000000000000001", "Customer beta cutoff is December 18", {
+    msg(gcGroup, "1700000004.000100", "Customer beta cutoff is December 18", {
       surface: GENERIC_CHAT,
       authorId: "maya@example.com",
       authorName: "Maya Chen",
       kind: "group",
-      createdAt: 1003,
     }),
   ]);
 
   const { agent, calls } = recordingAgent((_system, prompt) => {
-    if (prompt.includes("staging deploys"))
+    if (prompt.includes("staging deploys")) {
       return JSON.stringify([{ text: "Staging deploys moved to Friday 2pm PT", sensitivity: "ordinary" }]);
-    if (prompt.includes("Pager rotation"))
+    }
+    if (prompt.includes("Pager rotation")) {
       return JSON.stringify([{ text: "Pager rotation swaps to Omar next Monday", sensitivity: "ordinary" }]);
-    if (prompt.includes("Customer beta"))
+    }
+    if (prompt.includes("Customer beta cutoff")) {
       return JSON.stringify([{ text: "Customer beta cutoff is December 18", sensitivity: "ordinary" }]);
+    }
     return "[]";
   });
 
@@ -195,9 +198,10 @@ test("passive channel capture extracts Slack channels, MPDMs, and Generic Chat g
   assert.equal(calls.length, 3);
 });
 
-test("passive capture excludes bots, self, mentions, handled, deleted, system subtypes, DMs, external/unverified rooms, and defers unsynced channels", async () => {
+test("passive capture excludes bots, DMs, external/unverified rooms, disabled-period ingests, and defers unsynced rooms", async () => {
   const url = testDatabaseUrl();
   const surfaceCache = createPostgresSurfaceCache(url);
+  const disabledCache = createPostgresSurfaceCache(url, { claimMemoryOnIngest: true });
   const directory = createPostgresDirectoryStore(url);
   const memory = createPostgresMemoryService(url);
 
@@ -230,6 +234,10 @@ test("passive capture excludes bots, self, mentions, handled, deleted, system su
     ),
     true,
   );
+
+  await disabledCache.ingest([msg("C_INT", "0.1", "Ingested while capture disabled")]);
+  await disabledCache.ingest([msg("C_INT", "0.1", "Edited while capture disabled", { editedAt: 50 })]);
+  assert.equal((await surfaceCache.readMessages("C_INT"))[0]!.memoryClaimed, true);
 
   const gcDm = chatContainer({ account: "acc1", kind: "dm", chat: "dm1" });
   await surfaceCache.ingest([
@@ -285,11 +293,23 @@ test("passive capture excludes bots, self, mentions, handled, deleted, system su
   assert.match(await memory.read(scopeId("channel", "C_NEW")), /Budget locked at 50k/);
 });
 
-test("quiet window, edit re-extraction, mid-extraction CAS guard, and transient LLM retry work durably", async () => {
+test("quiet window, malformed output retry, mid-flight edit guard, capture failure release, and post-claim edit work durably", async () => {
   const url = testDatabaseUrl();
   const surfaceCache = createPostgresSurfaceCache(url);
   const directory = createPostgresDirectoryStore(url);
-  const memory = createPostgresMemoryService(url);
+  const baseMemory = createPostgresMemoryService(url);
+
+  let failCaptureOnce = false;
+  const memory: typeof baseMemory = {
+    ...baseMemory,
+    async capture(...args) {
+      if (failCaptureOnce) {
+        failCaptureOnce = false;
+        throw new Error("transient store write error");
+      }
+      return baseMemory.capture(...args);
+    },
+  };
 
   assert.equal(
     await directory.replace(
@@ -310,9 +330,10 @@ test("quiet window, edit re-extraction, mid-extraction CAS guard, and transient 
   await surfaceCache.ingest([msg("C_CAS", "200.1", "Launch on Tuesday", { authorName: "Maya", createdAt: 10_000 })]);
 
   let now = 12_000;
-  let mode: "fail" | "edit-midflight" | "normal" = "fail";
+  let mode: "malformed" | "fail" | "edit-midflight" | "normal" = "malformed";
   const errors: unknown[] = [];
   const { agent, calls } = recordingAgent(async (_system, prompt) => {
+    if (mode === "malformed") return "not valid json";
     if (mode === "fail") throw new Error("provider 503");
     if (mode === "edit-midflight") {
       await surfaceCache.ingest([
@@ -348,17 +369,31 @@ test("quiet window, edit re-extraction, mid-extraction CAS guard, and transient 
   assert.equal(errors.length, 1);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
-  mode = "edit-midflight";
+  mode = "fail";
   await capture.tick();
   assert.equal(calls.length, 2);
+  assert.equal(errors.length, 2);
+  assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
+
+  mode = "edit-midflight";
+  await capture.tick();
+  assert.equal(calls.length, 3);
+  assert.equal(await baseMemory.read(scopeId("channel", "C_CAS")), "");
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
 
   mode = "normal";
+  failCaptureOnce = true;
   now = 40_000;
   await capture.tick();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
+  assert.equal(errors.length, 3);
+  assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
+
+  await capture.tick();
+  assert.equal(calls.length, 5);
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, true);
-  assert.match(await memory.read(scopeId("channel", "C_CAS")), /Launch moved to Wednesday/);
+  assert.match(await baseMemory.read(scopeId("channel", "C_CAS")), /Launch moved to Wednesday/);
+  assert.doesNotMatch(await baseMemory.read(scopeId("channel", "C_CAS")), /Tuesday/);
 
   await surfaceCache.ingest([
     msg("C_CAS", "200.1", "Launch moved to Thursday", { authorName: "Maya", editedAt: 50_000, createdAt: 10_000 }),
@@ -366,11 +401,11 @@ test("quiet window, edit re-extraction, mid-extraction CAS guard, and transient 
   assert.equal((await surfaceCache.readMessages("C_CAS"))[0]!.memoryClaimed, undefined);
   now = 60_000;
   await capture.tick();
-  assert.equal(calls.length, 4);
-  assert.match(await memory.read(scopeId("channel", "C_CAS")), /Launch moved to Thursday/);
+  assert.equal(calls.length, 6);
+  assert.match(await baseMemory.read(scopeId("channel", "C_CAS")), /Launch moved to Thursday/);
 });
 
-test("multi-tenant passive capture isolates channel_messages and memory_facts strictly per tenant", async () => {
+test("passive capture pages past >100 deferred rooms and isolates tenants strictly", async () => {
   const url = testDatabaseUrl();
   const tenantB = "22222222-2222-4222-8222-222222222222";
   const admin = new pg.Client({ connectionString: ownerUrl(url).toString() });
@@ -385,6 +420,17 @@ test("multi-tenant passive capture isolates channel_messages and memory_facts st
   const surfaceCache = createPostgresSurfaceCache(scopedUrl);
   const directory = createPostgresDirectoryStore(scopedUrl);
   const memory = createPostgresMemoryService(scopedUrl);
+
+  await withTenant(testTenant.id, async () => {
+    const deferred = Array.from({ length: 105 }, (_, i) =>
+      msg(`C_DEFER_${String(i).padStart(3, "0")}`, `10.${String(i).padStart(3, "0")}`, "Unsynced room", {
+        authorId: "U05ALICE5",
+        authorName: "Alice",
+        createdAt: 10,
+      }),
+    );
+    await surfaceCache.ingest(deferred);
+  });
 
   for (const [tid, principal, slackId, author, text, syncedAt] of [
     [testTenant.id, "a@example.com", "U05ALICE5", "Alice", "Alpha codename is Orion", 5000],
