@@ -70,6 +70,7 @@ export interface AgentTurnInput {
   session: Session;
   runId?: string;
   cancel?: AbortSignal;
+  runCancel?: AbortSignal | null;
   continueTurn?: boolean;
   resumeUserSeq?: number;
   shutdown?: AbortSignal;

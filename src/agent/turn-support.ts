@@ -78,7 +78,8 @@ export async function recordStoppedTurn(
   stoppedByUser = false,
 ): Promise<Item | null> {
   if (turn.shutdown?.aborted && !stoppedByUser) return null;
-  const cancelled = turn.cancel?.aborted && !stoppedByUser;
+  const cancelSignal = turn.runCancel !== undefined ? turn.runCancel : turn.cancel;
+  const cancelled = cancelSignal?.aborted === true && !stoppedByUser;
   const answer = partial.trim()
     ? await turn.emit({
         kind: "AgentMessage",
