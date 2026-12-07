@@ -47,7 +47,6 @@ import {
   SoulVersionConflictError,
   toFileItem,
   type ScopeApp,
-  type ScopePinResult,
   type ScopePinsView,
   type SessionPinView,
   type SessionSearchHit,
@@ -284,6 +283,51 @@ export function createSessionMethods(
   ): Promise<boolean> =>
     Boolean(session.origin && fireOrigins.has(session.origin)) ||
     (await filterRoomAudienceSessions([session], audience)).length > 0;
+  const pinScopeSession: App["pinScopeSession"] = async (tenant, rawScope, sessionId, viewer) => {
+    const scope = validPinScope(rawScope);
+    if (!scope) return { status: "invalid", message: "invalid scopeId" };
+    if (!(await canReadPinScope(tenant, viewer, scope))) return { status: "not_found" };
+    if (!(await canWritePinScope(viewer, scope))) return { status: "forbidden" };
+    const audience = await sessionAudienceFor(viewer);
+    if (!audience) return { status: "forbidden" };
+    if (audience.onlySessionId && sessionId !== audience.onlySessionId) return { status: "not_found" };
+    const shared = !audience.inOwnPrivate;
+    const session = await sessionForViewer(sessionId, viewer.actorId, shared);
+    if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience))
+      return { status: "not_found" };
+    if (shared && !(await allowedInRoomAudience(session, audience))) return { status: "not_found" };
+    if (session.ephemeral || session.parentSessionId !== undefined || isSubagentThreadRef(session.threadRef))
+      return { status: "invalid", message: "only top-level durable sessions can be pinned" };
+    const pinned = await deps.sessions.pinSession(tenant, scope, session.id, viewer.actorId);
+    if (!pinned) return { status: "invalid", message: "only top-level durable sessions can be pinned" };
+    h.recordAudit({
+      at: Date.now(),
+      principalId: viewer.actorId,
+      action: "scope-pin.add",
+      resource: session.id,
+      scopeLabel: scope,
+    });
+    return { status: "ok", scopeId: scope, sessionId: session.id, pinned: true };
+  };
+  const unpinScopeSession: App["unpinScopeSession"] = async (tenant, rawScope, sessionId, viewer) => {
+    const scope = validPinScope(rawScope);
+    if (!scope) return { status: "invalid", message: "invalid scopeId" };
+    if (!(await canReadPinScope(tenant, viewer, scope))) return { status: "not_found" };
+    if (!(await canWritePinScope(viewer, scope))) return { status: "forbidden" };
+    const audience = await sessionAudienceFor(viewer);
+    if (!audience) return { status: "forbidden" };
+    if (audience.onlySessionId && sessionId !== audience.onlySessionId) return { status: "not_found" };
+    const removed = await deps.sessions.unpinSession(tenant, scope, sessionId);
+    if (removed)
+      h.recordAudit({
+        at: Date.now(),
+        principalId: viewer.actorId,
+        action: "scope-pin.remove",
+        resource: sessionId,
+        scopeLabel: scope,
+      });
+    return { status: "ok", scopeId: scope, sessionId, pinned: false };
+  };
   const fileArtifactForViewer = async (
     tenant: Tenant,
     id: string,
@@ -1353,7 +1397,7 @@ export function createSessionMethods(
       return authorizesAudienceScope(capability, roomScope);
     },
 
-    async updateSession(sessionId, viewer, patch) {
+    async updateSession(sessionId, viewer, patch, tenant) {
       const principalId = viewer.actorId;
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return null;
@@ -1363,15 +1407,16 @@ export function createSessionMethods(
       if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience)) return null;
       if (shared && session.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(session, audience))) return null;
-      await deps.sessions.updateParticipantView(sessionId, principalId, patch);
-      if (patch.pinned !== undefined) {
-        h.recordAudit({
-          at: Date.now(),
-          principalId,
-          action: patch.pinned ? "scope-pin.add" : "scope-pin.remove",
-          resource: session.id,
-          scopeLabel: personalScope(principalId),
-        });
+      const { pinned, ...viewPatch } = patch;
+      if (Object.keys(viewPatch).length > 0) {
+        await deps.sessions.updateParticipantView(sessionId, principalId, viewPatch);
+      }
+      if (pinned !== undefined) {
+        if (tenant) {
+          await (pinned ? pinScopeSession : unpinScopeSession)(tenant, personalScope(principalId), session.id, viewer);
+        } else {
+          await deps.sessions.updateParticipantView(sessionId, principalId, { pinned });
+        }
       }
       const updated = await sessionForViewer(sessionId, principalId, shared);
       return (
@@ -1404,52 +1449,8 @@ export function createSessionMethods(
       return pinnedSessionsForViewer(tenant, readable, viewer, audience);
     },
 
-    async pinScopeSession(tenant, rawScope, sessionId, viewer): Promise<ScopePinResult> {
-      const scope = validPinScope(rawScope);
-      if (!scope) return { status: "invalid", message: "invalid scopeId" };
-      if (!(await canReadPinScope(tenant, viewer, scope))) return { status: "not_found" };
-      if (!(await canWritePinScope(viewer, scope))) return { status: "forbidden" };
-      const audience = await sessionAudienceFor(viewer);
-      if (!audience) return { status: "forbidden" };
-      if (audience.onlySessionId && sessionId !== audience.onlySessionId) return { status: "not_found" };
-      const shared = !audience.inOwnPrivate;
-      const session = await sessionForViewer(sessionId, viewer.actorId, shared);
-      if (!session || !sessionVisibleTo(viewer, session) || isPrivateWebRoomSession(session, audience))
-        return { status: "not_found" };
-      if (shared && !(await allowedInRoomAudience(session, audience))) return { status: "not_found" };
-      if (session.ephemeral || session.parentSessionId !== undefined || isSubagentThreadRef(session.threadRef))
-        return { status: "invalid", message: "only top-level durable sessions can be pinned" };
-      const pinned = await deps.sessions.pinSession(tenant, scope, session.id, viewer.actorId);
-      if (!pinned) return { status: "invalid", message: "only top-level durable sessions can be pinned" };
-      h.recordAudit({
-        at: Date.now(),
-        principalId: viewer.actorId,
-        action: "scope-pin.add",
-        resource: session.id,
-        scopeLabel: scope,
-      });
-      return { status: "ok", scopeId: scope, sessionId: session.id, pinned: true };
-    },
-
-    async unpinScopeSession(tenant, rawScope, sessionId, viewer): Promise<ScopePinResult> {
-      const scope = validPinScope(rawScope);
-      if (!scope) return { status: "invalid", message: "invalid scopeId" };
-      if (!(await canReadPinScope(tenant, viewer, scope))) return { status: "not_found" };
-      if (!(await canWritePinScope(viewer, scope))) return { status: "forbidden" };
-      const audience = await sessionAudienceFor(viewer);
-      if (!audience) return { status: "forbidden" };
-      if (audience.onlySessionId && sessionId !== audience.onlySessionId) return { status: "not_found" };
-      const removed = await deps.sessions.unpinSession(tenant, scope, sessionId);
-      if (removed)
-        h.recordAudit({
-          at: Date.now(),
-          principalId: viewer.actorId,
-          action: "scope-pin.remove",
-          resource: sessionId,
-          scopeLabel: scope,
-        });
-      return { status: "ok", scopeId: scope, sessionId, pinned: false };
-    },
+    pinScopeSession,
+    unpinScopeSession,
 
     async detachSession(sessionId, principalId) {
       const detach = async () => {

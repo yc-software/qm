@@ -485,6 +485,7 @@ export interface App {
       color?: string | null;
       readAt?: number;
     },
+    tenant?: Tenant,
   ): Promise<Session | null>;
   listScopePins(
     tenant: Tenant,

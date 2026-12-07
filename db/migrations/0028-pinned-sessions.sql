@@ -77,9 +77,6 @@ BEGIN
           AND s.thread_ref NOT LIKE 'subagent:%'
           AND f.folded <> ''
         ON CONFLICT (tenant_id, scope_id, session_id) DO NOTHING;
-
-        DROP INDEX IF EXISTS public.participants_pinned_or_archived_by_principal;
-        ALTER TABLE public.participants DROP COLUMN IF EXISTS pinned;
     END IF;
 END
 $$;

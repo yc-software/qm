@@ -2891,6 +2891,7 @@ CREATE TABLE public.participants (
     principal_id text NOT NULL,
     title text,
     archived boolean DEFAULT false NOT NULL,
+    pinned boolean DEFAULT false NOT NULL,
     color text,
     read_at bigint,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
@@ -4280,6 +4281,8 @@ CREATE INDEX participants_archived_by_principal ON public.participants USING btr
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
+CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
+
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
@@ -5621,4 +5624,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-v
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', '8d98180616a6f299c1f1ce26bbe1573d4b44dfdbc43b24913e3d198be2cde58d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');

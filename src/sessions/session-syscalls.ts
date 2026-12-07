@@ -1,5 +1,6 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
@@ -306,11 +307,6 @@ type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false;
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
 
-type ScopePinBackendResult =
-  | { status: "ok"; scopeId: ScopeId; sessionId: string; pinned: boolean }
-  | { status: "invalid"; message: string }
-  | { status: "forbidden" | "not_found" };
-
 type SessionReadResult =
   | { ok: true; mode: "children"; children: SessionChildSummary[] }
   | {
@@ -434,8 +430,8 @@ export interface SessionSyscallDeps {
       viewer: CapabilityClaims,
       opts?: { limit?: number },
     ): Promise<{ scopeId: ScopeId; sessions: Session[] } | null>;
-    pin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinBackendResult>;
-    unpin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinBackendResult>;
+    pin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinResult>;
+    unpin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinResult>;
   };
 }
 
