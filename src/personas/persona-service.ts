@@ -1,7 +1,7 @@
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { personIds } from "../directory/person.ts";
 import { validProjectIcon } from "../projects/project-store.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
+import { enabledPeople, type FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
 import { actsAsScope, isSharedScope, parseScopeId, personaSlackAccount, scopeId, wornPersona } from "../types.ts";
@@ -293,18 +293,19 @@ export function createPersonaService(deps: {
     },
     detail(principalId, id) {
       return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
-        const [flag, rows, credentials] = await Promise.all([
-          deps.flags.get("personas"),
+        const [enabled, rows, credentials] = await Promise.all([
+          enabledPeople(deps.flags, "personas"),
           store.access(id),
           credentialsOf(id),
         ]);
-        const enabledScopes = new Set(flag?.enabledScopes ?? []);
-        const orgEnabled = enabledScopes.has(deps.orgScope);
-        const access = rows.map((grant) => ({
-          ...grant,
-          personasEnabled:
-            orgEnabled || (parseScopeId(grant.scopeId).kind === "personal" && enabledScopes.has(grant.scopeId)),
-        }));
+        const enabledSet = enabled === "everyone" ? null : new Set(enabled);
+        const access = rows.map((grant) => {
+          const parsed = parseScopeId(grant.scopeId);
+          return {
+            ...grant,
+            personasEnabled: enabledSet === null || (parsed.kind === "personal" && enabledSet.has(parsed.ref)),
+          };
+        });
         return { status: "ok", value: { ...persona, role: held, access, credentials } };
       });
     },

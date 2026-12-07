@@ -731,7 +731,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       });
     const installation = await deps.slackInstallation.get();
     let teamId = installation?.teamId;
-    const botToken = teamId ? "" : (installation?.botToken ?? deps.slackEnvBotToken ?? "");
+    const botToken = installation?.botToken ?? deps.slackEnvBotToken;
     if (!teamId && botToken) {
       const response = await (deps.slackInstallationFetch ?? fetch)("https://slack.com/api/auth.test", {
         method: "POST",
