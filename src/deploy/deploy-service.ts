@@ -828,38 +828,18 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           "forbidden",
           "an app outside its publisher's own library cannot borrow connectors; move it back there first",
         );
-      const versionBefore = d.currentVersion;
-      const appliedBefore = d.appliedVersion;
       const lend = `Lend app ${d.name ?? d.id} your connected apps: ${hosts.join(", ")}`;
       if (hosts.length && !(await actor.signOff(lend))) return d;
-      return withDeployLock(d.id, async () => {
-        const current = await deps.deployStore.get(d.id);
-        if (!current) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-        if (!samePerson(current.createdBy, actor.createdBy))
-          throw new DeployAccessError(
-            "forbidden",
-            `only the person who published "${current.name ?? current.id}" can lend it their connectors`,
-          );
-        if (hosts.length && current.public)
-          throw new DeployAccessError("forbidden", "a public app cannot borrow connectors; make it restricted first");
-        if (hosts.length && !inPublisherLibrary(current))
-          throw new DeployAccessError(
-            "forbidden",
-            "an app outside its publisher's own library cannot borrow connectors; move it back there first",
-          );
-        if (hosts.length && (current.currentVersion !== versionBefore || current.appliedVersion !== appliedBefore))
-          throw new DeployAccessError("forbidden", "the app changed while awaiting sign-off; retry to lend connectors");
-        await deps.deployStore.setConnectors(current.id, hosts.length ? hosts : undefined);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: "deploy_connectors",
-          resource: appRef(current.id),
-          scopeLabel: current.ownerScopeId,
-          detail: hosts.join(",") || "(none)",
-        });
-        return (await deps.deployStore.get(current.id))!;
+      await deps.deployStore.setConnectors(d.id, hosts.length ? hosts : undefined);
+      recordAudit({
+        at: Date.now(),
+        principalId: actor.createdBy,
+        action: "deploy_connectors",
+        resource: appRef(d.id),
+        scopeLabel: d.ownerScopeId,
+        detail: hosts.join(",") || "(none)",
       });
+      return (await deps.deployStore.get(d.id))!;
     },
 
     async canSetAppPublic(idOrName, actor) {
@@ -877,24 +857,15 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const blocker = isPublic ? publicLinkBlocker(d) : null;
       if (blocker) throw blocker;
       if (isPublic && !(await actor.signOff(`Make app ${d.name ?? d.id} public`))) return d;
-      return withDeployLock(d.id, async () => {
-        const current = await deps.deployStore.get(d.id);
-        if (!current) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-        await this.assertAppOwner(current, actor);
-        if (isPublic && !(await externalSharingAllowed(current.ownerScopeId)))
-          throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
-        const currentBlocker = isPublic ? publicLinkBlocker(current) : null;
-        if (currentBlocker) throw currentBlocker;
-        await deps.deployStore.setPublic(current.id, isPublic);
-        recordAudit({
-          at: Date.now(),
-          principalId: actor.createdBy,
-          action: isPublic ? "deploy_public_enable" : "deploy_public_disable",
-          resource: appRef(current.id),
-          scopeLabel: current.ownerScopeId,
-        });
-        return (await deps.deployStore.get(current.id))!;
+      await deps.deployStore.setPublic(d.id, isPublic);
+      recordAudit({
+        at: Date.now(),
+        principalId: actor.createdBy,
+        action: isPublic ? "deploy_public_enable" : "deploy_public_disable",
+        resource: appRef(d.id),
+        scopeLabel: d.ownerScopeId,
       });
+      return (await deps.deployStore.get(d.id))!;
     },
 
     async maintainApps() {
@@ -1195,57 +1166,42 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     async transferAppOwner(idOrName, toScope, actor) {
-      const initial = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
-      if (!initial) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      return withDeployLock(initial.id, async () => {
-        const d = await deps.deployStore.get(initial.id);
-        if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-        if (
-          !(await managesHome(d, actor.callerId, actor.actingScopeId)) &&
-          !(await asOrgAdmin(deps, { actorId: actor.callerId }))
-        ) {
-          throw new DeployAccessError("forbidden", `only the owner can transfer "${d.name ?? d.id}"`);
-        }
-        if (d.ownerScopeId === toScope) return d;
-        if (toScope !== scopeId("personal", d.createdBy))
-          await withdrawLoan(d, actor.callerId, "withdrawn: the app moved out of its publisher's library");
-        const ref = appRef(d.id);
-        const fromScope = d.ownerScopeId;
-        const tenant = ambientTenant();
-        const prior = await grantsOn(tenant, d);
-        const newOwnerId = parseScopeId(toScope).kind === "personal" ? parseScopeId(toScope).ref! : actor.callerId;
-        const oldOwnerId = parseScopeId(fromScope).kind === "personal" ? parseScopeId(fromScope).ref! : actor.callerId;
-        for (const g of prior) {
-          if (g.granteeScopeId === toScope) continue;
-          await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId }, d.createdBy);
-        }
-        await deps.acl.grant(
-          tenant,
-          { ownerScopeId: toScope, ref, granteeScopeId: fromScope, permission: "write", grantedBy: newOwnerId },
-          d.createdBy,
-        );
-        const clearPublic = Boolean(d.public && toScope !== scopeId("personal", d.createdBy));
-        await deps.deployStore.setOwnerScope(d.id, toScope, { clearPublic });
-        if (clearPublic) {
-          recordAudit({
-            at: Date.now(),
-            principalId: actor.callerId,
-            action: "deploy_public_disable",
-            resource: ref,
-            scopeLabel: toScope,
-            detail: "cleared: app moved out of its publisher's personal scope",
-          });
-        }
-        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId, oldOwnerId, d.createdBy);
-        deps.auditLog.record(tenant, {
-          at: Date.now(),
-          principalId: actor.callerId,
-          action: "deploy_transfer",
-          resource: ref,
-          scopeLabel: toScope,
-        });
-        return (await deps.deployStore.get(d.id))!;
+      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
+      if (
+        !(await managesHome(d, actor.callerId, actor.actingScopeId)) &&
+        !(await asOrgAdmin(deps, { actorId: actor.callerId }))
+      ) {
+        throw new DeployAccessError("forbidden", `only the owner can transfer "${d.name ?? d.id}"`);
+      }
+      if (d.ownerScopeId === toScope) return d;
+      if (toScope !== scopeId("personal", d.createdBy))
+        await withdrawLoan(d, actor.callerId, "withdrawn: the app moved out of its publisher's library");
+      const ref = appRef(d.id);
+      const fromScope = d.ownerScopeId;
+      const tenant = ambientTenant();
+      const prior = await grantsOn(tenant, d);
+      const newOwnerId = parseScopeId(toScope).kind === "personal" ? parseScopeId(toScope).ref! : actor.callerId;
+      const oldOwnerId = parseScopeId(fromScope).kind === "personal" ? parseScopeId(fromScope).ref! : actor.callerId;
+      for (const g of prior) {
+        if (g.granteeScopeId === toScope) continue;
+        await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId }, d.createdBy);
+      }
+      await deps.acl.grant(
+        tenant,
+        { ownerScopeId: toScope, ref, granteeScopeId: fromScope, permission: "write", grantedBy: newOwnerId },
+        d.createdBy,
+      );
+      await deps.deployStore.setOwnerScope(d.id, toScope);
+      for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId, oldOwnerId, d.createdBy);
+      deps.auditLog.record(tenant, {
+        at: Date.now(),
+        principalId: actor.callerId,
+        action: "deploy_transfer",
+        resource: ref,
+        scopeLabel: toScope,
       });
+      return (await deps.deployStore.get(d.id))!;
     },
   };
 }

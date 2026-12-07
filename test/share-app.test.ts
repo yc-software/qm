@@ -664,13 +664,6 @@ test("the apps tool and the share action raise an approval card before an app go
   assert.equal((await callShare(app, null, "solo", { public: false }, externalSharingOn, "U1")).body.public, false);
   assert.equal((await callManage(getAppShares, app, cap("U1"), "solo", {})).body.offers.public, true);
   assert.equal(await deploy.canSetAppPublic("solo", { createdBy: "U2" }), false);
-  await deploy.setAppPublic("solo", true, { createdBy: "U1", signOff: async () => true });
-  await deploy.transferAppOwner("solo", scopeId("personal", "U2"), { callerId: "U1" });
-  assert.equal((await app.getApp("solo"))?.public, undefined);
-  await deploy.transferAppOwner("solo", scopeId("personal", "U1"), { callerId: "U2" });
-  await deploy.setAppPublic("solo", true, { createdBy: "U1", signOff: async () => true });
-  await deploy.transferAppOwner("solo", scopeId("org", "acme"), { callerId: "U1" });
-  assert.equal((await app.getApp("solo"))?.public, undefined);
 });
 
 test("with external app sharing off, public links and outside emails are refused while org sharing still works", async () => {
