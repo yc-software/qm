@@ -2151,7 +2151,7 @@ export function buildApp(
       list: (viewer) => app.listSessions(viewer),
       canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
-      listPins: (tenant, scope, viewer) => app.listScopePins(tenant, scope, viewer),
+      listPins: (tenant, scope, viewer, opts) => app.listScopePins(tenant, scope, viewer, opts),
       pin: (tenant, scope, sessionId, viewer) => app.pinScopeSession(tenant, scope, sessionId, viewer),
       unpin: (tenant, scope, sessionId, viewer) => app.unpinScopeSession(tenant, scope, sessionId, viewer),
     },

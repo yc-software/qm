@@ -486,7 +486,12 @@ export interface App {
       readAt?: number;
     },
   ): Promise<Session | null>;
-  listScopePins(tenant: Tenant, scopeId: ScopeId, viewer: SessionViewer): Promise<ScopePinsView | null>;
+  listScopePins(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    viewer: SessionViewer,
+    opts?: { limit?: number },
+  ): Promise<ScopePinsView | null>;
   listScopePinsBatch(
     tenant: Tenant,
     scopes: readonly ScopeId[],

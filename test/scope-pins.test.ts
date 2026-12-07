@@ -51,7 +51,7 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
   return { built, enableBots, createWebChat };
 }
 
-test("migration 0027 backfills personal pins canonically, enforces scope CHECK, cascades delete, and isolates tenants via RLS", async () => {
+test("migration 0028 backfills personal pins canonically, drops participants.pinned, enforces scope CHECK, cascades delete, and isolates tenants via RLS", async () => {
   const url = testMigratedDatabaseUrl();
   const ownerDb = createPgPool(ownerUrl(url).toString());
   const db = createPgPool(url);
@@ -60,6 +60,9 @@ test("migration 0027 backfills personal pins canonically, enforces scope CHECK, 
   try {
     await withoutTenant(() =>
       ownerDb.q("INSERT INTO tenants(id) VALUES ($1), ($2) ON CONFLICT (id) DO NOTHING", [tenantA, tenantB]),
+    );
+    await withoutTenant(() =>
+      ownerDb.q("ALTER TABLE public.participants ADD COLUMN IF NOT EXISTS pinned boolean DEFAULT false NOT NULL"),
     );
     await withTenant(tenantA, async (tA) => {
       const qA = db.forTenant(tA);
@@ -74,9 +77,17 @@ test("migration 0027 backfills personal pins canonically, enforces scope CHECK, 
          VALUES ($1, 's-1', 'ALICE@ACME.COM', true)`,
         [tA.id],
       );
-      await withoutTenant(() => ownerDb.q(readFileSync("db/migrations/0027-pinned-sessions.sql", "utf8")));
+      const migrationSql = readFileSync("db/migrations/0028-pinned-sessions.sql", "utf8");
+      await withoutTenant(() => ownerDb.q(migrationSql));
+      await withoutTenant(() => ownerDb.q(migrationSql));
       const backfilled = await qA.q("SELECT scope_id, session_id FROM pinned_sessions WHERE tenant_id = $1", [tA.id]);
       assert.deepEqual(backfilled, [{ scope_id: `personal:${foundingUserId(ALICE)}`, session_id: "s-1" }]);
+      const col = await withoutTenant(() =>
+        ownerDb.q(
+          "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'participants' AND column_name = 'pinned'",
+        ),
+      );
+      assert.deepEqual(col, []);
 
       await assert.rejects(
         () =>

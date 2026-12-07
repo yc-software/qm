@@ -11,8 +11,6 @@ import {
   Hash,
   Lock,
   MessageSquare,
-  Pin,
-  PinOff,
   Plus,
   Search,
   User,
@@ -28,9 +26,12 @@ import {
   type CoreContext,
   type CoreProject,
   type CoreSession,
+  fetchScopePins,
   fileContentUrl,
+  setScopePin,
   type ProjectIcon,
 } from "./core-bridge";
+import { pinToggleButton } from "./app-pins";
 import { UI_BASE } from "./deep-link";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
@@ -1520,9 +1521,7 @@ async function loadScopePins(scopeId: string): Promise<void> {
   const stale = () =>
     seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
   try {
-    const view = await api<{ sessions: CoreSession[]; canPin: boolean }>(
-      `/api/scope-pins?scope=${encodeURIComponent(scopeId)}`,
-    );
+    const view = await fetchScopePins(scopeId);
     if (stale()) return;
     contextsState.pins = view.sessions ?? [];
     contextsState.canPin = view.canPin === true;
@@ -1540,17 +1539,11 @@ async function toggleScopePin(scopeId: string, sessionId: string, pinned: boolea
   contextsNotice = "";
   drawContexts();
   try {
-    if (pinned) {
-      await api(`/api/scope-pins/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scopeId)}`, {
-        method: "DELETE",
-      });
-    } else {
-      await api(`/api/scope-pins/${encodeURIComponent(sessionId)}`, {
-        method: "PUT",
-        body: JSON.stringify({ scopeId }),
-      });
+    const view = await setScopePin(scopeId, sessionId, pinned);
+    if (contextsState.selected === scopeId) {
+      contextsState.pins = view.sessions ?? [];
+      contextsState.canPin = view.canPin === true;
     }
-    await loadScopePins(scopeId);
     if (scopeId === personalScopeId()) void refreshSessions({ silent: true });
   } catch (e) {
     contextsNotice = errMessage(e, pinned ? "Couldn't unpin that conversation." : "Couldn't pin that conversation.");
@@ -1574,21 +1567,16 @@ function contextSessionRow(s: CoreSession, scopeId: string, pinned: boolean): Te
     </button>
   `;
   if (!contextsState.canPin || contextsState.pinsScope !== scopeId) return rowBtn;
-  const label = pinned ? `Unpin ${title}` : `Pin ${title}`;
   return html`
     <div class="context-session-item${pinned ? " pinned" : ""}">
       ${rowBtn}
-      <button
-        class="context-pin-btn${pinned ? " on" : ""}"
-        type="button"
-        aria-label=${label}
-        aria-pressed=${pinned ? "true" : "false"}
-        ${tip(pinned ? "Unpin" : "Pin")}
-        ?disabled=${contextsState.pinsBusyId === s.id}
-        @click=${() => void toggleScopePin(scopeId, s.id, pinned)}
-      >
-        ${icon(pinned ? PinOff : Pin, 14)}
-      </button>
+      ${pinToggleButton({
+        pinned,
+        busy: contextsState.pinsBusyId === s.id,
+        ariaLabel: pinned ? `Unpin ${title}` : `Pin ${title}`,
+        tooltip: pinned ? "Unpin" : "Pin",
+        onClick: () => void toggleScopePin(scopeId, s.id, pinned),
+      })}
     </div>
   `;
 }

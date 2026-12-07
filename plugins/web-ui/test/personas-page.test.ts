@@ -713,6 +713,6 @@ test("bot page shows Pinned above Chats, toggles scope pins for editors only, an
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/api/scope-pins/s-pin?scope=persona%3Ap-ada"));
 
   const reader = await mountPage("p-cy");
-  assert.equal(reader.main.querySelector(".bot-chat-pin"), null);
+  assert.equal(reader.main.querySelector(".pin-btn"), null);
   sessionsState.list = [];
 });

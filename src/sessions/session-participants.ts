@@ -15,6 +15,7 @@ import {
   BOT_VISIBLE,
   LIST_COLUMNS,
   NOT_AUTOMATION_SURFACE,
+  NOT_SUBAGENT_THREAD_SQL,
   OWN_CHAT,
   PARTICIPANT_SESSION_COLUMNS,
   rowToParticipantSession,
@@ -33,20 +34,23 @@ export const preferredParticipant = (alias: string, param: string): string =>
         AND ${samePerson("p2.principal_id", param)}
         AND array_position(${param}::text[], p2.principal_id) < array_position(${param}::text[], ${alias}.principal_id)
    )`;
-const personalPinnedSql = (pinScopeParam: string): string =>
-  `EXISTS (SELECT 1 FROM pinned_sessions ps WHERE ps.tenant_id = ${TENANT} AND ps.scope_id = ${pinScopeParam} AND ps.session_id = s.id)`;
+const PINNABLE_SESSION_SQL = `NOT s.ephemeral AND s.parent_session_id IS NULL AND ${NOT_SUBAGENT_THREAD_SQL("s")}`;
+
+const participantViewColumns = (columns: string, pinScopeParam: string, tenantExpr: string = TENANT): string =>
+  `${columns}, p.title AS p_title, p.archived AS p_archived,
+          EXISTS (SELECT 1 FROM pinned_sessions pp WHERE pp.tenant_id = ${tenantExpr} AND pp.scope_id = ${pinScopeParam} AND pp.session_id = s.id) AS p_pinned,
+          p.color AS p_color, p.read_at AS p_read_at,
+          (SELECT ${msOf("MAX(e.created_at)")} FROM items e
+            WHERE e.tenant_id = ${tenantExpr} AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
+          ${USER_ACTIVITY} AS user_last_activity,
+          ${SEES_ITEMS} AS has_entries`;
 
 export const participantSessionsSql = (
   extraWhere: string,
   columns = PARTICIPANT_SESSION_COLUMNS,
   pinScopeParam = "$2",
 ): string =>
-  `SELECT ${columns}, p.title AS p_title, p.archived AS p_archived, ${personalPinnedSql(pinScopeParam)} AS p_pinned,
-          p.color AS p_color, p.read_at AS p_read_at,
-          (SELECT ${msOf("MAX(e.created_at)")} FROM items e
-            WHERE e.tenant_id = ${TENANT} AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
-          ${USER_ACTIVITY} AS user_last_activity,
-          ${SEES_ITEMS} AS has_entries
+  `SELECT ${participantViewColumns(columns, pinScopeParam)}
      FROM sessions s
      JOIN participants p ON p.session_id = s.id
     WHERE ${samePerson("p.principal_id", "$1")}
@@ -282,8 +286,7 @@ export function createSessionParticipants(
                FROM sessions s
               WHERE $5::boolean
                 AND s.id = $2
-                AND NOT s.ephemeral
-                AND s.parent_session_id IS NULL
+                AND ${PINNABLE_SESSION_SQL}
                 AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = s.id AND ${samePerson("p.principal_id", "$4")})
              ON CONFLICT (tenant_id, scope_id, session_id)
              DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now()
@@ -313,7 +316,7 @@ export function createSessionParticipants(
         `INSERT INTO pinned_sessions(tenant_id, scope_id, session_id, pinned_by)
          SELECT $1, $2, s.id, $4
            FROM sessions s
-          WHERE s.tenant_id = $1 AND s.id = $3 AND NOT s.ephemeral AND s.parent_session_id IS NULL
+          WHERE s.tenant_id = $1 AND s.id = $3 AND ${PINNABLE_SESSION_SQL}
          ON CONFLICT (tenant_id, scope_id, session_id)
          DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now()
          RETURNING session_id`,
@@ -334,18 +337,11 @@ export function createSessionParticipants(
       const unique = [...new Set(scopes.map(canonicalScopeId))];
       const byScope = new Map<ScopeId, Session[]>();
       if (!unique.length) return byScope;
+      const limit = opts?.limit === undefined ? undefined : Math.max(0, Math.floor(opts.limit));
+      const params: unknown[] = [tenant.id, rosterIds(principalId), personalScope(principalId), unique];
+      const limitClause = limit === undefined ? "" : ` LIMIT $${params.push(limit)}`;
       const rows = await forTenant(tenant).q(
-        `SELECT ps.scope_id AS pin_scope_id, ${LIST_COLUMNS},
-                p.title AS p_title, p.archived AS p_archived,
-                EXISTS (
-                  SELECT 1 FROM pinned_sessions pp
-                   WHERE pp.tenant_id = $1 AND pp.scope_id = $3 AND pp.session_id = s.id
-                ) AS p_pinned,
-                p.color AS p_color, p.read_at AS p_read_at,
-                (SELECT ${msOf("MAX(e.created_at)")} FROM items e
-                  WHERE e.tenant_id = $1 AND e.session_id = s.id AND ${AGENT_REPLY_ITEM("e")}) AS agent_last_reply,
-                ${USER_ACTIVITY} AS user_last_activity,
-                ${SEES_ITEMS} AS has_entries
+        `SELECT ps.scope_id AS pin_scope_id, ${participantViewColumns(LIST_COLUMNS, "$3", "$1")}
            FROM pinned_sessions ps
            JOIN sessions s ON s.tenant_id = $1 AND s.id = ps.session_id
            JOIN participants p ON p.tenant_id = $1 AND p.session_id = s.id
@@ -355,8 +351,8 @@ export function createSessionParticipants(
             AND ${preferredParticipant("p", "$2")}
             AND ${OWN_CHAT("s")}
             AND ${LISTED_SIDE_CHAT}${BOT_VISIBLE(opts?.botActor)}
-          ORDER BY ps.pinned_at DESC, ps.session_id DESC`,
-        [tenant.id, rosterIds(principalId), personalScope(principalId), unique],
+          ORDER BY ps.pinned_at DESC, ps.session_id DESC${limitClause}`,
+        params,
       );
       for (const row of rows) {
         const scope = row.pin_scope_id as ScopeId;

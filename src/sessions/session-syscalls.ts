@@ -432,6 +432,7 @@ export interface SessionSyscallDeps {
       tenant: Tenant,
       scope: ScopeId,
       viewer: CapabilityClaims,
+      opts?: { limit?: number },
     ): Promise<{ scopeId: ScopeId; sessions: Session[] } | null>;
     pin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinBackendResult>;
     unpin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinBackendResult>;
@@ -1494,9 +1495,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (requestedScope) {
             if (!conversations.listPins || !binding.tenant)
               return { ok: false, message: "scope pins aren't available on this deployment." };
-            const view = await conversations.listPins(binding.tenant, requestedScope as ScopeId, binding.capability);
+            const view = await conversations.listPins(binding.tenant, requestedScope as ScopeId, binding.capability, {
+              limit: SESSION_LIST_LIMIT,
+            });
             if (!view) return { ok: false, message: `scope "${requestedScope}" was not found or is not accessible.` };
-            const shown = view.sessions.slice(0, SESSION_LIST_LIMIT);
+            const shown = view.sessions;
             const active = await deps.runs.activeForThreads(shown.map((session) => session.threadRef));
             return {
               ok: true,

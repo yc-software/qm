@@ -1,7 +1,8 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { MessageSquare, Pencil, Pin, PinOff, Settings2 } from "lucide";
+import { MessageSquare, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
-import { api, type CoreSession } from "./core-bridge";
+import { setScopePin, type CoreSession } from "./core-bridge";
+import { pinToggleButton } from "./app-pins";
 import { errMessage } from "../../chassis/src/errors";
 import {
   BOT_STATE_LABELS,
@@ -22,7 +23,7 @@ import { activityOf } from "./session-list";
 import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
-import { hideTooltip, tip } from "./tooltip";
+import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
 import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
 
@@ -81,20 +82,15 @@ function botRowTpl(row: BotRow, pin?: { pinned: boolean; busy: boolean; onToggle
     <span class="list-row-meta bot-chat-meta">${mark}<span>${row.label}</span></span>
   </button>`;
   if (!pin) return rowBtn;
-  const label = pin.pinned ? `Unpin ${row.title}` : `Pin ${row.title}`;
   return html`<div class="bot-chat-item${pin.pinned ? " pinned" : ""}">
     ${rowBtn}
-    <button
-      class="bot-chat-pin${pin.pinned ? " on" : ""}"
-      type="button"
-      aria-label=${label}
-      aria-pressed=${pin.pinned ? "true" : "false"}
-      ${tip(pin.pinned ? "Unpin from bot" : "Pin to bot")}
-      ?disabled=${pin.busy}
-      @click=${pin.onToggle}
-    >
-      ${icon(pin.pinned ? PinOff : Pin, 14)}
-    </button>
+    ${pinToggleButton({
+      pinned: pin.pinned,
+      busy: pin.busy,
+      ariaLabel: pin.pinned ? `Unpin ${row.title}` : `Pin ${row.title}`,
+      tooltip: pin.pinned ? "Unpin" : "Pin",
+      onClick: pin.onToggle,
+    })}
   </div>`;
 }
 
@@ -151,28 +147,16 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   let pinBusyId: string | null = null;
   const togglePin = async (sessionId: string, pinned: boolean): Promise<void> => {
     if (pinBusyId) return;
-    hideTooltip();
     pinBusyId = sessionId;
     deps.clearActionError();
     draw();
     try {
-      if (pinned) {
-        await api(`/api/scope-pins/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(botScope)}`, {
-          method: "DELETE",
-        });
-      } else {
-        await api(`/api/scope-pins/${encodeURIComponent(sessionId)}`, {
-          method: "PUT",
-          body: JSON.stringify({ scopeId: botScope }),
-        });
-      }
-      const next = await api<{ sessions: CoreSession[] }>(`/api/scope-pins?scope=${encodeURIComponent(botScope)}`);
+      const next = await setScopePin(botScope, sessionId, pinned);
       persona.pinnedSessions = next.sessions ?? [];
       deps.updatePins(persona.id, persona.pinnedSessions);
     } catch (e) {
       deps.setActionError(errMessage(e, pinned ? "Couldn't unpin that chat." : "Couldn't pin that chat."));
     } finally {
-      hideTooltip();
       pinBusyId = null;
       draw();
     }

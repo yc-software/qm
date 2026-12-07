@@ -15,7 +15,7 @@ import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, scopeId } from "../types.ts";
+import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -179,6 +179,7 @@ export function createSessionMethods(
     principalCanWriteScope,
     canContinueOnWeb,
     belongsToScopes,
+    canReadScopes,
     appPermissions,
     principalCanManageScope,
     membershipControlsScope,
@@ -189,14 +190,11 @@ export function createSessionMethods(
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
   const validPinScope = (raw: string): ScopeId | null => {
-    const trimmed = raw.trim();
-    const sep = trimmed.indexOf(":");
-    if (sep <= 0 || sep === trimmed.length - 1) return null;
-    const { kind } = parseScopeId(trimmed as ScopeId);
-    if (!kind) return null;
-    const canonical = canonicalScopeId(trimmed as ScopeId);
-    if (kind === "org" && canonical !== scopeId("org", orgIdOf())) return null;
-    return canonical;
+    const trimmed = raw.trim() as ScopeId;
+    const { kind, ref } = parseScopeId(trimmed);
+    if (!kind || !ref) return null;
+    const canonical = canonicalScopeId(trimmed);
+    return kind === "org" && canonical !== scopeId("org", orgIdOf()) ? null : canonical;
   };
   const readablePinScopes = async (
     tenant: Tenant,
@@ -207,48 +205,16 @@ export function createSessionMethods(
     const isCap = "scopeId" in viewer;
     const ownPrivate = !isCap || selfReadAudience(viewer, actorId).inOwnPrivate;
     const systemActor = isCap && isSystemActor(actorId);
-    const orgScope = scopeId("org", orgIdOf());
-    const internal = deps.identity.isInternal(deps.identity.classify(actorId));
-    const personaIds: string[] = [];
-    const otherScopes: ScopeId[] = [];
     const allowed = new Set<ScopeId>();
+    const check: ScopeId[] = [];
     for (const scope of scopes) {
-      const { kind, ref } = parseScopeId(scope);
-      if (kind === "personal" && !ownPrivate) continue;
-      if (systemActor) {
-        if (actsAsScope(actorId, scope)) allowed.add(scope);
-        continue;
-      }
-      if (actsAsScope(actorId, scope)) {
-        allowed.add(scope);
-        continue;
-      }
-      if (kind === "personal") {
-        if (samePerson(ref, actorId)) allowed.add(scope);
-        continue;
-      }
-      if (kind === "org") {
-        if (scope === orgScope && internal) allowed.add(scope);
-        continue;
-      }
-      if (kind === "persona") {
-        personaIds.push(ref);
-        continue;
-      }
-      otherScopes.push(scope);
+      if (parseScopeId(scope).kind === "personal" && !ownPrivate) continue;
+      if (actsAsScope(actorId, scope)) allowed.add(scope);
+      else if (!systemActor) check.push(scope);
     }
-    const [personaRoles, groupAccess] = await Promise.all([
-      (async () =>
-        personaIds.length && deps.personas && (await deps.personas.enabledFor(actorId))
-          ? deps.personas.roles(actorId)
-          : new Map<string, string>())(),
-      otherScopes.length ? belongsToScopes(tenant, actorId, otherScopes) : Promise.resolve(new Map<ScopeId, boolean>()),
-    ]);
-    for (const id of personaIds) {
-      if (personaRoles.has(id)) allowed.add(scopeId("persona", id));
-    }
-    for (const scope of otherScopes) {
-      if (groupAccess.get(scope) === true) allowed.add(scope);
+    if (check.length) {
+      const access = await canReadScopes(tenant, actorId, check);
+      for (const scope of check) if (access.get(scope) === true) allowed.add(scope);
     }
     return scopes.filter((scope) => allowed.has(scope));
   };
@@ -277,10 +243,12 @@ export function createSessionMethods(
     scopes: readonly ScopeId[],
     viewer: Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims,
     audience: NonNullable<Awaited<ReturnType<typeof sessionAudienceFor>>>,
+    limit?: number,
   ): Promise<Map<ScopeId, Session[]>> => {
     const raw = await deps.sessions.listPinnedSessions(tenant, scopes, viewer.actorId, {
       shared: !audience.inOwnPrivate,
       botActor: viewer.botActor,
+      ...(limit !== undefined ? { limit } : {}),
     });
     const all = [...raw.values()].flat();
     if (!all.length) return new Map();
@@ -1396,6 +1364,15 @@ export function createSessionMethods(
       if (shared && session.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(session, audience))) return null;
       await deps.sessions.updateParticipantView(sessionId, principalId, patch);
+      if (patch.pinned !== undefined) {
+        h.recordAudit({
+          at: Date.now(),
+          principalId,
+          action: patch.pinned ? "scope-pin.add" : "scope-pin.remove",
+          resource: session.id,
+          scopeLabel: personalScope(principalId),
+        });
+      }
       const updated = await sessionForViewer(sessionId, principalId, shared);
       return (
         updated && {
@@ -1405,13 +1382,13 @@ export function createSessionMethods(
       );
     },
 
-    async listScopePins(tenant, rawScope, viewer): Promise<ScopePinsView | null> {
+    async listScopePins(tenant, rawScope, viewer, opts): Promise<ScopePinsView | null> {
       const scope = validPinScope(rawScope);
       if (!scope || !(await canReadPinScope(tenant, viewer, scope))) return null;
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return null;
       const [byScope, canPin] = await Promise.all([
-        pinnedSessionsForViewer(tenant, [scope], viewer, audience),
+        pinnedSessionsForViewer(tenant, [scope], viewer, audience, opts?.limit),
         canWritePinScope(viewer, scope),
       ]);
       return { scopeId: scope, canPin, sessions: byScope.get(scope) ?? [] };

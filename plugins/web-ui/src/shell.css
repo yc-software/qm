@@ -6386,51 +6386,8 @@ a.file-card:hover {
 .context-session-item > .context-session-row:hover {
   background: transparent;
 }
-.context-pin-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  margin-right: 6px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.12s ease,
-    background 0.12s ease,
-    color 0.12s ease;
-}
-.context-pin-btn.on,
-.context-session-item:hover .context-pin-btn,
-.context-session-item:focus-within .context-pin-btn {
-  opacity: 1;
-}
-.context-pin-btn:hover,
-.context-pin-btn:focus-visible {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
-  color: var(--foreground);
-}
-.context-pin-btn.on {
-  color: var(--foreground);
-}
-.context-pin-btn:disabled {
-  opacity: 0.45;
-  cursor: wait;
-}
-@media (hover: none) {
-  .context-pin-btn {
-    opacity: 1;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .context-session-item,
-  .context-pin-btn {
+  .context-session-item {
     transition: none;
   }
 }

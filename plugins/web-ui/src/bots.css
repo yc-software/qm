@@ -600,52 +600,6 @@ button.bot-head-description:focus-visible svg {
   flex: 1 1 auto;
   min-width: 0;
 }
-.bot-chat-pin {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 120ms ease,
-    background 120ms ease,
-    color 120ms ease;
-}
-.bot-chat-pin.on,
-.bot-chat-item:hover .bot-chat-pin,
-.bot-chat-item:focus-within .bot-chat-pin {
-  opacity: 1;
-}
-.bot-chat-pin:hover,
-.bot-chat-pin:focus-visible {
-  background: color-mix(in srgb, var(--foreground) 7%, transparent);
-  color: var(--foreground);
-}
-.bot-chat-pin.on {
-  color: var(--foreground);
-}
-.bot-chat-pin:disabled {
-  opacity: 0.45;
-  cursor: wait;
-}
-@media (hover: none) {
-  .bot-chat-pin {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .bot-chat-pin {
-    transition: none;
-  }
-}
 @media (max-width: 560px) {
   .bot-head-top {
     flex-wrap: wrap;
