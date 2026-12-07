@@ -358,6 +358,7 @@ final class AppModel {
         row.archived = resolved.archived
         row.color = resolved.color
         row.unread = resolved.unread
+        row.mentions = resolved.mentions
       }
     }
   }
@@ -378,6 +379,7 @@ final class AppModel {
     for index in conversations.indices
     where conversations[index].unread == true && threads.contains(conversations[index].threadRef) {
       conversations[index].unread = false
+      conversations[index].mentions = nil
       ids.append(conversations[index].id)
     }
     let generation = client.generation

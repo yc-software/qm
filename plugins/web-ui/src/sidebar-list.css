@@ -196,7 +196,7 @@ a.chat-row-open {
 .nav-badge.mention-count {
   margin-left: 0;
   background: var(--destructive);
-  color: #fff;
+  color: var(--destructive-foreground);
 }
 .awaiting-mark {
   display: inline-flex;
