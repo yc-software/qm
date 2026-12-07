@@ -7,6 +7,9 @@ import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { resolveModel } from "../src/model/pi-models.ts";
 import { testConfig } from "./support/test-config.ts";
 import { COMPANY_CHATGPT_CREDENTIAL, saveCompanyChatGPTLogin } from "./support/company-chatgpt-login.ts";
+import { testCapability } from "./support/session-syscalls.ts";
+import { settle } from "./support/settle.ts";
+import { withModelRequestContext } from "../src/model/request-context.ts";
 
 const turns: AgentTurnInput[] = [];
 let piOptions: Parameters<typeof agentRun.createAgent>[0];
@@ -247,6 +250,57 @@ test("a company ChatGPT login feeds pi's subscription provider while personal Ch
     assert.equal(finished.status, "done", JSON.stringify(finished.result));
     assert.deepEqual(turns[0]!.providerKeys, { "openai-codex": "personal-oauth" });
     assert.equal(turns[0]!.runtime!.modelId, "codex/gpt-6.1-sol");
+  } finally {
+    await built.runtime.stop();
+  }
+});
+
+test("a person's subagents, their completion wakes and cron fires run on that person's own account", async () => {
+  turns.length = 0;
+  const built = buildApp(testConfig({ openaiApiKey: "company-openai" }));
+  const personal = { "openai-codex": "personal-oauth" };
+  await built.userModelCredentials.setOAuth("U1", "openai", {
+    accessToken: "personal-oauth",
+    expiresAt: Date.now() + 3_600_000,
+  });
+  await built.config.setPersonalModelAuth("U1", true, "openai");
+  built.runtime.start();
+  try {
+    const threadRef = "web:U1:delegates";
+    await built.app.turn({
+      surface: "web",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "check the numbers with a helper",
+      origin: { kind: "human" },
+    });
+    const [parent] = await built.runs.list({ threadRef, limit: 1 });
+    const session = (await built.sessions.getByThread(threadRef))!;
+    const binding = { session, scopeId: session.scopeId, request: { ...parent!.request, runId: parent!.id } };
+    const syscalls = built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) });
+    const opened = await withModelRequestContext({ actorId: "U1", personalKeys: personal }, () =>
+      syscalls.open({ task: "check the numbers", model: "codex/gpt-5.6-terra" }),
+    );
+    assert.ok(opened.ok, JSON.stringify(opened));
+    const fired = await built.app.turn({
+      surface: "cron",
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef: "cron:U1:digest" },
+      text: "send the digest",
+      origin: { kind: "automation" },
+      async: true,
+    });
+    const child = (await built.sessions.get(opened.sessionId))!;
+    await settle(async () =>
+      (await built.runs.list({ threadRef: child.threadRef })).some((run) => run.status === "done"),
+    );
+    await settle(async () => (await built.runs.get(fired.runId!))?.status === "done");
+    await settle(async () => turns.length >= 4);
+    assert.deepEqual(
+      turns.map((turn) => turn.providerKeys),
+      turns.map(() => personal),
+    );
+    assert.ok(turns.some((turn) => turn.runtime?.modelId === "codex/gpt-5.6-terra"));
   } finally {
     await built.runtime.stop();
   }

@@ -10,7 +10,13 @@ import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decis
 import { createDecisionBackend } from "./decisions/providers.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
-import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
+import {
+  availableRuntimeError,
+  personalRuntimeAccess,
+  requestedRuntimeError,
+  type RuntimeDeps,
+} from "./api/runtime-config.ts";
+import { currentModelRequestContext } from "./model/request-context.ts";
 import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
@@ -2131,6 +2137,7 @@ export function buildApp(
     modelCredentials,
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
+    userModelCredentials,
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
@@ -2170,7 +2177,18 @@ export function buildApp(
         );
         return;
       }
-      const error = await requestedRuntimeError({ deps: runtimeDeps }, scope, requested, "subagent");
+      const { actorId, personalKeys } = currentModelRequestContext();
+      const personal =
+        input.model && personalKeys && actorId
+          ? await personalRuntimeAccess({ deps: runtimeDeps }, actorId)
+          : undefined;
+      const error = await requestedRuntimeError(
+        { deps: runtimeDeps },
+        scope,
+        requested,
+        "subagent",
+        personal?.authorize,
+      );
       if (error) throw new Error(error);
     },
     async defaultModel(scope) {

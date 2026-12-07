@@ -1,5 +1,6 @@
 import type { RuntimeChoice, SessionRoute } from "../../agent/agent.ts";
 import type { ScopeId, Session } from "../../types.ts";
+import type { ModelAccount } from "../../resolution/config-store.ts";
 import { loadPersonalModelAuth } from "../individual-auth-routing.ts";
 import { NonRetryableTurnError } from "../turn-error.ts";
 import { turnRuntimePurpose } from "../turn-options.ts";
@@ -12,11 +13,10 @@ export interface TurnRuntimeAuthTurn {
   actor: OrchestratorInput["actor"];
   session: Session;
   scopeId: ScopeId;
-  external: boolean;
   strictReadOnly: boolean;
   allInternal: boolean;
   automatedTurn: boolean;
-  humanInput: boolean;
+  modelAccount: ModelAccount;
   swarmBinding: Awaited<ReturnType<NonNullable<OrchestratorDeps["swarms"]>["binding"]>> | undefined;
   connectorEnv: Record<string, string>;
 }
@@ -28,11 +28,10 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
     actor,
     session,
     scopeId,
-    external,
     strictReadOnly,
     allInternal,
     automatedTurn,
-    humanInput,
+    modelAccount: account,
     swarmBinding,
     connectorEnv,
   } = turn;
@@ -42,11 +41,8 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
   );
   const purposeDefault = runtimePurpose ? await deps.config.getPurposeRuntimeDurable(runtimePurpose) : undefined;
   const loadRuntimeAuth = async (runtime: Partial<RuntimeChoice>) => {
-    const userCredStore = external ? undefined : deps.userModelCredentials;
-    const account = external
-      ? "company"
-      : (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company");
-    if (!userCredStore || !humanInput || account === "company")
+    const userCredStore = deps.userModelCredentials;
+    if (!userCredStore || account === "company")
       return {
         userProviderKeys: undefined,
         userModelOverride: undefined,
@@ -58,7 +54,7 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
       userCredStore,
       actor.id,
       account,
-      account === "personal" || input.surface === "web"
+      account === "personal" || input.surface === "web" || automatedTurn
         ? (runtime.modelId ?? input.model ?? purposeDefault?.modelId)
         : (runtime.modelId ?? purposeDefault?.modelId),
     );

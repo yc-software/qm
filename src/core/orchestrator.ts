@@ -596,6 +596,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personSpoke = !sessionTurn && (humanTurn || authoredDetection);
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
+      const ownWorkTurn =
+        humanInput || personFireTurn || (input.botActor !== true && delegatedOrigin?.kind === "human");
+      const modelAccount =
+        !external && ownWorkTurn && deps.userModelCredentials
+          ? (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
+          : "company";
       if (
         storedSession &&
         !(swarmBinding && swarmBinding.rootSessionId !== storedSession.id) &&
@@ -945,11 +951,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 !!storedSession?.parentSessionId || !!swarmBinding?.member.parentId,
               ),
               ...(input.model ? { runtime: { modelId: input.model } } : {}),
-              runtimePinned:
-                !external &&
-                humanInput &&
-                !!deps.userModelCredentials &&
-                (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company") !== "company",
+              runtimePinned: modelAccount !== "company",
               continueTurn: (input.attempt ?? 1) > 1,
               scopeLabel: scopeId,
               conversation: conversation.kind,
@@ -1419,11 +1421,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         actor,
         session,
         scopeId,
-        external,
         strictReadOnly,
         allInternal,
         automatedTurn,
-        humanInput,
+        modelAccount,
         swarmBinding,
         connectorEnv,
       });
@@ -2397,7 +2398,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           (keys ? personalModelId(requested, keys) : requested) === routed;
         const requestedModel = input.model ?? purposeDefault?.modelId;
         let { userProviderKeys, userModelOverride, personalAuth, authLabel } = await initialRuntimeAuth;
+        Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
         if (
+          humanInput &&
           (input.surface === "web" || purposeDefault) &&
           personalAuth &&
           requestedModel &&
@@ -2436,6 +2439,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           agentSwitch = lifetime;
           switchedRuntime = choice;
           ({ userProviderKeys, userModelOverride, personalAuth, authLabel } = await loadRuntimeAuth(choice));
+          Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
           requestedRuntime = userModelOverride ? { ...choice, modelId: userModelOverride } : choice;
         };
         if (restoredRuntime) await adoptRuntime(restoredRuntime.choice, restoredRuntime.lifetime);
