@@ -17,6 +17,7 @@ import { errMessage } from "../../../util/errors.ts";
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { isToolkitId } from "../../../mcp/connector-apps.ts";
 
 const AUTH_MODES: McpServerAuthMode[] = ["none", "bearer", "client-credentials", "oauth-user"];
@@ -82,6 +83,7 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
       message: "id must be 2-40 chars: lowercase letters, digits, hyphens, starting with a letter",
     });
   }
+  if (!(await actionApproved(ctx, { summary: `Register or change the MCP server ${id}` }))) return;
   const body = ctx.body as Partial<McpServer> & { validate?: boolean };
   const existing = await ctx.deps.mcpServers.get(id);
   const b: typeof body = {

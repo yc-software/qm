@@ -41,6 +41,65 @@ const GRANT_ROUTES: AgentApiRoute[] = [
   },
 ];
 
+const ORG_CONFIG_ROUTES: AgentApiRoute[] = [
+  { method: "GET", path: "/v1/admin/model-providers", summary: "built-in model providers and whether each has a key" },
+  { method: "PUT|DELETE", path: "/v1/admin/model-providers/:provider", summary: "set ({apiKey}) or remove a key" },
+  { method: "GET", path: "/v1/admin/model-registry", summary: "model definitions" },
+  { method: "PUT|DELETE", path: "/v1/admin/model-registry/:model", summary: "save (verify:true) or remove a model" },
+  { method: "POST", path: "/v1/admin/model-registry/lookup", summary: "{provider, id}: look up a model definition" },
+  { method: "POST", path: "/v1/admin/model-registry/:model/enable", summary: "{provider, verify:true}" },
+  { method: "GET", path: "/v1/admin/custom-providers", summary: "custom model providers" },
+  {
+    method: "PUT|DELETE",
+    path: "/v1/admin/custom-providers/:provider",
+    summary: "{name, protocol, baseUrl, models, apiKey?}; PUT raises an approval card",
+  },
+  { method: "GET", path: "/v1/admin/mcp-servers", summary: "org MCP servers" },
+  {
+    method: "PUT|DELETE",
+    path: "/v1/admin/mcp-servers/:id",
+    summary: "{url, auth?, approval?, validate?}; PUT raises an approval card",
+  },
+  { method: "GET|PUT|DELETE", path: "/v1/admin/slack-installation", summary: "the org's Slack installation" },
+  { method: "POST", path: "/v1/admin/slack-installation/start|create", summary: "start {step: setup|install}" },
+  { method: "GET", path: "/v1/admin/slack-emoji", summary: "the org's custom Slack emoji" },
+  { method: "GET|POST", path: "/v1/admin/skill-packs", summary: "list or register ({url}) org skill packs" },
+  { method: "GET", path: "/v1/admin/skill-packs/:id/catalog", summary: "a pack's skills" },
+  { method: "POST", path: "/v1/admin/skill-packs/:id/import|sync", summary: "import skills from or sync a pack" },
+  { method: "PATCH|DELETE", path: "/v1/admin/skill-packs/:id", summary: "change or remove a pack" },
+  {
+    method: "POST",
+    path: "/v1/admin/users/invite",
+    summary: "{email, role?}: invite a teammate; raises an approval card",
+  },
+];
+
+const MEMORY_REGISTRY_ROUTES: AgentApiRoute[] = [
+  {
+    method: "GET",
+    path: "/v1/admin/memory-registry",
+    summary: "org-level memory brains, their bindings, and the memberBrains switch (DM or effective Open sharing)",
+  },
+  {
+    method: "GET|PUT|DELETE",
+    path: "/v1/admin/memory-registry/brains/:id",
+    summary:
+      "read, configure or delete an org memory brain; moving its url or deleting raises an approval card; set its clientSecret with a secret link, never in chat (DM or effective Open sharing)",
+  },
+  {
+    method: "GET|PUT|DELETE",
+    path: "/v1/admin/memory-registry/bindings/:id",
+    summary:
+      "read, configure or delete a binding for an org memory brain; deleting raises an approval card (DM or effective Open sharing)",
+  },
+  {
+    method: "PUT",
+    path: "/v1/admin/memory-registry/member-brains",
+    summary:
+      "turn members' own memory brains on or off for the whole org ({enabled}); off stops every one at once (DM or effective Open sharing)",
+  },
+];
+
 const FAMILIES: AgentApiFamily[] = [
   {
     guidance:
@@ -855,7 +914,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.role === "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
+      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes, teammate invitations, MCP server and custom provider changes, and memory-brain moves or deletes raise an approval card to the owner.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       { method: "GET", path: "/v1/admin/resources", summary: "list configurable org resources" },
@@ -875,29 +934,7 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/admin/memory?scope=:orgScopeId",
         summary: "read or update org-wide notebook facts ({facts:[text]}, {facts:[{id,text}]}, {ids})",
       },
-      {
-        method: "GET",
-        path: "/v1/admin/memory-registry",
-        summary: "org-level memory brains, their bindings, and the memberBrains switch (DM or effective Open sharing)",
-      },
-      {
-        method: "GET|PUT",
-        path: "/v1/admin/memory-registry/brains/:id",
-        summary:
-          "read or configure an org memory brain without clientSecret or moving url (DM or effective Open sharing; deletes are portal-only)",
-      },
-      {
-        method: "GET|PUT",
-        path: "/v1/admin/memory-registry/bindings/:id",
-        summary:
-          "read or configure a binding for an org memory brain (DM or effective Open sharing; deletes are portal-only)",
-      },
-      {
-        method: "PUT",
-        path: "/v1/admin/memory-registry/member-brains",
-        summary:
-          "turn members' own memory brains on or off for the whole org ({enabled}); off stops every one at once (DM or effective Open sharing)",
-      },
+      ...MEMORY_REGISTRY_ROUTES,
       { method: "GET", path: "/v1/admin/spend", summary: "org-wide spend summary" },
       { method: "GET", path: "/v1/admin/retention", summary: "org-wide usage and retention report" },
       { method: "GET", path: "/v1/admin/users", summary: "org roster and external users" },
@@ -928,6 +965,7 @@ const FAMILIES: AgentApiFamily[] = [
         summary: "resolve a name or principal id to org-directory candidates",
       },
       ...GRANT_ROUTES,
+      ...ORG_CONFIG_ROUTES,
     ],
   },
   {
@@ -952,7 +990,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.isAdmin && v.role !== "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations and role changes raise an approval card to the admin, and approving it runs that exact change; impersonation and identity links are portal-only. Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
+      "Admin plane: you act AS this org admin — authorized per call under their own standing (every turn carries its owner's authority, typed or fired), audited under their name; confirm before any mutation (bodies/params in the admin skill). Enforced limits: content reads require a DM or effective Open sharing for the admin (organization, personal, and conversation restrictions all apply); configuration mutations, role changes, identity links, teammate invitations, MCP server and custom provider changes, and memory-brain moves or deletes raise an approval card to the admin, and approving it runs that exact change; impersonation is portal-only because it is a browser view, not an authority (the admin reads here cover what it shows). Open admin reads can expose private data to the conversation; retrieve and report only what the request needs.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       {
@@ -972,11 +1010,7 @@ const FAMILIES: AgentApiFamily[] = [
         summary:
           "govern a scope: soul | security-posture | command-policy | egress | connectors | service-credentials | runtime ({ modelId })",
       },
-      {
-        method: "PUT",
-        path: "/v1/admin/memory-registry/member-brains",
-        summary: "turn members' own memory brains on or off for the whole org ({enabled}); off stops every one at once",
-      },
+      ...MEMORY_REGISTRY_ROUTES,
       {
         method: "GET|POST|PATCH|DELETE",
         path: "/v1/admin/memory?scope=",
@@ -992,9 +1026,9 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "GET",
         path: "/v1/admin/files?scope=",
-        summary:
-          "document store listing; files/read?id= and files/download?id= for content (DM or effective Open sharing)",
+        summary: "document store listing (DM or effective Open sharing)",
       },
+      { method: "GET", path: "/v1/admin/files/read|download?scope=&id=", summary: "a stored file's text or bytes" },
       {
         method: "GET",
         path: "/v1/admin/crons|apps|skills?scope=",
@@ -1031,6 +1065,16 @@ const FAMILIES: AgentApiFamily[] = [
         summary: "resolve a name or principal id to org-directory candidates (incl. members who've never messaged)",
       },
       ...GRANT_ROUTES,
+      ...ORG_CONFIG_ROUTES,
+      {
+        method: "GET|POST",
+        path: "/v1/admin/principal-links",
+        summary:
+          "identity links joining one person's sign-ins; POST {principalId, canonicalId, evidence} raises an approval card",
+      },
+      { method: "DELETE", path: "/v1/admin/principal-links/:principalId", summary: "unlink; raises an approval card" },
+      { method: "GET", path: "/v1/admin/deliveries/shadow?scope=", summary: "shadow deliveries (DM or Open sharing)" },
+      { method: "GET", path: "/v1/admin/ack-emoji-picks?scope=", summary: "ack-emoji picks (DM or Open sharing)" },
       {
         method: "GET",
         path: "/v1/admin/keychain",

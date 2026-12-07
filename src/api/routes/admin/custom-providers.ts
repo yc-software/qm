@@ -8,6 +8,7 @@ import {
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
 import { publicFetch } from "../../../util/network.ts";
 import { errMessage } from "../../../util/errors.ts";
@@ -80,6 +81,11 @@ export async function putCustomProvider(ctx: ApiCtx): Promise<void> {
     models: Array.isArray(body.models) ? (body.models as CustomProviderSpec["models"]) : [],
   };
   const apiKey = typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : undefined;
+  const card = {
+    summary: `Register or change the model provider ${id} at ${spec.baseUrl}`,
+    shownBody: { ...body, apiKey: apiKey && "(set)" },
+  };
+  if (!(await actionApproved(ctx, card))) return;
   const shouldValidate = body.validate !== false && apiKey !== undefined;
   try {
     if (apiKey !== undefined) validateHeaderValue("apiKey", apiKey);

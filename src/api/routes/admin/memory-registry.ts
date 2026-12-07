@@ -16,6 +16,7 @@ import {
 } from "../../../memory/registry.ts";
 import { sendJson } from "../../http.ts";
 import type { ApiCtx } from "../route.ts";
+import { actionApproved } from "../../action-approval.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 
 async function registryAdmin(ctx: ApiCtx) {
@@ -102,10 +103,13 @@ async function change(
   action: string,
   apply: (record: MemoryRegistry, change: RegistryChange, orgOnly: boolean) => MemoryRegistry,
   brainId?: string,
+  signOff?: (record: MemoryRegistry) => string | undefined,
 ): Promise<void> {
   const authorized = await registryAdmin(ctx);
   if (!authorized) return;
   const { actor, registry } = authorized;
+  const summary = ctx.capability && signOff?.(readRegistry((await registry.current()).record));
+  if (summary && !(await actionApproved(ctx, { summary }))) return;
   const orgOnly = actor.role === "owner";
   return writeRegistry(ctx, {
     actor: actor.id,
@@ -155,14 +159,15 @@ export const getMemoryBinding = (ctx: ApiCtx) =>
 function putAgentBrain(record: MemoryRegistry, id: string, body: unknown, c: RegistryChange): MemoryRegistry {
   if ((body as { clientSecret?: unknown } | null)?.clientSecret !== undefined)
     throw new MemoryRegistryError(400, AGENT_SECRET_REFUSAL);
-  const next = putBrain(record, id, body, c);
-  const url = ({ brains }: MemoryRegistry) => brains.find((brain) => brain.id === id)?.url;
-  if (url(record) !== undefined && url(next) !== url(record))
-    throw new MemoryRegistryError(
-      400,
-      "a brain's url never changes through the agent: move it through the admin API outside chat",
-    );
-  return next;
+  return putBrain(record, id, body, c);
+}
+
+function brainMove(ctx: ApiCtx, record: MemoryRegistry): string | undefined {
+  const from = record.brains.find((brain) => brain.id === ctx.params.id)?.url;
+  const to = isObj(ctx.body) ? ctx.body.url : undefined;
+  return from !== undefined && to !== undefined && to !== from
+    ? `Move memory brain ${ctx.params.id} from ${from} to ${String(to)}`
+    : undefined;
 }
 
 export const putMemoryBrain = (ctx: ApiCtx) =>
@@ -175,14 +180,21 @@ export const putMemoryBrain = (ctx: ApiCtx) =>
       return (ctx.capability ? putAgentBrain : putBrain)(record, id, ctx.body, c);
     },
     ctx.capability ? undefined : ctx.params.id,
+    (record) => brainMove(ctx, record),
   );
 
 export const deleteMemoryBrain = (ctx: ApiCtx) =>
-  change(ctx, "memory-registry.brain.delete", (record, _c, orgOnly) => {
-    const id = ctx.params.id ?? "";
-    forbidMemberBrain(record, id, orgOnly);
-    return deleteBrain(record, id);
-  });
+  change(
+    ctx,
+    "memory-registry.brain.delete",
+    (record, _c, orgOnly) => {
+      const id = ctx.params.id ?? "";
+      forbidMemberBrain(record, id, orgOnly);
+      return deleteBrain(record, id);
+    },
+    undefined,
+    () => `Delete memory brain ${ctx.params.id} and its bindings`,
+  );
 
 export const putMemoryBinding = (ctx: ApiCtx) =>
   change(ctx, "memory-registry.binding.update", (record, c, orgOnly) => {
@@ -194,12 +206,18 @@ export const putMemoryBinding = (ctx: ApiCtx) =>
   });
 
 export const deleteMemoryBinding = (ctx: ApiCtx) =>
-  change(ctx, "memory-registry.binding.delete", (record, _c, orgOnly) => {
-    const id = ctx.params.id ?? "";
-    const existing = record.bindings.find((binding) => binding.id === id);
-    forbidMemberBrain(record, existing?.brain, orgOnly);
-    return deleteBinding(record, id);
-  });
+  change(
+    ctx,
+    "memory-registry.binding.delete",
+    (record, _c, orgOnly) => {
+      const id = ctx.params.id ?? "";
+      const existing = record.bindings.find((binding) => binding.id === id);
+      forbidMemberBrain(record, existing?.brain, orgOnly);
+      return deleteBinding(record, id);
+    },
+    undefined,
+    () => `Delete memory binding ${ctx.params.id}`,
+  );
 
 export const putMemberBrains = (ctx: ApiCtx) =>
   change(ctx, "memory-registry.member-brains.update", (record) => setMemberBrains(record, ctx.body));

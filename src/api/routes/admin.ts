@@ -100,13 +100,6 @@ const timed =
   };
 
 const IMPERSONATE = "impersonating a user is portal-only — the agent cannot act as another person";
-const MCP_SERVERS =
-  "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
-const CUSTOM_PROVIDERS =
-  "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent";
-const LINKS = "identity links are portal-only — the agent cannot decide which sign-ins belong to one person";
-const MEMORY_REGISTRY_DELETE =
-  "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";
 
 const routes: Route<ApiCtx>[] = [
   {
@@ -202,7 +195,7 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/mcp-servers/:id",
       auth: "either",
-      admin: { agent: { portalOnly: MCP_SERVERS }, owner: true },
+      admin: { owner: true },
       handle: putMcpServer,
     },
     {
@@ -259,7 +252,7 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/custom-providers/:provider",
       auth: "either",
-      admin: { agent: { portalOnly: CUSTOM_PROVIDERS }, owner: true },
+      admin: { owner: true },
       handle: putCustomProvider,
     },
     {
@@ -482,7 +475,7 @@ const routes: Route<ApiCtx>[] = [
       method: "DELETE",
       path: "/v1/admin/memory-registry/brains/:id",
       auth: "either",
-      admin: { agent: { portalOnly: MEMORY_REGISTRY_DELETE }, owner: true },
+      admin: { privateRead: "always", owner: true },
       handle: deleteMemoryBrain,
     },
     {
@@ -503,7 +496,7 @@ const routes: Route<ApiCtx>[] = [
       method: "DELETE",
       path: "/v1/admin/memory-registry/bindings/:id",
       auth: "either",
-      admin: { agent: { portalOnly: MEMORY_REGISTRY_DELETE }, owner: true },
+      admin: { privateRead: "always", owner: true },
       handle: deleteMemoryBinding,
     },
     {
@@ -553,21 +546,18 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
       handle: listPrincipalLinks,
     },
     {
       method: "POST",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
       handle: createPrincipalLink,
     },
     {
       method: "DELETE",
       path: "/v1/admin/principal-links/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
       handle: deletePrincipalLink,
     },
     {

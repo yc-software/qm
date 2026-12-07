@@ -425,18 +425,41 @@ test("admin walls hold for every spelling of a path, and encoded params still ro
   }
 });
 
-test("MCP server and custom provider changes refuse agent tokens — the agent cannot change approvals or endpoints", async () => {
+test("the agent reaches what the admin portal changes, with the widest-reaching changes on the admin's sign-off", async () => {
   const s = await start();
   try {
-    for (const path of ["mcp-servers/crm", "custom-providers/acme"]) {
-      const res = await fetch(`${s.base}/v1/admin/${path}`, {
-        method: "PUT",
-        headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
-        body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
+    const cap = await capFor("admin-alice");
+    const call = (method: string, path: string, body?: unknown, signed: Record<string, string> = {}) =>
+      fetch(`${s.base}${path}`, {
+        method,
+        headers: { "x-agent-capability": cap, "content-type": "application/json", ...signed },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      assert.equal(res.status, 403);
-      assert.match(((await res.json()) as any).message, /portal-only/);
-    }
+    const held = async (method: string, path: string, body?: unknown) => {
+      const res = await call(method, path, body);
+      assert.equal(res.status, 202, `${method} ${path}`);
+      assert.equal(((await res.json()) as any).error, "approval_required", `${method} ${path}`);
+    };
+    const provider = {
+      name: "Acme",
+      protocol: "openai",
+      baseUrl: "https://llm.acme.example/v1",
+      models: [{ id: "m" }],
+    };
+    await held("PUT", "/v1/admin/mcp-servers/crm", { url: "https://tools.example.com/mcp", validate: false });
+    await held("PUT", "/v1/admin/custom-providers/acme", provider);
+    await held("POST", "/v1/admin/principal-links", { principalId: "U9", canonicalId: "U1", evidence: "same person" });
+    assert.equal(await s.built.mcpServers.get("crm"), null, "nothing changes before sign-off");
+
+    const path = "/v1/admin/custom-providers/acme";
+    const approved = await call(
+      "PUT",
+      path,
+      provider,
+      signedBy(s, "admin-alice", { method: "PUT", path, body: provider }),
+    );
+    assert.equal(approved.status, 200, await approved.clone().text());
+    assert.equal((await call("GET", "/v1/admin/principal-links")).status, 200);
   } finally {
     await s.close();
   }

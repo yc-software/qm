@@ -77,7 +77,7 @@ before proxying, and the keychain stores credentials under the canonical owner.
 
 ## Admin API
 
-Org admins manage links through the admin surface; the agent cannot.
+Org admins manage links through the admin surface, or through their agent, where each link or unlink waits on an approval card.
 
 ```
 GET    /v1/admin/principal-links
