@@ -21,7 +21,7 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
-import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
+import { isRetiredProjectScope, windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
@@ -1147,7 +1147,7 @@ export function createSessionMethods(
     async forkSession(sessionId, principalId, opts) {
       if (!(await sessionForViewer(sessionId, principalId))) return null;
       const source = await deps.sessions.get(sessionId);
-      if (!source || source.ephemeral) return null;
+      if (!source || source.ephemeral || isRetiredProjectScope(source.scopeId)) return null;
       const visible = (await transcripts.forViewer(sessionId, principalId)).items;
       const upToSeq = opts?.upToSeq;
       const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
@@ -1190,6 +1190,7 @@ export function createSessionMethods(
     },
 
     async spawnSession(principalId, opts) {
+      if (isRetiredProjectScope(opts.scopeId)) return null;
       const scope = isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
       const parsed = parseScopeId(scope);
       if (parsed.kind === "personal") {

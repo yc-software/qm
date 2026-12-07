@@ -23,7 +23,7 @@ import { createSessionItems, lockSession } from "./session-items.ts";
 import { createSessionAdminReads } from "./session-admin-reads.ts";
 import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
 import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
-import { cronIdOf, sessionOrigin } from "./session-store.ts";
+import { cronIdOf, isRetiredProjectScope, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
 import { jsonbStringify } from "../util/text.ts";
@@ -100,6 +100,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         return s;
       };
       const existing = await q("SELECT * FROM sessions WHERE thread_ref = $1", [threadRef]);
+      if (isRetiredProjectScope(scopeId) || (existing[0] && isRetiredProjectScope(existing[0].scope_id as string)))
+        throw new Error("Cannot start a session in a retired project");
       if (existing[0]) return heal(existing[0]);
       const session: Session = {
         id: randomUUID(),
@@ -131,6 +133,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async ensureWebHomes(homes): Promise<Map<string, string>> {
       if (!homes.length) return new Map();
+      if (homes.some((home) => isRetiredProjectScope(home.scopeId)))
+        throw new Error("Cannot start a session in a retired project");
       const unique = new Map<string, { threadRef: string; scopeId: ScopeId; principalId: string }>();
       for (const home of homes) if (!unique.has(home.threadRef)) unique.set(home.threadRef, home);
       const rows = [...unique.values()]

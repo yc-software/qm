@@ -181,6 +181,10 @@ export function sessionCategory(origin: SessionOrigin): SessionCategory {
   return origin === "conversation" ? "conversation" : "background";
 }
 
+export function isRetiredProjectScope(scope: ScopeId): boolean {
+  return scope.startsWith("group:web-project-");
+}
+
 export function cronIdOf(threadRef: string | null | undefined): string | null {
   const m = STABLE_CRON_ID_RE.exec(threadRef ?? "") ?? BARE_CRON_ID_RE.exec(threadRef ?? "");
   return m ? m[1]! : null;

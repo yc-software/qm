@@ -94,6 +94,10 @@ BEGIN
       SELECT FROM jsonb_array_elements(value) item WHERE jsonb_typeof(item) <> 'string' OR nullif(btrim(item #>> '{}'), '') IS NULL
     ) ELSE false END
   $strings$;
+  CREATE FUNCTION pg_temp._pm_live_invite(member jsonb, at_ms bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $invite$
+    SELECT CASE jsonb_typeof(member->'expiresAt') WHEN 'number' THEN (member->>'expiresAt')::numeric > at_ms
+      WHEN 'null' THEN member->>'kind' IS NOT DISTINCT FROM 'teammate' ELSE false END
+  $invite$;
   CREATE FUNCTION pg_temp._pm_home(p_tenant uuid, d jsonb, old_scope text, p_channel text, web_home text)
   RETURNS text LANGUAGE sql STABLE AS $home$
     SELECT coalesce(web_home, CASE
@@ -157,24 +161,23 @@ BEGIN
     IF FOUND THEN
       RAISE EXCEPTION 'Repair invalid %.% for tenant % row % before migrating projects', entry.tbl, entry.field, t_id, entry.row_id;
     END IF;
-    WITH raw(alias) AS (
-      SELECT json->>'principalId' FROM public.deactivated_principals WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'email' FROM public.external_members WHERE tenant_id = t_id AND (
-        json->>'kind' IS DISTINCT FROM 'teammate' OR CASE jsonb_typeof(json->'expiresAt')
-          WHEN 'null' THEN false WHEN 'number' THEN (json->>'expiresAt')::numeric <= now_ms ELSE true END
-      )
-      UNION ALL SELECT principal_id FROM public.directory_members WHERE tenant_id = t_id AND (type <> 'internal' OR is_bot)
-      UNION ALL SELECT slack_id FROM public.directory_members WHERE tenant_id = t_id AND (type <> 'internal' OR is_bot)
-      UNION ALL SELECT primary_alias FROM public.users WHERE tenant_id = t_id AND (kind <> 'person' OR offboarded_at IS NOT NULL)
+    WITH raw(alias, flag) AS (
+      SELECT json->>'principalId', CASE WHEN json->>'source' = 'directory-sync' THEN 'sync' ELSE 'inactive' END
+      FROM public.deactivated_principals WHERE tenant_id = t_id
+      UNION ALL SELECT json->>'email', CASE WHEN json->>'kind' = 'teammate' AND pg_temp._pm_live_invite(json, now_ms)
+        THEN 'teammate' ELSE 'inactive' END FROM public.external_members WHERE tenant_id = t_id
+      UNION ALL SELECT principal_id, 'inactive' FROM public.directory_members WHERE tenant_id = t_id AND (type <> 'internal' OR is_bot)
+      UNION ALL SELECT slack_id, 'inactive' FROM public.directory_members WHERE tenant_id = t_id AND (type <> 'internal' OR is_bot)
+      UNION ALL SELECT id::text, 'inactive' FROM public.users WHERE tenant_id = t_id AND (kind <> 'person' OR offboarded_at IS NOT NULL)
     ), folded AS (
-      SELECT CASE WHEN strpos(alias, '@') > 0 THEN lower(btrim(alias)) ELSE btrim(alias) END AS alias FROM raw WHERE alias IS NOT NULL
-    ), users_found AS (
-      SELECT l.user_id FROM folded f JOIN public.user_links l ON l.tenant_id = t_id AND l.alias_id = f.alias
-      UNION SELECT u.id FROM folded f JOIN public.users u ON u.tenant_id = t_id AND u.id::text = f.alias
+      SELECT CASE WHEN strpos(alias, '@') > 0 THEN lower(btrim(alias)) ELSE btrim(alias) END AS alias, flag FROM raw WHERE alias IS NOT NULL
+    ), inactive AS (
+      SELECT coalesce(l.user_id::text, f.alias) AS subject FROM folded f
+      LEFT JOIN public.user_links l ON l.tenant_id = t_id AND l.alias_id = f.alias GROUP BY 1
+      HAVING bool_or(f.flag = 'inactive') OR (bool_or(f.flag = 'sync') AND NOT bool_or(f.flag = 'teammate'))
     )
-    INSERT INTO _pm_inactive SELECT t_id, alias FROM folded
-    UNION SELECT t_id, l.alias_id FROM users_found f JOIN public.user_links l ON l.tenant_id = t_id AND l.user_id = f.user_id
-    UNION SELECT t_id, user_id::text FROM users_found;
+    INSERT INTO _pm_inactive SELECT t_id, subject FROM inactive
+    UNION SELECT t_id, l.alias_id FROM inactive i JOIN public.user_links l ON l.tenant_id = t_id AND l.user_id::text = i.subject;
     WITH scopes(scope) AS (
       SELECT scope_id FROM public.sessions WHERE tenant_id = t_id
       UNION ALL SELECT scope_id FROM public.memory_facts WHERE tenant_id = t_id AND deleted_at IS NULL
@@ -372,8 +375,7 @@ BEGIN
         UNION ALL SELECT id::text, 'inactive' FROM public.users WHERE tenant_id = t_id AND offboarded_at IS NOT NULL
         UNION ALL SELECT json->>'principalId', CASE json->>'source' WHEN 'directory-sync' THEN 'sync' ELSE 'inactive' END
           FROM public.deactivated_principals WHERE tenant_id = t_id
-        UNION ALL SELECT json->>'email', CASE WHEN (json->>'kind' = 'teammate' AND json->'expiresAt' = 'null'::jsonb)
-          OR CASE WHEN jsonb_typeof(json->'expiresAt') = 'number' THEN (json->>'expiresAt')::numeric > now_ms ELSE false END
+        UNION ALL SELECT json->>'email', CASE WHEN pg_temp._pm_live_invite(json, now_ms)
           THEN 'live_invite' ELSE 'inactive' END FROM public.external_members WHERE tenant_id = t_id
       ), keys AS (
         SELECT CASE WHEN strpos(raw, '@') > 0 THEN lower(btrim(raw)) ELSE btrim(raw) END AS key, flag FROM signals
@@ -878,9 +880,9 @@ BEGIN
     WHERE mf.tenant_id = t_id AND mf.scope_id = p.old_scope AND p.bot IS NULL AND mf.deleted_at IS NOT NULL;
 
     UPDATE public.memory_facts mf
-    SET sources = rewritten.new_sources
+    SET sources = rewritten.new_sources, source_unknown = mf.source_unknown OR rewritten.dropped_source
     FROM (
-      SELECT mf_in.id,
+      SELECT mf_in.id, EXISTS (SELECT FROM _pm_project p WHERE p.bot IS NULL AND p.old_scope = ANY(mf_in.sources)) AS dropped_source,
         COALESCE((
           SELECT array_agg(val ORDER BY first_ord)
           FROM (
@@ -924,34 +926,6 @@ BEGIN
       actor_id = CASE WHEN fu.actor_id = 'system:' || p.old_scope THEN 'system:persona:' || p.bot ELSE fu.actor_id END
     FROM _pm_project p
     WHERE fu.tenant_id = t_id AND fu.state IN ('pending', 'completing') AND p.bot IS NOT NULL AND fu.data ->> 'scopeId' = p.old_scope;
-
-    INSERT INTO public.acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
-    SELECT DISTINCT ON ('persona:' || p.bot, ag.path, ag.grantee_scope_id, ag.permission)
-      t_id, 'persona:' || p.bot, ag.path, ag.grantee_scope_id, ag.permission,
-      CASE WHEN ag.granted_by = 'system:' || p.old_scope THEN 'system:persona:' || p.bot ELSE ag.granted_by END
-    FROM public.acl_grants ag
-    JOIN _pm_project p ON p.old_scope = ag.owner_scope_id AND p.bot IS NOT NULL
-    WHERE ag.tenant_id = t_id AND ag.grantee_scope_id <> p.old_scope AND ag.grantee_scope_id <> 'persona:' || p.bot
-    ORDER BY 'persona:' || p.bot, ag.path, ag.grantee_scope_id, ag.permission, p.id
-    ON CONFLICT (tenant_id, owner_scope_id, path, grantee_scope_id, permission) DO NOTHING;
-
-    DELETE FROM public.acl_grants ag USING _pm_project p
-    WHERE ag.tenant_id = t_id AND ag.owner_scope_id = p.old_scope;
-
-    INSERT INTO public.acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
-    SELECT DISTINCT ON (ag.owner_scope_id, ag.path, eg.grantee, ag.permission)
-      t_id, ag.owner_scope_id, ag.path, eg.grantee, ag.permission, ag.granted_by
-    FROM public.acl_grants ag JOIN _pm_project x ON x.old_scope = ag.grantee_scope_id AND x.bot IS NOT NULL
-    JOIN _pm_audience eg ON eg.project_id = x.id
-    WHERE ag.tenant_id = t_id AND ag.owner_scope_id <> eg.grantee
-    ORDER BY ag.owner_scope_id, ag.path, eg.grantee, ag.permission, eg.project_id
-    ON CONFLICT (tenant_id, owner_scope_id, path, grantee_scope_id, permission) DO NOTHING;
-
-    DELETE FROM public.acl_grants ag USING _pm_project p
-    WHERE ag.tenant_id = t_id AND ag.grantee_scope_id = p.old_scope;
-
-    UPDATE public.acl_grants ag SET granted_by = 'system:persona:' || p.bot
-    FROM _pm_project p WHERE ag.tenant_id = t_id AND p.bot IS NOT NULL AND ag.granted_by = 'system:' || p.old_scope;
 
     WITH removed AS (
       DELETE FROM public.admin_grants ag USING _pm_project p
@@ -1278,6 +1252,39 @@ BEGIN
         FROM routed r JOIN _pm_tidy_archive ta ON ta.cron_id = r.id WHERE r.archive_tidy
       )
       SELECT count(*) INTO v_rows FROM staged;
+
+      IF v_tbl = 'crons' THEN
+        INSERT INTO public.acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
+        SELECT DISTINCT ON (dest.scope, ag.path, ag.grantee_scope_id, ag.permission)
+          t_id, dest.scope, ag.path, ag.grantee_scope_id, ag.permission,
+          CASE WHEN ag.granted_by = 'system:' || p.old_scope THEN 'system:persona:' || p.bot ELSE ag.granted_by END
+        FROM public.acl_grants ag
+        JOIN _pm_project p ON p.old_scope = ag.owner_scope_id AND p.bot IS NOT NULL
+        LEFT JOIN _pm_trig tr ON tr.own_pid = p.id AND ag.path = 'cron:' || tr.id
+        LEFT JOIN _pm_trig_out o ON o.id = tr.id
+        CROSS JOIN LATERAL (SELECT coalesce(o.next_json->>'ownerScopeId', 'persona:' || p.bot) AS scope) dest
+        WHERE ag.tenant_id = t_id AND ag.grantee_scope_id <> p.old_scope AND ag.grantee_scope_id <> dest.scope
+        ORDER BY dest.scope, ag.path, ag.grantee_scope_id, ag.permission, p.id
+        ON CONFLICT (tenant_id, owner_scope_id, path, grantee_scope_id, permission) DO NOTHING;
+
+        DELETE FROM public.acl_grants ag USING _pm_project p
+        WHERE ag.tenant_id = t_id AND ag.owner_scope_id = p.old_scope;
+
+        INSERT INTO public.acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
+        SELECT DISTINCT ON (ag.owner_scope_id, ag.path, eg.grantee, ag.permission)
+          t_id, ag.owner_scope_id, ag.path, eg.grantee, ag.permission, ag.granted_by
+        FROM public.acl_grants ag JOIN _pm_project x ON x.old_scope = ag.grantee_scope_id AND x.bot IS NOT NULL
+        JOIN _pm_audience eg ON eg.project_id = x.id
+        WHERE ag.tenant_id = t_id AND ag.owner_scope_id <> eg.grantee
+        ORDER BY ag.owner_scope_id, ag.path, eg.grantee, ag.permission, eg.project_id
+        ON CONFLICT (tenant_id, owner_scope_id, path, grantee_scope_id, permission) DO NOTHING;
+
+        DELETE FROM public.acl_grants ag USING _pm_project p
+        WHERE ag.tenant_id = t_id AND ag.grantee_scope_id = p.old_scope;
+
+        UPDATE public.acl_grants ag SET granted_by = 'system:persona:' || p.bot
+        FROM _pm_project p WHERE ag.tenant_id = t_id AND p.bot IS NOT NULL AND ag.granted_by = 'system:' || p.old_scope;
+      END IF;
 
       IF v_rows > 0 THEN
         EXECUTE format(
@@ -1720,6 +1727,7 @@ BEGIN
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
   DROP FUNCTION pg_temp._pm_strings(jsonb);
+  DROP FUNCTION pg_temp._pm_live_invite(jsonb,bigint);
   DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_project;
 END
 $migration$;
