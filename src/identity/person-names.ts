@@ -47,41 +47,48 @@ export interface PersonNames {
   labels(principalIds: readonly string[]): Promise<Map<string, string>>;
 }
 
+async function resolveUsers(
+  users: Pick<UserStore, "resolve"> | undefined,
+  ids: readonly string[],
+): Promise<Map<string, UserRecord>> {
+  return ids.length && users
+    ? await users.resolve(ids).catch(swallowAs("person names: resolve users", new Map<string, UserRecord>()))
+    : new Map();
+}
+
+async function resolveDirectoryNames(
+  directory: Pick<DirectoryStore, "getMany"> | undefined,
+  ids: readonly string[],
+  found: Map<string, UserRecord>,
+): Promise<Map<string, string>> {
+  if (!ids.length || !directory) return new Map();
+  const candidates = new Map(
+    ids.map((id) => [id, [...new Set([id, ...(found.get(id)?.aliases ?? []), ...personIds(id)])]]),
+  );
+  const all = [...new Set([...candidates.values()].flat())];
+  const members = await directory
+    .getMany(all)
+    .catch(swallowAs("person names: directory lookup", new Map<string, DirectoryMember>()));
+  const listed = new Map<string, string>();
+  for (const [id, aliases] of candidates) {
+    for (const alias of aliases) {
+      const name = realName(id, members.get(alias)?.displayName, aliases);
+      if (name) {
+        listed.set(id, name);
+        break;
+      }
+    }
+  }
+  return listed;
+}
+
 export function createPersonNames(deps: {
   users?: Pick<UserStore, "resolve">;
   directory?: Pick<DirectoryStore, "getMany">;
 }): PersonNames {
-  const resolve = async (ids: readonly string[]): Promise<Map<string, UserRecord>> =>
-    ids.length && deps.users
-      ? await deps.users.resolve(ids).catch(swallowAs("person names: resolve users", new Map<string, UserRecord>()))
-      : new Map();
-  const directoryNames = async (
-    ids: readonly string[],
-    found: Map<string, UserRecord>,
-  ): Promise<Map<string, string>> => {
-    if (!ids.length || !deps.directory) return new Map();
-    const candidates = new Map(
-      ids.map((id) => [id, [...new Set([id, ...(found.get(id)?.aliases ?? []), ...personIds(id)])]]),
-    );
-    const all = [...new Set([...candidates.values()].flat())];
-    const members = await deps.directory
-      .getMany(all)
-      .catch(swallowAs("person names: directory lookup", new Map<string, DirectoryMember>()));
-    const listed = new Map<string, string>();
-    for (const [id, aliases] of candidates) {
-      for (const alias of aliases) {
-        const name = realName(id, members.get(alias)?.displayName, aliases);
-        if (name) {
-          listed.set(id, name);
-          break;
-        }
-      }
-    }
-    return listed;
-  };
   return {
     async storedNames(principalIds) {
-      const found = await resolve(principalIds);
+      const found = await resolveUsers(deps.users, principalIds);
       const names = new Map<string, string>();
       for (const id of principalIds) {
         const user = found.get(id);
@@ -92,8 +99,8 @@ export function createPersonNames(deps: {
     },
     async labels(principalIds) {
       const ids = [...new Set(principalIds)];
-      const found = await resolve(ids);
-      const listed = await directoryNames(ids, found);
+      const found = await resolveUsers(deps.users, ids);
+      const listed = await resolveDirectoryNames(deps.directory, ids, found);
       return new Map(
         ids.map((id) => [id, personLabel(id, { displayName: listed.get(id), user: found.get(id) })] as const),
       );
@@ -110,17 +117,12 @@ export async function resolvePersonalScopes(
     .filter(([, p]) => p.kind === "personal" && p.ref);
   const refs = [...new Set(parsed.map(([, p]) => p.ref))];
   if (!refs.length) return new Map();
-  const found = deps.users
-    ? await deps.users.resolve(refs).catch(swallowAs("person names: resolve users", new Map<string, UserRecord>()))
-    : new Map<string, UserRecord>();
-  const labels = await createPersonNames({
-    users: { resolve: async () => found },
-    directory: deps.directory,
-  }).labels(refs);
+  const found = await resolveUsers(deps.users, refs);
+  const listed = await resolveDirectoryNames(deps.directory, refs, found);
   const result = new Map<string, { label?: string; name?: string }>();
   for (const [scope, { ref }] of parsed) {
     const user = found.get(ref);
-    const resolved = labels.get(ref);
+    const resolved = personLabel(ref, { displayName: listed.get(ref), user });
     const name = resolved && resolved !== UNKNOWN_PERSON && (resolved !== ref || isEmail(ref)) ? resolved : undefined;
     const label = user?.principalId ? `personal:${user.principalId}` : undefined;
     if (name || label) result.set(scope, { ...(label ? { label } : {}), ...(name ? { name } : {}) });
