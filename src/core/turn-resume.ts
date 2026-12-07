@@ -57,10 +57,12 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
   if (start < 0) return null;
   let workEntries = 0;
   let answer: RecordedTurn["answer"];
+  let silentAnswer = false;
   for (let i = start + 1; i < items.length; i++) {
     const e = items[i]!;
     if (differentTurn(e, items[start]!)) continue;
     if (e.kind === "Stop") {
+      silentAnswer = false;
       if (!answer || !answer.stopped) {
         answer = {
           seq: e.seq,
@@ -73,6 +75,7 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       continue;
     }
     if (isAgentReply(e)) {
+      silentAnswer = false;
       answer = {
         seq: e.seq,
         text: (e.text ?? "").trim(),
@@ -81,6 +84,16 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
         ...(e.body.surfaceReplyPending === true ? { surfaceReplyPending: true } : {}),
       };
       continue;
+    }
+    if (e.kind === "ToolResult" && !e.isError && e.body.interrupted !== true && e.body.silent === true) {
+      answer = { seq: e.seq, text: "" };
+      silentAnswer = true;
+      workEntries += 1;
+      continue;
+    }
+    if (e.kind === "SteeringMessage" && silentAnswer) {
+      answer = undefined;
+      silentAnswer = false;
     }
     if (e.kind === "ToolCall" || e.kind === "ToolResult" || e.kind === "SteeringMessage") {
       workEntries += 1;

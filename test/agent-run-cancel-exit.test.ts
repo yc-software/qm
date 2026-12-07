@@ -418,11 +418,11 @@ async function runCancel(
     cancel: AbortController;
     shutdown: AbortController;
     emit: AgentTurnInput["emit"];
-  }) => Partial<AgentTurnInput> & { signals?: ReturnType<typeof createPostgresRunSignalStore> },
+  }) => Partial<AgentTurnInput> & {
+    signals?: ReturnType<typeof createPostgresRunSignalStore>;
+  },
 ) {
-  const cancel = new AbortController();
-  const shutdown = new AbortController();
-  const sink = { entries: [] as Item[] };
+  const [cancel, shutdown, sink] = [new AbortController(), new AbortController(), { entries: [] as Item[] }];
   const base = cancelTurn(id, cancel.signal, sink);
   const { signals, ...over } = setup({ cancel, shutdown, emit: base.emit });
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }), ...(signals ? { signals } : {}) });
@@ -440,7 +440,7 @@ async function runCancel(
   }
 }
 
-const sseOf = (blocks: Array<[unknown, unknown]>, stopReason = "tool_use") => {
+const sseOf = (blocks: Array<[unknown, unknown]>, stop_reason = "tool_use") => {
   const head = textReplyEvents("");
   const ev = blocks.flatMap(([content_block, delta], index) => [
     { type: "content_block_start", index, content_block },
@@ -450,7 +450,7 @@ const sseOf = (blocks: Array<[unknown, unknown]>, stopReason = "tool_use") => {
   return sse([
     head[0]!,
     ...ev,
-    { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 3 } },
+    { type: "message_delta", delta: { stop_reason }, usage: { output_tokens: 3 } },
     head.at(-1)!,
   ]);
 };
@@ -490,6 +490,18 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
   const draft = () => sse(textReplyEvents("Draft — with em dash"));
   const retry = async () => ({ action: "retry" as const, reason: "em dash", message: "Rewrite." });
   const hasEnd = (es: Item[]) => es.some((e) => isAgentReply(e) || e.kind === "Stop");
+  const blk = (t: string, v: string): [unknown, unknown] => [
+    { type: t, [t]: "" },
+    { type: `${t}_delta`, [t]: v },
+  ];
+  const compact = (id: string) => tb(id, "context", { action: "compact", mode: "recent" });
+  const stopped5 = (r: Awaited<ReturnType<typeof runCancel>>) => [
+    r.result.stopped,
+    r.result.runtimeHandoff,
+    r.result.reply,
+    r.calls,
+    r.entries.at(-1)?.kind,
+  ];
 
   let blocks = 0;
   const r1 = await runCancel("cancel-reprompt-abort", draft, ({ cancel }) => ({
@@ -515,19 +527,11 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
   );
   assert.deepEqual([r2.result.stopped, r2.calls, hasEnd(r2.entries)], [true, 1, false]);
 
-  const think: [unknown, unknown] = [
-    { type: "thinking", thinking: "" },
-    { type: "thinking_delta", thinking: "checking" },
-  ];
   const r3 = await runCancel(
     "cancel-empty-reprompt",
-    () => sseOf([think], "end_turn"),
+    () => sseOf([blk("thinking", "checking")], "end_turn"),
     ({ cancel, emit }) => ({
-      emit: async (item) => {
-        const s = await emit(item);
-        if (item.kind === "Reasoning") cancel.abort();
-        return s;
-      },
+      emit: async (item) => (item.kind === "Reasoning" && cancel.abort(), emit(item)),
     }),
   );
   assert.deepEqual([r3.result.stopped, r3.result.reply, r3.calls, r3.entries.at(-1)?.kind], [true, "", 1, "Stop"]);
@@ -538,41 +542,29 @@ test("a cancel interrupting reprompts, goals, or runtime barriers exits stopped,
   }));
   assert.deepEqual([r4.result.stopped, r4.result.reply, hasEnd(r4.entries)], [true, "", false]);
 
-  const txt: [unknown, unknown] = [
-    { type: "text", text: "" },
-    { type: "text_delta", text: "Compacting." },
-  ];
   const r5 = await runCancel(
     "cancel-runtime-handoff",
-    () => sseOf([txt, tb("c1", "context", { action: "compact", mode: "recent" })]),
+    () => sseOf([blk("text", "Compacting."), compact("c1")]),
     ({ cancel, emit }) => ({
       readOnly: false,
       emit: async (item) => (item.kind === "ToolResult" && cancel.abort(), emit(item)),
     }),
   );
-  assert.deepEqual(
-    [r5.result.stopped, r5.result.runtimeHandoff, r5.result.reply, r5.calls, r5.entries.at(-1)?.kind],
-    [true, undefined, "", 1, "Stop"],
-  );
+  assert.deepEqual(stopped5(r5), [true, undefined, "", 1, "Stop"]);
 
+  const exec = async (cancel: AbortController) => (
+    cancel.abort(),
+    Promise.reject(new NeedsApproval("deploy", "needs approval"))
+  );
   const r6 = await runCancel(
     "cancel-runtime-barrier",
-    () =>
-      sseOf([
-        tb("e1", "execute", { command: "deploy", purpose: "test" }),
-        tb("c2", "context", { action: "compact", mode: "recent" }),
-      ]),
+    () => sseOf([tb("e1", "execute", { command: "deploy", purpose: "test" }), compact("c2")]),
     ({ cancel }) => ({
       readOnly: false,
-      tools: {
-        execute: async () => (cancel.abort(), Promise.reject(new NeedsApproval("deploy", "needs approval"))),
-      } as unknown as AgentTurnInput["tools"],
+      tools: { execute: () => exec(cancel) } as unknown as AgentTurnInput["tools"],
     }),
   );
-  assert.deepEqual(
-    [r6.result.stopped, r6.result.runtimeHandoff, r6.result.reply, r6.calls, r6.entries.at(-1)?.kind],
-    [true, undefined, "", 1, "Stop"],
-  );
+  assert.deepEqual(stopped5(r6), [true, undefined, "", 1, "Stop"]);
   assert.ok(r6.entries.some((e) => e.kind === "ToolResult" && e.text === "Runtime change cancelled before execution."));
 
   const r7 = await runCancel(

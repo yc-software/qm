@@ -166,6 +166,19 @@ test("a turn that finished during shutdown cannot be claimed again", async () =>
     const done = await runs.get(run.id);
     assert.deepEqual([done?.status, done?.result, await runs.claim("replacement", 5000)], ["done", result, []]);
   }
+  const trialReq = { ...turn, surface: "cron", cronScriptTrial: true, cronScript: { command: "true" } };
+  const trialMid = (await runs.enqueue({ sessionId: "trial-mid", request: trialReq, maxAttempts: 1 })).run;
+  await deployCut(runs, false, { status: "silent", stopped: true });
+  assert.equal((await runs.get(trialMid.id))?.status, "failed");
+  const trialCrash = (await runs.enqueue({ sessionId: "trial-crash", request: trialReq, maxAttempts: 1 })).run;
+  await runs.claimById(trialCrash.id, "w-crash", 1);
+  await sleep(10);
+  const reaped = await runs.reapExpired();
+  assert.deepEqual([reaped.requeued, reaped.parked, (await runs.get(trialCrash.id))?.status], [0, 1, "failed"]);
+  const trialPre = (await runs.enqueue({ sessionId: "trial-pre", request: trialReq, maxAttempts: 1 })).run;
+  await deployCut(runs, false, { status: "queued", runId: trialPre.id });
+  assert.deepEqual([(await runs.get(trialPre.id))?.status, (await runs.get(trialPre.id))?.lastStop], ["pending", null]);
+  await runs.withdraw(trialPre.id);
   const queued = (await runs.enqueue({ sessionId: "queued", request: turn })).run;
   await deployCut(runs, false, { status: "queued", runId: queued.id });
   const requeued = await runs.get(queued.id);

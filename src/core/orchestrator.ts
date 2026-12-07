@@ -1289,19 +1289,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
 
       const isRetry = (input.attempt ?? 1) > 1;
-      if (
-        isRetry &&
-        input.resumeCause &&
-        input.surface === "cron" &&
-        input.cronScriptTrial &&
-        input.cronScript &&
-        !input.sessionSenderId
-      )
-        return {
-          status: "refused",
-          sessionId: session.id,
-          reason: "The previous script trial did not save its result.",
-        };
       const recordedTurnForRun = async (): Promise<{ turn: RecordedTurn | null; items: Item[] } | null> => {
         if (!input.runId || !deps.runs) return null;
         const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
@@ -2037,11 +2024,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
         const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
+        if (input.shutdown?.aborted)
+          return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const script =
           input.surface === "cron" && !input.sessionSenderId && (!isRetry || !input.resumeCause)
             ? input.cronScript
             : undefined;
-        if (script && input.cronScriptTrial) {
+        if (input.cronScriptTrial) {
+          if (!script)
+            return {
+              status: "refused",
+              sessionId: session.id,
+              reason: "The previous script trial did not save its result.",
+            };
           const trial = await trialCronScript(
             script,
             (command, opts) => tools.execute(command, opts),
@@ -2333,21 +2328,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
             input.runId,
           );
-          const { succeeded, interrupted } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
-          const settledIds = interrupted
-            ? new Set(
-                turnItems
-                  .filter(
-                    (e) => e.seq > partial.userSeq && e.kind === "ToolResult" && typeof e.body.deliveryId === "string",
-                  )
-                  .map((e) => e.body.deliveryId as string),
-              )
-            : undefined;
+          const { succeeded, interrupted, settledIds } = surfaceEnqueues(turnItems, partial.userSeq, surfaceName);
           const turnDeliveries = await deps.deliveries.listBySourceSession(session.id, session.threadRef, {
             idempotencyKey: { prefix: postKeys.postPrefix },
           });
           postKeys.seed(
-            nextPostOrdinal(turnDeliveries, postKeys, { ...(settledIds ? { settledIds } : {}), floor: succeeded }),
+            nextPostOrdinal(turnDeliveries, postKeys, { ...(interrupted ? { settledIds } : {}), floor: succeeded }),
           );
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded;
         }
@@ -2576,11 +2562,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           let recordedRecall = false;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
-            const openingUserMessage = entry.kind === "UserMessage" && !entry.hidden && entry.body?.overheard !== true;
-            if (openingUserMessage && input.shutdown?.aborted) {
-              turnAbort.abort();
-              turnAbort.signal.throwIfAborted();
-            }
             const stamped = (entry: NewItem): NewItem => {
               const body = { ...entry.body };
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
@@ -2683,11 +2664,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             mirrored = mirrored
               .then(() => mirrorRunActivity(appended))
               .catch(swallowAs("orchestrator: run-activity mirror", undefined));
-            if (openingUserMessage && input.shutdown?.aborted) {
-              await mirrored;
-              turnAbort.abort();
-              turnAbort.signal.throwIfAborted();
-            }
             return appended;
           };
           const initialDocuments = [...documentInputs.documents];
@@ -2701,6 +2677,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             screenSwarmMessage,
           });
           const mcpTools = await turnMcpTools;
+          if (input.shutdown?.aborted) return { reply: "", stopped: true as const };
 
           dispatchTrace ??= startDispatchTrace();
           const turnRun = deps.agent.runTurn({
@@ -2953,6 +2930,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(segment.reply ? { reply: absoluteAppLinks(segment.reply, deps.publicWebUrl) } : {}),
           };
         };
+        if (input.shutdown?.aborted)
+          return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const resumeSurfaceNudge = recordedTurn?.answer?.surfaceReplyPending === true;
         let result = resumeSurfaceNudge
           ? { reply: recordedTurn.answer!.text }

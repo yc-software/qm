@@ -224,6 +224,10 @@ async function handBack(
   stop: RunStop | undefined,
   stranded: boolean,
 ): Promise<void> {
+  if (run.request.cronScriptTrial && stop) {
+    await deps.runs.fail(run.id, token, "The previous script trial did not save its result.", { retry: false, stop });
+    return;
+  }
   if (!stranded) {
     await deps.runs.releaseLease(run.id, token, stop);
     return;

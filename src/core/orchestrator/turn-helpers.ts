@@ -263,7 +263,7 @@ export function surfaceEnqueues(
   items: readonly Item[],
   sinceSeq: number,
   surfaceTool: string,
-): { succeeded: number; interrupted: boolean } {
+): { succeeded: number; interrupted: boolean; settledIds: Set<string> } {
   const calls: Array<{
     enqueues: boolean;
     callId: string | null;
@@ -271,6 +271,7 @@ export function surfaceEnqueues(
     succeeded: boolean;
     interrupted: boolean;
   }> = [];
+  const settledIds = new Set<string>();
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -282,17 +283,20 @@ export function surfaceEnqueues(
         interrupted: false,
       });
     } else if (e.kind === "ToolResult") {
+      const interrupted = e.body.interrupted === true;
+      if (!interrupted && typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
       if (!call) continue;
       call.done = true;
-      call.interrupted = e.body.interrupted === true;
-      call.succeeded = !e.isError && e.body.ok !== false && !call.interrupted;
+      call.interrupted = interrupted;
+      call.succeeded = !e.isError && e.body.ok !== false && !interrupted;
     }
   }
   return {
     succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
     interrupted: calls.some((c) => c.enqueues && (!c.done || c.interrupted)),
+    settledIds,
   };
 }
 

@@ -107,8 +107,8 @@ test("surfaceEnqueues counts only completed surface enqueue calls after the inte
   const entry = (seq: number, item: NewItem) => storedItem(item, { sessionId: "s", seq, createdAt: seq });
   const call = (seq: number, tool: string, callId: string, body: Record<string, unknown>) =>
     entry(seq, { kind: "ToolCall", tool, callId, body });
-  const result = (seq: number, tool: string, callId: string, body: Record<string, unknown> = {}) =>
-    entry(seq, { kind: "ToolResult", tool, callId, body });
+  const result = (seq: number, tool: string, callId: string, body: Record<string, unknown> = {}, isError?: boolean) =>
+    entry(seq, { kind: "ToolResult", tool, callId, body, ...(isError ? { isError } : {}) });
   const entries = [
     entry(0, { kind: "UserMessage", text: "!go" }),
     call(1, "slack", "a", { action: "post" }),
@@ -118,22 +118,26 @@ test("surfaceEnqueues counts only completed surface enqueue calls after the inte
     call(5, "slack", "c", { action: "reach" }),
     result(6, "slack", "c", { action: "reach" }),
     call(7, "slack", "d", { action: "post" }),
-    entry(8, { kind: "ToolResult", tool: "slack", callId: "d", isError: true, body: { interrupted: true } }),
+    result(8, "slack", "d", { interrupted: true, deliveryId: "del-int" }, true),
     call(9, "slack", "e", { action: "post" }),
-    entry(10, { kind: "ToolResult", tool: "slack", callId: "e", isError: true, body: { message: "boom" } }),
+    result(10, "slack", "e", { message: "boom" }, true),
     call(11, "slack", "f", { action: "post" }),
     result(12, "slack", "f", { ok: false, message: "rejected" }),
     call(13, "slack", "g", { action: "post" }),
     result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
-  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), { succeeded: 2, interrupted: true });
+  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), {
+    succeeded: 2,
+    interrupted: true,
+    settledIds: new Set(["del-0"]),
+  });
   assert.equal(surfaceEnqueues(entries, 5, "slack").succeeded, 0, "entries at or before sinceSeq are excluded");
   const d = (id: string, idempotencyKey: string) => ({ id, idempotencyKey });
   const afterRead = surfaceEnqueues(
     [
       entries[0]!,
       call(1, "slack", "a", { action: "post" }),
-      entry(2, { kind: "ToolResult", tool: "slack", callId: "a", isError: true, body: { interrupted: true } }),
+      result(2, "slack", "a", { interrupted: true, deliveryId: "d0" }, true),
       call(3, "slack", "b", { action: "read_thread" }),
       result(4, "slack", "b", { ok: true }),
     ],
@@ -141,10 +145,8 @@ test("surfaceEnqueues counts only completed surface enqueue calls after the inte
     "slack",
   );
   const r1 = turnPostKeys("r1");
-  assert.equal(
-    nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], r1, afterRead.interrupted ? { settledIds: new Set() } : {}),
-    0,
-  );
+  const opts = afterRead.interrupted ? { settledIds: afterRead.settledIds } : {};
+  assert.equal(nextPostOrdinal([d("d0", "post:r1:slack:C1:t1:0")], r1, opts), 0);
   assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1"), d("d0", "post:r1:slack:C1:t1:0:interim")], r1), 2);
   assert.equal(nextPostOrdinal([d("d1", "post:r1:slack:C1:t1:1")], r1, { settledIds: new Set() }), 1);
 

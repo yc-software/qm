@@ -197,15 +197,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   const directKey = keys.key(defaultDestination, nextSeq);
   const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
   if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return "settled";
-  if (ctx.pendingSince !== undefined) {
-    const since = ctx.pendingSince;
-    return items.some(
-      (item) =>
-        item.seq > since && item.kind === "ToolResult" && item.tool === "finish_silently" && item.body.silent === true,
-    )
-      ? "settled"
-      : "nudge";
-  }
+  if (ctx.pendingSince !== undefined) return "nudge";
   const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
   if (!text) return "settled";

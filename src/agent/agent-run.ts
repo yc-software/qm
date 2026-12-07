@@ -866,16 +866,18 @@ export function createAgent(opts?: AgentOptions): Agent {
           const images = turn.images?.length
             ? turn.images.map((i) => ({ type: "image" as const, data: i.dataBase64, mimeType: i.mimeType }))
             : undefined;
-          wallClock = await raceTurnWallClock(
-            continueTurn
-              ? continueAssistantTurn(entry.agentSession)
-              : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
-            {
-              capMs: raceCapMs(),
-              extendMs: floorCap.extendMs,
-              abort: () => entry.agentSession.abort(),
-            },
-          );
+          wallClock = cancelAborted()
+            ? "aborted"
+            : await raceTurnWallClock(
+                continueTurn
+                  ? continueAssistantTurn(entry.agentSession)
+                  : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
+                {
+                  capMs: raceCapMs(),
+                  extendMs: floorCap.extendMs,
+                  abort: () => entry.agentSession.abort(),
+                },
+              );
           if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
           const goalAfterPrompt = entry.ref.goal;
           if (wallClock === "ok" && goalAfterPrompt && !userAborted) {
@@ -1076,13 +1078,15 @@ export function createAgent(opts?: AgentOptions): Agent {
           return result("", { runtimeHandoff: entry.ref.runtimeHandoff });
         }
         const freshStopReason = freshAssistantStopReason();
+        const endedToolLoopCleanly =
+          !entry.ref.stoppedCalls?.size &&
+          Boolean(entry.ref.silentRequested || entry.ref.pausedOnApproval || entry.ref.swarmHeld);
         const cancelStoppedCleanly =
           turn.cancel?.aborted === true &&
           (wallClock === "aborted" ||
-            Boolean(entry.ref.runtimeHandoff) ||
-            Boolean(entry.ref.stoppedCalls?.size) ||
             freshStopReason === "aborted" ||
-            freshStopReason === undefined);
+            freshStopReason === undefined ||
+            (freshStopReason === "toolUse" && !endedToolLoopCleanly));
         if (userAborted || cancelStoppedCleanly) {
           const freshMessages = entry.agentSession.messages.slice(roundStartMessages);
           const trailing = freshMessages.at(-1) as
