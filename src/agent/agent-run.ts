@@ -645,12 +645,6 @@ export function createAgent(opts?: AgentOptions): Agent {
           return last?.stopReason;
         };
         let userAborted = false;
-        const cancelAborted = (resetRound = false): boolean => {
-          if (!turn.cancel?.aborted) return false;
-          if (resetRound) startRound();
-          wallClock = "aborted";
-          return true;
-        };
         const isCancelAbortError = (err: unknown): boolean =>
           turn.cancel?.aborted === true && (err as { name?: string } | null)?.name === "AbortError";
         let abortReason: string | undefined;
@@ -763,11 +757,11 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.turnClock = createTurnClock({ startedAt: promptStart, timeLeftMs: floorCap.timeLeftMs });
         const raceCapMs = floorCap.raceCapMs;
         const roomToReprompt = () => turnWallClockMs <= 0 || raceCapMs() >= EMPTY_ENDING_MIN_BUDGET_MS;
-        const reprompt = async (note: string): Promise<TurnWallClockOutcome> => {
-          if (cancelAborted()) return "aborted";
+        const runPrompt = async (run: () => Promise<void>): Promise<TurnWallClockOutcome> => {
           startRound();
+          if (turn.cancel?.aborted) return (wallClock = "aborted");
           try {
-            const outcome = await raceTurnWallClock(entry.agentSession.prompt(note), {
+            const outcome = await raceTurnWallClock(run(), {
               capMs: raceCapMs(),
               extendMs: floorCap.extendMs,
               abort: () => entry.agentSession.abort(),
@@ -775,13 +769,11 @@ export function createAgent(opts?: AgentOptions): Agent {
             if (outcome === "aborted" && turn.cancel?.aborted) wallClock = "aborted";
             return outcome;
           } catch (err) {
-            if (isCancelAbortError(err)) {
-              wallClock = "aborted";
-              return "aborted";
-            }
+            if (isCancelAbortError(err)) return (wallClock = "aborted");
             throw err;
           }
         };
+        const reprompt = (note: string) => runPrompt(() => entry.agentSession.prompt(note));
         const refusedModelIds = new Set<string>();
         let fallbackFailure: ProviderTurnError | undefined;
         const attemptRefusalFallback = async (failure: ProviderTurnError): Promise<boolean> => {
@@ -866,18 +858,11 @@ export function createAgent(opts?: AgentOptions): Agent {
           const images = turn.images?.length
             ? turn.images.map((i) => ({ type: "image" as const, data: i.dataBase64, mimeType: i.mimeType }))
             : undefined;
-          wallClock = cancelAborted()
-            ? "aborted"
-            : await raceTurnWallClock(
-                continueTurn
-                  ? continueAssistantTurn(entry.agentSession)
-                  : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
-                {
-                  capMs: raceCapMs(),
-                  extendMs: floorCap.extendMs,
-                  abort: () => entry.agentSession.abort(),
-                },
-              );
+          wallClock = await runPrompt(() =>
+            continueTurn
+              ? continueAssistantTurn(entry.agentSession)
+              : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
+          );
           if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
           const goalAfterPrompt = entry.ref.goal;
           if (wallClock === "ok" && goalAfterPrompt && !userAborted) {
@@ -917,7 +902,6 @@ export function createAgent(opts?: AgentOptions): Agent {
                 entry.ref.goalRound = (entry.ref.goalRound ?? 0) + 1;
                 entry.ref.silentRequested = false;
                 await thinkTail;
-                if (cancelAborted()) return false;
                 wallClock = roomToReprompt() ? await reprompt(note) : "aborted";
                 if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
                 return wallClock === "ok";
@@ -934,12 +918,13 @@ export function createAgent(opts?: AgentOptions): Agent {
             turnWallClockMs,
             elapsedMs: turnWallClockMs > 0 ? turnWallClockMs - floorCap.remainingCapMs() : Date.now() - promptStart,
           });
-          if (note && !cancelAborted()) {
-            console.error(
-              `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
-            );
+          if (note && !userAborted && roomToReprompt()) {
+            if (!turn.cancel?.aborted)
+              console.error(
+                `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
+              );
             await thinkTail;
-            if (!userAborted && roomToReprompt()) {
+            if (!userAborted) {
               try {
                 const outcome = await reprompt(note);
                 if (outcome !== "ok" && !userAborted && wallClock !== "aborted") {
@@ -969,9 +954,15 @@ export function createAgent(opts?: AgentOptions): Agent {
             roomToReprompt();
           while (turn.checkReply && checkEligible()) {
             const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
-            if (!draft || cancelAborted(true)) break;
-            const verdict = await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
-            if (cancelAborted(true)) break;
+            if (!draft) break;
+            const verdict = turn.cancel?.aborted
+              ? undefined
+              : await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
+            if (turn.cancel?.aborted) {
+              startRound();
+              wallClock = "aborted";
+              break;
+            }
             if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkEligible())
               break;
             if (
@@ -990,11 +981,9 @@ export function createAgent(opts?: AgentOptions): Agent {
               const retracted = entry.agentSession.agent.state.messages.at(-1);
               if (retracted) retractedMessages.add(retracted);
             }
-            startRound();
             await thinkTail;
             if (persistError) throw persistError;
-            if (cancelAborted()) break;
-            await turn.onTextBlockStart?.();
+            if (!turn.cancel?.aborted) await turn.onTextBlockStart?.();
             const prompt = replyCheckPrompt(verdict);
             const before = entry.agentSession.agent.state.messages.length;
             if (verdict.action === "retry") unrecordedPrompts.add(prompt);
@@ -1024,8 +1013,6 @@ export function createAgent(opts?: AgentOptions): Agent {
             } else {
               wallClock = "ok";
             }
-          } else {
-            wallClock = "ok";
           }
         } finally {
           if (retractedMessages.size) {

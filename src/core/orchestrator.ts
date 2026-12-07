@@ -1584,8 +1584,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let contextRecovered = false;
       let compactionRoute: SessionRoute | undefined;
       const turnAbort = new AbortController();
-      if (input.cancel?.aborted) turnAbort.abort();
-      else input.cancel?.addEventListener("abort", () => turnAbort.abort(), { once: true });
+      for (const signal of [input.cancel, input.shutdown]) {
+        if (signal?.aborted) turnAbort.abort();
+        else signal?.addEventListener("abort", () => turnAbort.abort(), { once: true });
+      }
       const stall = startStallWatchdog(TURN_STALL_MS, () => {
         console.error(
           `[orchestrator] turn stalled: no progress for ${TURN_STALL_MS / 60_000} minutes — aborting the turn session=${session.id}`,
@@ -2507,6 +2509,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           continuation?: { history: Item[]; fullHistory?: Item[] },
         ) => {
+          if (turnAbort.signal.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
           const segmentHistory = continuation?.history ?? history;
           const segmentFullHistory = continuation?.fullHistory ?? segmentHistory;
           if (
@@ -2677,7 +2680,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             screenSwarmMessage,
           });
           const mcpTools = await turnMcpTools;
-          if (input.shutdown?.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
 
           dispatchTrace ??= startDispatchTrace();
           const turnRun = deps.agent.runTurn({
@@ -2935,8 +2937,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(segment.reply ? { reply: absoluteAppLinks(segment.reply, deps.publicWebUrl) } : {}),
           };
         };
-        if (input.shutdown?.aborted)
-          return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const resumeSurfaceNudge = recordedTurn?.answer?.surfaceReplyPending === true;
         let result = resumeSurfaceNudge
           ? { reply: recordedTurn.answer!.text }
@@ -2976,7 +2976,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return fb?.closed && text ? text : undefined;
         })();
         if (input.shutdown?.aborted && result.interrupted)
-          return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
+          return {
+            status: "queued",
+            sessionId: session.id,
+            ...(input.runId ? { runId: input.runId } : {}),
+            stopped: true,
+          };
         const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
         const cancelStopped = result.interrupted === true;
 

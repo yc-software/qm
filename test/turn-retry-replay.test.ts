@@ -577,40 +577,34 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
     "the reply already sent as the fallback is not sent again",
   );
   assert.equal(turns.length, 0);
-  const chanReq = { ...slackInput("", 1), deliveryTarget: "slack:C1" };
-  const chanRun = (await runs.enqueue({ sessionId: slackThread, request: chanReq })).run;
-  await seedSlackTurn(scenario, chanRun.id, [
+  const reachRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, reachRun.id, [
     { kind: "UserMessage", text: ASK },
-    { kind: "AgentMessage", text: ANSWER },
+    { kind: "AgentMessage", text: "reached", body: { surfaceReplyPending: true } },
   ]);
-  const threadKey = turnPostKeys(chanRun.id).key(destination, 0);
+  const other = { type: "slack", target: "slack:C-OTHER:1.0" };
+  const reachKey = turnPostKeys(reachRun.id).key(other, 0);
   await deliveries.enqueue({
-    destination,
-    text: "in thread",
-    idempotencyKey: threadKey,
-    provenance: turnDeliveryProvenance({
-      origin: { kind: "direct" },
-      surface: "slack",
-      fireKey: threadKey,
-      sourceScopeId: scopeId("channel", "C1"),
-      sourceThreadRef: slackThread,
-    }),
+    destination: other,
+    text: "cross-room",
+    idempotencyKey: reachKey,
+    provenance: slackProv(reachKey, reachRun.id),
   });
-  assert.equal((await orchestrator.handleTurn({ ...chanReq, runId: chanRun.id, attempt: 2 })).status, "silent");
-  assert.ok((await deliveries.pending("slack")).some((d) => d.destination.target === "slack:C1" && d.text === ANSWER));
+  assert.deepEqual([(await orchestrator.handleTurn(slackInput(reachRun.id, 2))).status, turns.length], ["silent", 0]);
 });
+
+const slackProv = (fireKey: string, sourceRunId?: string) =>
+  turnDeliveryProvenance({
+    origin: { kind: "direct" },
+    surface: "slack",
+    fireKey,
+    sourceScopeId: scopeId("channel", "C1"),
+    sourceThreadRef: slackThread,
+    ...(sourceRunId ? { sourceRunId } : {}),
+  });
 
 test("a resumed turn after a thrown enqueue seeds past settled posts and dedups unsettled ones", async () => {
   const destination = { type: "slack", target: "slack:C1:100.1" };
-  const prov = (fireKey: string, sourceRunId?: string) =>
-    turnDeliveryProvenance({
-      origin: { kind: "direct" },
-      surface: "slack",
-      fireKey,
-      sourceScopeId: scopeId("channel", "C1"),
-      sourceThreadRef: slackThread,
-      ...(sourceRunId ? { sourceRunId } : {}),
-    });
   for (const lostResult of [false, true]) {
     const scenario = buildScenario(false, async (turn) => {
       await turn.tools.post!(lostResult ? "sent at slot 1" : "after resume");
@@ -624,14 +618,14 @@ test("a resumed turn after a thrown enqueue seeds past settled posts and dedups 
       destination,
       text: "sent at slot 1",
       idempotencyKey: key1,
-      provenance: prov(key1, lostResult ? run.id : undefined),
+      provenance: slackProv(key1, lostResult ? run.id : undefined),
     });
     for (let i = 0; i < 105; i++)
       await deliveries.enqueue({
         destination,
         text: `noise-${i}`,
         idempotencyKey: `noise:${run.id}:${i}`,
-        provenance: prov(`noise:${run.id}:${i}`),
+        provenance: slackProv(`noise:${run.id}:${i}`),
       });
     await seedSlackTurn(scenario, run.id, [
       { kind: "UserMessage", text: ASK },

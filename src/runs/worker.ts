@@ -104,6 +104,7 @@ async function attemptRun(
   else opts?.shutdown?.addEventListener("abort", onShutdown, { once: true });
   let started = false;
   let completed = false;
+  let outcome: TurnResult | undefined;
   let consecutiveLost = 0;
   let leaseLost = false;
   const beat = setInterval(() => {
@@ -153,6 +154,7 @@ async function attemptRun(
       ...(run.startedAt !== null ? { runStartedAt: run.startedAt } : {}),
     });
     const result = await Promise.race([turn, strand.promise]);
+    outcome = result;
     clearTimeout(strandTimer);
     shutdown?.removeEventListener("abort", onShutdown);
     if (stranded) turn.catch((e: unknown) => swallow(`worker: stranded run=${run.id} failed after hand-back`, e));
@@ -198,9 +200,15 @@ async function attemptRun(
       if (shutdown?.reason === CRASHED)
         console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
       else if (shutdown?.aborted)
-        await handBack(deps, run, token, started ? handbackStop(shutdown) : undefined, stranded).catch((e) =>
-          swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e),
-        );
+        await handBack(
+          deps,
+          run,
+          token,
+          started && (stranded || outcome?.status !== "queued" || outcome.stopped === true)
+            ? handbackStop(shutdown)
+            : undefined,
+          stranded,
+        ).catch((e) => swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e));
     }
   }
 }
