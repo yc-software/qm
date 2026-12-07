@@ -12,6 +12,7 @@ import { cronIdOf } from "../sessions/session-store.ts";
 import { samePerson } from "../directory/person.ts";
 import { withTenant } from "../tenants/context.ts";
 import { buildEventWakeEnvelope } from "../wake/wake-envelope.ts";
+import { stoppableRoot } from "../sessions/session-syscalls.ts";
 export type SessionTree = Pick<SessionStore, "getByThread" | "sameScopeAncestors">;
 
 export async function decisionRecipient(
@@ -21,7 +22,7 @@ export async function decisionRecipient(
   if (!threadRef) return {};
   const session = await sessions.getByThread(threadRef);
   if (!session?.parentSessionId) return { threadRef };
-  const top = (await sessions.sameScopeAncestors([threadRef])).at(-1);
+  const top = await stoppableRoot(sessions, session);
   return top ? { threadRef: top.threadRef, subagent: session } : null;
 }
 
@@ -192,7 +193,7 @@ export async function fireDropResolution(
         ...(recipient.threadRef ? { threadRef: recipient.threadRef } : {}),
       }).catch((error: unknown): TriggerOutcome => {
         if (!isTransientFailure(error)) throw error;
-        swallow("secret-drop: resolution resume cut off", error);
+        swallow("secret-drop: decision wake cut off", error);
         return { authzFailed: false, ran: false, note: errMessage(error) };
       });
   if (outcome.inFlight) return outcome;
