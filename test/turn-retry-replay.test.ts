@@ -565,13 +565,18 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   ]);
   const destination = { type: "slack", target: "slack:C1:100.1" };
   const fallbackKey = turnPostKeys(run.id).key(destination, 1);
-  await deliveries.enqueue({ destination, text: ANSWER, idempotencyKey: fallbackKey });
-
+  const fallback = await deliveries.enqueue({ destination, text: ANSWER, idempotencyKey: fallbackKey });
+  fallback.expiredAt = Date.now() - 1000;
   assert.equal((await orchestrator.handleTurn(slackInput(run.id, 2))).status, "silent");
   assert.deepEqual(
+    [(await deliveries.get(fallback.id))?.expiredAt, (await deliveries.pending("slack")).map((d) => d.idempotencyKey)],
+    [undefined, [fallbackKey]],
+  );
+  await deliveries.fail(fallback.id, "channel_not_found", Date.now());
+  assert.equal((await orchestrator.handleTurn(slackInput(run.id, 3))).status, "silent");
+  assert.deepEqual(
     (await deliveries.pending("slack")).map((d) => d.idempotencyKey),
-    [fallbackKey],
-    "the reply already sent as the fallback is not sent again",
+    [turnPostKeys(run.id).key(destination, 0)],
   );
   assert.equal(turns.length, 0);
   const reachRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;

@@ -250,11 +250,21 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   if (!runPosts.length && enqueues.succeeded > 0) return "settled";
   const failedKeys = new Set(runPosts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
   let nextSeq = enqueues.completed;
-  while (failedKeys.has(keys.key(defaultDestination, nextSeq))) nextSeq += 1;
-  const directKey = keys.key(defaultDestination, nextSeq);
-  const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
-  const unchecked = [directKey, fallbackKey].filter((k) => !failedKeys.has(k));
-  if (unchecked.length && (await deps.deliveries.existingKeys(unchecked)).size) return "settled";
+  let directKey: string;
+  for (;;) {
+    while (failedKeys.has(keys.key(defaultDestination, nextSeq))) nextSeq += 1;
+    directKey = keys.key(defaultDestination, nextSeq);
+    const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
+    const unchecked = [directKey, fallbackKey].filter((k) => !failedKeys.has(k));
+    const found = unchecked.length ? await deps.deliveries.listByKeys(unchecked) : [];
+    if (!found.length) break;
+    if (
+      (await reviveExpiredPosts(deps.deliveries, found, ctx.postProvenance)) ||
+      found.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
+    )
+      return "settled";
+    for (const d of found) if (d.failedReason) failedKeys.add(d.idempotencyKey);
+  }
   if (ctx.pendingSince !== undefined) return "nudge";
   const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();

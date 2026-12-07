@@ -256,6 +256,10 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     "existing keys cover enqueued rows and ack tombstones alike",
   );
   assert.deepEqual(await store.existingKeys([]), new Set());
+  assert.deepEqual(
+    (await store.listByKeys(["fire-1", "run:r-2", "never-enqueued"])).map((d) => d.idempotencyKey).sort(),
+    ["fire-1", "run:r-2"],
+  );
 
   assert.deepEqual(await store.enqueueMany([]), []);
   const batched = await store.enqueueMany([

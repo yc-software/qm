@@ -52,6 +52,12 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     return rows[0] ? rowToDelivery(rows[0]) : null;
   }
 
+  async function listByKeys(idempotencyKeys: string[]): Promise<Delivery[]> {
+    if (!idempotencyKeys.length) return [];
+    const rows = await q("SELECT * FROM deliveries WHERE idempotency_key = ANY($1::text[])", [idempotencyKeys]);
+    return rows.map(rowToDelivery);
+  }
+
   async function expireOveraged(): Promise<void> {
     const rows = await q(
       `UPDATE deliveries
@@ -257,12 +263,9 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     get,
     async existingKeys(idempotencyKeys) {
-      if (!idempotencyKeys.length) return new Set();
-      const rows = await q("SELECT idempotency_key FROM deliveries WHERE idempotency_key = ANY($1::text[])", [
-        idempotencyKeys,
-      ]);
-      return new Set(rows.map((r) => r.idempotency_key as string));
+      return new Set((await listByKeys(idempotencyKeys)).map((d) => d.idempotencyKey));
     },
+    listByKeys,
     async recordRecipientThread(id, recipientThreadRef, at) {
       await query(
         `UPDATE deliveries

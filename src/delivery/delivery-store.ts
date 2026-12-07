@@ -72,6 +72,7 @@ export interface DeliveryStore {
   setEditRefByKey(idempotencyKey: string, editRef: string): Promise<void>;
   get(id: string): Promise<Delivery | null>;
   existingKeys(idempotencyKeys: string[]): Promise<Set<string>>;
+  listByKeys(idempotencyKeys: string[]): Promise<Delivery[]>;
   recordRecipientThread(id: string, recipientThreadRef: string, at: number): Promise<void>;
   listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
   listBySourceSession(
@@ -276,6 +277,13 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));
+    },
+    async listByKeys(idempotencyKeys) {
+      return idempotencyKeys.flatMap((key) => {
+        const id = byKey.get(key);
+        const delivery = id ? deliveries.get(id) : undefined;
+        return delivery ? [delivery] : [];
+      });
     },
     async recordRecipientThread(id, recipientThreadRef, at) {
       const d = deliveries.get(id);
