@@ -367,14 +367,13 @@ import { finishProcessCredentials } from "./credentials/execute-files.ts";
 import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
-import { createNoticeSender, watchReplyNotices, withMentionNotices } from "./notifications/reply-notifications.ts";
 import {
-  createApnsPush,
-  type ApnsDeviceRecord,
-  type ApnsPush,
-  type HeldPushRecord,
-  type WebActivityRecord,
-} from "./notifications/apns.ts";
+  createNoticeSender,
+  watchReplyNotices,
+  withMentionNotices,
+  type AddressedReplyNotice,
+} from "./notifications/reply-notifications.ts";
+import { createApnsPush, type ApnsDeviceRecord, type ApnsPush, type WebActivityRecord } from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
 import { createApp, type App } from "./api/app.ts";
@@ -2208,7 +2207,7 @@ export function buildApp(
   const promptSnapshots = artifactMap<PromptSnapshot>("prompt_snapshots");
   const inviteMailer =
     config.resendApiKey && config.emailFrom ? resendMailer(config.resendApiKey, config.emailFrom) : undefined;
-  const heldPushes = artifactMap<HeldPushRecord>("held_pushes");
+  const heldPushes = artifactMap<AddressedReplyNotice>("held_pushes");
   const apns = config.apns
     ? createApnsPush({
         devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
@@ -2667,7 +2666,7 @@ export function buildApp(
   const heldPushSweeper =
     apns &&
     createSweeper(
-      () => advisoryLock.tryWithLock("held-pushes", () => claimThenBind(heldPushes.claimIds, apns.release)),
+      () => advisoryLock.tryWithLock("held-pushes", () => claimThenBind(heldPushes.claimTenants, apns.releaseDue)),
       60_000,
       { label: "held-pushes" },
     );

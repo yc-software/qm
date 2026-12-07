@@ -113,9 +113,9 @@ struct NativeConversationRow: View {
       if unreadMentions > 0 {
         Text("\(unreadMentions)")
           .font(.caption2.weight(.semibold)).monospacedDigit()
-          .foregroundStyle(.white)
+          .foregroundStyle(QMTheme.onMention)
           .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
-          .background(.red, in: Capsule())
+          .background(QMTheme.mention, in: Capsule())
       } else if showsUnread {
         Circle().fill(QMTheme.unread).frame(width: 8, height: 8)
       }

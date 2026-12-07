@@ -8,7 +8,6 @@ import {
   createApnsPush,
   WEB_ACTIVE_QUIET_MS,
   type ApnsDeviceRecord,
-  type HeldPushRecord,
   type ApnsSender,
   type WebActivityRecord,
 } from "../src/notifications/apns.ts";
@@ -213,7 +212,7 @@ test("a claimed reply is pushed to the person's iPhones over APNs, and a dead de
   const push = createApnsPush({
     devices,
     activity: testMap<WebActivityRecord>(),
-    held: testMap<HeldPushRecord>(),
+    held: testMap<AddressedReplyNotice>(),
     unread: async () => true,
     key: { keyId: "KEY123", teamId: "TEAM456", privateKey: "unused" },
     senders: { development: sender("development"), production: sender("production") },
@@ -245,7 +244,7 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
   const { session, sessions } = await cronReplyInto({});
   await sessions.append({ sessionId: session.id }, { kind: "AgentMessage", text: "Need your approval" });
   const devices = testMap<ApnsDeviceRecord>(["principalId"]);
-  const held = testMap<HeldPushRecord>();
+  const held = testMap<AddressedReplyNotice>();
   const sent: string[] = [];
   let clock = 1_000_000;
   const sender: ApnsSender = {
@@ -274,16 +273,18 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
   }));
   const urgent = notices.map((notice) => ({ ...notice, highSignal: true as const }));
   clock += WEB_ACTIVE_QUIET_MS - 1;
-  await push.send([...notices, ...urgent, urgent[0]!]);
+  await push.send([...notices, ...urgent]);
   assert.deepEqual(sent, ["cccc", "cccc"]);
-  const [first, second] = (await held.entries()).map(([id]) => id);
-  await push.release(first!);
+  await push.releaseDue();
   assert.deepEqual(sent, ["cccc", "cccc"]);
   clock += 1;
-  await push.release(first!);
+  await push.releaseDue();
   assert.deepEqual(sent, ["cccc", "cccc", "aaaa"]);
+  await push.markWebActive("alice@example.com");
+  await push.send([urgent[0]!]);
   await sessions.updateParticipantView(session.id, "alice@example.com", { readAt: Date.now() + 1 });
-  await push.release(second!);
+  clock += WEB_ACTIVE_QUIET_MS;
+  await push.releaseDue();
   assert.deepEqual(await held.all(), []);
   await push.send(notices);
   assert.deepEqual(sent.sort(), ["aaaa", "aaaa", "cccc", "cccc", "cccc"]);

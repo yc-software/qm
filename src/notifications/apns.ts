@@ -21,13 +21,6 @@ export interface WebActivityRecord {
   at: number;
 }
 
-export interface HeldPushRecord {
-  principalId: string;
-  threadRef: string;
-  notice: ReplyNotice;
-  heldAt: number;
-}
-
 export interface ApnsKey {
   keyId: string;
   teamId: string;
@@ -41,7 +34,7 @@ export interface ApnsPush {
   unregister(principalId: string, token: string): Promise<void>;
   markWebActive(principalId: string): Promise<void>;
   send(notices: readonly AddressedReplyNotice[]): Promise<void>;
-  release(id: string): Promise<void>;
+  releaseDue(): Promise<void>;
 }
 
 const APNS_PAYLOAD_LIMIT_BYTES = 4096;
@@ -68,7 +61,7 @@ function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: R
 export function createApnsPush(deps: {
   devices: DurableMap<ApnsDeviceRecord>;
   activity: DurableMap<WebActivityRecord>;
-  held: DurableMap<HeldPushRecord>;
+  held: DurableMap<AddressedReplyNotice>;
   unread: (principalId: string, sessionId: string) => Promise<boolean>;
   key: ApnsKey;
   senders?: Record<ApnsEnvironment, ApnsSender>;
@@ -143,27 +136,30 @@ export function createApnsPush(deps: {
       await deps.activity.put(personKey(principalId), { principalId: canonicalPerson(principalId), at: now() });
     },
     async send(notices) {
-      const heldAt = now();
       const active = await activeSince(
         notices.map(({ principalId }) => principalId),
-        heldAt - WEB_ACTIVE_QUIET_MS,
+        now() - WEB_ACTIVE_QUIET_MS,
       );
-      const away = notices.filter(({ principalId }) => !active.has(personKey(principalId)));
       await Promise.all(
         notices
           .filter((n) => n.highSignal && active.has(personKey(n.principalId)))
-          .map(({ principalId, threadRef, notice }) =>
-            deps.held.put(randomUUID(), { principalId: canonicalPerson(principalId), threadRef, notice, heldAt }),
-          ),
+          .map((n) => deps.held.put(randomUUID(), { ...n, principalId: canonicalPerson(n.principalId) })),
       );
-      await deliverAll(away);
+      await deliverAll(notices.filter(({ principalId }) => !active.has(personKey(principalId))));
     },
-    async release(id) {
-      const waiting = await deps.held.get(id);
-      if (!waiting || (await activeSince([waiting.principalId], now() - WEB_ACTIVE_QUIET_MS)).size) return;
-      const taken = await deps.held.take(id);
-      if (taken && (await deps.unread(taken.principalId, taken.notice.sessionId)))
-        await deliverAll([{ principalId: taken.principalId, threadRef: taken.threadRef, notice: taken.notice }]);
+    async releaseDue() {
+      const waiting = await deps.held.entries();
+      if (!waiting.length) return;
+      const active = await activeSince(
+        waiting.map(([, held]) => held.principalId),
+        now() - WEB_ACTIVE_QUIET_MS,
+      );
+      const due = await Promise.all(
+        waiting.filter(([, held]) => !active.has(personKey(held.principalId))).map(([id]) => deps.held.take(id)),
+      );
+      const taken = due.filter((held) => held !== null);
+      const unread = await Promise.all(taken.map((held) => deps.unread(held.principalId, held.notice.sessionId)));
+      await deliverAll(taken.filter((_, i) => unread[i]));
     },
   };
 }
