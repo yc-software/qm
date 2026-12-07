@@ -58,13 +58,20 @@ export function disambiguateScopeLabels(
 ): ReadonlyMap<string, string> {
   const counts = new Map<string, number>();
   for (const { label } of entries) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const rows = entries.map(({ scope, label }) => {
+    if (!scope.startsWith("personal:") || (counts.get(label) ?? 0) <= 1) return { scope, label, person: "", tag: "" };
+    const person = scopePerson(scope);
+    if (!person) return { scope, label, person: "", tag: "" };
+    const tag = !isOpaquePersonId(person) && person.toLowerCase() !== label.toLowerCase() ? person : person.slice(-6);
+    return { scope, label, person, tag };
+  });
+  const tagCounts = new Map<string, number>();
+  for (const { label, tag } of rows)
+    if (tag) tagCounts.set(`${label}\0${tag}`, (tagCounts.get(`${label}\0${tag}`) ?? 0) + 1);
   return new Map(
-    entries.map(({ scope, label }) => {
-      if (!scope.startsWith("personal:") || (counts.get(label) ?? 0) <= 1) return [scope, label];
-      const person = scopePerson(scope);
-      if (!person) return [scope, label];
-      const tag = !isOpaquePersonId(person) && person.toLowerCase() !== label.toLowerCase() ? person : person.slice(-6);
-      return [scope, `${label} (${tag})`];
+    rows.map(({ scope, label, person, tag }) => {
+      if (!tag) return [scope, label];
+      return [scope, `${label} (${(tagCounts.get(`${label}\0${tag}`) ?? 0) > 1 ? person : tag})`];
     }),
   );
 }
