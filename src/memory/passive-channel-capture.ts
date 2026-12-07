@@ -257,10 +257,13 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
   async function discoverTenantPage(
     tenant: Tenant,
     cursor: PassiveMemoryCursor | undefined,
-    memberCaches: Map<string, TenantMemberCache>,
+    limit: number,
     signal: AbortSignal,
   ): Promise<{ nextCursor?: PassiveMemoryCursor; work: ReadyRoomWork[] }> {
-    const rooms = await deps.surfaceCache.readPendingPassiveMemoryRooms(tenant, cursor ? { after: cursor } : undefined);
+    const rooms = await deps.surfaceCache.readPendingPassiveMemoryRooms(tenant, {
+      ...(cursor ? { after: cursor } : {}),
+      limit,
+    });
     if (!rooms.length || signal.aborted) return { work: [] };
 
     const slackRooms = rooms
@@ -317,11 +320,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         if (messages?.length) ready.push({ batch: { ...room, messages }, scope });
       }
       if (ready.length && !signal.aborted) {
-        let cache = memberCaches.get(tenant.id);
-        if (!cache) {
-          cache = emptyMemberCache();
-          memberCaches.set(tenant.id, cache);
-        }
+        const cache = emptyMemberCache();
         await hydratePageMembers(ready, deps.directory, cache);
         for (const { batch, scope } of ready) {
           work.push({ tenantId: tenant.id, batch, scope, cache, memory: tenantMemory });
@@ -329,7 +328,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
       }
     }
 
-    if (rooms.length === PASSIVE_PAGE_SIZE) {
+    if (rooms.length === limit) {
       const last = rooms[rooms.length - 1]!;
       return {
         nextCursor: {
@@ -366,15 +365,15 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
         if (!claimed.length || controller.signal.aborted) return;
         const start = rotation++ % claimed.length;
         const ordered = [...claimed.slice(start), ...claimed.slice(0, start)];
-        const memberCaches = new Map<string, TenantMemberCache>();
         let activeTenants: TenantSweepState[] = ordered.map(({ tenantId }) => ({ tenantId }));
         while (activeTenants.length && !controller.signal.aborted) {
           const nextRound: TenantSweepState[] = [];
           const roundWork: ReadyRoomWork[] = [];
           for (const state of activeTenants) {
             if (controller.signal.aborted) return;
+            const capacity = PASSIVE_PAGE_SIZE - roundWork.length;
             const page = await inTenant(state.tenantId, (tenant) =>
-              discoverTenantPage(tenant, state.cursor, memberCaches, controller.signal),
+              discoverTenantPage(tenant, state.cursor, capacity, controller.signal),
             ).catch((error) => {
               if (!controller.signal.aborted) onError(error);
               return { nextCursor: undefined as PassiveMemoryCursor | undefined, work: [] as ReadyRoomWork[] };

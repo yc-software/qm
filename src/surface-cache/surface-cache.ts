@@ -306,6 +306,7 @@ export function createPostgresSurfaceCache(
 
     async readPendingPassiveMemoryRooms(tenant, opts = {}) {
       const after = opts.after;
+      const limit = opts.limit ?? DEFAULT_READ_LIMIT;
       const rows = await pg.forTenant(tenant).q(
         `WITH RECURSIVE pending_containers(surface, account, container, n) AS (
            (
@@ -346,14 +347,7 @@ export function createPostgresSurfaceCache(
            ON s.tenant_id = $1 AND s.org_id = $2
           AND s.surface = p.surface AND s.account = p.account AND s.container = p.container
          ORDER BY p.surface ASC, p.account ASC, p.container ASC`,
-        [
-          tenant.id,
-          orgId,
-          DEFAULT_READ_LIMIT,
-          after?.surface ?? null,
-          after?.account ?? null,
-          after?.container ?? null,
-        ],
+        [tenant.id, orgId, limit, after?.surface ?? null, after?.account ?? null, after?.container ?? null],
       );
       return rows.map((r) => ({
         surface: r.surface as string,

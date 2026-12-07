@@ -170,7 +170,10 @@ export interface SurfaceCache {
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
   claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;
-  readPendingPassiveMemoryRooms(tenant: Tenant, opts?: { after?: PassiveMemoryCursor }): Promise<PassiveMemoryRoom[]>;
+  readPendingPassiveMemoryRooms(
+    tenant: Tenant,
+    opts?: { after?: PassiveMemoryCursor; limit?: number },
+  ): Promise<PassiveMemoryRoom[]>;
   readPendingPassiveMemoryMessages(
     tenant: Tenant,
     rooms: readonly PassiveMemoryCursor[],
