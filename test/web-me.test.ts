@@ -192,6 +192,6 @@ test("/me says whether the person ever typed in a web chat, not on other chat ho
 test("/me sets slackConnected only when a Slack workspace bot token is configured", async () => {
   const cookie = browserSessionCookie("bob@example.com");
   assert.equal((await me(cookie)).slackConnected, undefined);
-  const withSlack = await serve({ slackEnvBotToken: "xoxb-test-token" });
+  const withSlack = await serve({ slackEnvBotToken: "synthetic-slack-bot-token" });
   assert.equal((await me(cookie, withSlack)).slackConnected, true);
 });

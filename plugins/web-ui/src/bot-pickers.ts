@@ -231,11 +231,91 @@ export interface ChannelMatch {
   isPrivate: boolean;
 }
 
-export async function searchDirectoryChannels(query = ""): Promise<ChannelMatch[]> {
+async function searchDirectoryChannels(query = ""): Promise<ChannelMatch[]> {
   const response = await api<{ channels?: ChannelMatch[] }>(
     `/api/directory/channels?q=${encodeURIComponent(query.trim())}`,
   );
   return response.channels ?? [];
+}
+
+export interface ChannelSearch {
+  readonly query: string;
+  readonly channels: ChannelMatch[];
+  readonly loading: boolean;
+  readonly loaded: boolean;
+  readonly error: string;
+  load(query?: string): Promise<void>;
+  type(query: string): void;
+  clearError(): void;
+  clear(): void;
+}
+
+export function channelSearch(opts: {
+  onUpdate: () => void;
+  filter?: (channel: ChannelMatch) => boolean;
+  alive?: () => boolean;
+}): ChannelSearch {
+  let query = "";
+  let channels: ChannelMatch[] = [];
+  let loading = false;
+  let loaded = false;
+  let error = "";
+  let sequence = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const isAlive = () => (opts.alive ? opts.alive() : true);
+  const load = async (nextQuery = query) => {
+    query = nextQuery;
+    clearTimeout(timer);
+    const request = ++sequence;
+    loading = true;
+    error = "";
+    if (isAlive()) opts.onUpdate();
+    try {
+      const found = await searchDirectoryChannels(query);
+      if (request !== sequence || !isAlive()) return;
+      channels = opts.filter ? found.filter(opts.filter) : found;
+      loaded = true;
+    } catch (cause) {
+      if (request !== sequence || !isAlive()) return;
+      error = errMessage(cause, "Couldn't load channels.");
+    } finally {
+      if (request === sequence && isAlive()) {
+        loading = false;
+        opts.onUpdate();
+      }
+    }
+  };
+  return {
+    get query() {
+      return query;
+    },
+    get channels() {
+      return channels;
+    },
+    get loading() {
+      return loading;
+    },
+    get loaded() {
+      return loaded;
+    },
+    get error() {
+      return error;
+    },
+    load,
+    type(next: string) {
+      query = next;
+      clearTimeout(timer);
+      sequence++;
+      timer = setTimeout(() => void load(query), 180);
+    },
+    clearError() {
+      error = "";
+    },
+    clear() {
+      clearTimeout(timer);
+      sequence++;
+    },
+  };
 }
 
 export async function openChannelPicker(
@@ -250,18 +330,17 @@ export async function openChannelPicker(
   dialog.className = "project-dialog bot-pick";
   dialog.setAttribute("aria-labelledby", "bot-pick-heading");
   document.body.append(dialog);
-  let query = "";
-  let channels: ChannelMatch[] = [];
-  let searching = false;
   let saving = false;
-  let error = "";
+  let addError = "";
   let pendingConfirm: { channel: ChannelMatch; message: string } | null = null;
-  let sequence = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const granted = new Set(persona.access.map((grant) => grant.scopeId));
+  const search = channelSearch({
+    onUpdate: () => draw(),
+    filter: (channel) => !granted.has(channel.scopeId),
+    alive: () => dialog.isConnected,
+  });
   const close = () => {
-    clearTimeout(timer);
-    sequence++;
+    search.clear();
     dialog.close();
     dialog.remove();
     if (opener?.isConnected) opener.focus();
@@ -273,29 +352,10 @@ export async function openChannelPicker(
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog && !saving) close();
   });
-  const search = async () => {
-    const request = ++sequence;
-    searching = true;
-    error = "";
-    draw();
-    try {
-      const found = await searchDirectoryChannels(query);
-      if (request !== sequence || !dialog.isConnected) return;
-      channels = found.filter((channel) => !granted.has(channel.scopeId));
-    } catch (cause) {
-      if (request !== sequence || !dialog.isConnected) return;
-      error = errMessage(cause, "Couldn't load channels.");
-    } finally {
-      if (request === sequence && dialog.isConnected) {
-        searching = false;
-        draw();
-      }
-    }
-  };
   const add = async (channel: ChannelMatch, confirmed = false) => {
     if (saving) return;
     saving = true;
-    error = "";
+    addError = "";
     draw();
     try {
       await updatePersonaAccess(
@@ -312,12 +372,13 @@ export async function openChannelPicker(
     } catch (cause) {
       const warning = credentialExposureMessage(cause);
       if (warning) pendingConfirm = { channel, message: warning };
-      else error = errMessage(cause, "Couldn't add that channel.");
+      else addError = errMessage(cause, "Couldn't add that channel.");
       saving = false;
       if (dialog.isConnected) draw();
     }
   };
-  const draw = () =>
+  const draw = () => {
+    const error = addError || search.error;
     render(
       html`<div class="bot-pick-head">
           <h2 id="bot-pick-heading">Add to a Slack channel</h2>
@@ -332,14 +393,9 @@ export async function openChannelPicker(
             autocomplete="off"
             aria-label="Search channels"
             placeholder="Search channels you're in"
-            .value=${live(query)}
+            .value=${live(search.query)}
             ?disabled=${saving}
-            @input=${(event: Event) => {
-              query = (event.currentTarget as HTMLInputElement).value;
-              clearTimeout(timer);
-              sequence++;
-              timer = setTimeout(() => void search(), 180);
-            }}
+            @input=${(event: Event) => search.type((event.currentTarget as HTMLInputElement).value)}
           />
         </label>
         ${
@@ -356,8 +412,8 @@ export async function openChannelPicker(
               )
             : nothing
         }
-        <div class="bot-pick-list" aria-busy=${searching ? "true" : "false"}>
-          ${channels.map(
+        <div class="bot-pick-list" aria-busy=${search.loading ? "true" : "false"}>
+          ${search.channels.map(
             (channel) =>
               html`<button class="bot-pick-row" type="button" ?disabled=${saving} @click=${() => void add(channel)}>
                 <span class="bot-pick-glyph">${icon(channel.isPrivate ? Lock : Hash, 15)}</span>
@@ -365,14 +421,15 @@ export async function openChannelPicker(
                 <span class="bot-pick-cta">Add</span>
               </button>`,
           )}
-          ${!channels.length && !error ? html`<p class="bot-pick-empty" role="status">${searching ? "Searching…" : "No matching channels."}</p>` : nothing}
+          ${!search.channels.length && !error ? html`<p class="bot-pick-empty" role="status">${search.loading ? "Searching…" : "No matching channels."}</p>` : nothing}
         </div>
         ${error ? html`<p class="composer-error" role="alert">${error}</p>` : nothing}
         <p class="bot-pick-foot">People there can use ${persona.name} in threads.</p>`,
       dialog,
     );
+  };
   draw();
   dialog.showModal();
   dialog.querySelector<HTMLInputElement>("input")?.focus();
-  void search();
+  void search.load();
 }

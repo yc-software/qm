@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Bot, Building2, Hash, Lock, Plus, Search, Users, X } from "lucide";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
-import { SLACK_CHANNEL_NAME_MAX, slackChannelSlug } from "../../chassis/src/slack-channel-slug";
+import { SLACK_CONVERSATIONS_CREATE_NAME_MAX, slackChannelSlug } from "../../chassis/src/slack-channel-slug";
 import { api, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
 import { listBackLink } from "./list-page";
@@ -10,7 +10,7 @@ import { openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { stopWatchingBots } from "./bot-watch";
 import { resetContextModel } from "./context-model";
 import { resetPersonaSlack } from "./persona-slack";
-import { personaAccessRowTpl, searchDirectoryChannels, type ChannelMatch } from "./bot-pickers";
+import { channelSearch, personaAccessRowTpl, type ChannelMatch, type ChannelSearch } from "./bot-pickers";
 import {
   listTeams,
   peopleResults,
@@ -53,18 +53,10 @@ interface NewBotState {
   channelName: string;
   channelPrivate: boolean;
   existingChannel: ChannelMatch | null;
-  channelQuery: string;
-  channels: ChannelMatch[];
-  channelsLoading: boolean;
-  channelsLoaded: boolean;
-  channelError: string;
-  channelSeq: number;
-  channelTimer: ReturnType<typeof setTimeout> | null;
   touched: {
     name: boolean;
     description: boolean;
     icon: boolean;
-    slackMode: boolean;
     channelName: boolean;
   };
   suggesting: boolean;
@@ -83,12 +75,6 @@ const slackConfigured = (): boolean =>
   Boolean(appState.me?.chatSurfaces?.some((surface) => surface.kind === "slack") && appState.me?.slackConnected);
 const selfOwnerScope = (): string => appState.me?.personalScope ?? "";
 const orgScopeId = (): string => (appState.me?.org ? `org:${appState.me.org}` : "");
-
-function syncSlackDefaults(state: NewBotState): void {
-  if (state.touched.slackMode) return;
-  if (state.grants.length > 0 && slackConfigured()) state.slackMode = "create";
-  else if (state.grants.length === 0) state.slackMode = "none";
-}
 
 async function suggestBot(state: NewBotState, redraw: () => void): Promise<void> {
   const brief = state.brief.trim();
@@ -119,27 +105,6 @@ async function suggestBot(state: NewBotState, redraw: () => void): Promise<void>
   }
 }
 
-async function loadExistingChannels(state: NewBotState, redraw: () => void): Promise<void> {
-  const seq = ++state.channelSeq;
-  state.channelsLoading = true;
-  state.channelError = "";
-  redraw();
-  try {
-    const found = await searchDirectoryChannels(state.channelQuery);
-    if (seq !== state.channelSeq) return;
-    state.channels = found;
-    state.channelsLoaded = true;
-  } catch (err) {
-    if (seq !== state.channelSeq) return;
-    state.channelError = errMessage(err, "Couldn't load channels.");
-  } finally {
-    if (seq === state.channelSeq) {
-      state.channelsLoading = false;
-      redraw();
-    }
-  }
-}
-
 function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () => void): TemplateResult {
   const selfName = appState.me?.displayName || appState.me?.user || "You";
   const orgScope = orgScopeId();
@@ -151,12 +116,10 @@ function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () =
     state.accessQuery = "";
     state.accessError = "";
     search.clear();
-    syncSlackDefaults(state);
     redraw();
   };
   const removeGrant = (scopeId: string) => {
     state.grants = state.grants.filter((grant) => grant.scopeId !== scopeId);
-    syncSlackDefaults(state);
     redraw();
   };
   const updateRole = (scopeId: string, value: string | null) => {
@@ -249,7 +212,11 @@ function accessSectionTpl(state: NewBotState, search: PeopleSearch, redraw: () =
   </div>`;
 }
 
-function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult | typeof nothing {
+function slackSectionTpl(
+  state: NewBotState,
+  channels: ChannelSearch,
+  redraw: () => void,
+): TemplateResult | typeof nothing {
   if (!slackConfigured()) return nothing;
   const slugPreview = slackChannelSlug(state.channelName || state.name) || "bot-channel";
   return html`<div class="new-bot-section new-bot-slack">
@@ -270,10 +237,8 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
         onSelect: (value) => {
           if (value !== "none" && value !== "create" && value !== "existing") return;
           state.slackMode = value;
-          state.touched.slackMode = true;
           state.error = "";
-          if (value === "existing" && !state.channelsLoaded && !state.channelsLoading)
-            void loadExistingChannels(state, redraw);
+          if (value === "existing" && !channels.loaded && !channels.loading) void channels.load();
           redraw();
         },
       })}
@@ -342,19 +307,15 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
                         autocomplete="off"
                         aria-label="Search Slack channels"
                         placeholder="Search channels you're in"
-                        .value=${live(state.channelQuery)}
+                        .value=${live(channels.query)}
                         ?disabled=${state.saving}
-                        @input=${(event: Event) => {
-                          state.channelQuery = (event.currentTarget as HTMLInputElement).value;
-                          if (state.channelTimer) clearTimeout(state.channelTimer);
-                          state.channelTimer = setTimeout(() => void loadExistingChannels(state, redraw), 180);
-                        }}
+                        @input=${(event: Event) => channels.type((event.currentTarget as HTMLInputElement).value)}
                       />
                     </div>
                     ${
-                      state.channels.length
+                      channels.channels.length
                         ? html`<div class="project-member-results">
-                            ${state.channels.map(
+                            ${channels.channels.map(
                               (channel) =>
                                 html`<button
                                   class="project-member-result"
@@ -362,7 +323,7 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
                                   ?disabled=${state.saving}
                                   @click=${() => {
                                     state.existingChannel = channel;
-                                    state.channelError = "";
+                                    channels.clearError();
                                     redraw();
                                   }}
                                 >
@@ -375,8 +336,8 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
                           </div>`
                         : nothing
                     }
-                    ${!state.channels.length && !state.channelError ? html`<p class="permission-note" role="status">${state.channelsLoading ? "Searching…" : "No matching channels."}</p>` : nothing}
-                    ${state.channelError ? html`<p class="permission-note" role="alert">${state.channelError}</p>` : nothing}`
+                    ${!channels.channels.length && !channels.error ? html`<p class="permission-note" role="status">${channels.loading ? "Searching…" : "No matching channels."}</p>` : nothing}
+                    ${channels.error ? html`<p class="permission-note" role="alert">${channels.error}</p>` : nothing}`
             }
           </div>`
         : nothing
@@ -387,6 +348,7 @@ function slackSectionTpl(state: NewBotState, redraw: () => void): TemplateResult
 function newBotFormTpl(
   state: NewBotState,
   search: PeopleSearch,
+  channels: ChannelSearch,
   redraw: () => void,
   onCreated: (created: PersonaView, flash?: string) => void,
 ): TemplateResult {
@@ -425,8 +387,8 @@ function newBotFormTpl(
           redraw();
           return;
         }
-        if (slug.length > SLACK_CHANNEL_NAME_MAX) {
-          state.error = `Slack channel names can be at most ${SLACK_CHANNEL_NAME_MAX} characters.`;
+        if (slug.length > SLACK_CONVERSATIONS_CREATE_NAME_MAX) {
+          state.error = `Slack channel names can be at most ${SLACK_CONVERSATIONS_CREATE_NAME_MAX} characters.`;
           redraw();
           return;
         }
@@ -534,7 +496,7 @@ function newBotFormTpl(
           }}
         />
       </label>
-      ${accessSectionTpl(state, search, redraw)} ${slackSectionTpl(state, redraw)}
+      ${accessSectionTpl(state, search, redraw)} ${slackSectionTpl(state, channels, redraw)}
       <div class="new-bot-hint" aria-live="polite">${state.suggesting ? "Suggesting…" : ""}</div>
       <div class="form-error" role="alert">${state.error}</div>
       <div class="actions">
@@ -567,18 +529,10 @@ export function showNewPersonaForm(
     channelName: "",
     channelPrivate: true,
     existingChannel: null,
-    channelQuery: "",
-    channels: [],
-    channelsLoading: false,
-    channelsLoaded: false,
-    channelError: "",
-    channelSeq: 0,
-    channelTimer: null,
     touched: {
       name: false,
       description: false,
       icon: false,
-      slackMode: false,
       channelName: false,
     },
     suggesting: false,
@@ -588,9 +542,10 @@ export function showNewPersonaForm(
     error: "",
     saving: false,
   };
+  const channels = channelSearch({ onUpdate: () => draw(), alive: () => host.isConnected });
   const cleanup = () => {
     if (state.timer) clearTimeout(state.timer);
-    if (state.channelTimer) clearTimeout(state.channelTimer);
+    channels.clear();
     search.clear();
     closeFormMenus();
   };
@@ -627,7 +582,7 @@ export function showNewPersonaForm(
         <h1 class="pane-title">New bot</h1>
         <div class="bot-manage-grid">
           <div class="bot-manage-col">
-            ${newBotFormTpl(state, search, draw, (created, flash) => {
+            ${newBotFormTpl(state, search, channels, draw, (created, flash) => {
               cleanup();
               deps.onCreated(created, flash);
             })}

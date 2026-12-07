@@ -253,17 +253,18 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
 async function teamsFor(ctx: ApiCtx): Promise<void> {
   const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list teams" });
   if (!access) return;
-  const term = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
-  const all = (await ctx.deps.teams?.list(tenantOf(ctx))) ?? [];
-  const teams = all
-    .filter((team) => !term || team.name.toLowerCase().includes(term) || team.id.toLowerCase().includes(term))
-    .sort((a, b) => rankMatch(a.name, term) - rankMatch(b.name, term) || a.name.localeCompare(b.name))
-    .map((team) => ({
-      id: team.id,
-      scopeId: scopeId("team", team.id),
-      name: team.name,
-      memberCount: team.memberCount,
-    }));
+  const term = (ctx.url.searchParams.get("q") ?? "").trim();
+  const rawLimit = ctx.url.searchParams.get("limit");
+  const parsedLimit = rawLimit === null ? undefined : Number(rawLimit);
+  if (parsedLimit !== undefined && (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1))
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "limit must be a positive integer" });
+  const rows = (await ctx.deps.teams?.listSummaries(tenantOf(ctx), term, parsedLimit)) ?? [];
+  const teams = rows.map((team) => ({
+    id: team.id,
+    scopeId: scopeId("team", team.id),
+    name: team.name,
+    memberCount: team.memberCount,
+  }));
   return sendJson(ctx.res, 200, { teams });
 }
 

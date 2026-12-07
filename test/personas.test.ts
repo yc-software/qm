@@ -1160,7 +1160,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   let nameTaken = false;
   const server = createInsecureTestServer(built.app, {
     ...testCore(built),
-    slackEnvBotToken: "xoxb-test-workspace",
+    slackEnvBotToken: "synthetic-slack-bot-token",
     slackWebClient: () => ({
       apiCall: async (method: string, payload?: Record<string, unknown>) => {
         slackCalls.push({ method, payload: payload ?? {} });

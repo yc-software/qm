@@ -695,6 +695,12 @@ test("New bot with Slack lets users add a Team with role and creates a private S
   const teamRow = accessRow(main, "team:gps");
   assert.match(teamRow.textContent ?? "", /GPs/);
   await pickRole(main, "team:gps", "Can edit");
+  const slackCtrl = main.querySelector<HTMLElement>(".new-bot-slack-select")!;
+  slackCtrl.querySelector<HTMLButtonElement>(".menu-button")!.click();
+  [...slackCtrl.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    .find((o) => o.textContent?.includes("Create private #vc-relations"))!
+    .click();
+  await settle();
   const slugInput = main.querySelector<HTMLInputElement>('input[name="slackChannelName"]')!;
   assert.equal(slugInput.value, "vc-relations");
   const privBox = main.querySelector<HTMLInputElement>('input[name="slackChannelPrivate"]')!;

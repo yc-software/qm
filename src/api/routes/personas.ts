@@ -176,9 +176,9 @@ async function requirePinnedChannelMembership(
   if (!channelIds.length) return true;
   const [byId, memberships] = await Promise.all([
     ctx.deps.directory.channelsByIds(tenantOf(ctx), channelIds),
-    Promise.all(channelIds.map((channelId) => ctx.app.channelMember(channelId, principalId))),
+    ctx.app.channelMemberships(channelIds, principalId),
   ]);
-  if (channelIds.some((channelId, index) => !byId.has(channelId) || !memberships[index])) {
+  if (channelIds.some((channelId) => !byId.has(channelId) || memberships.get(channelId)?.member !== true)) {
     sendJson(ctx.res, 403, {
       error: "forbidden",
       message: "You must be a member of that Slack channel to link it.",

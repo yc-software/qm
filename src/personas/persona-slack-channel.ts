@@ -1,4 +1,4 @@
-import { SLACK_CHANNEL_NAME_MAX, slackChannelSlug } from "../../plugins/chassis/src/slack-channel-slug.ts";
+import { SLACK_CONVERSATIONS_CREATE_NAME_MAX, slackChannelSlug } from "../../plugins/chassis/src/slack-channel-slug.ts";
 import type { DirectoryChannel, DirectoryMember } from "../directory/directory-store.ts";
 import { directorySlackId, personIds } from "../directory/person.ts";
 import { slackApiCall, workspaceSlackBotToken, type SlackWebClientFactory } from "../slack/web-client.ts";
@@ -55,7 +55,7 @@ function mergePinnedChannel(access: readonly PersonaAccessEntry[], channelScope:
 }
 
 const INVITE_OK_ERRORS = new Set(["already_in_channel", "cant_invite_self"]);
-const SLACK_INVITE_CHUNK_SIZE = 1000;
+const SLACK_CONVERSATIONS_INVITE_USERS_MAX = 1000;
 
 async function inviteAccessToSlackChannel(
   deps: PersonaSlackDeps,
@@ -103,8 +103,8 @@ async function inviteAccessToSlackChannel(
   const users = [...principalBySlackId.keys()];
   const invitedPrincipals: string[] = [];
   const inviteErrors: string[] = [];
-  for (let i = 0; i < users.length; i += SLACK_INVITE_CHUNK_SIZE) {
-    const chunk = users.slice(i, i + SLACK_INVITE_CHUNK_SIZE);
+  for (let i = 0; i < users.length; i += SLACK_CONVERSATIONS_INVITE_USERS_MAX) {
+    const chunk = users.slice(i, i + SLACK_CONVERSATIONS_INVITE_USERS_MAX);
     const res = await slackApiCall<SlackApiResponse>(
       botToken,
       "conversations.invite",
@@ -158,12 +158,12 @@ export async function provisionPersonaSlackChannel(
   const channelName = slackChannelSlug((spec as { name: string }).name, false);
   if (!channelName)
     return { ok: false, status: 400, error: "invalid", message: "Slack channel name must contain letters or digits" };
-  if (channelName.length > SLACK_CHANNEL_NAME_MAX)
+  if (channelName.length > SLACK_CONVERSATIONS_CREATE_NAME_MAX)
     return {
       ok: false,
       status: 400,
       error: "invalid",
-      message: `Slack channel name must be at most ${SLACK_CHANNEL_NAME_MAX} characters`,
+      message: `Slack channel name must be at most ${SLACK_CONVERSATIONS_CREATE_NAME_MAX} characters`,
     };
   const botToken = await workspaceSlackBotToken(deps);
   if (!botToken)

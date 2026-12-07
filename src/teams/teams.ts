@@ -35,8 +35,15 @@ export interface TeamChange {
   dropRooms?: readonly ScopeId[];
 }
 
+interface TeamSummary {
+  id: string;
+  name: string;
+  memberCount: number;
+}
+
 export interface TeamStore {
   list(tenant: Tenant): Promise<Team[]>;
+  listSummaries(tenant: Tenant, query?: string, limit?: number): Promise<TeamSummary[]>;
   forTurn(tenant: Tenant, scope: ScopeId, principalIds: readonly string[]): Promise<TurnTeam[]>;
   isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean>;
   memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>>;
@@ -82,6 +89,33 @@ export function createPostgresTeamStore(
         name: r.name as string,
         isolatedInOpen: r.isolated_in_open as boolean,
         rooms: r.rooms as ScopeId[],
+        memberCount: r.member_count as number,
+      }));
+    },
+    async listSummaries(tenant, query = "", limit) {
+      if (!(await enabled())) return [];
+      const term = query.trim().toLowerCase();
+      const bounded = limit !== undefined && Number.isSafeInteger(limit) && limit > 0;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT t.team_id, t.name,
+           (SELECT count(*)::int FROM team_members m WHERE m.tenant_id = t.tenant_id AND m.team_id = t.team_id) AS member_count
+         FROM teams t
+         WHERE t.tenant_id = $1
+           AND ($2 = '' OR strpos(lower(t.name), $2) > 0 OR strpos(lower(t.team_id), $2) > 0)
+         ORDER BY
+           CASE
+             WHEN $2 = '' THEN 0
+             WHEN lower(t.name) = $2 THEN 0
+             WHEN starts_with(lower(t.name), $2) THEN 1
+             ELSE 2
+           END,
+           lower(t.name),
+           t.team_id${bounded ? " LIMIT $3" : ""}`,
+        bounded ? [tenant.id, term, limit] : [tenant.id, term],
+      );
+      return rows.map((r) => ({
+        id: r.team_id as string,
+        name: r.name as string,
         memberCount: r.member_count as number,
       }));
     },
