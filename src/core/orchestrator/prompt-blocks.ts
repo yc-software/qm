@@ -193,8 +193,7 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   desktop: "Client: desktop app",
   browser: "Client: browser",
   ios: "Client: iOS app",
-  embedded:
-    "Client: QM chat embedded in another website; the person sees only this conversation, without the QM sidebar or other QM pages",
+  embedded: "Client: embedded chat panel, no other QM pages",
 };
 
 export function clientLine(snapshot: Pick<ClientSurfaceSnapshot, "client" | "desktopName">): string {
