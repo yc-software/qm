@@ -1507,7 +1507,7 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
         create: async () => ({ status: "invalid", message: "rejected" }),
         pinnedIn: async () => new Map(),
       },
-      slackInstallation: { get: async () => null },
+      slackInstallation: { get: async () => null, status: async () => ({ configured: false, managed: false }) },
       slackEnvBotToken: "synthetic-slack-bot-token",
       slackEnvTenant: TEST_TENANT,
       slackWebClient: () => ({
@@ -1657,7 +1657,7 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
         }),
         pinnedIn: async () => new Map(),
       },
-      slackInstallation: { get: async () => null },
+      slackInstallation: { get: async () => null, status: async () => ({ configured: false, managed: false }) },
       slackEnvBotToken: "synthetic-slack-bot-token",
       slackEnvTenant: TEST_TENANT,
       slackWebClient: () => ({
