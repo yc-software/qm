@@ -1,6 +1,6 @@
 import { api } from "./core-bridge";
 import { sendInStartedChat, startPrivateChat } from "./new-chat";
-import { onPinsChange, pinsState, refreshPins } from "./app-pins";
+import { onPinsChange, pinsState } from "./app-pins";
 import { reportHandledError } from "./browser-errors";
 
 interface Todo {
@@ -21,7 +21,7 @@ interface TodoList {
 
 let todos: Todo[] = [];
 let cached: TodoList | null = null;
-let primed = false;
+let precomputed = false;
 
 async function fetchTodos(): Promise<TodoList> {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -42,23 +42,11 @@ async function sendTodos(frame: HTMLIFrameElement): Promise<void> {
   post(frame, src, await fetchTodos());
 }
 
-async function primeTodos(): Promise<void> {
-  const pin = pinsState.pins.find((candidate) => candidate.seed === "todos");
-  if (primed || !pin) return;
-  primed = true;
-  const warmApp = async () => {
-    if (pin.state === "seed_pending") {
-      await api("/api/seeded-apps/todos", { method: "POST", body: "{}" });
-      await refreshPins();
-    } else if (pin.state === "ok" && pin.app?.webUrl) {
-      new Image().src = pin.app.webUrl;
-    }
-  };
-  const results = await Promise.allSettled([fetchTodos(), warmApp()]);
-  for (const result of results) if (result.status === "rejected") reportHandledError("todos_prime", result.reason);
-}
-
-onPinsChange(() => void primeTodos());
+onPinsChange(() => {
+  if (precomputed || !pinsState.pins.some((pin) => pin.seed === "todos")) return;
+  precomputed = true;
+  fetchTodos().catch((cause) => reportHandledError("todos_precompute", cause));
+});
 
 async function closeTodo(frame: HTMLIFrameElement, id: string, status: unknown, failed: Failed): Promise<void> {
   await api(`/api/todos/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) }).catch(

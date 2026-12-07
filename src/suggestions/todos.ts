@@ -10,8 +10,6 @@ import { errMessage } from "../util/errors.ts";
 import { scopeId } from "../types.ts";
 import type { Cron } from "../triggers/types.ts";
 
-// Bounds each refresh's cost: the output (up to 1200 characters of prompt per item) and the
-// research spent verifying items otherwise grow with the owner's whole backlog, every night.
 const MAX_TODOS = 30;
 
 const TODOS_TASK = `List the work the owner of this personal session owes other people, for their To-dos app.
