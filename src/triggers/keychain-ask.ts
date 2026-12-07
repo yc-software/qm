@@ -1,7 +1,7 @@
 import { cronTriggerAuthority } from "../cron/authority.ts";
 import type { Keychain, KeychainAsk, KeychainGrant } from "../credentials/keychain.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import type { Destination, ScopeId } from "../types.ts";
+import type { Destination, ScopeId, Session } from "../types.ts";
 import type { Cron } from "./types.ts";
 import { runTrigger, destinationVisible, type TriggerDeps, type TriggerOutcome } from "./run-trigger.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
@@ -37,6 +37,7 @@ export interface AskResolutionDeps extends TriggerDeps {
   getCron?: (id: string) => Promise<Cron | null>;
   getAsk?: (id: string) => Promise<KeychainAsk | null>;
   getGrant?: (id: string) => Promise<KeychainGrant | null>;
+  getSession?: (threadRef: string) => Promise<Pick<Session, "parentSessionId"> | null>;
 }
 
 function fallbackText(ask: KeychainAsk): string {
@@ -69,8 +70,11 @@ export async function fireAskResolution(
       note: "the originating cron is unavailable or no longer authorizes this request",
     };
   }
-  const requesterDestination =
-    ask.requesterThreadRef && isSubagentThreadRef(ask.requesterThreadRef) ? undefined : ask.requesterDestination;
+  const returnsToParent =
+    !!ask.requesterThreadRef &&
+    isSubagentThreadRef(ask.requesterThreadRef) &&
+    Boolean((await deps.getSession?.(ask.requesterThreadRef))?.parentSessionId);
+  const requesterDestination = returnsToParent ? undefined : ask.requesterDestination;
   const destination = cron ? cron.destination : requesterDestination;
   const outcome = await runTrigger(deps, {
     ...cronTriggerAuthority(
@@ -94,7 +98,7 @@ export async function fireAskResolution(
     const cur = await deps.getAsk?.(ask.id);
     if (cur?.notifiedAt !== undefined) return outcome;
   }
-  const fallbackDestination = cronId ? principalDestination(ask.ownerId, ask.ownerId) : requesterDestination;
+  const fallbackDestination = cronId ? principalDestination(ask.ownerId, ask.ownerId) : ask.requesterDestination;
   if (fallbackDestination && (await destinationVisible(deps, ask.requesterId, fallbackDestination))) {
     await deps.deliveries.enqueue({
       destination: withWebTranscriptText(fallbackDestination),

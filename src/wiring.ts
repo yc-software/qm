@@ -2748,6 +2748,7 @@ export function buildApp(
             getCron: (id) => crons.get(id),
             getAsk: (id) => keychain.getAsk(id),
             getGrant: (id) => keychain.getGrant(id),
+            getSession: (threadRef) => sessions.getByThread(threadRef),
           },
           ask,
           grant,

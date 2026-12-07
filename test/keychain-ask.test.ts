@@ -551,13 +551,33 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
 
   const subagent = { ...ask, requesterThreadRef: "agent:main:subagent:x" };
-  for (const result of [{ status: "ok", reply: "pushed" }, { status: "refused" }] as TurnResult[]) {
+  const cases: [string | undefined, TurnResult, string[]][] = [
+    ["parent", { status: "ok", reply: "pushed" } as TurnResult, []],
+    [
+      "parent",
+      { status: "refused" } as TurnResult,
+      ["Access approved, but the task could not restart on its own. It will have access the next time it runs."],
+    ],
+    [undefined, { status: "ok", reply: "pushed" } as TurnResult, ["pushed"]],
+  ];
+  for (const [parentSessionId, result, posted] of cases) {
     const seen: TurnRequest[] = [];
-    const deps = mkDeps(async (req) => (seen.push(req), result), subagent);
+    const deps = {
+      ...mkDeps(async (req) => (seen.push(req), result), subagent),
+      getSession: async () => ({ parentSessionId }),
+    };
     await fireAskResolution(deps, subagent);
     assert.equal(seen[0]!.conversation.threadRef, subagent.requesterThreadRef, "the subagent's own session wakes");
-    assert.ok(!(seen[0]!.origin as { destination?: unknown }).destination, "its report returns to the parent");
-    assert.deepEqual(await texts(deps), [], "nothing posts to the requester's Slack thread");
+    assert.equal(
+      !(seen[0]!.origin as { destination?: unknown }).destination,
+      !!parentSessionId,
+      "only a subagent with a parent reports to it",
+    );
+    assert.deepEqual(
+      await texts(deps),
+      posted,
+      "the thread hears only a detached subagent or a wake that did not land",
+    );
   }
 });
 
