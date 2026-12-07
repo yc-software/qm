@@ -18,6 +18,8 @@ only some must first be upgraded with the last release that shipped them.
 
 Back up the database before upgrading. Projects move into Bots and their web conversations become shared chats. Keeping the old Projects table during a rolling deploy lets the previous version finish its requests; it does not undo a migration or prevent an old instance from creating another project. Run the remaining-project sweep only after the previous cores and workers have drained. A rollback that needs the old Projects data requires the pre-upgrade backup.
 
+After the last previous-version core and worker has stopped, run `SELECT public.qm_migrate_projects_to_bots();` as the migration owner and verify `SELECT count(*) FROM public.projects;` returns zero across tenants. Within 24 hours of the drain, the cleanup migration should repeat that check and remove `projects`, `claim_projects`, `claim_projects_tenants` and `qm_migrate_projects_to_bots`. The bookmark redirect reads no project data: it opens the Bots list without an ID mapping.
+
 The migration stops without changing application data if it finds any of these conditions. Its error names the affected tenant and project IDs:
 
 - **A project has a daily or monthly spend cap.** The cap covered all its chats together. Clear or move it on the previous version before retrying; copying it to every chat would multiply the allowance.

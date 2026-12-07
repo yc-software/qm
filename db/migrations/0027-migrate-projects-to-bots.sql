@@ -448,14 +448,14 @@ BEGIN
       WHERE c.is_web AND p.bot IS NOT NULL
     )
     INSERT INTO _pm_web_roster (project_id, root_ref, alias)
-    SELECT DISTINCT wc.project_id, wc.root_ref, m.alias
-    FROM web_chats wc
-    JOIN _pm_member m ON m.project_id = wc.project_id
+    SELECT DISTINCT chat.project_id, chat.root_ref, m.alias
+    FROM web_chats chat
+    JOIN _pm_member m ON m.project_id = chat.project_id
     UNION
-    SELECT DISTINCT wc.project_id, wc.root_ref, id.alias
-    FROM web_chats wc
+    SELECT DISTINCT chat.project_id, chat.root_ref, id.alias
+    FROM web_chats chat
     JOIN public.items i
-      ON i.tenant_id = t_id AND i.session_id = wc.session_id
+      ON i.tenant_id = t_id AND i.session_id = chat.session_id
      AND i.author IS NOT NULL
      AND i.author NOT LIKE 'system:%'
      AND i.kind IN ('UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind)
@@ -512,7 +512,7 @@ BEGIN
 
     WITH web_tree AS (
       SELECT
-        wc.project_id, wc.root_ref,
+        chat.project_id, chat.root_ref,
         COALESCE(jsonb_agg(r.alias ORDER BY r.alias COLLATE "C") FILTER (WHERE r.alias IS NOT NULL), '[]'::jsonb) AS participant_ids,
         left(encode(sha256(COALESCE(string_agg(convert_to(r.alias, 'UTF8'), '\x00'::bytea ORDER BY r.alias COLLATE "C") FILTER (WHERE r.alias IS NOT NULL), ''::bytea)), 'hex'), 16) AS scope_version,
         COALESCE(jsonb_agg(jsonb_build_object('id', r.alias, 'type', 'internal') ORDER BY r.alias COLLATE "C") FILTER (WHERE r.alias IS NOT NULL), '[]'::jsonb) AS audience
@@ -520,9 +520,9 @@ BEGIN
         SELECT DISTINCT c.project_id, c.root_ref
         FROM _pm_chat c JOIN _pm_project p ON p.id = c.project_id
         WHERE c.is_web AND p.bot IS NOT NULL
-      ) wc
-      LEFT JOIN _pm_web_roster r ON r.project_id = wc.project_id AND r.root_ref = wc.root_ref
-      GROUP BY wc.project_id, wc.root_ref
+      ) chat
+      LEFT JOIN _pm_web_roster r ON r.project_id = chat.project_id AND r.root_ref = chat.root_ref
+      GROUP BY chat.project_id, chat.root_ref
     )
     UPDATE public.sessions s
     SET
@@ -1131,7 +1131,7 @@ BEGIN
       homes AS (
         SELECT
           pa.*,
-          pg_temp._pm_home(t_id, pa.dest, pa.eff_old, pa.eff_chan, 'group:' || wc.root_ref) AS home_scope
+          pg_temp._pm_home(t_id, pa.dest, pa.eff_old, pa.eff_chan, 'group:' || chat.root_ref) AS home_scope
         FROM parsed pa
         LEFT JOIN LATERAL (
           SELECT c.root_ref FROM _pm_chat c
@@ -1141,7 +1141,7 @@ BEGIN
               OR (pa.dest IS NULL AND pa.own_pid IS NOT NULL AND pa.fallback_ref IS NOT NULL AND c.thread_ref = pa.fallback_ref)
             )
           LIMIT 1
-        ) wc ON true
+        ) chat ON true
       ),
       routed AS (
         SELECT
@@ -1340,7 +1340,7 @@ BEGIN
         CASE WHEN jsonb_typeof(ka.json->'requesterDestination') = 'object' THEN ka.json->'requesterDestination' END AS dest,
         NULLIF(split_part(COALESCE(ka.json->'requesterDestination'->>'target', ''), ':', 1), '') AS dest_head,
         (p_scope.id IS NOT NULL OR p_req.id IS NOT NULL OR (p_dest.id IS NOT NULL AND ka.json->'requesterDestination'->>'audienceScopeId' = p_dest.old_scope)) AS proj_scoped,
-        wc.root_ref AS web_root
+        chat.root_ref AS web_root
       FROM public.keychain_asks ka
       LEFT JOIN _pm_project p_scope ON p_scope.old_scope = ka.json->>'requesterScopeId' AND p_scope.bot IS NOT NULL
       LEFT JOIN _pm_project p_req ON 'system:' || p_req.old_scope = ka.json->>'requesterId' AND p_req.bot IS NOT NULL
@@ -1356,7 +1356,7 @@ BEGIN
         WHERE p_dest.id IS NOT NULL AND c.project_id = p_dest.id AND c.is_web
           AND ka.json->'requesterDestination'->>'type' = 'web' AND c.thread_ref = ka.json->'requesterDestination'->>'target'
         LIMIT 1
-      ) wc ON true
+      ) chat ON true
       WHERE ka.tenant_id = t_id AND (p_scope.id IS NOT NULL OR p_req.id IS NOT NULL OR p_dest.id IS NOT NULL)
     ),
     computed AS (

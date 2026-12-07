@@ -201,8 +201,10 @@ test("regenerateTitle retitles from the visible transcript; a stranger gets null
   const { app } = freshApp();
   const r = await app.turn(dm("Investigate the flaky CI job", "web:U1:t3"));
   const sid = r.sessionId!;
+  await app.updateSession(sid, { actorId: "U1" }, { title: "My previous title" });
   const refreshed = await app.regenerateTitle(sid, "U1");
   assert.equal(refreshed?.title, "Chat: Investigate the flaky CI job");
+  assert.equal((await app.getSessionForViewer(sid, { actorId: "U1" }))?.session.title, refreshed.title);
   assert.equal(await app.regenerateTitle(sid, "intruder"), null);
   assert.equal(await app.regenerateTitle("does-not-exist", "U1"), null);
 });
