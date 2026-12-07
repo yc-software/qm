@@ -153,23 +153,51 @@ export function surfaceToolsActive(
   return !ctx.strictReadOnly && !!ctx.input.surfaceTools && !!ctx.defaultDestination;
 }
 
-function postActionKind(destination: Destination): "react" | "edit" | "delete" | "post" {
+function postActionKind(destination: Destination): "react" | "edit" | "delete" | "pin" | "post" {
   if (destination.react) return "react";
   if (destination.edit) return "edit";
   if (destination.delete) return "delete";
+  if (destination.pin) return "pin";
   return "post";
 }
 
-function sameReusableTarget(a: Destination, b: Destination): boolean {
+function sameAttachments(
+  a: readonly OutgoingAttachment[] | undefined,
+  b: readonly OutgoingAttachment[] | undefined,
+): boolean {
+  const xs = a ?? [];
+  const ys = b ?? [];
   return (
-    a.type === b.type &&
-    a.target === b.target &&
-    a.threadTs === b.threadTs &&
-    postActionKind(a) === postActionKind(b) &&
-    a.react?.messageTs === b.react?.messageTs &&
-    a.react?.emoji === b.react?.emoji &&
-    a.edit?.messageTs === b.edit?.messageTs &&
-    a.delete?.messageTs === b.delete?.messageTs
+    xs.length === ys.length &&
+    xs.every(
+      (x, i) =>
+        x.blobId === ys[i]!.blobId &&
+        x.name === ys[i]!.name &&
+        x.mimetype === ys[i]!.mimetype &&
+        x.sizeBytes === ys[i]!.sizeBytes &&
+        x.artifactId === ys[i]!.artifactId,
+    )
+  );
+}
+
+function sameReusablePost(
+  d: Delivery,
+  destination: Destination,
+  attachments: readonly OutgoingAttachment[] | undefined,
+): boolean {
+  const a = d.destination;
+  return (
+    a.type === destination.type &&
+    a.target === destination.target &&
+    a.threadTs === destination.threadTs &&
+    postActionKind(a) === postActionKind(destination) &&
+    a.react?.messageTs === destination.react?.messageTs &&
+    a.react?.emoji === destination.react?.emoji &&
+    a.edit?.messageTs === destination.edit?.messageTs &&
+    a.delete?.messageTs === destination.delete?.messageTs &&
+    a.pin?.messageTs === destination.pin?.messageTs &&
+    a.pin?.remove === destination.pin?.remove &&
+    sameAttachments(d.attachments, destination.react || destination.delete ? undefined : attachments)
   );
 }
 
@@ -456,7 +484,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   ): Promise<SurfacePostResult> => {
     try {
       const target = await throughItsPoster(deps.deliveries, tenant, destination);
-      const reusableIdx = spine.reusablePosts?.findIndex((d) => sameReusableTarget(d.destination, target)) ?? -1;
+      const reusableIdx = spine.reusablePosts?.findIndex((d) => sameReusablePost(d, target, attachments)) ?? -1;
       const reusable = reusableIdx >= 0 ? spine.reusablePosts!.splice(reusableIdx, 1)[0] : undefined;
       const delivery = await enqueueSkippingFailed({
         destination,
