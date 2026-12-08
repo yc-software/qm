@@ -2,13 +2,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CompactSign, decodeProtectedHeader } from "jose";
-import {
-  acceptPreviousSecret,
-  mintSignedPayload,
-  signingKeyId,
-  verifySignedPayload,
-} from "../src/auth/signed-token.ts";
-import { signRequest, verifySignature } from "../src/auth/source-auth.ts";
+import { mintSignedPayload, signingKeyId, verifySignedPayload } from "../src/auth/signed-token.ts";
 
 const SECRET = "test-secret";
 
@@ -85,20 +79,4 @@ test("a legacy token verifies under a rotated secret list too", async () => {
     exp: 1781000000000,
   });
   assert.equal(await verifySignedPayload(legacy, ["new-secret"]), null);
-});
-
-test("accepts a registered previous secret for verification only", async () => {
-  const [current, previous] = ["rotation-current-secret", "rotation-previous-secret"];
-  const oldToken = await mintSignedPayload({ ok: true }, previous);
-  assert.equal(await verifySignedPayload(oldToken, current), null);
-  acceptPreviousSecret(current, previous);
-  assert.deepEqual(await verifySignedPayload(oldToken, current), { ok: true });
-  assert.equal(await verifySignedPayload(oldToken, "unrelated-secret"), null);
-  acceptPreviousSecret(current, "rotation-other-previous");
-  assert.deepEqual(await verifySignedPayload(await mintSignedPayload(1, "rotation-other-previous"), current), 1);
-  assert.deepEqual(await verifySignedPayload(oldToken, current), { ok: true });
-  assert.equal(decodeProtectedHeader(await mintSignedPayload({}, current)).kid, signingKeyId(current));
-  const t = Math.floor(Date.now() / 1000);
-  const signature = signRequest(previous, t, "body");
-  assert.equal(verifySignature(current, { signature, timestamp: t, body: "body" }, Date.now(), 60_000).ok, true);
 });

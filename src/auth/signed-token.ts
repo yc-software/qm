@@ -5,17 +5,9 @@ import { constantTimeEqual } from "../util/crypto.ts";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-const previousSecrets = new Map<string, string[]>();
-
-export function acceptPreviousSecret(current: string | undefined, previous: string | undefined): void {
-  if (!current || !previous?.trim() || previous === current) return;
-  const known = previousSecrets.get(current) ?? [];
-  if (!known.includes(previous)) previousSecrets.set(current, [...known, previous]);
-}
-
-export function verificationSecrets(secret: string | readonly string[]): string[] {
-  const secrets = typeof secret === "string" ? [secret] : [...secret];
-  return [...secrets, ...secrets.flatMap((s) => previousSecrets.get(s) ?? [])];
+export function verificationKeys(current: string | undefined, previous: string | undefined): string[] | undefined {
+  if (!current) return undefined;
+  return previous && previous !== current ? [current, previous] : [current];
 }
 
 export function signingKeyId(secret: string): string {
@@ -45,8 +37,8 @@ function verifyLegacyPayload(token: string, secrets: string[]): unknown | null {
   return null;
 }
 
-export async function verifySignedPayload(token: string, secret: string | readonly string[]): Promise<unknown | null> {
-  const secrets = verificationSecrets(secret);
+export async function verifySignedPayload(token: string, secret: string | string[]): Promise<unknown | null> {
+  const secrets = Array.isArray(secret) ? secret : [secret];
   if (token.split(".").length !== 3) return verifyLegacyPayload(token, secrets);
   let kid: string | undefined;
   try {

@@ -1,7 +1,6 @@
 import { signRequest as signCanonical } from "../../plugins/chassis/src/source-auth-sign.ts";
 import type { ReplayDedupe } from "./replay-dedupe.ts";
 import { constantTimeEqual } from "../util/crypto.ts";
-import { verificationSecrets } from "./signed-token.ts";
 
 export const SOURCE_AUTH_REPLAY_WINDOW_MS = 5 * 60_000;
 export const MIN_SIGNING_SECRET_LENGTH = 32;
@@ -24,7 +23,7 @@ interface SourceAuthRequest {
 export type SourceAuthResult = { ok: true } | { ok: false; reason: string };
 
 export interface SourceAuthOptions {
-  signingSecret: string;
+  signingSecret: string | string[];
   now?: () => number;
   replayWindowMs?: number;
   dedupe: ReplayDedupe;
@@ -39,7 +38,7 @@ export function signRequest(secret: string, timestamp: number, body: string): st
 }
 
 export function verifySignature(
-  secret: string,
+  secret: string | string[],
   req: { signature: string; timestamp: number; body: string },
   now: number,
   replayWindowMs: number,
@@ -53,9 +52,7 @@ export function verifySignature(
   if (Math.abs(now - req.timestamp * 1000) > replayWindowMs) {
     return { ok: false, reason: "stale timestamp (replay protection)" };
   }
-  if (
-    !verificationSecrets(secret).some((s) => constantTimeEqual(signRequest(s, req.timestamp, req.body), req.signature))
-  ) {
+  if (![secret].flat().some((s) => constantTimeEqual(signRequest(s, req.timestamp, req.body), req.signature))) {
     return { ok: false, reason: "signature mismatch" };
   }
   return { ok: true };

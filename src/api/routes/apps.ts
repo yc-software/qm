@@ -17,6 +17,7 @@ import { appView, type App, type DeployInput, type RedeployInput } from "../app.
 import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
 import { escapeHtml, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
+import { verificationKeys } from "../../auth/signed-token.ts";
 import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verifyOrReject } from "../http.ts";
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../auth/portal-identity.ts";
 import { audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
@@ -84,7 +85,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      verificationKeys(secret, deps.signingSecretPrevious),
       auth,
       canonicalPayload(method, pathname + url.search, principal),
       false,
@@ -150,7 +151,7 @@ async function proxyAdminApp(ctx: BaseCtx): Promise<void> {
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      verificationKeys(secret, deps.signingSecretPrevious),
       auth,
       canonicalPayload(method, pathname + url.search, actorHeader),
       false,
@@ -1250,7 +1251,9 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
   let access: Awaited<ReturnType<typeof verifyDeployGitAccess>> = null;
   if (ctx.secret) {
     const token = gitTokenFrom(ctx);
-    access = token ? await verifyDeployGitAccess(ctx.secret, token) : null;
+    access = token
+      ? await verifyDeployGitAccess(verificationKeys(ctx.secret, ctx.deps.signingSecretPrevious)!, token)
+      : null;
     if (!access) return rejectGitAuth(ctx.res);
     if (access.deploymentId !== parts.id)
       return sendJson(ctx.res, 403, { error: "forbidden", message: "token is for a different app" });

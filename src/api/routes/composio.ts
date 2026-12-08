@@ -6,7 +6,7 @@ import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts"
 import { workspaceSlackBotToken, workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
-import { verifySignedPayload } from "../../auth/signed-token.ts";
+import { verificationKeys, verifySignedPayload } from "../../auth/signed-token.ts";
 import { canonicalPerson, personIds, samePerson } from "../../directory/person.ts";
 import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { createHash } from "node:crypto";
@@ -677,7 +677,10 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
   const ticket = (ctx.body as { ticket?: unknown } | null)?.ticket;
   const proof =
     typeof ticket === "string"
-      ? ((await verifySignedPayload(ticket, deps.signingSecret)) as Record<string, unknown> | null)
+      ? ((await verifySignedPayload(
+          ticket,
+          verificationKeys(deps.signingSecret, deps.signingSecretPrevious)!,
+        )) as Record<string, unknown> | null)
       : null;
   if (
     !proof ||

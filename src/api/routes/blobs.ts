@@ -13,6 +13,7 @@ import {
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { tenantOf, usesBrowserSession } from "./route.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
+import { verificationKeys } from "../../auth/signed-token.ts";
 import { extendBodyDeadline, headerValue, sendJson, verifyOrReject } from "../http.ts";
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
 
@@ -26,7 +27,7 @@ type BlobAuthz = { via: "capability" | "source" } | null;
 
 async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null): Promise<BlobAuthz> {
   const { req, res, secret, auth, url, pathname, method } = ctx;
-  const capSecret = ctx.deps.capabilitySecret ?? secret;
+  const capSecret = verificationKeys(ctx.deps.capabilitySecret ?? secret, ctx.deps.capabilitySecretPrevious);
   const capToken = headerValue(req, CAPABILITY_HEADER);
   if (capSecret && capToken) {
     const claims = await verifyBlobTransferCapability(
@@ -70,7 +71,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      verificationKeys(secret, ctx.deps.signingSecretPrevious),
       auth,
       canonicalPayload(method, pathname + url.search, tail),
       false,

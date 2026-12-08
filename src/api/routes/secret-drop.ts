@@ -24,6 +24,7 @@ import { isSharedScope, parseScopeId } from "../../types.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
 import { escapeHtml } from "../../../plugins/chassis/src/http.ts";
 import { sendJson } from "../http.ts";
+import { verificationKeys } from "../../auth/signed-token.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import {
   adminStanding,
@@ -188,7 +189,7 @@ async function dropLinkClaims(
   rec: SecretDropRecord,
 ): Promise<CapabilityClaims | true | null> {
   if (!rec.requiresToken) return true;
-  const capSecret = ctx.deps.capabilitySecret ?? ctx.secret;
+  const capSecret = verificationKeys(ctx.deps.capabilitySecret ?? ctx.secret, ctx.deps.capabilitySecretPrevious);
   const token = ctx.url.searchParams.get("t");
   if (!capSecret || !token) return null;
   const claims = await verifyCapabilityToken(token, capSecret);

@@ -1,6 +1,7 @@
 import { getSentEmail, listSentEmails } from "../../connectors/gmail-sent.ts";
 import { GmailApiError } from "../../connectors/gmail-api.ts";
 import { orgId as configOrgId } from "../../config.ts";
+import { verificationKeys } from "../../auth/signed-token.ts";
 import {
   authorizeUrl,
   exchangeCode,
@@ -30,23 +31,25 @@ import { forInboxLoopsPeople } from "./loops.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60_000;
-function oauthStateSecret(deps: ServerDeps, signingSecret: string | undefined): string {
-  const value = deps.oauthStateSecret ?? signingSecret;
-  if (!value) throw new Error("OAuth state secret required");
-  return value;
+function oauthStateKeys(deps: ServerDeps, signingSecret: string | undefined): string[] {
+  const keys = deps.oauthStateSecret
+    ? [deps.oauthStateSecret]
+    : verificationKeys(signingSecret, deps.signingSecretPrevious);
+  if (!keys) throw new Error("OAuth state secret required");
+  return keys;
 }
 
 type OAuthFlowContext = Omit<OAuthState, "issuedAt" | "nonce">;
 
 function beginOAuthFlow(deps: ServerDeps, secret: string | undefined, state: OAuthFlowContext): Promise<string> {
   if (deps.oauthFlows) return deps.oauthFlows.start(state);
-  return sealOAuthState(state, { secret: oauthStateSecret(deps, secret) });
+  return sealOAuthState(state, { secret: oauthStateKeys(deps, secret)[0]! });
 }
 
 async function resumeOAuthFlow(deps: ServerDeps, secret: string | undefined, param: string): Promise<OAuthState> {
   const stored = deps.oauthFlows ? await deps.oauthFlows.finish(param) : null;
   if (stored) return stored;
-  return openOAuthState(param, { secret: oauthStateSecret(deps, secret), maxAgeMs: OAUTH_STATE_MAX_AGE_MS });
+  return openOAuthState(param, { secret: oauthStateKeys(deps, secret), maxAgeMs: OAUTH_STATE_MAX_AGE_MS });
 }
 
 function parseAccountType(v: string | null | undefined): AccountType {

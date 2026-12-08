@@ -413,7 +413,6 @@ import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
 import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
-import { acceptPreviousSecret } from "./auth/signed-token.ts";
 import { emptyDeploymentLayer, loadDeploymentLayer, type BrokeredLayerTool } from "./deployment/load-layer.ts";
 import {
   createDeploymentLayerStore,
@@ -562,7 +561,9 @@ function coreSettings(config: Config, sandbox: Sandbox, drain: DrainController) 
     allowUnauthenticatedCore: config.allowUnauthenticatedCore,
     spendExportToken: config.spendExportToken,
     signingSecret: config.signingSecret,
+    signingSecretPrevious: config.signingSecretPrevious,
     capabilitySecret: config.capabilitySecret,
+    capabilitySecretPrevious: config.capabilitySecretPrevious,
     capabilityTokenCompression: config.capabilityTokenCompression,
     portalIdentitySecret: config.portalIdentitySecret,
     trustedOidcIssuer: config.trustedOidcAdminIssuer,
@@ -633,8 +634,6 @@ export function buildApp(
   if (reusedConnectorKey) {
     throw new Error(`CONNECTOR_SECRET_KEY must differ from ${reusedConnectorKey}`);
   }
-  acceptPreviousSecret(config.signingSecret, config.signingSecretPrevious);
-  acceptPreviousSecret(config.capabilitySecret, config.capabilitySecretPrevious);
   mkdirSync(config.dataDir, { recursive: true });
 
   const membership: {
