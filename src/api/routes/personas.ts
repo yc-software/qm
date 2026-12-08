@@ -77,15 +77,15 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.detail(principalId, ctx.params.id!);
   if (result.status !== "ok") return respond(ctx, result, "persona");
+  const labels = await granteeLabelsForAccess(ctx, principalId, result.value.access);
+  const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
-  const [labels, visibleSkills, cronsMap, pinnedMap] = await Promise.all([
-    granteeLabelsForAccess(ctx, principalId, result.value.access),
+  const [visibleSkills, cronsMap, pinnedMap] = await Promise.all([
     ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
     cronsByPersona(ctx, personas, principalId),
     ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
   ]);
-  const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
   const skills = visibleSkills
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
     .filter((skill) => skill.scopeId === home)
