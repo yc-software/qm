@@ -97,7 +97,7 @@ test("later checkpoints ask whether the work changed and only offer guardrails n
   assert.match(keep.calls[0]!.state, new RegExp(`- ${rules[0]!.id} `));
 
   const change = harness("enforce", (key): Record<string, number> =>
-    key === "steer-guardrails" ? { same: 0.1, changed: 0.9 } : { yes: 0.7, no: 0.3 },
+    key === "steer-guardrails" ? { same: 0.1, changed: 0.9 } : { yes: 0.95, no: 0.05 },
   );
   const note = await (await change.start())!([...shown, user("now let people upload files")]);
   assert.deepEqual(

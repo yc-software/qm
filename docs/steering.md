@@ -49,9 +49,11 @@ the background, one check at a time:
 1. If no guardrails have been chosen in the agent's current context (a new session, a subagent's
    brief, or after compaction dropped them), it goes straight to step 2. Otherwise it asks the
    rule's question about the work since the last choice, and stops on `keep`.
-2. It asks the same classifier, once per guardrail not already in context, whether the agent's
-   current or next step is the specific kind of work that guardrail governs, and keeps those with
-   a probability of at least 0.7.
+2. It asks the same classifier, once per guardrail not already in context, whether the agent
+   needs that guardrail for the work it is doing now or is about to do, and keeps those with a
+   probability of at least 0.9. Decision models answer these questions with confident
+   probabilities, so a lower cutoff lets in guardrails that only loosely fit; `npm run
+bench:steering` measures the trade-off.
 
 The chosen guardrails are appended to the next tool result that finishes, after a header naming
 the skill file they came from. A tool result waits up to 15 seconds for guardrails that are being

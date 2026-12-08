@@ -27,7 +27,7 @@ export type Steer = (messages: readonly unknown[], selecting?: () => void) => Pr
 
 const PACK = { skill: "auto-pilot", file: "generic-guardrails.md" };
 const CHOSEN = "guardrails chosen";
-const PICK_AT = 0.7;
+const PICK_AT = 0.9;
 const SELECT_TIMEOUT_MS = 30_000;
 const WAIT_MS = 15_000;
 const RECENT_MESSAGES = 80;
@@ -71,10 +71,10 @@ export function skillGuardrails(skills: readonly SkillResolution[]): Guardrail[]
 }
 
 const question = (g: Guardrail): DecisionQuestion => ({
-  question: `Is the agent's current or next step the specific kind of work guardrail ${g.id}, "${g.title}", governs, so that breaking it is a concrete risk in this work? It governs: ${g.appliesTo}`,
+  question: `Does the agent need guardrail ${g.id}, "${g.title}", for the work it is doing now or is about to do? The guardrail applies to: ${g.appliesTo}`,
   options: {
-    yes: "Yes: the agent is writing, or about to write, exactly this kind of code or configuration",
-    no: "No: the guardrail is only loosely related, general good practice here, or about work the agent is not doing",
+    yes: "Yes: the agent's current or next work is the kind of work this guardrail applies to",
+    no: "No: the work does not touch what this guardrail applies to",
   },
 });
 

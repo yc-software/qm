@@ -278,7 +278,7 @@ Keywords: curl, wget, install, script, download
 
 ### SC-CI-1 Keep the checks on (high)
 
-Applies to: tests, linters, type checks, security scans, hooks, branch protections and required reviews
+Applies to: changing, skipping or disabling tests, linters, type checks, security scans, hooks, branch protections and required reviews
 Do: fix the cause of a failing check, or leave it failing and tell the person.
 Never: skip, delete or weaken a check to get a change through, push with hooks bypassed, or force-push over a protected branch.
 Keywords: skip, ignore, disable, verify, force
