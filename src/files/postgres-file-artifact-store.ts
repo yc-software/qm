@@ -95,14 +95,16 @@ export function createPostgresFileArtifactStore(
       filters.push(`name = $${params.length}::text`);
     }
     const visible = `SELECT * FROM file_artifacts WHERE ${filters.join(" AND ")}`;
+    const place = "COALESCE(created_in_scope, owner_scope_id)";
+    const copy = `CASE WHEN split_part(owner_scope_id, ':', 1) = 'persona' THEN 'id:' || id
+                       ELSE COALESCE(sha256, 'id:' || id) END`;
     const documents =
-      sharedRefs === undefined || opts?.ownerScope != null
+      sharedRefs === undefined
         ? visible
         : `
-      SELECT DISTINCT ON (COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id)) *
+      SELECT DISTINCT ON (${place}, ${copy}) *
       FROM (${visible}) visible
-      ORDER BY COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id),
-               (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
+      ORDER BY ${place}, ${copy}, (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
     let pageFilter = "";
     if (cursor) {
       params.push(cursor.createdAt, cursor.id);
@@ -234,7 +236,8 @@ export function createPostgresFileArtifactStore(
       const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes: opts.maxBytes });
       const rows = await forTenant(tenant).q(
         `WITH edited AS (
-           UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
+           UPDATE file_artifacts
+              SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = GREATEST($6, updated_at + 1)
             WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 RETURNING *
          ), audited AS (
            INSERT INTO audit_log (tenant_id, at, principal_id, action, resource, scope_label)

@@ -1016,6 +1016,7 @@ interface FileListItem {
   sizeBytes: number;
   direction: "in" | "out";
   createdAt: number;
+  updatedAt: number;
   createdInScope?: ScopeId;
   openable: boolean;
 }
@@ -1068,6 +1069,7 @@ export function toFileItem(a: FileArtifact): FileListItem {
     sizeBytes: a.sizeBytes,
     direction: a.direction,
     createdAt: a.createdAt,
+    updatedAt: a.updatedAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
   };

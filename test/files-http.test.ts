@@ -329,7 +329,8 @@ test("a bot's files follow the bot's access list: members read, editors add and 
   assert.equal(await edit("U3", "stranger edit", v1.etag), "not_found");
   const edited = await edit("U1", "v2 is longer", v1.etag);
   const v2 = (await read("U2"))!;
-  assert.deepEqual(edited, { file: { ...file!, sizeBytes: 12 }, etag: v2.etag });
+  assert.ok(typeof edited !== "string" && edited.file.updatedAt > file!.updatedAt);
+  assert.deepEqual(edited, { file: { ...file!, sizeBytes: 12, updatedAt: edited.file.updatedAt }, etag: v2.etag });
   assert.equal(await edit("U1", "lost update", v1.etag), "stale");
   assert.equal(v2.text, "v2 is longer");
   const audited = await createPostgresAuditLog(database).tail(tenant, { limit: 5, action: "file.edit" });

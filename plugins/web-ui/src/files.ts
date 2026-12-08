@@ -1,8 +1,7 @@
 import "./files.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { repeat } from "lit/directives/repeat.js";
 import { CircleAlert, X } from "lucide";
-import { errMessage, swallow } from "../../chassis/src/errors";
+import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
 import { api, ApiError, fileContentUrl } from "./core-bridge";
@@ -14,31 +13,28 @@ import {
   fileListNeedsAllPages,
   fileLook,
   fileMatches,
-  shelveFiles,
   type FileFilters,
   type FileItem,
   type FileRow,
   type FileSource,
 } from "./file-list";
-import { openFilePreview, openFilePreviews, type PreviewFile } from "./file-open.ts";
+import { openFilePreview } from "./file-open.ts";
 import {
-  fileProvenance,
+  filePreview,
+  fileSheet,
   fileSourceLabel,
   fileTile,
-  fileWhen,
-  ghostTiles,
   fileTileOf,
   neighbourTile,
-  uploadTile,
+  showFileTile,
   watchFilePeeks,
 } from "./file-tile";
-import { droppedFiles, uploadFile, type FileUpload } from "./file-upload";
+import { droppedFiles, queueUploads, uploadsInto, uploadsSending, type UploadView } from "./file-upload";
 import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
-import { listGroupsTpl, listPageHeadTpl } from "./list-page";
-import { browserRenderableImage } from "./media-layout";
+import { listPageHeadTpl } from "./list-page";
 import { appState, syncUrlFromState } from "./shell";
-import { brandName, formatBytes } from "./ui";
+import { brandName } from "./ui";
 import { isTouch } from "./viewport";
 
 const PAGE_SIZE = 60;
@@ -55,8 +51,6 @@ let filesNextCursor: string | null = null;
 let filesHost: HTMLElement | null = null;
 let filesRequestSeq = 0;
 let filesLoadAllQueued = false;
-let uploads: FileUpload[] = [];
-let uploadsRunning = false;
 let freshFiles = new Set<string>();
 let moreWatch: IntersectionObserver | null = null;
 let moreFailed = false;
@@ -150,43 +144,18 @@ function emptyTpl(filtered: boolean): TemplateResult {
   </button>`;
 }
 
-function tilesTpl(files: readonly FileRow[]): TemplateResult {
-  return html`<div class="files-grid">
-    ${repeat(
-      files,
-      (f) => f.id,
-      (f) => fileTile(f, { place: filePlace(f), fresh: freshFiles.has(f.id), onOpen: openFile, redraw: drawFiles }),
-    )}
-  </div>`;
-}
-
 function uploadScope(): string | null {
   return filesScope ?? personalScopeId();
 }
 
-function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
-  const adding = uploads.filter((upload) => upload.scope === uploadScope());
-  if (filesLoading && !fileRows.length && !adding.length)
-    return html`<section class="list-groups" aria-label="Loading files" aria-busy="true">${ghostTiles(8)}</section>`;
-  if (!adding.length && !visible.length) return emptyTpl(filtered);
-  const uploading = adding.length
-    ? [
-        {
-          label: "Adding",
-          body: html`<div class="files-grid">
-            ${repeat(
-              adding,
-              (upload) => upload.key,
-              (upload) => uploadTile(upload),
-            )}
-          </div>`,
-        },
-      ]
-    : [];
-  return listGroupsTpl([
-    ...uploading,
-    ...shelveFiles(visible, Date.now()).map(([label, files]) => ({ label, body: tilesTpl(files) })),
-  ]);
+function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult | typeof nothing {
+  return fileSheet({
+    loading: filesLoading && !fileRows.length,
+    adding: uploadsInto(uploadScope()),
+    files: visible,
+    empty: () => emptyTpl(filtered),
+    tile: (f) => fileTile(f, { place: filePlace(f), fresh: freshFiles.has(f.id), onOpen: openFile, redraw: drawFiles }),
+  });
 }
 
 function drawFiles(): void {
@@ -281,20 +250,6 @@ function tileOf(id: string): HTMLElement | null {
   return filesHost ? fileTileOf(filesHost, id) : null;
 }
 
-function fileNote(f: FileRow): string {
-  return [fileProvenance(f, filePlace(f)), fileWhen(f.createdAt)].filter(Boolean).join(" · ");
-}
-
-function previewOf(f: FileRow): PreviewFile {
-  return {
-    name: f.name,
-    href: fileContentUrl(f.id, f.name),
-    mimetype: f.mimetype,
-    size: f.sizeBytes,
-    detail: `${formatBytes(f.sizeBytes)} · ${fileNote(f)}`,
-  };
-}
-
 function returnToTile(id: string | null): void {
   const tile = id ? tileOf(id) : null;
   tile?.focus({ preventScroll: true });
@@ -302,16 +257,18 @@ function returnToTile(id: string | null): void {
 }
 
 function showFile(file: FileRow, among: readonly FileRow[]): boolean {
-  const rows = among.includes(file) ? among.filter((f) => f.openable) : [file];
-  return openFilePreviews(rows.map(previewOf), rows.indexOf(file), {
-    originOf: (index) => tileOf(rows[index]!.id)?.querySelector(".file-tile-view") ?? null,
-    onShow: (index) => {
+  return showFileTile(
+    filesHost,
+    file,
+    among,
+    (f) => filePreview(f, filePlace(f)),
+    (shown) => {
       const last = shownFileId;
-      shownFileId = index === null ? null : rows[index]!.id;
+      shownFileId = shown?.id ?? null;
       syncUrlFromState();
-      if (index === null) returnToTile(last);
+      if (!shown) returnToTile(last);
     },
-  });
+  );
 }
 
 function openFile(event: MouseEvent, file: FileRow): void {
@@ -364,58 +321,32 @@ async function refreshFirstPage(added: number): Promise<void> {
   }
 }
 
-async function runUploads(): Promise<void> {
-  if (uploadsRunning) return;
-  uploadsRunning = true;
-  const known = new Set(fileRows.map((f) => f.id));
-  let added = 0;
-  const troubles: string[] = [];
-  for (let next = uploads.find((u) => u.state === "waiting"); next; next = uploads.find((u) => u.state === "waiting")) {
-    next.state = "sending";
+const filesUploads: UploadView = {
+  changed: drawFiles,
+  async settled(added, troubles) {
+    const known = new Set(fileRows.map((f) => f.id));
+    const failed = troubles.length;
+    if (failed)
+      filesNotice = [filesNotice, added.length ? `Added ${added.length} of ${added.length + failed}.` : "", ...troubles]
+        .filter(Boolean)
+        .join(" ");
+    filesSaid = added.length ? `Added ${added.length} ${added.length === 1 ? "file" : "files"}.` : "";
+    if (!added.length) return drawFiles();
+    await refreshFirstPage(added.length);
+    freshFiles = new Set(fileRows.filter((f) => !known.has(f.id)).map((f) => f.id));
     drawFiles();
-    try {
-      await uploadFile(next.file, next.scope);
-      added++;
-      uploads = uploads.filter((u) => u !== next);
-      if (next.picture) URL.revokeObjectURL(next.picture);
-    } catch (e) {
-      swallow("web:file_upload", e);
-      uploads = uploads.filter((u) => u !== next);
-      if (next.picture) URL.revokeObjectURL(next.picture);
-      troubles.push(`Couldn't add "${next.file.name}": ${errMessage(e, "Upload failed.")}`);
-    }
-  }
-  const failed = troubles.length;
-  uploadsRunning = false;
-  if (failed)
-    filesNotice = [filesNotice, added ? `Added ${added} of ${added + failed}.` : "", ...troubles]
-      .filter(Boolean)
-      .join(" ");
-  filesSaid = added ? `Added ${added} ${added === 1 ? "file" : "files"}.` : "";
-  if (!added) return drawFiles();
-  await refreshFirstPage(added);
-  freshFiles = new Set(fileRows.filter((f) => !known.has(f.id)).map((f) => f.id));
-  drawFiles();
-  filesHost?.scrollTo({ top: 0, behavior: "smooth" });
-}
+    filesHost?.scrollTo({ top: 0, behavior: "smooth" });
+  },
+};
 
 function addFiles(
   files: readonly globalThis.File[],
   troubles: readonly string[] = [],
   scope: string | null = uploadScope(),
 ): void {
-  filesNotice = [uploadsRunning ? filesNotice : "", ...troubles].filter(Boolean).join(" ");
-  const added = files.map((file): FileUpload => ({
-    key: crypto.randomUUID(),
-    file,
-    scope,
-    picture: browserRenderableImage(file.type) ? URL.createObjectURL(file) : null,
-    state: "waiting",
-  }));
-  uploads = [...uploads, ...added];
-  drawFiles();
+  filesNotice = [uploadsSending() ? filesNotice : "", ...troubles].filter(Boolean).join(" ");
+  queueUploads(files, scope, filesUploads);
   filesHost?.scrollTo({ top: 0, behavior: "smooth" });
-  void runUploads();
 }
 
 export function chooseFiles(add: (files: File[]) => void): void {

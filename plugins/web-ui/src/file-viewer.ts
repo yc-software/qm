@@ -98,7 +98,8 @@ async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
   const blob = await response.blob();
   const text = await blob.text();
-  const etag = decodesExactly(await blob.arrayBuffer(), text) ? response.headers.get("etag") : null;
+  const editable = !text.includes("\r") && decodesExactly(await blob.arrayBuffer(), text);
+  const etag = editable ? response.headers.get("etag") : null;
   return { text, etag, ...(await textBody(text, kind, blob.size)) };
 }
 

@@ -50,10 +50,9 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
 test("an editable text file saves the edited text and shows it; other files offer no edit", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {
+    const bodies: Record<string, BodyInit> = { cut: new Uint8Array([0xf0, 0x9f, 0x92]), dos: "a,1\r\n" };
     globalThis.fetch = async (input) =>
-      new Response(String(input).includes("cut") ? new Uint8Array([0xf0, 0x9f, 0x92]) : "old,1", {
-        headers: { etag: '"v1"' },
-      });
+      new Response(bodies[String(input).split("/").at(-2)!] ?? "old,1", { headers: { etag: '"v1"' } });
     dom.window.HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
     };
@@ -63,6 +62,7 @@ test("an editable text file saves the edited text and shows it; other files offe
     openFileViewer([
       { name: "plan.csv", href: "/api/files/plan/content", save },
       { name: "cut.csv", href: "/api/files/cut/content", save },
+      { name: "dos.csv", href: "/api/files/dos/content", save },
       { name: "fixed.csv", href: "/api/files/fixed/content" },
     ]);
     const dialog = document.querySelector("dialog")!;
@@ -78,7 +78,7 @@ test("an editable text file saves the edited text and shows it; other files offe
     button("Save")!.click();
     await until(() => dialog.querySelector("td")?.textContent === "new");
     assert.deepEqual(saved, [["new,2", '"v1"']]);
-    for (const name of ["cut.csv", "fixed.csv"]) {
+    for (const name of ["cut.csv", "dos.csv", "fixed.csv"]) {
       button("Next")!.click();
       await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
       assert.equal(button("Edit"), undefined);
