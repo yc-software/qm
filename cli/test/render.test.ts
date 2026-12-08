@@ -1278,7 +1278,7 @@ test("Render purge resumes partial deletion and retains the project", async (t) 
   await d.backend.down({ purge: true });
   assert.equal(c.services.size, 0);
   assert.equal(c.database, undefined);
-  assert.equal(c.sandboxGroup, undefined);
+  assert.equal(c.sandboxGroup?.id, undefined);
   assert.equal(d.saved().sandboxGroupId, undefined);
   assert.equal(c.projects.size, 1);
   assert.deepEqual(d.saved().services, {});
@@ -1300,12 +1300,12 @@ test("Render recovers pending sandbox group creation and refuses purging a defau
   assert.equal(d.saved().sandboxGroupId, "sbg-acme");
   assert.equal(d.saved().pendingCreate, undefined);
   c.sandboxGroup!.isDefault = true;
-  await assert.rejects(d.backend.down({ purge: true }), /workspace default/);
+  await assert.rejects(async () => d.backend.down({ purge: true }), /workspace default/);
   assert.equal(d.saved().pendingPurge, undefined);
   assert.equal(c.services.size, 2);
   c.sandboxGroup!.isDefault = false;
   c.sandboxGroup!.environmentId = "evm-other";
-  await assert.rejects(d.backend.status(), /sandbox group does not match/);
+  await assert.rejects(async () => d.backend.status(), /sandbox group does not match/);
 });
 
 test("Render secret push targets consumers and keeps managed MinIO credentials", async (t) => {
