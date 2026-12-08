@@ -27,18 +27,26 @@ function makeUploadApp(
   files: FileArtifactStore,
   acl: ReturnType<typeof createAclStore>,
   botRoles: Record<string, "owner" | "write" | "read"> = {},
+  channelLookups: string[] = [],
 ) {
+  const enabledFor = async (principalId: string) => principalId !== "U4";
   const personas = {
-    list: async (principalId: string) => ({ status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }),
+    enabledFor,
+    list: async (principalId: string) =>
+      (await enabledFor(principalId))
+        ? { status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }
+        : { status: "disabled" },
     role: async (principalId: string, personaId: string) => (personaId === "B1" ? botRoles[principalId] : undefined),
   };
   const identity = {
-    classify: (id: string) => ({ id, type: "internal" }),
+    classify: (id: string) => ({ id, type: id === "U5" ? "external" : "internal" }),
     isInternal: (p: { type: string }) => p.type === "internal",
   };
   const directory = {
-    listChannelsFor: async (principalId: string) =>
-      principalId === "U1" || principalId === "U2" ? [{ channelId: "C1", name: "eng", isPrivate: true }] : [],
+    listChannelsFor: async (principalId: string) => {
+      channelLookups.push(principalId);
+      return principalId === "U1" || principalId === "U2" ? [{ channelId: "C1", name: "eng", isPrivate: true }] : [];
+    },
     channelMember: async (channelId: string, principalId: string) =>
       channelId === "C1" && (principalId === "U1" || principalId === "U2"),
   };
@@ -295,7 +303,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
-  const app = makeUploadApp(files, acl, { U1: "write", U2: "read" });
+  const lookups: string[] = [];
+  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U4: "read", U5: "read" }, lookups);
   const bot = scopeId("persona", "B1");
   const upload = (who: string, scope?: ScopeId) =>
     app.uploadFileForViewer(tenant, who, { ...(scope ? { scopeId: scope } : {}), name: "a.md", data: chunks(PNG) });
@@ -316,7 +325,10 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   const file = await upload("U1", bot);
   assert.equal(file!.ownerScopeId, bot);
   assert.deepEqual([await upload("U2", bot), await upload("U3", bot)], [null, null]);
+  lookups.length = 0;
   assert.deepEqual([await held("U1"), await held("U2"), await held("U3")], [[file!.id], [file!.id], []]);
+  assert.deepEqual([await held("U4"), await held("U5")], [[], []]);
+  assert.deepEqual(lookups, ["U3", "U4"]);
   assert.ok(await app.openFileForViewer(tenant, file!.id, "U2", false));
   assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 

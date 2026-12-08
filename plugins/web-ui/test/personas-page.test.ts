@@ -676,13 +676,9 @@ test("the only owner's row renders a static Owner label with no role menu, until
   );
 });
 
-test("a bot's Files button opens the Files page on that bot's files, where only an editor can add", async () => {
+test("a bot's Files button opens the Files page at that bot's address, where only an editor can add", async () => {
   const { main } = await mountPage();
-  const filesOf = async (name: string) => {
-    openBot(main, name);
-    await settle();
-    calls = [];
-    button(main, "Files").click();
+  const shown = async () => {
     await settle();
     await settle();
     return {
@@ -692,18 +688,29 @@ test("a bot's Files button opens the Files page on that bot's files, where only 
       canAdd: Boolean(main.querySelector(".list-page-action")),
     };
   };
-  assert.deepEqual(await filesOf("Bo"), {
+  openBot(main, "Bo");
+  await settle();
+  calls = [];
+  button(main, "Files").click();
+  assert.deepEqual(await shown(), {
     asked: "/api/files?limit=60&owner=persona%3Ap-bo",
     names: ["plan.md"],
     back: "Bo",
     canAdd: true,
   });
+  assert.equal(`${location.pathname}${location.search}`, "/files?owner=persona%3Ap-bo");
   main.querySelector<HTMLButtonElement>(".context-back")!.click();
   await settle();
   assert.equal(main.querySelector(".bot-head-name")!.textContent, "Bo");
-  main.querySelector<HTMLButtonElement>(".context-back")!.click();
-  await settle();
-  assert.equal((await filesOf("Cy")).canAdd, false);
+  calls = [];
+  history.pushState(null, "", "/files?owner=persona%3Ap-cy");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-cy",
+    names: ["plan.md"],
+    back: "Cy",
+    canAdd: false,
+  });
 });
 
 test("a reader sees their role, the owners to ask, and no controls", async () => {

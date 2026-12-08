@@ -19,7 +19,7 @@ import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
-import { openFilesOwnedBy } from "./files";
+import { drawFiles, openFilesOwnedBy } from "./files";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -57,6 +57,7 @@ function setPersonaList(list: PersonaView[]): void {
   personasState.list = list;
   renderSidebarTop();
   renderList();
+  drawFiles();
 }
 
 export function personaById(personaId: string | undefined): PersonaView | undefined {
@@ -83,12 +84,7 @@ function openPersonaCron(cronId: string): void {
 }
 
 function openPersonaFiles(persona: PersonaView): void {
-  openFilesOwnedBy({
-    scope: `persona:${persona.id}`,
-    name: persona.name,
-    canAdd: canEditPersona(persona.role),
-    back: () => viewPersona(persona.id),
-  });
+  openFilesOwnedBy(`persona:${persona.id}`);
   switchView("files");
 }
 

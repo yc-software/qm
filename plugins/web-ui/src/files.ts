@@ -5,6 +5,7 @@ import { CircleAlert, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
+import { canEditPersona, type PersonaView } from "./bot-types";
 import { api, ApiError, fileContentUrl } from "./core-bridge";
 import { isPlainLeftClick } from "./deep-link";
 import { createFileDragState } from "./file-drag";
@@ -37,16 +38,11 @@ import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
 import { browserRenderableImage } from "./media-layout";
+import { viewPersona } from "./personas";
 import { appState, syncUrlFromState } from "./shell";
+import { personasState } from "./shell-state";
 import { brandName, formatBytes } from "./ui";
 import { isTouch } from "./viewport";
-
-interface FilesOwner {
-  scope: string;
-  name: string;
-  canAdd: boolean;
-  back: () => void;
-}
 
 const PAGE_SIZE = 60;
 const SOURCES: readonly FileSource[] = ["made", "added", "shared"];
@@ -55,8 +51,8 @@ let fileRows: FileRow[] = [];
 let filesNotice = "";
 let filesSaid = "";
 let filesScope: string | null = null;
-let filesOwner: FilesOwner | null = null;
-let wantedOwner: FilesOwner | null = null;
+let filesOwner: string | null = null;
+let wantedOwner: string | null = null;
 let filesFilters: FileFilters = { query: "", facet: null, source: null };
 let filesLoading = false;
 let filesLoadingMore = false;
@@ -149,15 +145,16 @@ function emptyTpl(filtered: boolean): TemplateResult {
         Show all files
       </button>
     </div>`;
-  if (!canAdd()) return html`<div class="empty compact">${filesOwner!.name} has no files yet.</div>`;
+  const bot = ownerBot();
+  if (!canAdd()) return html`<div class="empty compact">${bot?.name ?? "This bot"} has no files yet.</div>`;
   return html`<button class="files-empty" type="button" @click=${pickFiles}>
     <span class="files-fan" aria-hidden="true"><i></i><i></i><i></i></span>
     <strong>Nothing here yet</strong>
     <span
       >${isTouch() ? "Tap to choose files." : "Drop files or folders here, or click to choose."}
       ${
-        filesOwner
-          ? `Everyone who can chat with ${filesOwner.name} can open these.`
+        bot
+          ? `Everyone who can chat with ${bot.name} can open these.`
           : `Whatever ${brandName()} makes for you lands here too.`
       }</span
     >
@@ -175,11 +172,16 @@ function tilesTpl(files: readonly FileRow[]): TemplateResult {
 }
 
 function uploadScope(): string | null {
-  return filesOwner?.scope ?? filesScope ?? personalScopeId();
+  return filesOwner ?? filesScope ?? personalScopeId();
+}
+
+function ownerBot(): PersonaView | undefined {
+  return personasState.list.find((bot) => `persona:${bot.id}` === filesOwner);
 }
 
 function canAdd(): boolean {
-  return filesOwner?.canAdd ?? true;
+  const bot = ownerBot();
+  return !filesOwner || (bot !== undefined && canEditPersona(bot.role));
 }
 
 function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
@@ -207,7 +209,7 @@ function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
   ]);
 }
 
-function drawFiles(): void {
+export function drawFiles(): void {
   if (appState.currentView !== "files" || !appState.mainEl) return;
   if (!filesHost || filesHost.parentElement !== appState.mainEl) {
     filesHost = document.createElement("div");
@@ -230,9 +232,10 @@ function drawFiles(): void {
   }
   const visible = visibleFiles();
   const filtered = fileListNeedsAllPages(filesFilters);
+  const bot = ownerBot();
   render(
     html`
-      ${filesOwner ? html`<div class="files-back">${listBackLink(filesOwner.name, filesOwner.back)}</div>` : nothing}
+      ${bot ? html`<div class="files-back">${listBackLink(bot.name, () => viewPersona(bot.id))}</div>` : nothing}
       ${listPageHeadTpl({
         title: "Files",
         ...(canAdd() ? { action: { label: "Add files", onClick: pickFiles } } : {}),
@@ -490,7 +493,7 @@ async function fetchFilePage(
   const q = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (cursor) q.set("cursor", cursor);
   if (scope) q.set("scope", scope);
-  if (filesOwner) q.set("owner", filesOwner.scope);
+  if (filesOwner) q.set("owner", filesOwner);
   const r = await api<{ owned?: FileItem[]; shared?: FileItem[]; nextCursor?: string }>(`/api/files?${q.toString()}`);
   return { rows: rowsFromPage(r), nextCursor: r.nextCursor ?? null };
 }
@@ -584,8 +587,12 @@ export function openFileById(id: string): void {
   linkedFileId = id;
 }
 
-export function openFilesOwnedBy(owner: FilesOwner): void {
+export function openFilesOwnedBy(owner: string | null): void {
   wantedOwner = owner;
+}
+
+export function filesOwnerShown(): string | null {
+  return filesOwner;
 }
 
 function openOnItsOwn(href: string): void {
@@ -641,6 +648,7 @@ export async function renderFiles(): Promise<void> {
     contextsState.selected = null;
     fileRows = [];
     filesNextCursor = null;
+    syncUrlFromState();
   }
   const seq = appState.viewRenderSeq;
   filesNotice = "";

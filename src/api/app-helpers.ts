@@ -835,7 +835,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const owner = opts?.ownerScope;
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
-      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
+      const myScopes =
+        owner && (await holdsBot(principalId, owner, ownScopeBotWork))
+          ? [owner]
+          : await currentResourceScopesForViewer(principalId, ownScopeBotWork);
       const ownedScopes = new Set(myScopes);
       const handles = owner && ownedScopes.has(owner) ? [] : await deps.acl.handlesFor(tenant, myScopes, owner);
       return toPage(
@@ -878,6 +881,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
       },
     );
+  }
+
+  async function holdsBot(principalId: string, scope: ScopeId, ownScopeBotWork: boolean): Promise<boolean> {
+    if (parseScopeId(scope).kind !== "persona" || !loadsScopeContext(principalId, scope, ownScopeBotWork)) return false;
+    const actor = deps.identity?.classify(principalId);
+    if (actor && !deps.identity?.isInternal(actor)) return false;
+    return (await deps.personas?.enabledFor(principalId)) === true && principalCanReadScope(principalId, scope);
   }
 
   async function currentResourceScopesForViewer(principalId: string, ownScopeBotWork: boolean): Promise<ScopeId[]> {
