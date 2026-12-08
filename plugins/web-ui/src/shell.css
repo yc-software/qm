@@ -1834,7 +1834,8 @@ a.navrow {
   margin-left: calc(var(--face-gutter) + 12px);
 }
 .group-chat .others-row.stuck > .speaker-label {
-  margin-left: 12px;
+  margin-left: 0;
+  padding-left: 12px;
 }
 .group-chat .assistant-row > .speaker-label {
   margin-top: 6px;

@@ -15,7 +15,6 @@ export interface SessionStateEvent {
   sessionId?: string;
   participants?: string[];
   participantsShed?: boolean;
-  appended?: boolean;
   state: SessionState;
   ui?: UiSignal;
   notice?: ReplyNotice;

@@ -42,13 +42,12 @@ export function createParticipantMethods(
     };
   }
 
-  async function announce(session: Session, appended: boolean, left: readonly string[] = []): Promise<void> {
+  async function announce(session: Session, left: readonly string[] = []): Promise<void> {
     deps.sessionStateBus.emit({
       threadRef: session.threadRef,
       sessionId: session.id,
       participants: [...(await deps.sessions.participantsOf(session.id)), ...left],
       state: "metadata",
-      ...(appended ? { appended } : {}),
       at: Date.now(),
     });
   }
@@ -58,19 +57,18 @@ export function createParticipantMethods(
     action: "added" | "removed",
     by: string,
     memberIds: readonly string[],
-  ): Promise<boolean> {
-    if (!memberIds.length) return false;
-    return h
+  ): Promise<void> {
+    if (!memberIds.length) return;
+    await h
       .memberViews([by, ...memberIds])
-      .then(async (viewOf) => {
+      .then((viewOf) => {
         const named = (id: string) => ({ id: canonicalPerson(id), name: viewOf(id).displayName });
-        await deps.sessions.append(
+        return deps.sessions.append(
           { sessionId: session.id },
           membersChangedItem(action, named(by), memberIds.map(named)),
         );
-        return true;
       })
-      .catch(reportFailureAs("shared chat: roster line", false, session.id));
+      .catch(reportFailureAs("shared chat: roster line", undefined, session.id));
   }
 
   async function current(sessionId: string, principalId: string) {
@@ -128,10 +126,11 @@ export function createParticipantMethods(
             scopeLabel: session.scopeId,
             detail: session.id,
           });
-        return { appended: await recordMembers(session, "added", principalId, added) };
+        await recordMembers(session, "added", principalId, added);
+        return null;
       });
-      if (outcome.status) return outcome;
-      await announce(session, outcome.appended);
+      if (outcome) return outcome;
+      await announce(session);
       return current(session.id, principalId);
     },
 
@@ -146,7 +145,7 @@ export function createParticipantMethods(
         !(await h.mayWriteSession(principalId, session))
       )
         return { status: "forbidden" };
-      const appended = await deps.sharedChats.rosterLock(session.threadRef, async () => {
+      await deps.sharedChats.rosterLock(session.threadRef, async () => {
         const member = (await deps.sessions.participantsOf(session.id)).find((id) => samePerson(id, memberId));
         await deps.sessions.unshareChat(
           tenant,
@@ -161,9 +160,9 @@ export function createParticipantMethods(
           scopeLabel: session.scopeId,
           detail: session.id,
         });
-        return member ? recordMembers(session, "removed", leaving ? member : principalId, [member]) : false;
+        if (member) await recordMembers(session, "removed", leaving ? member : principalId, [member]);
       });
-      await announce(session, appended, [memberId]);
+      await announce(session, [memberId]);
       return current(session.id, principalId);
     },
 

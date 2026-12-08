@@ -132,13 +132,6 @@ test("a person sees their own deliveries, session states and inbox items and nob
     "the shared state",
   );
   assert.deepEqual(state.data, { threadRef: "ch:C1:1.0", state: "idle", at: 2 });
-  const lineWritten = { threadRef: "ch:C1:2.0", state: "metadata", appended: true, at: 2 } as const;
-  built.sessionStateBus.emit({ ...lineWritten, participants: ["alice"] });
-  const roster = await until(
-    seen(alice, "session_state", (d) => d.threadRef === "ch:C1:2.0"),
-    "the roster change",
-  );
-  assert.deepEqual(roster.data, lineWritten);
   await until(
     seen(alice, "session_state", (d) => d.threadRef === "web:alice:t1"),
     "alice's own state",

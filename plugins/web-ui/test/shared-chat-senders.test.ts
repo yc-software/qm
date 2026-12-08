@@ -146,9 +146,9 @@ test("a roster change made while the chat is open shows its line without a reloa
     await h.boot();
     await h.sessionsReady();
     await settle(() => heard.length > 0);
-    const hear = (frame: object) => {
-      const base = { threadRef: session.threadRef, sessionId: session.id, state: "metadata", at: Date.now() };
-      for (const listener of heard) listener({ data: JSON.stringify({ ...base, ...frame }) });
+    const hear = () => {
+      const frame = { threadRef: session.threadRef, sessionId: session.id, state: "metadata", at: Date.now() };
+      for (const listener of heard) listener({ data: JSON.stringify(frame) });
     };
     const lines = () =>
       [...document.querySelectorAll(".members-note > span:last-child")].map((el) => el.textContent?.trim());
@@ -156,17 +156,14 @@ test("a roster change made while the chat is open shows its line without a reloa
       h.requests.flatMap((path) => (path.startsWith("/api/directory/resolve?q=") ? [path.split("=")[1]] : []));
 
     items.push(roster(1, "added", tess, [maya]));
-    hear({});
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.deepEqual(lines(), [], "a title change does not re-read the transcript");
-    hear({ appended: true });
+    hear();
     await settle(() => lines().length === 1);
     assert.deepEqual(lines(), ["You added Maya Chen"]);
     assert.deepEqual(facesAsked(), ["maya"]);
 
     const crowd = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, name: `Person ${i}` }));
     items.push(roster(2, "added", tess, crowd));
-    hear({ appended: true });
+    hear();
     await settle(() => lines().length === 2);
     assert.deepEqual(facesAsked(), ["maya", "p0", "p1"], "only the faces drawn are looked up");
   } finally {
