@@ -379,6 +379,8 @@ export interface App {
       seq: number | null;
       text: string;
       createdAt: number;
+      speakerId?: string;
+      speaker?: string;
       attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
     };
     goal?: GoalView;

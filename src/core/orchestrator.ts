@@ -90,6 +90,7 @@ import {
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
+  personSpokeTurn,
   runStarter,
 } from "./turn-origin.ts";
 import { resolveTurnFastMode, turnRuntimePurpose } from "./turn-options.ts";
@@ -576,8 +577,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         deps.identity.audienceIsAllInternal(conversation.audience) &&
         (conversation.kind === "dm" ||
           (!!conversation.publishMembers?.length && conversation.publishMembers.every((p) => p.type === "internal")));
-      const authoredDetection =
-        input.origin.kind === "ambient" && input.origin.live === true && conversation.kind !== "dm";
       const delegated =
         !external && deps.runs
           ? await delegatedAuthorization(input, { runs: deps.runs, sessions: deps.sessions })
@@ -611,7 +610,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personFireTurn =
         (!sessionTurn || delegatedOrigin !== undefined) &&
         isPersonFire({ origin: authorizationOrigin, botActor: input.botActor, actor, swarm: input.swarm });
-      const personSpoke = !sessionTurn && (humanTurn || authoredDetection);
+      const personSpoke = personSpokeTurn(input, conversation.kind);
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
       if (

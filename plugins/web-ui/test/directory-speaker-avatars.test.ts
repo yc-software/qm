@@ -33,11 +33,11 @@ test("speakers outside a project show their directory photo", async () => {
     h.releaseSessions();
     await h.boot();
     await h.sessionsReady();
-    const labels = () => [...document.querySelectorAll(".message-stack .user-row > .speaker-label")];
-    const srcs = () => labels().map((label) => label.querySelector("img")?.getAttribute("src") ?? null);
+    const rows = () => [...document.querySelectorAll(".message-stack .user-row")];
+    const srcs = () => rows().map((row) => row.querySelector(".inbox-avatar img")?.getAttribute("src") ?? null);
     for (let i = 0; i < 100 && !srcs()[0]; i++) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(srcs(), [photos["ada@example.com"], null]);
-    assert.match(labels()[1]!.textContent!, /DI\s+di/);
+    assert.match(rows()[1]!.textContent!, /DI\s+Di/);
   } finally {
     await h.close();
   }

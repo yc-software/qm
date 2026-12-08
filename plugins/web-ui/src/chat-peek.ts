@@ -5,7 +5,8 @@ import { fetchTranscript, itemsToMessages, messageText, TAIL_TURNS, type Transcr
 import { markedNear, plainText } from "./chat-row";
 import { appState } from "./shell-state";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
-import { collectReactions, fromSomeoneElse } from "./slack-view";
+import { collectReactions } from "./slack-view";
+import { fromSomeoneElse } from "./speaker-layout";
 import { cachedTranscript, storeTranscript } from "./transcript-cache";
 
 export interface PeekSubject {
