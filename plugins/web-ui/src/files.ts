@@ -6,13 +6,13 @@ import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
 import { api, ApiError, fileContentUrl } from "./core-bridge";
 import { isPlainLeftClick } from "./deep-link";
-import { createFileDragState } from "./file-drag";
 import {
   FILE_FACETS,
   fileFacet,
   fileListNeedsAllPages,
   fileLook,
   fileMatches,
+  mergeFileRows,
   type FileFilters,
   type FileItem,
   type FileRow,
@@ -20,17 +20,17 @@ import {
 } from "./file-list";
 import { openFilePreview } from "./file-open.ts";
 import {
+  fileDropVeil,
   filePreview,
   fileSheet,
   fileSourceLabel,
   fileTile,
-  fileTileOf,
-  neighbourTile,
+  fileTileKey,
+  isPlainKey,
   showFileTile,
   watchFilePeeks,
 } from "./file-tile";
-import { droppedFiles, queueUploads, uploadsInto, uploadsSending, type UploadView } from "./file-upload";
-import { carriesFiles } from "./folder-drop";
+import { fileDropZone, queueUploads, uploadsInto, uploadsSending, type UploadView } from "./file-upload";
 import { icon } from "./icons";
 import { listPageHeadTpl } from "./list-page";
 import { appState, syncUrlFromState } from "./shell";
@@ -60,13 +60,18 @@ function placeDropVeil(): void {
   filesHost?.style.setProperty("--files-drop-height", `${filesHost.clientHeight}px`);
 }
 
-const filesDrag = createFileDragState((dragging) => {
-  if (!filesHost) return;
-  placeDropVeil();
-  filesHost.classList.toggle("dragging", dragging);
-  if (dragging) filesHost.addEventListener("scroll", placeDropVeil);
-  else filesHost.removeEventListener("scroll", placeDropVeil);
-});
+const filesDrop = fileDropZone(
+  () => filesHost,
+  () => {
+    const scope = uploadScope();
+    return (files, troubles) => addFiles(files, troubles, scope);
+  },
+  (dragging) => {
+    placeDropVeil();
+    if (dragging) filesHost?.addEventListener("scroll", placeDropVeil);
+    else filesHost?.removeEventListener("scroll", placeDropVeil);
+  },
+);
 
 function fileScope(f: FileItem): string | null {
   return f.createdInScope ?? (f.ownerScopeId?.startsWith("personal:") ? f.ownerScopeId : null) ?? personalScopeId();
@@ -163,9 +168,9 @@ function drawFiles(): void {
   if (!filesHost || filesHost.parentElement !== appState.mainEl) {
     filesHost = document.createElement("div");
     filesHost.className = "pane files-page";
-    filesHost.addEventListener("dragenter", onFileDrag);
-    filesHost.addEventListener("dragover", onFileDrag);
-    filesHost.addEventListener("drop", onFileDrop);
+    filesHost.addEventListener("dragenter", filesDrop.over);
+    filesHost.addEventListener("dragover", filesDrop.over);
+    filesHost.addEventListener("drop", filesDrop.drop);
     filesHost.addEventListener("keydown", onFilesKey);
     appState.mainEl.replaceChildren(filesHost);
     moreWatch?.disconnect();
@@ -230,13 +235,7 @@ function drawFiles(): void {
             </div>`
           : nothing
       }
-      <div class="files-drop" aria-hidden="true">
-        <div class="files-drop-frame">
-          <span class="files-fan"><i></i><i></i><i></i></span>
-          <strong>Drop to add</strong>
-          <span>Folders arrive as a zip.</span>
-        </div>
-      </div>
+      ${fileDropVeil()}
     `,
     filesHost,
   );
@@ -246,16 +245,6 @@ function drawFiles(): void {
   if (more) moreWatch?.observe(more);
 }
 
-function tileOf(id: string): HTMLElement | null {
-  return filesHost ? fileTileOf(filesHost, id) : null;
-}
-
-function returnToTile(id: string | null): void {
-  const tile = id ? tileOf(id) : null;
-  tile?.focus({ preventScroll: true });
-  tile?.scrollIntoView({ block: "nearest" });
-}
-
 function showFile(file: FileRow, among: readonly FileRow[]): boolean {
   return showFileTile(
     filesHost,
@@ -263,10 +252,8 @@ function showFile(file: FileRow, among: readonly FileRow[]): boolean {
     among,
     (f) => filePreview(f, filePlace(f)),
     (shown) => {
-      const last = shownFileId;
       shownFileId = shown?.id ?? null;
       syncUrlFromState();
-      if (!shown) returnToTile(last);
     },
   );
 }
@@ -276,8 +263,7 @@ function openFile(event: MouseEvent, file: FileRow): void {
 }
 
 function onFilesKey(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
-  if (!filesHost?.isConnected) return;
+  if (!isPlainKey(event) || !filesHost?.isConnected) return;
   const target = event.target as HTMLElement;
   const search = filesHost.querySelector<HTMLInputElement>(".list-search input");
   if (target === search) {
@@ -285,19 +271,7 @@ function onFilesKey(event: KeyboardEvent): void {
     if (event.key === "ArrowDown") filesHost.querySelector<HTMLElement>("a.file-tile")?.focus();
     return;
   }
-  const tile = target.closest<HTMLElement>("a.file-tile");
-  if (tile && event.key === " ") {
-    event.preventDefault();
-    tile.click();
-    return;
-  }
-  if (tile && event.key.startsWith("Arrow")) {
-    const next = neighbourTile(filesHost, tile, event.key);
-    if (!next) return;
-    event.preventDefault();
-    next.focus();
-    return;
-  }
+  if (fileTileKey(filesHost, event)) return;
   if (
     event.key.length === 1 &&
     event.key !== " " &&
@@ -359,21 +333,6 @@ export function chooseFiles(add: (files: File[]) => void): void {
 
 const pickFiles = (): void => chooseFiles(addFiles);
 
-function onFileDrag(e: DragEvent): void {
-  if (!carriesFiles(e.dataTransfer)) return;
-  e.preventDefault();
-  if (e.type === "dragenter") filesDrag.enter(e);
-}
-
-function onFileDrop(e: DragEvent): void {
-  if (!carriesFiles(e.dataTransfer)) return;
-  e.preventDefault();
-  e.stopPropagation();
-  filesDrag.reset();
-  const scope = uploadScope();
-  void droppedFiles(e.dataTransfer).then(({ files, troubles }) => addFiles(files, troubles, scope));
-}
-
 function onFilesPaste(e: ClipboardEvent): void {
   if (!filesHost?.isConnected) return;
   if ((e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable], dialog")) return;
@@ -410,9 +369,7 @@ export async function fetchFilePage(
 }
 
 function mergeRows(rows: readonly FileRow[]): void {
-  const byId = new Map(fileRows.map((f) => [f.id, f]));
-  for (const row of rows) byId.set(row.id, row);
-  fileRows = [...byId.values()];
+  fileRows = mergeFileRows(fileRows, rows);
 }
 
 async function loadMoreFiles(): Promise<void> {

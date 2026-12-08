@@ -20,7 +20,7 @@ import { accountOf } from "../surfaces/contract.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { fileArtifactId, artifactPath, fileEtag, type FileArtifact } from "../files/file-artifact-store.ts";
+import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
@@ -94,7 +94,6 @@ export function createSessionMethods(
   | "unpinConversationItem"
   | "listFilesForViewer"
   | "uploadFileForViewer"
-  | "editFileForViewer"
   | "fileForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
@@ -390,7 +389,6 @@ export function createSessionMethods(
     return {
       name: art.name,
       mimetype: art.mimetype,
-      etag: fileEtag(opened.artifact),
       sizeBytes: opened.sizeBytes,
       stream: opened.stream,
       ...(range ? { range } : {}),
@@ -859,20 +857,6 @@ export function createSessionMethods(
         scopeLabel: createdInScope,
       });
       return toFileItem(artifact);
-    },
-
-    async editFileForViewer(tenant, id, principalId, input) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, false);
-      if (!art) return "not_found";
-      if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
-      const edited =
-        fileEtag(art) === input.ifMatch
-          ? await deps.files.replaceContent(tenant, art, input.data, {
-              editedBy: principalId,
-              maxBytes: MAX_ATTACHMENT_BYTES,
-            })
-          : null;
-      return edited ? { file: toFileItem(edited), etag: fileEtag(edited) } : "stale";
     },
 
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {

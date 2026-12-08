@@ -70,7 +70,6 @@ const app = {
       ? {
           name: "cut.pdf",
           mimetype: "application/pdf",
-          etag: '"cut"',
           sizeBytes: 1_000_000,
           stream: Readable.from(
             (async function* () {

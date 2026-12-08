@@ -571,12 +571,6 @@ export interface App {
     principalId: string,
     input: { scopeId?: ScopeId; name: string; mimetype?: string; data: AsyncIterable<Uint8Array> },
   ): Promise<FileListItem | null>;
-  editFileForViewer(
-    tenant: Tenant,
-    id: string,
-    principalId: string,
-    input: { ifMatch: string; data: AsyncIterable<Uint8Array> },
-  ): Promise<{ file: FileListItem; etag: string } | "not_found" | "forbidden" | "stale">;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,
@@ -1016,7 +1010,6 @@ interface FileListItem {
   sizeBytes: number;
   direction: "in" | "out";
   createdAt: number;
-  updatedAt: number;
   createdInScope?: ScopeId;
   openable: boolean;
 }
@@ -1030,7 +1023,6 @@ export interface FileListPage {
 interface OpenedFile {
   name: string;
   mimetype: string;
-  etag: string;
   sizeBytes: number;
   stream: Readable;
   range?: ByteRange;
@@ -1069,7 +1061,6 @@ export function toFileItem(a: FileArtifact): FileListItem {
     sizeBytes: a.sizeBytes,
     direction: a.direction,
     createdAt: a.createdAt,
-    updatedAt: a.updatedAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
   };

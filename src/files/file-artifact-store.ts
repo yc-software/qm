@@ -26,8 +26,6 @@ export interface FileArtifact {
   enabled: boolean;
 }
 
-export const fileEtag = (file: Pick<FileArtifact, "blobKey">): string => `"${file.blobKey}"`;
-
 export interface PutFileInput {
   id: string;
   ownerScopeId: ScopeId;
@@ -100,13 +98,6 @@ export interface FileArtifactStore {
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
   setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
-
-  replaceContent(
-    tenant: Tenant,
-    held: FileArtifact,
-    data: ByteSource,
-    opts: { editedBy: string; maxBytes: number },
-  ): Promise<FileArtifact | null>;
 
   delete(id: string): Promise<void>;
 }

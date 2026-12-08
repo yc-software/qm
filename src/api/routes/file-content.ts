@@ -86,7 +86,6 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
     "content-type": contentType,
     "content-length": String(range ? range.end - range.start + 1 : sizeBytes),
     "accept-ranges": "bytes",
-    etag: opened.etag,
     ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${sizeBytes}` } : {}),
     "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(opened.name)}`,
     "content-security-policy":

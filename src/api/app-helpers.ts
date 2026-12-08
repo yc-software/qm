@@ -835,8 +835,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
-      const handles = await deps.acl.handlesFor(tenant, myScopes);
       const ownedScopes = new Set(myScopes);
+      const handles =
+        opts?.ownerScope && ownedScopes.has(opts.ownerScope) ? [] : await deps.acl.handlesFor(tenant, myScopes);
       return toPage(
         await deps.files.listDocuments(myScopes, toRefs(handles), {
           ...opts,

@@ -9,7 +9,6 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
-import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const ORG = "default-org";
@@ -291,56 +290,36 @@ test("uploadFileForViewer to a shared context is visible to another context memb
   assert.deepEqual(await drain((await app.openFileForViewer(tenant, file!.id, "U2", false))!.stream), PNG);
 });
 
-test("a bot's files follow the bot's access list: members read, editors add and edit, others get nothing", async () => {
-  const database = testDatabaseUrl();
-  const files = createPostgresFileArtifactStore(database, createMemoryDurableByteStore());
+test("a bot's files follow the bot's access list: members read, editors add, others get nothing", async () => {
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
   const app = makeUploadApp(files, acl, { U1: "write", U2: "read" });
   const bot = scopeId("persona", "B1");
-  const upload = (who: string, text: string, name = "plan.md") =>
-    app.uploadFileForViewer(tenant, who, { scopeId: bot, name, data: chunks(Buffer.from(text)) });
-  const edit = (who: string, text: string, ifMatch: string) =>
-    app.editFileForViewer(tenant, file!.id, who, { ifMatch, data: chunks(Buffer.from(text)) });
+  const upload = (who: string) =>
+    app.uploadFileForViewer(tenant, who, { scopeId: bot, name: "plan.md", data: chunks(Buffer.from("v1")) });
   const held = async (who: string) => {
     const page = await app.listFilesForViewer(tenant, who, { ownerScope: bot });
     return [...page.owned, ...page.shared].map((f) => f.id);
   };
   const read = async (who: string) => {
     const opened = await app.openFileForViewer(tenant, file!.id, who, false);
-    return opened ? { text: (await drain(opened.stream)).toString(), etag: opened.etag } : null;
+    return opened ? (await drain(opened.stream)).toString() : null;
   };
 
   await app.uploadFileForViewer(tenant, "U1", { name: "mine.txt", data: chunks(Buffer.from("mine")) });
-  const file = await upload("U1", "v1");
+  const file = await upload("U1");
   assert.equal(file!.ownerScopeId, bot);
-  assert.equal(await upload("U2", "reader"), null);
-  assert.equal(await upload("U3", "stranger"), null);
+  assert.equal(await upload("U2"), null);
+  assert.equal(await upload("U3"), null);
 
   assert.deepEqual(await held("U1"), [file!.id]);
   assert.deepEqual(await held("U2"), [file!.id]);
   assert.deepEqual(await held("U3"), []);
-  const v1 = (await read("U2"))!;
-  assert.equal(v1.text, "v1");
+  assert.equal(await read("U2"), "v1");
   assert.equal(await read("U3"), null);
 
-  assert.equal(await edit("U2", "reader edit", v1.etag), "forbidden");
-  assert.equal(await edit("U3", "stranger edit", v1.etag), "not_found");
-  const edited = await edit("U1", "v2 is longer", v1.etag);
-  const v2 = (await read("U2"))!;
-  assert.ok(typeof edited !== "string" && edited.file.updatedAt > file!.updatedAt);
-  assert.deepEqual(edited, { file: { ...file!, sizeBytes: 12, updatedAt: edited.file.updatedAt }, etag: v2.etag });
-  assert.equal(await edit("U1", "lost update", v1.etag), "stale");
-  assert.equal(v2.text, "v2 is longer");
-  const audited = await createPostgresAuditLog(database).tail(tenant, { limit: 5, action: "file.edit" });
-  assert.deepEqual(
-    audited.map((e) => [e.principalId, e.scopeLabel]),
-    [["U1", bot]],
-  );
-
-  const twin = await upload("U1", "v2 is longer", "twin.md");
-  assert.deepEqual(await held("U2"), [twin!.id, file!.id]);
   await acl.grant(tenant, {
     ownerScopeId: bot,
     ref: file!.id,
@@ -349,7 +328,7 @@ test("a bot's files follow the bot's access list: members read, editors add and 
     grantedBy: "U1",
   });
   assert.deepEqual(await held("U3"), [file!.id]);
-  assert.equal(await edit("U3", "granted reader edit", v2.etag), "forbidden");
+  assert.equal(await read("U3"), "v1");
 });
 
 test("scoped file listing pages within the requested context", async () => {

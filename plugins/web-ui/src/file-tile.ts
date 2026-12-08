@@ -31,14 +31,9 @@ interface PeekFile {
   id: string;
   name: string;
   mimetype: string;
-  updatedAt?: number;
 }
 
-const peeks = new Map<string, { of: number | undefined; peek: Peek }>();
-const peekOf = (file: PeekFile): Peek | undefined => {
-  const held = peeks.get(file.id);
-  return held && held.of === file.updatedAt ? held.peek : undefined;
-};
+const peeks = new Map<string, Peek>();
 const seenVideos = new Set<string>();
 const blankPictures = new Set<string>();
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -57,8 +52,7 @@ function drawPeeks(): void {
 }
 
 async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
-  const hold = (peek: Peek): void => void peeks.set(file.id, { of: file.updatedAt, peek });
-  hold("pending");
+  peeks.set(file.id, "pending");
   try {
     const response = await webFetch(fileContentUrl(file.id, file.name), {
       headers: { range: `bytes=0-${PEEK_BYTES - 1}` },
@@ -66,10 +60,10 @@ async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
     if (!response.ok) throw new Error(`File ${file.id} peek returned ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, PEEK_BYTES);
     const peek = await sheetPeek(kind, new TextDecoder().decode(bytes, { stream: true }));
-    hold(peek.title || peek.lines.length || peek.cells.length ? peek : "missing");
+    peeks.set(file.id, peek.title || peek.lines.length || peek.cells.length ? peek : "missing");
   } catch (error) {
     swallow("web:file_peek", error);
-    hold("missing");
+    peeks.set(file.id, "missing");
   }
   drawPeeks();
 }
@@ -89,7 +83,7 @@ export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], re
           watch.unobserve(entry.target);
           const file = peekFiles.get((entry.target as HTMLElement).dataset.file ?? "");
           const kind = file && filePreviewKind(file.name, file.mimetype);
-          if (file && kind && !peekOf(file)) void loadPeek(file, kind);
+          if (file && kind && !peeks.has(file.id)) void loadPeek(file, kind);
           if (file && (entry.target as HTMLElement).dataset.video !== undefined) {
             seenVideos.add(file.id);
             drawPeeks();
@@ -100,8 +94,7 @@ export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], re
     );
   }
   for (const tile of root.querySelectorAll<HTMLElement>(".file-tile[data-peek], .file-tile[data-video]")) {
-    const file = peekFiles.get(tile.dataset.file ?? "");
-    if (!file || !peekOf(file)) peekWatch!.observe(tile);
+    if (!peeks.has(tile.dataset.file ?? "")) peekWatch!.observe(tile);
   }
 }
 
@@ -186,7 +179,7 @@ function tileView(file: FileRow, look: FileLook, redraw: () => void): TemplateRe
     />`;
   if (file.openable && look === "video" && seenVideos.has(file.id))
     return html`${videoThumb(src, "file-tile-play", undefined, showLength)}<span class="file-tile-length"></span>`;
-  return sheet(file.name, look, file.sizeBytes, file.openable ? peekOf(file) : "missing");
+  return sheet(file.name, look, file.sizeBytes, file.openable ? peeks.get(file.id) : "missing");
 }
 
 function fileWhen(createdAt: number): string {
@@ -325,19 +318,57 @@ export function showFileTile<T extends FileRow>(
   onShow?: (shown: T | null) => void,
 ): boolean {
   const rows = among.includes(file) ? among.filter((f) => f.openable) : [file];
+  const tileOf = (shown: T): HTMLElement | null => (root ? fileTileOf(root, shown.id) : null);
+  let last: T | null = null;
   return openFilePreviews(rows.map(preview), rows.indexOf(file), {
-    originOf: (index) => (root ? fileTileOf(root, rows[index]!.id) : null)?.querySelector(".file-tile-view") ?? null,
-    ...(onShow ? { onShow: (index) => onShow(index === null ? null : rows[index]!) } : {}),
+    originOf: (index) => tileOf(rows[index]!)?.querySelector(".file-tile-view") ?? null,
+    onShow: (index) => {
+      const shown = index === null ? null : rows[index]!;
+      onShow?.(shown);
+      const tile = shown || !last ? null : tileOf(last);
+      tile?.focus({ preventScroll: true });
+      tile?.scrollIntoView({ block: "nearest" });
+      last = shown;
+    },
   });
 }
 
-export function fileTileOf(root: HTMLElement, id: string): HTMLElement | null {
+export const fileDropVeil = (): TemplateResult =>
+  html`<div class="files-drop" aria-hidden="true">
+    <div class="files-drop-frame">
+      <span class="files-fan"><i></i><i></i><i></i></span>
+      <strong>Drop to add</strong>
+      <span>Folders arrive as a zip.</span>
+    </div>
+  </div>`;
+
+export const isPlainKey = (event: KeyboardEvent): boolean =>
+  !(event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey);
+
+export function fileTileKey(root: HTMLElement, event: KeyboardEvent): boolean {
+  const tile = isPlainKey(event) ? (event.target as HTMLElement).closest<HTMLElement>("a.file-tile") : null;
+  if (!tile) return false;
+  if (event.key === " ") {
+    event.preventDefault();
+    tile.click();
+    return true;
+  }
+  if (!event.key.startsWith("Arrow")) return false;
+  const next = neighbourTile(root, tile, event.key);
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
+  return true;
+}
+
+function fileTileOf(root: HTMLElement, id: string): HTMLElement | null {
   return (
     [...root.querySelectorAll<HTMLElement>(".file-tile[data-file]")].find((tile) => tile.dataset.file === id) ?? null
   );
 }
 
-export function neighbourTile(root: HTMLElement, from: HTMLElement, key: string): HTMLElement | null {
+function neighbourTile(root: HTMLElement, from: HTMLElement, key: string): HTMLElement | null {
   const tiles = [...root.querySelectorAll<HTMLElement>("a.file-tile")];
   const at = tiles.indexOf(from);
   if (key === "ArrowLeft" || key === "ArrowRight") return tiles[at + (key === "ArrowLeft" ? -1 : 1)] ?? null;

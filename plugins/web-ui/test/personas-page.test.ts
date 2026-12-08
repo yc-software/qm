@@ -63,6 +63,11 @@ let personaPins: Record<
   }>
 > = {};
 let personaGate: Promise<unknown> = Promise.resolve();
+let uploadGate: Promise<unknown> = Promise.resolve();
+let fileListGate: Promise<unknown> = Promise.resolve();
+let boFiles = [
+  { id: "f1", name: "plan.md", mimetype: "text/markdown", sizeBytes: 9, direction: "in", createdAt: 5, openable: true },
+];
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -209,22 +214,15 @@ const { vite, dom, close } = await browserEnv({
         effective: { modelId: "alpha" },
         scopeOverride: null,
       });
-    if (path.startsWith("/api/files?"))
-      return json({
-        owned: path.includes("p-bo")
-          ? [
-              {
-                id: "f1",
-                name: "plan.md",
-                mimetype: "text/markdown",
-                sizeBytes: 9,
-                direction: "in",
-                createdAt: 5,
-                openable: true,
-              },
-            ]
-          : [],
+    if (path.startsWith("/api/files/upload"))
+      return uploadGate.then(() => {
+        boFiles = [{ ...boFiles[0]!, id: "f2", name: "new.txt", createdAt: 9 }, ...boFiles];
+        return json({ file: boFiles[0] });
       });
+    if (path.startsWith("/api/files?")) {
+      const owned = path.includes("p-bo") ? boFiles : [];
+      return fileListGate.then(() => json({ owned }));
+    }
     return json({});
   },
 });
@@ -692,17 +690,21 @@ test("the only owner's row renders a static Owner label with no role menu, until
 
 test("a bot's Files tab lists the files it holds, and only an editor can add to them", async () => {
   const { main } = await mountPage();
-  const filesOf = async (name: string) => {
-    openBot(main, name);
-    await settle();
-    calls = [];
+  const names = () => [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent);
+  const showFiles = async () => {
     [...main.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
       .find((tab) => tab.textContent!.trim() === "Files")!
       .click();
     await settle();
+  };
+  const filesOf = async (name: string) => {
+    openBot(main, name);
+    await settle();
+    calls = [];
+    await showFiles();
     return {
       asked: calls[0]?.path,
-      names: [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent),
+      names: names(),
       canAdd: Boolean(main.querySelector(".bot-files-add")),
       composer: Boolean(main.querySelector(".bot-compose")),
     };
@@ -713,6 +715,23 @@ test("a bot's Files tab lists the files it holds, and only an editor can add to 
     canAdd: true,
     composer: false,
   });
+  const release: Array<() => void> = [];
+  uploadGate = new Promise<void>((sent) => release.push(sent));
+  main.querySelector(".bot-files")!.dispatchEvent(
+    Object.assign(new window.Event("drop", { bubbles: true, cancelable: true }), {
+      dataTransfer: { types: ["Files"], items: [], files: [new File(["x"], "new.txt")] },
+    }),
+  );
+  await settle();
+  fileListGate = new Promise<void>((listed) => release.push(listed));
+  await showFiles();
+  fileListGate = Promise.resolve();
+  assert.equal(main.querySelectorAll(".file-tile.uploading").length, 1);
+  for (const done of release) {
+    done();
+    await settle();
+  }
+  assert.deepEqual(names(), ["new.txt", "plan.md"]);
   main.querySelector<HTMLButtonElement>(".context-back")!.click();
   await settle();
   const reader = await filesOf("Cy");

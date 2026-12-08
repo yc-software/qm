@@ -95,16 +95,14 @@ export function createPostgresFileArtifactStore(
       filters.push(`name = $${params.length}::text`);
     }
     const visible = `SELECT * FROM file_artifacts WHERE ${filters.join(" AND ")}`;
-    const place = "COALESCE(created_in_scope, owner_scope_id)";
-    const copy = `CASE WHEN split_part(owner_scope_id, ':', 1) = 'persona' THEN 'id:' || id
-                       ELSE COALESCE(sha256, 'id:' || id) END`;
     const documents =
       sharedRefs === undefined
         ? visible
         : `
-      SELECT DISTINCT ON (${place}, ${copy}) *
+      SELECT DISTINCT ON (COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id)) *
       FROM (${visible}) visible
-      ORDER BY ${place}, ${copy}, (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
+      ORDER BY COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id),
+               (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
     let pageFilter = "";
     if (cursor) {
       params.push(cursor.createdAt, cursor.id);
@@ -230,23 +228,6 @@ export function createPostgresFileArtifactStore(
         "UPDATE file_artifacts SET owner_scope_id = $3, updated_at = $4 WHERE tenant_id = $1 AND id = $2",
         [tenant.id, id, ownerScopeId, Date.now()],
       );
-    },
-
-    async replaceContent(tenant, held, data, opts) {
-      const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes: opts.maxBytes });
-      const rows = await forTenant(tenant).q(
-        `WITH edited AS (
-           UPDATE file_artifacts
-              SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = GREATEST($6, updated_at + 1)
-            WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 RETURNING *
-         ), audited AS (
-           INSERT INTO audit_log (tenant_id, at, principal_id, action, resource, scope_label)
-           SELECT tenant_id, $6, $8, 'file.edit', path, owner_scope_id FROM edited
-         )
-         SELECT * FROM edited`,
-        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, opts.editedBy],
-      );
-      return rows[0] ? rowToArtifact(rows[0]) : null;
     },
 
     async delete(id) {
