@@ -17,7 +17,6 @@ import { appView, type App, type DeployInput, type RedeployInput } from "../app.
 import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
 import { escapeHtml, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
-import { verificationKeys } from "../../auth/signed-token.ts";
 import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verifyOrReject } from "../http.ts";
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../auth/portal-identity.ts";
 import { audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
@@ -85,7 +84,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     !(await verifyOrReject(
       req,
       res,
-      verificationKeys(secret, deps.signingSecretPrevious),
+      ctx.signingKeys,
       auth,
       canonicalPayload(method, pathname + url.search, principal),
       false,
@@ -143,7 +142,7 @@ function adminAppProxyParts(pathname: string): { id: string; subPath: string } |
 }
 
 async function proxyAdminApp(ctx: BaseCtx): Promise<void> {
-  const { req, res, app, deps, secret, auth, url, pathname, method } = ctx;
+  const { req, res, app, deps, auth, url, pathname, method } = ctx;
   const parts = adminAppProxyParts(pathname);
   if (!parts) return sendJson(res, 404, { error: "not_found" });
   const actorHeader = (req.headers["x-admin-actor"] as string) ?? "";
@@ -151,7 +150,7 @@ async function proxyAdminApp(ctx: BaseCtx): Promise<void> {
     !(await verifyOrReject(
       req,
       res,
-      verificationKeys(secret, deps.signingSecretPrevious),
+      ctx.signingKeys,
       auth,
       canonicalPayload(method, pathname + url.search, actorHeader),
       false,
@@ -1251,9 +1250,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
   let access: Awaited<ReturnType<typeof verifyDeployGitAccess>> = null;
   if (ctx.secret) {
     const token = gitTokenFrom(ctx);
-    access = token
-      ? await verifyDeployGitAccess(verificationKeys(ctx.secret, ctx.deps.signingSecretPrevious)!, token)
-      : null;
+    access = token ? await verifyDeployGitAccess(ctx.signingKeys!, token) : null;
     if (!access) return rejectGitAuth(ctx.res);
     if (access.deploymentId !== parts.id)
       return sendJson(ctx.res, 403, { error: "forbidden", message: "token is for a different app" });

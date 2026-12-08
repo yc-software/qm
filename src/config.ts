@@ -461,7 +461,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       );
   }
   const capabilitySecretPrevious =
-    env.CAPABILITY_SECRET === undefined ? env.CORE_SIGNING_SECRET_PREVIOUS : env.CAPABILITY_SECRET_PREVIOUS;
+    env.CAPABILITY_SECRET_PREVIOUS ??
+    (env.CAPABILITY_SECRET === undefined ? env.CORE_SIGNING_SECRET_PREVIOUS : undefined);
   const token = env.SPEND_EXPORT_TOKEN;
   if (token) {
     const reused = Object.entries(env).some(([name, value]) => name !== "SPEND_EXPORT_TOKEN" && value === token);

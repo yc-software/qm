@@ -1076,4 +1076,5 @@ test("capability tokens inherit the previous core signing secret only while CAPA
       .capabilitySecretPrevious,
     "cap-old",
   );
+  assert.equal(loadConfig({ ...env, CAPABILITY_SECRET_PREVIOUS: "cap-old" }).capabilitySecretPrevious, "cap-old");
 });

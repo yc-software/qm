@@ -20,6 +20,8 @@ export interface BaseCtx {
   app: App;
   deps: ServerDeps;
   secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   allowUnsignedSourceAuth: boolean;
   url: URL;

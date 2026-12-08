@@ -1,7 +1,6 @@
 import { getSentEmail, listSentEmails } from "../../connectors/gmail-sent.ts";
 import { GmailApiError } from "../../connectors/gmail-api.ts";
 import { orgId as configOrgId } from "../../config.ts";
-import { verificationKeys } from "../../auth/signed-token.ts";
 import {
   authorizeUrl,
   exchangeCode,
@@ -31,25 +30,27 @@ import { forInboxLoopsPeople } from "./loops.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60_000;
-function oauthStateKeys(deps: ServerDeps, signingSecret: string | undefined): string[] {
-  const keys = deps.oauthStateSecret
-    ? [deps.oauthStateSecret]
-    : verificationKeys(signingSecret, deps.signingSecretPrevious);
+function oauthStateKeys(deps: ServerDeps, signingKeys: string[] | undefined): string[] {
+  const keys = deps.oauthStateSecret ? [deps.oauthStateSecret] : signingKeys;
   if (!keys) throw new Error("OAuth state secret required");
   return keys;
 }
 
 type OAuthFlowContext = Omit<OAuthState, "issuedAt" | "nonce">;
 
-function beginOAuthFlow(deps: ServerDeps, secret: string | undefined, state: OAuthFlowContext): Promise<string> {
+function beginOAuthFlow(deps: ServerDeps, signingKeys: string[] | undefined, state: OAuthFlowContext): Promise<string> {
   if (deps.oauthFlows) return deps.oauthFlows.start(state);
-  return sealOAuthState(state, { secret: oauthStateKeys(deps, secret)[0]! });
+  return sealOAuthState(state, { secret: oauthStateKeys(deps, signingKeys)[0]! });
 }
 
-async function resumeOAuthFlow(deps: ServerDeps, secret: string | undefined, param: string): Promise<OAuthState> {
+async function resumeOAuthFlow(
+  deps: ServerDeps,
+  signingKeys: string[] | undefined,
+  param: string,
+): Promise<OAuthState> {
   const stored = deps.oauthFlows ? await deps.oauthFlows.finish(param) : null;
   if (stored) return stored;
-  return openOAuthState(param, { secret: oauthStateKeys(deps, secret), maxAgeMs: OAUTH_STATE_MAX_AGE_MS });
+  return openOAuthState(param, { secret: oauthStateKeys(deps, signingKeys), maxAgeMs: OAUTH_STATE_MAX_AGE_MS });
 }
 
 function parseAccountType(v: string | null | undefined): AccountType {
@@ -156,7 +157,7 @@ async function connectorProviderStatus(
 }
 
 async function oauthCallback(ctx: BaseCtx): Promise<void> {
-  const { deps, secret, url, res } = ctx;
+  const { deps, url, res } = ctx;
   const provider = parseOAuthRoute(ctx.pathname)!.provider;
   const code = url.searchParams.get("code") ?? "";
   const stateParam = url.searchParams.get("state") ?? "";
@@ -165,7 +166,7 @@ async function oauthCallback(ctx: BaseCtx): Promise<void> {
   if (!code || !stateParam) return sendJson(res, 400, { error: "bad_request", message: "code and state required" });
   let state;
   try {
-    state = await resumeOAuthFlow(deps, secret, stateParam);
+    state = await resumeOAuthFlow(deps, ctx.signingKeys, stateParam);
     if (state.provider !== provider) throw new Error("OAuth provider mismatch");
     if (state.orgId !== undefined && state.orgId !== configOrgId()) {
       throw new Error("OAuth state is for a different org");
@@ -234,7 +235,7 @@ async function principalHasProvider(
 }
 
 async function consentRedeem(ctx: ApiCtx): Promise<void> {
-  const { res, deps, secret, url } = ctx;
+  const { res, deps, url } = ctx;
   const clicker = personKey(ctx.actor?.p);
   if (!clicker) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
   const linkId = decodeURIComponent(ctx.params.linkId ?? "");
@@ -270,7 +271,7 @@ async function consentRedeem(ctx: ApiCtx): Promise<void> {
     }
     const returnTo = safeReturnTo(url.searchParams.get("returnTo")) ?? rec.returnTo;
     const codeVerifier = oauthProvider(rec.provider)?.pkce ? generateCodeVerifier() : undefined;
-    const state = await beginOAuthFlow(deps, secret, {
+    const state = await beginOAuthFlow(deps, ctx.signingKeys, {
       provider: rec.provider,
       principalId: rec.principalId,
       redirectUri: rec.redirectUri,
@@ -419,7 +420,7 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
 }
 
 async function startOAuth(ctx: ApiCtx, start: OAuthStart): Promise<void> {
-  const { res, deps, secret } = ctx;
+  const { res, deps } = ctx;
   const provider = oauthProvider(start.provider);
   if (!provider)
     return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${start.provider}` });
@@ -435,7 +436,7 @@ async function startOAuth(ctx: ApiCtx, start: OAuthStart): Promise<void> {
       });
     }
     const codeVerifier = provider.pkce ? generateCodeVerifier() : undefined;
-    const state = await beginOAuthFlow(deps, secret, {
+    const state = await beginOAuthFlow(deps, ctx.signingKeys, {
       provider: start.provider,
       principalId,
       redirectUri,

@@ -67,6 +67,8 @@ function ctx(
     app: {} as BaseCtx["app"],
     deps,
     secret: "git-http-broker-test",
+    signingKeys: ["git-http-broker-test"],
+    capabilityKeys: ["git-http-broker-test"],
     tenant: testTenant,
     auth: null,
     allowUnsignedSourceAuth: false,
