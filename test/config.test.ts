@@ -1067,9 +1067,9 @@ test("a workspace provisioner needs a strong signing secret and no deployment mo
   );
 });
 
-test("capability tokens rotate with the core signing secret until CAPABILITY_SECRET is set", () => {
+test("rotating with a previous secret requires a separate CAPABILITY_SECRET", () => {
   const env = { CORE_SIGNING_SECRET: "core-new", CORE_SIGNING_SECRET_PREVIOUS: "core-old" };
-  assert.equal(loadConfig(env).capabilitySecretPrevious, "core-old");
+  assert.throws(() => loadConfig(env), /needs a separate CAPABILITY_SECRET/);
+  assert.throws(() => loadConfig({ CORE_SIGNING_SECRET: "core-new", CAPABILITY_SECRET_PREVIOUS: "x" }), /separate/);
   assert.equal(loadConfig({ ...env, CAPABILITY_SECRET: "cap-new" }).capabilitySecretPrevious, undefined);
-  assert.throws(() => loadConfig({ ...env, CAPABILITY_SECRET_PREVIOUS: "cap-old" }), /needs CAPABILITY_SECRET/);
 });

@@ -460,14 +460,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         "AWS_ENDPOINT_URL_S3 must be an HTTP or HTTPS URL without credentials, query parameters, or a fragment",
       );
   }
-  if (env.CAPABILITY_SECRET_PREVIOUS && env.CAPABILITY_SECRET === undefined)
-    throw new Error(
-      "CAPABILITY_SECRET_PREVIOUS needs CAPABILITY_SECRET; while capability tokens are signed with CORE_SIGNING_SECRET, rotate it with CORE_SIGNING_SECRET_PREVIOUS",
-    );
-  const [capabilitySecret, capabilitySecretPrevious] =
-    env.CAPABILITY_SECRET === undefined
-      ? [env.CORE_SIGNING_SECRET, env.CORE_SIGNING_SECRET_PREVIOUS]
-      : [env.CAPABILITY_SECRET, env.CAPABILITY_SECRET_PREVIOUS];
+  if ((env.CORE_SIGNING_SECRET_PREVIOUS || env.CAPABILITY_SECRET_PREVIOUS) && !env.CAPABILITY_SECRET)
+    throw new Error("rotating with *_PREVIOUS secrets needs a separate CAPABILITY_SECRET");
   const token = env.SPEND_EXPORT_TOKEN;
   if (token) {
     const reused = Object.entries(env).some(([name, value]) => name !== "SPEND_EXPORT_TOKEN" && value === token);
@@ -700,8 +694,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       (numEnvStrict("MONITOR_HEARTBEAT_SEC", env.MONITOR_HEARTBEAT_SEC) ?? CONFIG_DEFAULTS.monitorHeartbeatSec) * 1000,
     ...(env.CORE_SIGNING_SECRET ? { signingSecret: env.CORE_SIGNING_SECRET } : {}),
     ...(env.CORE_SIGNING_SECRET_PREVIOUS ? { signingSecretPrevious: env.CORE_SIGNING_SECRET_PREVIOUS } : {}),
-    ...(capabilitySecretPrevious ? { capabilitySecretPrevious } : {}),
-    ...(capabilitySecret ? { capabilitySecret } : {}),
+    ...(env.CAPABILITY_SECRET_PREVIOUS ? { capabilitySecretPrevious: env.CAPABILITY_SECRET_PREVIOUS } : {}),
+    ...((env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET)
+      ? { capabilitySecret: env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET }
+      : {}),
     ...((env.PORTAL_IDENTITY_SECRET ?? env.CORE_SIGNING_SECRET)
       ? { portalIdentitySecret: env.PORTAL_IDENTITY_SECRET ?? env.CORE_SIGNING_SECRET }
       : {}),
