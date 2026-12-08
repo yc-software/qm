@@ -18,7 +18,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { turnEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { runAbortable } from "./exec-kill.ts";
@@ -523,11 +523,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
         ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.memoryGb));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(opts.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,

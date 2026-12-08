@@ -8,7 +8,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript } from "./sandbox-env.ts";
+import { commandScript, turnEnv } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createBackendBlobStaging,
@@ -78,6 +78,7 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   executionRoleArn?: string;
   ingressConnectorArns?: string[];
   egressConnectorArns?: string[];
+  egressProxyUrl?: string;
   s3Bucket: string;
   s3Prefix?: string;
   agentPort?: number;
@@ -329,7 +330,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
-    egressEnforcement: "none",
+    egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
       os: "Amazon Linux 2023, glibc",
       runtimes: ["Node 24", "Python 3 (venv on PATH)"],
@@ -432,14 +433,14 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       endpointById.set(id, body.endpoint);
       const coldStart = body.coldStart;
 
-      const env = provOpts?.env && Object.keys(provOpts.env).length ? provOpts.env : undefined;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id,
         rootDir: WORKSPACE_DIR,
         homeDir: HOME_DIR,
         coldStart,
         ...(scratch ? { scratch: true } : {}),
-        ...(env ? { env } : {}),
+        ...(Object.keys(env).length ? { env } : {}),
       };
 
       activeByMicrovm.set(id, (activeByMicrovm.get(id) ?? 0) + 1);

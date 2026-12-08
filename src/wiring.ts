@@ -1141,6 +1141,10 @@ export function buildApp(
   };
   const buildAws = (): Sandbox => {
     if (!config.awsSandbox.s3Bucket) throw new Error("SANDBOX_BACKEND=aws requires AWS_SANDBOX_S3_BUCKET");
+    if (config.awsSandbox.egressProxyUrl && !config.awsSandbox.egressConnectorArns?.length)
+      throw new Error(
+        "EGRESS_PROXY_URL applies to the aws sandbox backend but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs would get open internet egress that bypasses the proxy. Set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy, or list aws in EGRESS_PROXY_EXEMPT_BACKENDS.",
+      );
     return createAwsSandbox({
       imageFor: sandboxImageFor,
       ...config.awsSandbox,
