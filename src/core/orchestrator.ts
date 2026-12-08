@@ -75,7 +75,14 @@ import type {
   PendingApproval,
   PendingApprovalRecord,
 } from "../types.ts";
-import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeLabel } from "../types.ts";
+import {
+  actsAsScope,
+  isSharedScope,
+  isSystemActor,
+  scopeId as toScopeId,
+  personalScope,
+  scopeLabel,
+} from "../types.ts";
 import {
   desktopClientForTurn,
   introducesUser,
@@ -3116,6 +3123,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           useMemory,
           turnInput,
           reply,
+          ...(!external &&
+          isSharedScope(notebookScopeId) &&
+          !effectiveSurface?.capabilities.mirrored &&
+          importedOverheard.length
+            ? { overheard: importedOverheard }
+            : {}),
           spine,
         });
 

@@ -219,7 +219,12 @@ export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
-  oneShot?(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined>;
+  oneShot?(
+    systemPrompt: string,
+    prompt: string,
+    purpose?: ModelRequestPurpose,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,
     prompt: string,

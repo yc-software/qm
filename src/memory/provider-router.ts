@@ -189,6 +189,16 @@ export function createRoutedMemoryService(opts: {
       return routes.flatMap((route, index) => tagged(route, batches[index]!));
     },
 
+    async allowsAutomaticNotebookCapture(scopes) {
+      return new Set(
+        scopes.filter((scopeId) =>
+          routesFor(scopeId).some(
+            (route) => captureAllowed(route.capture, "automatic") && Boolean(providerFor(route).facts),
+          ),
+        ),
+      );
+    },
+
     async capture(scopeId, facts, at, by, context) {
       const mode = context?.mode ?? "explicit";
       const routes = routesFor(scopeId).filter((route) => captureAllowed(route.capture, mode));

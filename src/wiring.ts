@@ -72,6 +72,7 @@ import {
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
 import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
 import { createDirectFileUploads, type DirectFileUploads } from "./files/direct-file-upload.ts";
@@ -2452,7 +2453,11 @@ export function buildApp(
       createdAt: Date.now(),
     }));
   };
-  const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, { liveFallback });
+  const passiveMemoryEnabled = config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only";
+  const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, {
+    liveFallback,
+    claimMemoryOnIngest: !passiveMemoryEnabled,
+  });
   const channelPolicy: ChannelPolicyStore = createPostgresChannelPolicyStore(databaseUrl);
   const ambientJudgments: AmbientJudgmentStore = createPostgresAmbientJudgmentStore(databaseUrl);
   const ackEmojiPicks: AckEmojiPickStore = createPostgresAckEmojiPickStore(databaseUrl);
@@ -3132,6 +3137,36 @@ export function buildApp(
   const DEPLOY_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
   const deployMaintenanceSweeper = createSweeper(() => app.maintainApps(), DEPLOY_MAINTENANCE_INTERVAL_MS);
   const liveEditPublishSweeper = createSweeper(() => app.publishDueLiveEdits(), 10_000);
+  const PASSIVE_CAPTURE_SWEEP_MS = 30_000;
+  const passiveChannelCapture = passiveMemoryEnabled
+    ? createPassiveChannelCapture({
+        agent,
+        memory,
+        surfaceCache,
+        directory,
+        leaderLease,
+        quietMs: config.memoryCaptureQuietMs,
+        onError: (e, scope) =>
+          recordAmbientError(
+            {
+              category: "memory",
+              code: "passive_capture_failed",
+              message: errMessage(e),
+              scopeLabel: scope ?? orgScope,
+            },
+            e,
+          ),
+      })
+    : null;
+  const passiveChannelCaptureIntervalMs =
+    config.memoryCaptureQuietMs > 0
+      ? Math.max(1_000, Math.min(PASSIVE_CAPTURE_SWEEP_MS, config.memoryCaptureQuietMs))
+      : PASSIVE_CAPTURE_SWEEP_MS;
+  const passiveChannelCaptureSweeper = passiveChannelCapture
+    ? createSweeper(() => passiveChannelCapture.tick(), passiveChannelCaptureIntervalMs, {
+        label: "passive-channel-memory",
+      })
+    : null;
   const deepIdleMachineMs = config.deepIdleMachineMs;
   const devIdleMachineMs = config.devIdleMachineMs;
   const SANDBOX_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
@@ -3173,6 +3208,7 @@ export function buildApp(
       ephemeralSessionSweeper.start();
       llmCaptureSweeper?.start();
       semanticMemory.start();
+      passiveChannelCaptureSweeper?.start();
       if (config.skillSyncPollMs > 0) skillSyncEngine.start(config.skillSyncPollMs);
       blobSweeper.start();
       composioReturnSweeper.start();
@@ -3213,6 +3249,8 @@ export function buildApp(
       ephemeralSessionSweeper.stop(),
       llmCaptureSweeper?.stop(),
       semanticMemory.stop(),
+      passiveChannelCapture?.stop(),
+      passiveChannelCaptureSweeper?.stop(),
       skillSyncEngine.stop(),
       idleSweeper?.stop(),
       deployMaintenanceSweeper.stop(),

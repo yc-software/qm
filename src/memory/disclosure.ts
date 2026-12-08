@@ -180,6 +180,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
     };
     return {
       ...memory,
+      ...(memory.snapshot ? { snapshot: async () => disclosedMemory(await memory.snapshot!(), access) } : {}),
       recall: async (scope, context) => {
         await withheld(scope, context?.sourceId);
         return memory.recall(scope, context);
@@ -211,6 +212,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
   }
   return {
     ...memory,
+    ...(memory.snapshot ? { snapshot: async () => disclosedMemory(await memory.snapshot!(), access) } : {}),
     facts: visible,
     async edit(scope, edits, by, context) {
       await editable(

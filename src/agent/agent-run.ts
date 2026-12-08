@@ -333,7 +333,8 @@ export async function oneShot(
       opts?.signal?.removeEventListener("abort", onAbort);
       await recorded;
     }
-    return piLastAssistantTextOrThrow(session);
+    if (opts?.signal?.aborted) return undefined;
+    return piLastAssistantTextOrThrow(session) ?? "";
   } finally {
     removeIsolatedDirs({ agentDir, ephemeralCwd });
   }
@@ -1182,12 +1183,18 @@ export function createAgent(opts?: AgentOptions): Agent {
       return contextTokenBudgetForModel(model && resolveModel(model) ? model : baseModelId(), cap);
     },
 
-    async oneShot(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined> {
+    async oneShot(
+      systemPrompt: string,
+      prompt: string,
+      purpose?: ModelRequestPurpose,
+      signal?: AbortSignal,
+    ): Promise<string | undefined> {
       const route = await utilityRoute();
       if (!route) return undefined;
       return oneShot("pi-oneshot", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,
         purpose,
+        signal,
       });
     },
 
