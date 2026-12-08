@@ -103,7 +103,7 @@ const IMPERSONATE = "impersonating a user is portal-only — the agent cannot ac
 const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
 const CUSTOM_PROVIDERS =
-  "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent";
+  "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent; a person adds it in the admin portal under Settings → Models → Custom providers";
 const LINKS = "identity links are portal-only — the agent cannot decide which sign-ins belong to one person";
 const MEMORY_REGISTRY_DELETE =
   "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";

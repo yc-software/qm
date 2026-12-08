@@ -27,6 +27,13 @@ interface AgentApiFamily {
 const CONVERSATION_UPDATE =
   "update one of the asking person's conversations — body {archived?, pinned?, title?, color?, unread?}; archive/unarchive, pin/unpin, rename (null title clears), set the sidebar color (#rrggbb; null clears), or mark read/unread. These are per-person.";
 
+const CUSTOM_PROVIDERS_ROUTE: AgentApiRoute = {
+  method: "GET",
+  path: "/v1/admin/custom-providers",
+  summary:
+    "custom model providers: the OpenAI-, Anthropic- or Ollama-compatible endpoints whose models join the model picker. Registering or changing one is portal-only: a person adds it in the admin portal under Settings → Models → Custom providers",
+};
+
 const GRANT_ROUTES: AgentApiRoute[] = [
   {
     method: "POST",
@@ -887,6 +894,7 @@ const FAMILIES: AgentApiFamily[] = [
         summary:
           "govern the org scope: soul | security-posture | command-policy | egress | connectors | service-credentials | runtime",
       },
+      CUSTOM_PROVIDERS_ROUTE,
       {
         method: "GET|POST|PATCH|DELETE",
         path: "/v1/admin/memory?scope=:orgScopeId",
@@ -989,6 +997,7 @@ const FAMILIES: AgentApiFamily[] = [
         summary:
           "govern a scope: soul | security-posture | command-policy | egress | connectors | service-credentials | runtime ({ modelId })",
       },
+      CUSTOM_PROVIDERS_ROUTE,
       {
         method: "PUT",
         path: "/v1/admin/memory-registry/member-brains",

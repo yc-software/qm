@@ -49,6 +49,7 @@ async function start() {
     ],
   );
   const signOff = signOffs(built.sessions);
+  const approvals = testMap<PendingApprovalRecord>();
   const keychain = createKeychain({
     lock: testAdvisoryLock(),
     creds: testMap(),
@@ -60,7 +61,7 @@ async function start() {
     ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     sessions: signOff.sessions,
-    approvals: testMap<PendingApprovalRecord>(),
+    approvals,
     runs: liveRunStore(built.runs),
     keychain,
     capabilitySecret: SECRET,
@@ -68,7 +69,7 @@ async function start() {
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, keychain, signOff, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, built, keychain, signOff, approvals, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 const SESSION = "admin-agent-session";
@@ -375,6 +376,33 @@ test("a role change or credential grant through the agent runs only once the adm
     assert.equal(await call("POST", "/v1/admin/keychain/grants", lend), 202);
     assert.equal(await call("POST", "/v1/admin/keychain/grants", lend, signed(lend, "/v1/admin/keychain/grants")), 200);
     assert.equal((await s.keychain.listGrants({ ownerId: "U1" })).length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a scope config change is checked before its approval card, and the card says what it changes", async () => {
+  const s = await start();
+  try {
+    const headers = { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" };
+    const put = async (body: object, resource = "decisions") =>
+      (
+        await fetch(`${s.base}/v1/admin/scopes/${encodeURIComponent(ORG)}/${resource}`, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify(body),
+        })
+      ).status;
+    const chatModel = { id: "acme", protocol: "chat-completions", models: [{ id: "m1" }] };
+    assert.equal(await put(chatModel), 400);
+    assert.equal(await put({ provider: chatModel }), 400);
+    assert.equal(await put({ provider: { id: "acme", protocol: "openai" } }), 400);
+    assert.equal(await put({ posture: "lax" }, "security-posture"), 400);
+    assert.deepEqual(await s.approvals.all(), [], "no card for a request that would fail");
+
+    assert.equal(await put({ provider: { id: "acme", protocol: "chat-completions" } }), 202);
+    const [card] = await s.approvals.all();
+    assert.ok(card?.summary?.includes("provider acme"), card?.summary);
   } finally {
     await s.close();
   }
