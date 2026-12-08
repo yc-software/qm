@@ -57,8 +57,10 @@ async function denied(ctx: ApiCtx): Promise<boolean> {
   return false;
 }
 
-function rejectQuery(ctx: ApiCtx): boolean {
-  if (!ctx.url.search && !(ctx.req.url ?? "").includes("?")) return false;
+function rejectQuery(ctx: ApiCtx, allowed = ""): boolean {
+  const raw = ctx.req.url ?? "";
+  const query = raw.includes("?") ? raw.slice(raw.indexOf("?")) : "";
+  if (query === "" || query === allowed) return false;
   sendJson(ctx.res, 400, { error: { message: "query parameters are not supported on sandbox model endpoints" } });
   return true;
 }
@@ -123,7 +125,7 @@ async function complete(
 
 async function proxy(ctx: ApiCtx, path: InferencePath): Promise<void> {
   if (await denied(ctx)) return;
-  if (rejectQuery(ctx)) return;
+  if (rejectQuery(ctx, path === "/v1/messages" ? "?beta=true" : "")) return;
   const { deps, body, req, res, capability } = ctx;
   const input =
     body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;

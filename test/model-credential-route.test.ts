@@ -144,9 +144,9 @@ test("model gateway credentials stay separate and advertise only routed models",
   const partialAvailability = await partial.modelCredentials.availability();
   assert.equal(partialAvailability.anthropic, false);
   assert.equal(modelServiceable("claude-opus-5", partialAvailability), true);
-  assert.equal(modelServiceable("claude-sonnet-4-5", partialAvailability), false);
+  assert.equal(modelServiceable("claude-sonnet-4-6", partialAvailability), false);
   await partial.modelCredentials.set("anthropic", "admin-anthropic-key", "admin-alice");
-  assert.equal(modelServiceable("claude-sonnet-4-5", await partial.modelCredentials.availability()), true);
+  assert.equal(modelServiceable("claude-sonnet-4-6", await partial.modelCredentials.availability()), true);
 
   const openrouter = buildApp(
     testConfig({
