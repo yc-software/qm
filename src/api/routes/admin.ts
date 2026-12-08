@@ -130,14 +130,12 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/slack-installation/start",
       auth: "either",
-      admin: { owner: true },
       handle: startSlackInstallation,
     },
     {
       method: "POST",
       path: "/v1/admin/slack-installation/create",
       auth: "either",
-      admin: { owner: true },
       handle: createSlackInstallation,
     },
     {
@@ -152,7 +150,6 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/slack-installation",
       auth: "either",
-      admin: { owner: true },
       handle: putSlackInstallation,
     },
     {
