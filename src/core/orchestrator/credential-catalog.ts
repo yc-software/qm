@@ -211,6 +211,7 @@ export async function registerKeychainCredentials(
     actor,
     external,
     strictReadOnly,
+    scopeId,
     scopeKeychainGrants,
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
@@ -218,8 +219,11 @@ export async function registerKeychainCredentials(
   } = catalog;
   if (external || strictReadOnly || !deps.keychain) return;
   const keychain = deps.keychain;
+  const own = ownCredentialsAllowed ? await keychain.listByOwner(actor.id) : [];
+  const ownIds = new Set(own.map((credential) => credential.id));
   for (const { grant, credential, grantScope } of await scopeKeychainGrants()) {
     if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    if (grantScope === scopeId && ownIds.has(credential.id)) continue;
     addCredential(
       {
         handle: credentialHandle(credential),
@@ -241,32 +245,30 @@ export async function registerKeychainCredentials(
       credential.id,
     );
   }
-  if (ownCredentialsAllowed) {
-    for (const credential of await keychain.listByOwner(actor.id)) {
-      if (credential.kind === "broker" || isBackendCredential(credential)) continue;
-      const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
-      addCredential(
-        {
-          handle: credentialHandle(credential),
-          github: !gitBroker && isGitHubCredential(credential),
-          ...(credential.kind === "file" ? { scratchOnly: true } : {}),
-          resolve: async () => {
-            await authorizeOwnerCredentials();
-            const resolved = resolvedCredential(
-              await keychain.materializeOwnById(actor.id, credential.id, personalScope(actor.id)),
-              true,
-            );
-            if (!gitBroker) return resolved;
-            const broker = { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() };
-            return { ...resolved, env: catalog.reviewGate ? [broker] : [...resolved.env, broker] };
-          },
+  for (const credential of own) {
+    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
+    addCredential(
+      {
+        handle: credentialHandle(credential),
+        github: !gitBroker && isGitHubCredential(credential),
+        ...(credential.kind === "file" ? { scratchOnly: true } : {}),
+        resolve: async () => {
+          await authorizeOwnerCredentials();
+          const resolved = resolvedCredential(
+            await keychain.materializeOwnById(actor.id, credential.id, personalScope(actor.id)),
+            true,
+          );
+          if (!gitBroker) return resolved;
+          const broker = { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() };
+          return { ...resolved, env: catalog.reviewGate ? [broker] : [...resolved.env, broker] };
         },
-        credential.service,
-        credential.id,
-        credential.ownerId,
-        credential.id,
-      );
-    }
+      },
+      credential.service,
+      credential.id,
+      credential.ownerId,
+      credential.id,
+    );
   }
 }
 
