@@ -32,7 +32,12 @@ export function textFromContent(content: unknown): string {
     .join("");
 }
 
-export function piGoalWork(messages: ReadonlyArray<unknown>): string {
+export function guidesOf(message: unknown): string[] {
+  const guides = (message as { details?: { guides?: unknown } } | undefined)?.details?.guides;
+  return Array.isArray(guides) ? guides.filter((id): id is string => typeof id === "string") : [];
+}
+
+export function piGoalWork(messages: ReadonlyArray<unknown>, maxChars?: number): string {
   const lines: string[] = [];
   for (const m of messages as ReadonlyArray<{ role?: string; content?: unknown; toolName?: string }>) {
     if (m.role === "toolResult") lines.push(`tool_result ${m.toolName ?? ""}: ${textFromContent(m.content)}`);
@@ -46,7 +51,7 @@ export function piGoalWork(messages: ReadonlyArray<unknown>): string {
           );
     }
   }
-  return goalWorkDigest(lines);
+  return goalWorkDigest(lines, maxChars);
 }
 
 export type AssistantTextSession = Pick<AgentSession, "getLastAssistantText" | "messages">;
