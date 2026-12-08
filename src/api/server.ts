@@ -613,7 +613,9 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     deps: { ...deps, control: createControlService(app, deps.scheduler) },
     secret: deps.signingSecret,
     signingKeys,
-    capabilityKeys: verificationKeys(deps.capabilitySecret ?? deps.signingSecret, deps.capabilitySecretPrevious),
+    capabilityKeys: deps.capabilitySecret
+      ? verificationKeys(deps.capabilitySecret, deps.capabilitySecretPrevious)
+      : signingKeys,
     auth,
     requirePortalIdentity,
     allowUnsignedSourceAuth,
