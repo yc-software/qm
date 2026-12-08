@@ -52,8 +52,8 @@ async function shareView(ctx: ApiCtx, type: ArtifactType, id: string, claims: Ca
   const r = await ctx.deps.control.shareAccess(type, id, claims, tenantOf(ctx));
   if (!r.ok) return r;
   const scopes = [r.owner, ...r.access.map((g) => g.scope)];
-  const labels = await viewerScopeLabels(ctx, claims.actorId, scopes);
-  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels };
+  const { labels, names } = await viewerScopeLabels(ctx, claims.actorId, scopes);
+  const view = { ok: true as const, owner: r.owner, offers: r.offers, grantees: r.access, labels, names };
   if (type !== "deploy") return view;
   const externalSharing = await externalAppSharingAllowed(ctx.deps.featureFlags, r.owner);
   return { ...view, public: (await ctx.app.getApp(r.id))?.public === true && externalSharing, externalSharing };

@@ -379,6 +379,8 @@ export interface App {
       seq: number | null;
       text: string;
       createdAt: number;
+      speakerId?: string;
+      speaker?: string;
       attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
     };
     goal?: GoalView;
@@ -849,6 +851,7 @@ export interface App {
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
   appThumbnail(id: string): Promise<string | null>;
+  canSetAppPublic(idOrName: string, actor: AppActor): Promise<boolean>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
   ensureSeededApp(

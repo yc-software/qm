@@ -70,6 +70,7 @@ export interface AgentTurnInput {
   session: Session;
   runId?: string;
   cancel?: AbortSignal;
+  runCancel?: AbortSignal | null;
   continueTurn?: boolean;
   resumeUserSeq?: number;
   shutdown?: AbortSignal;
@@ -144,6 +145,7 @@ export interface AgentTurnInput {
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
   steer?: import("../decisions/steer.ts").Steer;
   onInterimReply?(text: string): boolean | Promise<boolean>;
+  surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
 }
@@ -168,8 +170,8 @@ export interface AgentTurnResult {
   prodded?: string[];
   silent?: boolean;
   stopped?: true;
+  interrupted?: true;
   stopScope?: StopScope;
-  stoppedByUser?: true;
   pendingApprovals?: Array<{
     command: string;
     reason: string;
@@ -217,7 +219,12 @@ export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
-  oneShot?(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined>;
+  oneShot?(
+    systemPrompt: string,
+    prompt: string,
+    purpose?: ModelRequestPurpose,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,
     prompt: string,

@@ -47,6 +47,18 @@ test("runtime handoff continues once with saved results under the original run a
   );
 });
 
+test("an interruption between runtime segments leaves the turn stopped", async () => {
+  const cancel = new AbortController();
+  const { orch } = buildOrchestrator({
+    ...createMockAgent(),
+    runTurn: async () => (cancel.abort(), { reply: "", runtimeHandoff: { context: "recent" }, modelCalls: 1 }),
+  });
+  assert.equal(
+    (await orch.handleTurn({ ...turn("switch"), cancel: cancel.signal, surfaceTools: false })).stopped,
+    true,
+  );
+});
+
 test("runtime handoff cannot restart a stopped task", async () => {
   const base = createMockAgent();
   let calls = 0;

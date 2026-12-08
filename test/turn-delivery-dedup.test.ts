@@ -8,7 +8,7 @@ import { buildApp } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { firstAttemptFailed } from "./support/settle.ts";
-import { completedSurfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
+import { surfaceEnqueues, turnPostKeys } from "../src/core/orchestrator/turn-helpers.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 
 function freshApp() {
@@ -103,12 +103,12 @@ test("distinct posts in one turn each get their own key and all deliver", async 
   assert.equal(new Set(rows.map((d) => d.idempotencyKey)).size, 2);
 });
 
-test("completedSurfaceEnqueues counts only completed surface enqueue calls after the interrupted user entry", () => {
+test("surfaceEnqueues counts only completed surface enqueue calls after the interrupted user entry", () => {
   const entry = (seq: number, item: NewItem) => storedItem(item, { sessionId: "s", seq, createdAt: seq });
   const call = (seq: number, tool: string, callId: string, body: Record<string, unknown>) =>
     entry(seq, { kind: "ToolCall", tool, callId, body });
-  const result = (seq: number, tool: string, callId: string, body: Record<string, unknown> = {}) =>
-    entry(seq, { kind: "ToolResult", tool, callId, body });
+  const result = (seq: number, tool: string, callId: string, body: Record<string, unknown> = {}, isError?: boolean) =>
+    entry(seq, { kind: "ToolResult", tool, callId, body, ...(isError ? { isError } : {}) });
   const entries = [
     entry(0, { kind: "UserMessage", text: "!go" }),
     call(1, "slack", "a", { action: "post" }),
@@ -118,10 +118,26 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     call(5, "slack", "c", { action: "reach" }),
     result(6, "slack", "c", { action: "reach" }),
     call(7, "slack", "d", { action: "post" }),
-    entry(8, { kind: "ToolResult", tool: "slack", callId: "d", isError: true, body: { interrupted: true } }),
+    result(8, "slack", "d", { interrupted: true, deliveryId: "del-int" }, true),
+    call(9, "slack", "e", { action: "post" }),
+    result(10, "slack", "e", { message: "boom" }, true),
+    call(11, "slack", "f", { action: "post" }),
+    result(12, "slack", "f", { ok: false, message: "rejected" }),
+    call(13, "slack", "g", { action: "post" }),
+    result(14, "slack", "g", { ok: false, message: "failed delivery", deliveryId: "del-0" }),
   ];
-  assert.equal(completedSurfaceEnqueues(entries, 0, "slack"), 2, "the interrupted post at seq 7 is not counted");
-  assert.equal(completedSurfaceEnqueues(entries, 5, "slack"), 0, "entries at or before sinceSeq are excluded");
+  assert.deepEqual(surfaceEnqueues(entries, 0, "slack"), {
+    completed: 5,
+    succeeded: 2,
+    settledIds: new Set(["del-0"]),
+    interruptedIds: new Set(["del-int"]),
+  });
+  assert.deepEqual(surfaceEnqueues(entries, 5, "slack"), {
+    completed: 3,
+    succeeded: 0,
+    settledIds: new Set(["del-0"]),
+    interruptedIds: new Set(["del-int"]),
+  });
 
   const noCallIds = [
     entry(0, { kind: "UserMessage", text: "!go" }),
@@ -130,7 +146,7 @@ test("completedSurfaceEnqueues counts only completed surface enqueue calls after
     call(3, "slack", "", { action: "post" }),
   ];
   assert.equal(
-    completedSurfaceEnqueues(noCallIds, 0, "slack"),
+    surfaceEnqueues(noCallIds, 0, "slack").succeeded,
     1,
     "callId-less results pair with the latest open call",
   );

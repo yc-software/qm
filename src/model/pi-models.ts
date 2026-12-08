@@ -6,7 +6,13 @@ import {
   resolveGatewayModel,
 } from "./gateway-models.ts";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  type Api,
+  type Model,
+  type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import {
   isEmbeddingModel,
   overlayModel,
@@ -82,11 +88,27 @@ export function modelSupportsProviderDefault(model: Pick<Model<Api>, "api" | "co
 
 export function thinkingLevelsFor(modelId?: string): readonly string[] {
   const model = modelId ? resolveModel(modelId) : undefined;
+  const supported: readonly string[] | undefined = model && getSupportedThinkingLevels(model);
   return THINKING_LEVELS.filter((level) => {
     if (level === "adaptive") return !modelId || (!!model && modelSupportsAdaptiveThinking(model));
     if (level === "default") return !modelId || (!!model && modelSupportsProviderDefault(model));
-    return true;
+    if (level === "auto" || !supported) return true;
+    return supported.includes(providerEffortLevel(level));
   });
+}
+
+export function providerEffortLevel(level: string): string {
+  return level === "ultracode" ? "max" : level;
+}
+
+export function supportedEffortLevel(modelId: string, level: string): string | undefined {
+  const levels = thinkingLevelsFor(modelId);
+  if (levels.includes(level)) return level;
+  const model = resolveModel(modelId);
+  if (!model || ["auto", "default", "adaptive"].includes(level) || !THINKING_LEVELS.includes(level as never))
+    return undefined;
+  const clamped = clampThinkingLevel(model, providerEffortLevel(level) as ModelThinkingLevel);
+  return levels.includes(clamped) ? clamped : undefined;
 }
 type PiModel = Model<Api>;
 

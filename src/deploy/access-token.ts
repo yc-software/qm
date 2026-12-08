@@ -25,7 +25,7 @@ export function mintDeployGitAccess(secret: string, access: Omit<DeployGitAccess
 }
 
 export async function verifyDeployGitAccess(
-  secret: string,
+  secret: string | string[],
   token: string,
   now = Date.now(),
 ): Promise<DeployGitAccess | null> {

@@ -29,14 +29,13 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppTab,
   type AppView,
 } from "./app-view";
 import { tip } from "./tooltip";
 import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { scopePerson } from "./scope-labels";
+import { friendlyPrincipal, scopePersonLabel } from "./scope-labels";
 
 const APP_TABS: Array<{ value: AppTab; label: string }> = [
   { value: "yours", label: "Yours" },
@@ -116,8 +115,7 @@ function permissionBadge(d: AppView): TemplateResult {
 
 function ownerLabel(d: AppView): string {
   if (d.ownerScopeId === appState.me?.personalScope) return "Owned by you";
-  if (d.ownerScopeId?.startsWith("personal:"))
-    return `Owned by ${d.ownerName ?? friendlyPrincipal(scopePerson(d.ownerScopeId))}`;
+  if (d.ownerScopeId?.startsWith("personal:")) return `Owned by ${d.ownerName ?? scopePersonLabel(d.ownerScopeId)}`;
   if (d.ownerScopeId?.startsWith("org:")) return "Organization";
   return "Shared context";
 }

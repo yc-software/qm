@@ -206,6 +206,8 @@ export function ensureDeliveryStream(): void {
         refreshChatMembers(event.sessionId);
         scheduleSessionsRefresh();
         refreshTreesFor(event.threadRef);
+        refreshCachedThread(event.threadRef);
+        for (const conv of live) conv.onDelivery(event.threadRef);
         return;
       }
       refreshCachedThread(event.threadRef);

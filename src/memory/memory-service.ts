@@ -49,12 +49,17 @@ export interface MemoryRecallContext extends MemoryOutcomeSink {
   startedAt?: number;
 }
 
+interface MemoryCommitClient {
+  query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
 export interface MemoryCaptureContext extends MemoryCaptureMetadata, MemoryOutcomeSink {
   mode: "explicit" | "automatic";
   audienceScopeId?: ScopeId;
   input?: string;
   reply?: string;
   idempotencyKey?: string;
+  beforeCommit?: (client: MemoryCommitClient) => Promise<boolean>;
 }
 
 export interface MemoryForgetContext extends MemoryOutcomeSink {
@@ -129,6 +134,8 @@ interface MemoryReader {
 
 export interface BoundBrain {
   id: string;
+  scope: ScopeId;
+  sourceId?: string;
   label: string;
   endpoint: string;
   timeoutMs: number;
@@ -139,16 +146,25 @@ export interface MemoryService {
   attestActor?: boolean;
   brain?: Pick<BoundBrain, "endpoint" | "timeoutMs">;
   lookupTools?(scopeId: ScopeId, reader: MemoryReader, listing: { allowStale: boolean }): Promise<McpRemoteTool[]>;
-  brains?(scopeId: ScopeId, reader: MemoryReader): Promise<BoundBrain[]>;
+  brains?(scopeIds: readonly ScopeId[], reader: MemoryReader): Promise<BoundBrain[]>;
   lookup?(
     scopeId: ScopeId,
     tool: string,
     args: Record<string, unknown>,
     by: MemoryAuthority | undefined,
-    context?: { audienceScopeId?: ScopeId; startedAt?: number; signal?: AbortSignal; allowStale?: boolean },
+    context?: {
+      audienceScopeId?: ScopeId;
+      startedAt?: number;
+      signal?: AbortSignal;
+      allowStale?: boolean;
+      sourceId?: string;
+      endpoint?: string;
+    },
   ): Promise<CallToolResult>;
   withDisclosure?(access: MemoryDisclosure): MemoryService;
   recall(scopeId: ScopeId, context?: MemoryRecallContext): Promise<MemoryCandidate[]>;
+  snapshot?(): Promise<MemoryService>;
+  allowsAutomaticNotebookCapture?(scopes: readonly ScopeId[]): Promise<ReadonlySet<ScopeId>>;
   capture(
     scopeId: ScopeId,
     facts: string[],
@@ -222,6 +238,7 @@ export function resolveIds(facts: readonly MemoryFact[], ids: readonly string[])
 }
 
 export interface FactStoreTx {
+  client?: MemoryCommitClient;
   list(): Promise<MemoryFact[]>;
   insert(fact: Omit<MemoryFact, "id">): Promise<void>;
   update(id: string, patch: Partial<Pick<MemoryFact, "text" | keyof MemoryProvenance>>, at: number): Promise<void>;
@@ -245,8 +262,13 @@ export function createNotebookMemory(store: FactStore): MemoryService {
         const text = cleanCapturedFact(raw);
         return text ? [{ text, provenance: captureProvenance(scopeId, context, index) }] : [];
       });
-      if (!entries.length) return 0;
+      if (!entries.length && !context?.beforeCommit) return 0;
       return store.transact(scopeId, async (tx) => {
+        if (context?.beforeCommit) {
+          if (!tx.client) throw new Error("beforeCommit requires transactional FactStore client");
+          if (!(await context.beforeCommit(tx.client))) return 0;
+        }
+        if (!entries.length) return 0;
         const existing = new Map((await tx.list()).map((fact) => [normalizeClaim(fact.text), fact]));
         let added = 0;
         for (const { text, provenance } of entries) {

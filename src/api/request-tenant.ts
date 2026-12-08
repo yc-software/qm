@@ -26,7 +26,7 @@ export function bearerToken(req: IncomingMessage): string | null {
 export function requestCapability(
   req: IncomingMessage,
   token: string,
-  secret: string | undefined,
+  secret: string | string[] | undefined,
 ): Promise<CapabilityClaims | null> {
   const cached = verified.get(req);
   if (cached?.token === token) return cached.claims;
@@ -51,7 +51,7 @@ export async function withRequestTenant(
   req: IncomingMessage,
   res: ServerResponse,
   route: Pick<Route, "auth" | "tenant"> | undefined,
-  capabilitySecret: string | undefined,
+  capabilitySecret: string | string[] | undefined,
   bootTenant: string | undefined,
   next: (tenant: Tenant | undefined) => Promise<void> | void,
   identitySecret?: string,

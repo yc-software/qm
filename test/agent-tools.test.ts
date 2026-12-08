@@ -4260,6 +4260,7 @@ for (const cancel of [false, true]) {
     else await assert.rejects(recovery, /write failed/);
     assert.equal(ref.runtimeHandoff, undefined);
     assert.equal(ref.runtimeMutationPending, false);
+    if (cancel) assert.equal(ref.stoppedCalls?.size, 1);
   });
 }
 
@@ -5380,4 +5381,13 @@ test("a connector note over its budget shows every server, fills shorter tool li
   assert.deepEqual(lines.slice(-3), ["- Tiny [tiny] (2 tools)", "  - a // Do it.", "  - b // Do it."]);
   assert.ok(note.length <= 2_000 * 4 + 400);
   assert.equal(connectorToolsNote([...small, ...big]), note);
+  const copy = <T extends object>(tools: T[], id: string, extra = {}) =>
+    tools.map((tool) => ({ ...tool, ...extra, serverId: id, serverName: `Z ${id}` }));
+  const reshaped = copy(small, "tiny2", { inputSchema: { type: "object", properties: { other: {} } } });
+  const twins = connectorToolsNote([...big, ...copy(big, "shop2"), ...small, ...reshaped]).split("\n");
+  const twinShown = twins.filter((line) => line.startsWith("  - item_")).length;
+  assert.ok(twinShown > 0 && twinShown < 300);
+  const twinAt = twins.indexOf(`- Z shop2 [shop2] (300 tools, ${twinShown} shown)`);
+  assert.equal(twins[twinAt + 1], "  - the same tools as [shop]");
+  assert.equal(twins.filter((line) => line === "  - a // Do it.").length, 2);
 });

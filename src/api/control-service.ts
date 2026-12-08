@@ -962,16 +962,20 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "forbidden",
           message: `only the ${ARTIFACT_NOUN[type]}'s owner can see and change who it is shared with`,
         };
+      const [canSetPublic, baseAccess] = await Promise.all([
+        type === "deploy"
+          ? app.canSetAppPublic(home.id, { createdBy: capability.actorId, botActor: capability.botActor })
+          : Promise.resolve(false),
+        type === "deploy" ? app.appGrantees(home.id) : app.grantees(tenant, home.ownerScopeId, home.grantRef),
+      ]);
       return {
         ok: true,
         type,
         id: home.id,
         owner: home.ownerScopeId,
-        offers: shareOffers(type, home),
+        offers: shareOffers(type, home, canSetPublic),
         access: [
-          ...(type === "deploy"
-            ? await app.appGrantees(home.id)
-            : await app.grantees(tenant, home.ownerScopeId, home.grantRef)),
+          ...baseAccess,
           ...(cron ? await app.cronCopies(cron.id) : []).map((c) => ({
             scope: scopeId("personal", c.owner),
             permission: "read" as const,

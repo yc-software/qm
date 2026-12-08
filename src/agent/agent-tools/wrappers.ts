@@ -313,6 +313,20 @@ export function withRuntimeBarrier(
         ref.runtimeMutationPending = true;
         try {
           await withAbort(() => Promise.allSettled(ref.runtimeInFlight ?? []), ref.abortSignal).catch(() => undefined);
+          if (ref.abortSignal?.aborted) {
+            (ref.stoppedCalls ??= new Set()).add(args[0]);
+            if (ref.emit && ref.scopeLabel)
+              await ref
+                .emit({
+                  kind: "ToolResult",
+                  tool: tool.name,
+                  callId: args[0],
+                  isError: true,
+                  text: "Runtime change cancelled before execution.",
+                  body: { stopped: true },
+                })
+                .catch(swallowAs(`${tool.name}: record stopped result`, undefined));
+          }
           if (ref.abortSignal?.aborted || ref.pausedOnApproval || ref.silentRequested)
             return {
               content: [{ type: "text" as const, text: "Runtime change cancelled before execution." }],

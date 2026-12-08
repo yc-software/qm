@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Archive, FileText, MessageSquarePlus, Package, Pencil, RotateCcw, SquareTerminal } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { friendlyPrincipal } from "./app-view";
+import { loadScopeLabels, personalScopeOf, scopePersonLabel } from "./scope-labels";
 import type { SkillItem } from "./composer";
 import { api } from "./core-bridge";
 import { icon } from "./icons";
@@ -105,15 +105,29 @@ export function syncSkillPage(rows: readonly SkillItem[]): boolean {
   return true;
 }
 
+function skillAuthorScope(skill: Pick<SkillItem, "createdBy" | "pack"> | null | undefined): string | null {
+  return skill?.pack ? null : personalScopeOf(skill?.createdBy);
+}
+
+function loadSkillAuthor(p: OpenPage, deps: SkillPageDeps): void {
+  const scope = skillAuthorScope(p.detail ?? p.skill);
+  if (!scope) return;
+  void loadScopeLabels([scope]).then((loaded) => {
+    if (loaded && page === p) deps.redraw();
+  });
+}
+
 async function load(p: OpenPage, deps: SkillPageDeps): Promise<void> {
   const id = p.skill?.id;
   if (!id) return;
+  loadSkillAuthor(p, deps);
   const request = ++loadSeq;
   p.error = "";
   try {
     const r = await api<{ skill: SkillDetail }>(`/api/skills/${encodeURIComponent(id)}`);
     if (request !== loadSeq || page !== p) return;
     p.detail = { ...p.skill, ...r.skill };
+    loadSkillAuthor(p, deps);
     if (p.editOnLoad) beginEdit(p);
   } catch (e) {
     if (request !== loadSeq || page !== p) return;
@@ -382,7 +396,8 @@ function filesTpl(p: OpenPage, shown: SkillItem): TemplateResult | typeof nothin
 function factsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateResult {
   if (!p.skill) return factTpl("Available to", homeTpl(p, shown, deps));
   const updated = p.detail?.updatedAt ? ` · edited ${relTime(p.detail.updatedAt)}` : "";
-  const author = shown.createdBy && !shown.createdBy.includes(":") ? friendlyPrincipal(shown.createdBy) : "";
+  const authorScope = skillAuthorScope(shown);
+  const author = authorScope ? scopePersonLabel(authorScope) : "";
   const variants = deps.variants(shown);
   const canArchive = skillActions(shown).delete && !isArchivedSkill(shown) && !p.draft;
   return html`${factTpl("Available to", homeTpl(p, shown, deps))}
