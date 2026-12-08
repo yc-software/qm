@@ -904,6 +904,28 @@ export interface UiStateRecord {
   updatedAt: number;
 }
 
+export function fetchScopePins(scopeId: string): Promise<{ sessions: CoreSession[]; canPin: boolean }> {
+  return api<{ sessions: CoreSession[]; canPin: boolean }>(`/api/scope-pins?scope=${encodeURIComponent(scopeId)}`);
+}
+
+export async function setScopePin(
+  scopeId: string,
+  sessionId: string,
+  pinned: boolean,
+): Promise<{ sessions: CoreSession[]; canPin: boolean }> {
+  if (pinned) {
+    await api(`/api/scope-pins/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scopeId)}`, {
+      method: "DELETE",
+    });
+  } else {
+    await api(`/api/scope-pins/${encodeURIComponent(sessionId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ scopeId }),
+    });
+  }
+  return fetchScopePins(scopeId);
+}
+
 export function fetchUiState(key: string): Promise<UiStateRecord> {
   return api<UiStateRecord>(`/api/ui-state?key=${encodeURIComponent(key)}`);
 }

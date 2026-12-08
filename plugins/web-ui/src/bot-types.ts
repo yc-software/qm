@@ -1,7 +1,7 @@
 import type { TemplateResult } from "lit";
 import { isSharedScopeId } from "./core-bridge";
 import type { BotCron } from "./bot-presence";
-import type { ProjectIcon } from "./core-bridge";
+import type { CoreSession, ProjectIcon } from "./core-bridge";
 
 export type PersonaRole = "owner" | "write" | "read";
 
@@ -17,6 +17,7 @@ export interface PersonaView {
   version: number;
   role: PersonaRole;
   crons?: BotCron[];
+  pinnedSessions?: CoreSession[];
 }
 
 export interface OwnCredential {
