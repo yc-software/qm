@@ -309,16 +309,16 @@ export async function startSlackPlugin(
     directory,
     threads,
     externalAccess: !!cfg.externalAccess,
-    ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
+    ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
   });
-  registerKeychainApprovalActions(app, { core, directory, webUiPublicUrl: cfg.webUiPublicUrl });
+  registerKeychainApprovalActions(app, { core, directory, chatWebUrl: cfg.chatWebUrl });
   registerDeployAccessActions(app, { core, directory });
   const ensureHeader = createSurfaceHeaderEnsurer({
     appPersonaId: cfg.personaId,
     headerFacts: (scope) => core.surfaceHeaderFacts(scope as Parameters<typeof core.surfaceHeaderFacts>[0]),
     channelPinEnabled: (scope) =>
       core.channelHeaderPinEnabled(scope as Parameters<typeof core.channelHeaderPinEnabled>[0]),
-    webUiPublicUrl: cfg.webUiPublicUrl,
+    chatWebUrl: cfg.chatWebUrl,
     ids,
   });
   if (CORE_SINGLETON)
@@ -385,7 +385,7 @@ export async function startSlackPlugin(
     siblings,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
     continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.webUiPublicUrl),
+      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
     onEngaged: (runId, channel, threadTs) => {
       void core.sessionStatus
         ?.start(statusClient, statusAccount(), runId, channel, threadTs)
@@ -415,7 +415,7 @@ export async function startSlackPlugin(
     ...(devIntrospection ? { markEvent: () => devIntrospection.markEvent() } : {}),
     botToken: BOT_TOKEN,
     ...(TRUSTED_FILE_HOST ? { trustedFileHost: TRUSTED_FILE_HOST } : {}),
-    ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
+    ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
     ensureHeader,
   });
   approvals.registerActions(app);
@@ -463,7 +463,7 @@ export async function startSlackPlugin(
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     siblings,
     ...(denyResponder ? { denyResponder } : {}),
-    ...(cfg.webUiPublicUrl ? { webUiPublicUrl: cfg.webUiPublicUrl } : {}),
+    ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
     ...(!cfg.externalAccess
       ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
       : {}),
@@ -497,12 +497,13 @@ export async function startSlackPlugin(
       return account?.policy ? externalSlackNamespace(account.teamId, account.policy) : undefined;
     },
     continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.webUiPublicUrl),
+      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
     core,
     flow,
     threads,
     clientForIdentity,
     webUiPublicUrl: cfg.webUiPublicUrl,
+    chatWebUrl: cfg.chatWebUrl,
     card: statusCard,
   });
 

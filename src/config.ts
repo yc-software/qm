@@ -132,6 +132,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   publicUrl?: string;
   gmailPubSub?: { topic: string; audience: string; serviceAccount: string };
   publicWebUrl?: string;
+  chatWebUrl?: string;
   slack?: SlackPluginConfig;
   externalSlackPolicies?: ExternalSlackPolicies;
   skillSigningSecret?: string;
@@ -729,6 +730,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         }
       : {}),
     ...(env.PUBLIC_WEB_URL ? { publicWebUrl: env.PUBLIC_WEB_URL } : {}),
+    ...((boolEnvStrict("CHAT_WEB_LINKS", env.CHAT_WEB_LINKS) ?? true) && env.PUBLIC_WEB_URL
+      ? { chatWebUrl: env.PUBLIC_WEB_URL }
+      : {}),
     ...(slack ? { slack } : {}),
     externalSlackPolicies,
     ...(env.SKILL_SIGNING_SECRET ? { skillSigningSecret: env.SKILL_SIGNING_SECRET } : {}),
