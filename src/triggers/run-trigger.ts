@@ -8,7 +8,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import type { CronScript } from "./types.ts";
-import { actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
+import { actingScope, actsAsScope, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
@@ -23,6 +23,7 @@ import { ownsWebThread, samePerson } from "../directory/person.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
+import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
@@ -168,13 +169,53 @@ async function actorMayReadScope(
   return { ok: false, note: MEMBERSHIP_SKIP_NOTE };
 }
 
-async function webDestinationVisible(
+type DestinationRoom =
+  { kind: "channel"; ref: string } | { kind: "group"; ref: string } | { kind: "dm"; ownerId: string };
+
+function destinationRoom(destination: Destination): DestinationRoom | null {
+  const audience = destination.audienceScopeId ? parseScopeId(destination.audienceScopeId) : undefined;
+  const id = destination.target.split(":")[0]!;
+  if (destination.type === "slack") {
+    if (audience?.kind === "personal" && id.startsWith("D")) return { kind: "dm", ownerId: audience.ref };
+    if (audience?.kind === "group") return { kind: "group", ref: id };
+    return { kind: "channel", ref: id };
+  }
+  if (destination.type === "group") return { kind: "group", ref: id };
+  if (destination.type === "web") return { kind: "group", ref: destination.target };
+  if (destination.type === GENERIC_CHAT) {
+    const ref = parseGenericChatRef(destination.target);
+    if (!ref) return null;
+    if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
+    return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
+  }
+  return null;
+}
+
+async function principalDestinationVisible(
   deps: TriggerDeps,
   actorId: string,
   destination: Destination,
-  audience: ReturnType<typeof parseScopeId> | undefined,
+  system: boolean,
 ): Promise<boolean> {
-  const memberOfGroup = async (scope: ScopeId, sessionId?: string): Promise<boolean> => {
+  if (!deps.directory || (!system && samePerson(destination.target, actorId)) || !deps.resolveRecipient) return true;
+  const recipient = await deps.resolveRecipient(destination.target);
+  return (
+    recipient.kind === "one" &&
+    (samePerson(recipient.member.principalId, destination.target) || recipient.member.slackId === destination.target)
+  );
+}
+
+async function webScopeVisible(
+  deps: TriggerDeps,
+  actorId: string,
+  scope: ScopeId,
+  parsed: ReturnType<typeof parseScopeId>,
+  sessionId?: string,
+): Promise<boolean> {
+  if (parsed.kind === "personal") return samePerson(actorId, parsed.ref);
+  if (parsed.kind === "channel")
+    return !deps.directory || isVisible(deps.directory, actorId, { kind: "channel", channelId: parsed.ref });
+  if (parsed.kind === "group") {
     if (deps.currentScopeMembers) {
       const members = await deps.currentScopeMembers(scope);
       if (members !== undefined) return members.some((member) => samePerson(member.id, actorId));
@@ -183,58 +224,33 @@ async function webDestinationVisible(
       return (await deps.sessions.getForParticipant(sessionId, actorId)) !== null;
     if (deps.sessions) return participatesInScope(deps, actorId, scope);
     return false;
-  };
+  }
+  return false;
+}
+
+async function webDestinationVisible(
+  deps: TriggerDeps,
+  actorId: string,
+  destination: Destination,
+  audience: ReturnType<typeof parseScopeId> | undefined,
+): Promise<boolean> {
   const personalWeb = () =>
     audience?.kind === "personal" && samePerson(actorId, audience.ref) && ownsWebThread(destination.target, actorId);
   if (deps.sessions?.getByThread) {
     const session = await deps.sessions.getByThread(destination.target);
     if (!session) return personalWeb();
-    const target = parseScopeId(session.scopeId);
-    if (target.kind === "personal") return samePerson(actorId, target.ref);
-    return target.kind === "group" && memberOfGroup(session.scopeId, session.id);
+    return webScopeVisible(deps, actorId, session.scopeId, parseScopeId(session.scopeId), session.id);
   }
   if (audience?.kind === "personal") return personalWeb();
-  return audience?.kind === "group" ? memberOfGroup(destination.audienceScopeId!) : false;
-}
-
-export async function destinationVisible(
-  deps: TriggerDeps,
-  actorId: string,
-  destination: Destination,
-): Promise<boolean> {
-  if (destination.type === "principal") {
-    if (
-      !deps.directory ||
-      (!isSystemActor(actorId) && samePerson(destination.target, actorId)) ||
-      !deps.resolveRecipient
-    )
-      return true;
-    const recipient = await deps.resolveRecipient(destination.target);
+  if (audience?.kind === "group")
     return (
-      recipient.kind === "one" &&
-      (samePerson(recipient.member.principalId, destination.target) || recipient.member.slackId === destination.target)
+      destination.target === audience.ref && webScopeVisible(deps, actorId, destination.audienceScopeId!, audience)
     );
-  }
-  if (isSystemActor(actorId)) return false;
-  const audience = destination.audienceScopeId ? parseScopeId(destination.audienceScopeId) : undefined;
-  if (destination.type === "web") return webDestinationVisible(deps, actorId, destination, audience);
-  const id = destination.target.split(":")[0]!;
-  if (destination.type === "slack") {
-    if (audience?.kind === "personal" && id.startsWith("D"))
-      return deps.directory
-        ? isVisible(deps.directory, actorId, { kind: "dm", ownerId: audience.ref })
-        : samePerson(actorId, audience.ref);
-    if (!deps.directory) return true;
-    if (audience?.kind === "group") return isVisible(deps.directory, actorId, { kind: "group", groupId: id });
-    return isVisible(deps.directory, actorId, { kind: "channel", channelId: id });
-  }
-  if (destination.type === "group")
-    return !deps.directory || isVisible(deps.directory, actorId, { kind: "group", groupId: id });
-  if (!deps.directory) return true;
-  if (audience?.kind === "personal") return samePerson(actorId, audience.ref);
-  if (audience?.kind === "group") return isVisible(deps.directory, actorId, { kind: "group", groupId: audience.ref });
   if (audience?.kind === "channel")
-    return isVisible(deps.directory, actorId, { kind: "channel", channelId: audience.ref });
+    return (
+      ownsWebThread(destination.target, actorId) &&
+      webScopeVisible(deps, actorId, destination.audienceScopeId!, audience)
+    );
   return false;
 }
 
@@ -244,22 +260,37 @@ function destinationIsHomeScope(
   ownerScopeId: ScopeId,
   destination: Destination | undefined,
 ): boolean {
-  if (!destination || destination.audienceScopeId !== ownerScopeId) return false;
-  const id = destination.target.split(":")[0]!;
-  const matchesTarget = () => destination.target === ownerRef || destination.target.startsWith(`${ownerRef}:`);
-  if (ownerKind === "channel")
-    return destination.type === "slack"
-      ? id === ownerRef
-      : destination.type !== "web" &&
-          destination.type !== "group" &&
-          destination.type !== "principal" &&
-          matchesTarget();
-  if (ownerKind === "group") {
-    if (destination.type === "web") return destination.target === ownerRef;
-    if (destination.type === "group" || destination.type === "slack") return id === ownerRef;
-    return destination.type !== "principal" && matchesTarget();
+  if (!destination || (destination.audienceScopeId && destination.audienceScopeId !== ownerScopeId)) return false;
+  const room = destinationRoom(destination);
+  return room !== null && room.kind !== "dm" && room.kind === ownerKind && room.ref === ownerRef;
+}
+
+export async function destinationVisible(
+  deps: TriggerDeps,
+  actorId: string,
+  destination: Destination,
+): Promise<boolean> {
+  const actorScope = actingScope(actorId);
+  if (actorScope) {
+    const parsed = parseScopeId(actorScope);
+    if (destination.type === "principal") {
+      if (parsed.kind !== "channel" && parsed.kind !== "group") return false;
+      return principalDestinationVisible(deps, actorId, destination, true);
+    }
+    return destinationIsHomeScope(parsed.kind, parsed.ref, actorScope, destination);
   }
-  return false;
+  if (destination.type === "principal") return principalDestinationVisible(deps, actorId, destination, false);
+  const audience = destination.audienceScopeId ? parseScopeId(destination.audienceScopeId) : undefined;
+  if (destination.type === "web") return webDestinationVisible(deps, actorId, destination, audience);
+  const room = destinationRoom(destination);
+  if (!room) return false;
+  if (room.kind === "dm")
+    return deps.directory
+      ? isVisible(deps.directory, actorId, { kind: "dm", ownerId: room.ownerId })
+      : samePerson(actorId, room.ownerId);
+  if (!deps.directory) return true;
+  if (room.kind === "group") return isVisible(deps.directory, actorId, { kind: "group", groupId: room.ref });
+  return isVisible(deps.directory, actorId, { kind: "channel", channelId: room.ref });
 }
 
 const SCHEDULED_SURFACES = new Set(["cron", "loop", "keychain-ask"]);

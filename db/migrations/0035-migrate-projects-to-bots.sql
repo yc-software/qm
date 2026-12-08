@@ -54,7 +54,7 @@ BEGIN
     unadopted boolean NOT NULL DEFAULT false, has_live_swarm boolean NOT NULL DEFAULT false,
     remote_recall boolean NOT NULL DEFAULT false, stale_org boolean NOT NULL DEFAULT false, PRIMARY KEY (tenant_id, id)
   ) ON COMMIT DROP;
-  CREATE TEMP TABLE _pm_inactive (tenant_id uuid NOT NULL, alias text NOT NULL, invited_guest boolean NOT NULL, PRIMARY KEY (tenant_id, alias)) ON COMMIT DROP;
+  CREATE TEMP TABLE _pm_inactive (tenant_id uuid NOT NULL, alias text NOT NULL, invited_guest boolean NOT NULL, sync_only boolean NOT NULL, PRIMARY KEY (tenant_id, alias)) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_project (
     id text PRIMARY KEY, old_scope text UNIQUE NOT NULL, project jsonb NOT NULL, channel text,
     owner_id uuid, owner_alias text, owner_active boolean, has_assets boolean NOT NULL DEFAULT false,
@@ -172,9 +172,61 @@ BEGIN
     SELECT CASE jsonb_typeof(member->'expiresAt') WHEN 'number' THEN (member->>'expiresAt')::numeric > at_ms
       WHEN 'null' THEN member->>'kind' IS NOT DISTINCT FROM 'teammate' ELSE false END
   $invite$;
+  CREATE FUNCTION pg_temp._pm_in_scope(
+    p_tenant uuid, p_scope text, p_org text, p_keys text[], p_strict boolean
+  ) RETURNS boolean LANGUAGE sql STABLE AS $is$
+    SELECT CASE split_part(p_scope, ':', 1)
+      WHEN 'personal' THEN
+        pg_temp._pm_fold(substr(p_scope, 10)) = ANY(p_keys)
+        OR EXISTS (
+          SELECT FROM _pm_identity i
+          WHERE i.alias_id = pg_temp._pm_fold(substr(p_scope, 10))
+            AND (i.alias = ANY(p_keys) OR i.user_id::text = ANY(p_keys))
+        )
+      WHEN 'org' THEN (NOT p_strict AND p_org IS NULL) OR substr(p_scope, 5) = p_org
+      WHEN 'team' THEN EXISTS (
+        SELECT FROM public.team_members tm
+        WHERE tm.tenant_id = p_tenant AND tm.team_id = substr(p_scope, 6)
+          AND pg_temp._pm_fold(tm.principal_id) = ANY(p_keys)
+      )
+      WHEN 'channel' THEN
+        CASE WHEN p_strict OR EXISTS (
+          SELECT FROM public.directory_channels dc
+          WHERE dc.tenant_id = p_tenant AND (p_org IS NULL OR dc.org_id = p_org)
+            AND dc.channel_id = substr(p_scope, 9) AND dc.is_private = true
+        ) THEN EXISTS (
+          SELECT FROM public.directory_channel_members dcm
+          WHERE dcm.tenant_id = p_tenant AND (p_org IS NULL OR dcm.org_id = p_org)
+            AND dcm.channel_id = substr(p_scope, 9) AND pg_temp._pm_fold(dcm.principal_id) = ANY(p_keys)
+        ) ELSE true END
+      WHEN 'group' THEN
+        CASE WHEN starts_with(substr(p_scope, 7), 'web:') THEN EXISTS (
+          SELECT FROM public.sessions s
+          JOIN public.participants pt ON pt.tenant_id = p_tenant AND pt.session_id = s.id
+          WHERE s.tenant_id = p_tenant AND s.scope_id = p_scope
+            AND pg_temp._pm_fold(pt.principal_id) = ANY(p_keys)
+        ) WHEN p_strict OR EXISTS (
+          SELECT FROM public.directory_group_members dgm
+          WHERE dgm.tenant_id = p_tenant AND (p_org IS NULL OR dgm.org_id = p_org)
+            AND dgm.group_id = substr(p_scope, 7)
+        ) THEN EXISTS (
+          SELECT FROM public.directory_group_members dgm
+          WHERE dgm.tenant_id = p_tenant AND (p_org IS NULL OR dgm.org_id = p_org)
+            AND dgm.group_id = substr(p_scope, 7) AND pg_temp._pm_fold(dgm.principal_id) = ANY(p_keys)
+        ) ELSE true END
+      ELSE false
+    END
+  $is$;
   CREATE FUNCTION pg_temp._pm_home(p_tenant uuid, d jsonb, old_scope text, p_channel text, web_home text)
   RETURNS text LANGUAGE sql STABLE AS $home$
     SELECT coalesce(web_home, CASE
+      WHEN d->>'type' = 'web' THEN (
+        SELECT s_np.scope_id FROM public.sessions s_np
+        WHERE s_np.tenant_id = p_tenant AND s_np.thread_ref = d->>'target'
+          AND s_np.scope_id LIKE 'group:%' AND s_np.scope_id NOT LIKE 'group:web-project-%'
+          AND NOT EXISTS (SELECT 1 FROM _pm_chat c_any WHERE c_any.session_id = s_np.id)
+        LIMIT 1
+      )
       WHEN d->>'type' = 'slack' AND head IS NOT NULL AND left(head, 1) NOT IN ('D','U','W') AND (
         d->>'audienceScopeId' = 'channel:' || head OR ((d->>'audienceScopeId' IS NULL OR d->>'audienceScopeId' = old_scope)
           AND (head = p_channel OR EXISTS (SELECT FROM public.directory_channels WHERE tenant_id = p_tenant AND channel_id = head)))
@@ -247,13 +299,14 @@ BEGIN
       SELECT pg_temp._pm_fold(alias) AS alias, flag FROM raw WHERE pg_temp._pm_fold(alias) IS NOT NULL
     ), inactive AS (
       SELECT coalesce(l.user_id::text, f.alias) AS subject,
-        bool_or(f.flag = 'live_invite') AND bool_or(f.flag = 'surface_guest') AND NOT bool_or(f.flag = 'inactive') AS invited_guest
+        bool_or(f.flag = 'live_invite') AND bool_or(f.flag = 'surface_guest') AND NOT bool_or(f.flag = 'inactive') AS invited_guest,
+        bool_or(f.flag = 'sync') AND NOT bool_or(f.flag IN ('inactive','surface_guest','live_invite')) AS sync_only
       FROM folded f
       LEFT JOIN public.user_links l ON l.tenant_id = t_id AND l.alias_id = f.alias GROUP BY 1
       HAVING bool_or(f.flag IN ('inactive','surface_guest')) OR (bool_or(f.flag = 'sync') AND NOT bool_or(f.flag = 'live_invite'))
     )
-    INSERT INTO _pm_inactive SELECT t_id, subject, invited_guest FROM inactive
-    UNION SELECT t_id, l.alias_id, i.invited_guest FROM inactive i JOIN public.user_links l ON l.tenant_id = t_id AND l.user_id::text = i.subject;
+    INSERT INTO _pm_inactive SELECT t_id, subject, invited_guest, sync_only FROM inactive
+    UNION SELECT t_id, l.alias_id, i.invited_guest, i.sync_only FROM inactive i JOIN public.user_links l ON l.tenant_id = t_id AND l.user_id::text = i.subject;
     WITH scopes(scope) AS (
       SELECT scope_id FROM public.sessions WHERE tenant_id = t_id
       UNION ALL SELECT scope_id FROM public.memory_facts WHERE tenant_id = t_id AND deleted_at IS NULL
@@ -452,21 +505,20 @@ BEGIN
     WHERE x.action <> 'skip' AND NOT x.owner_active AND EXISTS (SELECT FROM _pm_member m WHERE m.project_id = x.id);
     handover_admin := false;
     IF orphan_projects IS NOT NULL THEN
-      WITH signals(raw, flag) AS (
-        SELECT a.principal_id, 'admin' FROM public.admin_grants a WHERE a.tenant_id = t_id AND a.role = 'org_admin'
+      WITH admins AS (
+        SELECT CASE
+          WHEN bool_or(inact.alias IS NOT NULL AND NOT inact.sync_only AND NOT inact.invited_guest) THEN 0
+          WHEN bool_or(inact.alias IS NOT NULL AND inact.sync_only) THEN 1
+          ELSE 2 END AS eligibility
+        FROM public.admin_grants a
+        LEFT JOIN _pm_identity i ON i.alias_id = pg_temp._pm_fold(a.principal_id)
+        LEFT JOIN public.user_links ul ON ul.tenant_id = t_id AND ul.alias_id = pg_temp._pm_fold(a.principal_id)
+        LEFT JOIN _pm_inactive inact ON inact.tenant_id = t_id
+          AND inact.alias IN (pg_temp._pm_fold(a.principal_id), i.alias, i.user_id::text, ul.user_id::text)
+        WHERE a.tenant_id = t_id AND a.role = 'org_admin'
+          AND pg_temp._pm_fold(a.principal_id) IS NOT NULL
           AND NOT EXISTS (SELECT FROM _pm_project retiring WHERE retiring.old_scope = a.scope_id)
-        UNION ALL SELECT id::text, 'inactive' FROM public.users WHERE tenant_id = t_id AND offboarded_at IS NOT NULL
-        UNION ALL SELECT json->>'principalId', CASE json->>'source' WHEN 'directory-sync' THEN 'sync' ELSE 'inactive' END
-          FROM public.deactivated_principals WHERE tenant_id = t_id
-        UNION ALL SELECT json->>'email', CASE WHEN pg_temp._pm_live_invite(json, now_ms)
-          THEN 'live_invite' ELSE 'inactive' END FROM public.external_members WHERE tenant_id = t_id
-      ), keys AS (
-        SELECT pg_temp._pm_fold(raw) AS key, flag FROM signals WHERE pg_temp._pm_fold(raw) IS NOT NULL
-      ), admins AS (
-        SELECT CASE WHEN bool_or(k.flag = 'inactive') THEN 0
-          WHEN bool_or(k.flag = 'sync') AND NOT bool_or(k.flag = 'live_invite') THEN 1 ELSE 2 END AS eligibility
-        FROM keys k LEFT JOIN _pm_identity i ON i.alias_id = k.key
-        GROUP BY coalesce(i.user_id::text, k.key) HAVING bool_or(k.flag = 'admin')
+        GROUP BY coalesce(i.user_id::text, ul.user_id::text, pg_temp._pm_fold(a.principal_id))
       )
       SELECT CASE coalesce(max(eligibility),0) WHEN 2 THEN true WHEN 0 THEN false END INTO handover_admin FROM admins;
       IF handover_admin IS NULL THEN
@@ -828,31 +880,7 @@ BEGIN
                 SELECT FROM public.personas p
                 JOIN public.persona_access pa ON pa.tenant_id = t_id AND pa.persona_id = p.id
                 WHERE p.tenant_id = t_id AND p.id = h.scope_ref
-                  AND (
-                    pa.grantee_scope_id = 'org:' || h.target_org
-                    OR (starts_with(pa.grantee_scope_id, 'personal:') AND pg_temp._pm_fold(substr(pa.grantee_scope_id, 10)) = ANY(h.actor_keys))
-                    OR (starts_with(pa.grantee_scope_id, 'team:') AND EXISTS (
-                      SELECT FROM public.team_members tm
-                      WHERE tm.tenant_id = t_id AND tm.team_id = substr(pa.grantee_scope_id, 6) AND pg_temp._pm_fold(tm.principal_id) = ANY(h.actor_keys)
-                    ))
-                    OR (starts_with(pa.grantee_scope_id, 'channel:') AND EXISTS (
-                      SELECT FROM public.directory_channel_members dcm
-                      WHERE dcm.tenant_id = t_id AND (h.target_org IS NULL OR dcm.org_id = h.target_org)
-                        AND dcm.channel_id = substr(pa.grantee_scope_id, 9) AND pg_temp._pm_fold(dcm.principal_id) = ANY(h.actor_keys)
-                    ))
-                    OR (starts_with(pa.grantee_scope_id, 'group:') AND (
-                      (starts_with(substr(pa.grantee_scope_id, 7), 'web:') AND EXISTS (
-                        SELECT FROM public.sessions s
-                        JOIN public.participants pt ON pt.tenant_id = t_id AND pt.session_id = s.id
-                        WHERE s.tenant_id = t_id AND s.scope_id = pa.grantee_scope_id AND pg_temp._pm_fold(pt.principal_id) = ANY(h.actor_keys)
-                      ))
-                      OR (NOT starts_with(substr(pa.grantee_scope_id, 7), 'web:') AND EXISTS (
-                        SELECT FROM public.directory_group_members dgm
-                        WHERE dgm.tenant_id = t_id AND (h.target_org IS NULL OR dgm.org_id = h.target_org)
-                          AND dgm.group_id = substr(pa.grantee_scope_id, 7) AND pg_temp._pm_fold(dgm.principal_id) = ANY(h.actor_keys)
-                      ))
-                    ))
-                  )
+                  AND pg_temp._pm_in_scope(t_id, pa.grantee_scope_id, h.target_org, h.actor_keys, true)
               )
             END
           WHEN 'channel' THEN
@@ -861,48 +889,14 @@ BEGIN
                 h.tgt_channel_is_private IS NOT FALSE
                 AND (h.tgt_channel_is_private IS TRUE OR h.tgt_channel_has_roster OR h.tgt_has_chan_ids)
                 AND NOT h.in_target_channel
-              ELSE
-                EXISTS (
-                  SELECT FROM public.directory_channels dc
-                  WHERE dc.tenant_id = t_id AND (h.target_org IS NULL OR dc.org_id = h.target_org)
-                    AND dc.channel_id = h.scope_ref AND dc.is_private = true
-                )
-                AND NOT EXISTS (
-                  SELECT FROM public.directory_channel_members dcm
-                  WHERE dcm.tenant_id = t_id AND (h.target_org IS NULL OR dcm.org_id = h.target_org)
-                    AND dcm.channel_id = h.scope_ref AND pg_temp._pm_fold(dcm.principal_id) = ANY(h.actor_keys)
-                )
+              ELSE NOT pg_temp._pm_in_scope(t_id, h.new_scope, h.target_org, h.actor_keys, false)
             END
           WHEN 'group' THEN
             CASE
               WHEN h.target_pid IS NOT NULL THEN NOT h.in_target_web
-              WHEN starts_with(h.scope_ref, 'web:') THEN NOT EXISTS (
-                SELECT FROM public.sessions s
-                JOIN public.participants pt ON pt.tenant_id = t_id AND pt.session_id = s.id
-                WHERE s.tenant_id = t_id AND s.scope_id = h.new_scope AND pg_temp._pm_fold(pt.principal_id) = ANY(h.actor_keys)
-              )
-              ELSE EXISTS (
-                SELECT FROM public.directory_group_members dgm
-                WHERE dgm.tenant_id = t_id AND (h.target_org IS NULL OR dgm.org_id = h.target_org) AND dgm.group_id = h.scope_ref
-              ) AND NOT EXISTS (
-                SELECT FROM public.directory_group_members dgm
-                WHERE dgm.tenant_id = t_id AND (h.target_org IS NULL OR dgm.org_id = h.target_org)
-                  AND dgm.group_id = h.scope_ref AND pg_temp._pm_fold(dgm.principal_id) = ANY(h.actor_keys)
-              )
+              ELSE NOT pg_temp._pm_in_scope(t_id, h.new_scope, h.target_org, h.actor_keys, false)
             END
-          WHEN 'team' THEN NOT EXISTS (
-            SELECT FROM public.team_members tm
-            WHERE tm.tenant_id = t_id AND tm.team_id = h.scope_ref AND pg_temp._pm_fold(tm.principal_id) = ANY(h.actor_keys)
-          )
-          WHEN 'org' THEN h.target_org IS NOT NULL AND h.scope_ref IS DISTINCT FROM h.target_org
-          WHEN 'personal' THEN NOT (
-            pg_temp._pm_fold(h.scope_ref) = ANY(h.actor_keys)
-            OR EXISTS (
-              SELECT FROM _pm_identity i
-              WHERE i.alias_id = pg_temp._pm_fold(h.scope_ref) AND (i.alias = ANY(h.actor_keys) OR i.user_id::text = ANY(h.actor_keys))
-            )
-          )
-          ELSE true
+          ELSE NOT pg_temp._pm_in_scope(t_id, h.new_scope, h.target_org, h.actor_keys, false)
         END)
     )
     SELECT string_agg(t_id::text || '/' || project_id || '/' || kind || '/' || id, ', ' ORDER BY project_id, kind, id)
@@ -1048,18 +1042,12 @@ BEGIN
                    p.old_scope,
                    p.bot,
                    p.channel,
-                   CASE WHEN s.spawn_meta::jsonb -> 'origin' -> 'destination' ->> 'type' = 'web' THEN COALESCE(
+                   CASE WHEN s.spawn_meta::jsonb -> 'origin' -> 'destination' ->> 'type' = 'web' THEN
                      (SELECT 'group:' || c2.root_ref FROM _pm_chat c2
                       WHERE c2.project_id = p.id AND c2.is_web
                         AND c2.thread_ref = s.spawn_meta::jsonb -> 'origin' -> 'destination' ->> 'target'
-                      LIMIT 1),
-                     (SELECT s_np.scope_id FROM public.sessions s_np
-                      WHERE s_np.tenant_id = t_id
-                        AND s_np.thread_ref = s.spawn_meta::jsonb -> 'origin' -> 'destination' ->> 'target'
-                        AND s_np.scope_id LIKE 'group:%' AND s_np.scope_id NOT LIKE 'group:web-project-%'
-                        AND NOT EXISTS (SELECT 1 FROM _pm_chat c_any WHERE c_any.session_id = s_np.id)
                       LIMIT 1)
-                   ) END
+                   END
                  ), false))
              ELSE '{}'::jsonb END
         )::text
@@ -1179,14 +1167,7 @@ BEGIN
             p_d.old_scope,
             p_d.bot,
             p_d.channel,
-            CASE WHEN d.destination ->> 'type' = 'web' THEN COALESCE(
-              CASE WHEN p_d.bot IS NOT NULL AND c_d.root_ref IS NOT NULL THEN 'group:' || c_d.root_ref END,
-              (SELECT s_np.scope_id FROM public.sessions s_np
-               WHERE s_np.tenant_id = t_id AND s_np.thread_ref = d.destination ->> 'target'
-                 AND s_np.scope_id LIKE 'group:%' AND s_np.scope_id NOT LIKE 'group:web-project-%'
-                 AND NOT EXISTS (SELECT 1 FROM _pm_chat c_any WHERE c_any.session_id = s_np.id)
-               LIMIT 1)
-            ) END
+            CASE WHEN d.destination ->> 'type' = 'web' AND p_d.bot IS NOT NULL AND c_d.root_ref IS NOT NULL THEN 'group:' || c_d.root_ref END
           )
         ELSE d.destination END AS new_dest,
         CASE WHEN p_p.id IS NOT NULL THEN jsonb_set(d.provenance, '{sourceScopeId}', to_jsonb(COALESCE('group:' || c_p.root_ref, 'persona:' || p_p.bot)), false) ELSE d.provenance END AS new_prov
@@ -1916,6 +1897,7 @@ BEGIN
   PERFORM set_config('qm.tenant_id', coalesce(previous_tenant, ''), true);
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
+  DROP FUNCTION pg_temp._pm_in_scope(uuid,text,text,text[],boolean);
   DROP FUNCTION pg_temp._pm_in_channel(text,text[]);
   DROP FUNCTION pg_temp._pm_in_project(text,text[]);
   DROP FUNCTION pg_temp._pm_actor_keys(text,text);

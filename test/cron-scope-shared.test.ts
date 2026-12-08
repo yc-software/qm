@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
+import { destinationVisible, runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
 import { composeCronEditNotice, notifyOwnerOfCronEdit, type CronEditNoticeSink } from "../src/triggers/edit-notice.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -213,6 +213,8 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
         ...(await deps.deliveries.pending("slack")),
         ...(await deps.deliveries.pending("web")),
         ...(await deps.deliveries.pending("group")),
+        ...(await deps.deliveries.pending("principal")),
+        ...(await deps.deliveries.pending("partner-chat")),
       ];
       return { out, seen, pending };
     };
@@ -270,10 +272,41 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
       destination: {
         type: "partner-chat",
         target: "partner-chat:1:group:9",
-        audienceScopeId: scopeId("group", "G-priv"),
+        audienceScopeId: scopeId("personal", "U-carol"),
       },
     });
     assert.deepEqual([partnerHid.out.authzFailed, partnerHid.pending.length], [false, 0]);
+    const sysBotDm = await fire({
+      owner: "system:persona:P1",
+      destination: { type: "principal", target: "U-bob", audienceScopeId: scopeId("personal", "U-bob") },
+    });
+    assert.deepEqual([sysBotDm.out.authzFailed, sysBotDm.pending.length], [false, 0]);
+    const visDeps = {
+      ...captureDeps().deps,
+      directory: {
+        ...dir,
+        groupMember: async (g: string, p: string) => g === "partner-chat:1:group:8" && p === "U-carol",
+      },
+      sessions: {
+        getByThread: async (t: string) =>
+          ({
+            "web:U-carol:c-vis": { id: "sv", scopeId: scopeId("channel", "C-vis") },
+            "web:U-carol:c-priv": { id: "sp", scopeId: scopeId("channel", "C-priv") },
+          })[t] ?? null,
+      } as unknown as TriggerDeps["sessions"],
+    } as TriggerDeps;
+    assert.equal(
+      await destinationVisible(visDeps, "U-carol", {
+        type: "partner-chat",
+        target: "partner-chat:1:group:8:42",
+        audienceScopeId: scope,
+      }),
+      true,
+    );
+    assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-vis" }), true);
+    assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-priv" }), false);
+    assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-vis" }), true);
+    assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-priv" }), false);
   });
 });
 
