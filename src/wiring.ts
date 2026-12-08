@@ -413,6 +413,7 @@ import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
 import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
+import { acceptPreviousSecret } from "./auth/signed-token.ts";
 import { emptyDeploymentLayer, loadDeploymentLayer, type BrokeredLayerTool } from "./deployment/load-layer.ts";
 import {
   createDeploymentLayerStore,
@@ -630,6 +631,8 @@ export function buildApp(
   if (reusedConnectorKey) {
     throw new Error(`CONNECTOR_SECRET_KEY must differ from ${reusedConnectorKey}`);
   }
+  acceptPreviousSecret(config.signingSecret, config.signingSecretPrevious);
+  acceptPreviousSecret(config.capabilitySecret, config.capabilitySecretPrevious);
   mkdirSync(config.dataDir, { recursive: true });
 
   const membership: {

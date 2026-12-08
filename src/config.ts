@@ -118,7 +118,9 @@ export interface Config extends SandboxSettings, DeploySettings {
   skillSyncPollMs: number;
   monitorHeartbeatMs: number;
   signingSecret?: string;
+  signingSecretPrevious?: string;
   capabilitySecret?: string;
+  capabilitySecretPrevious?: string;
   capabilityTokenCompression?: boolean;
   portalIdentitySecret?: string;
   requireSignedPortalIdentity?: boolean;
@@ -689,6 +691,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     monitorHeartbeatMs:
       (numEnvStrict("MONITOR_HEARTBEAT_SEC", env.MONITOR_HEARTBEAT_SEC) ?? CONFIG_DEFAULTS.monitorHeartbeatSec) * 1000,
     ...(env.CORE_SIGNING_SECRET ? { signingSecret: env.CORE_SIGNING_SECRET } : {}),
+    ...(env.CORE_SIGNING_SECRET_PREVIOUS ? { signingSecretPrevious: env.CORE_SIGNING_SECRET_PREVIOUS } : {}),
+    ...(env.CAPABILITY_SECRET_PREVIOUS ? { capabilitySecretPrevious: env.CAPABILITY_SECRET_PREVIOUS } : {}),
     ...((env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET)
       ? { capabilitySecret: env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET }
       : {}),

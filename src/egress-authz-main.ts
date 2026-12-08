@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isIP } from "node:net";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { EGRESS_PROXY_AUD, verifyCapabilityToken, type CapabilityClaims } from "./auth/capability-token.ts";
+import { acceptPreviousSecret } from "./auth/signed-token.ts";
 import {
   DENY_ALL_EGRESS,
   egressDecision,
@@ -240,6 +241,7 @@ function main(): void {
   const coreApiUrl = process.env.CORE_API_URL;
   const relaySecret = process.env.CORE_SIGNING_SECRET;
   if (!capabilitySecret) console.warn("[egress-authz] CAPABILITY_SECRET unset — signed traffic will be denied");
+  acceptPreviousSecret(capabilitySecret, process.env.CAPABILITY_SECRET_PREVIOUS);
   if (coreApiUrl && !relaySecret)
     console.warn("[egress-authz] CORE_API_URL set without CORE_SIGNING_SECRET — audit relay disabled");
   const relay = coreApiUrl && relaySecret ? createRelayAuditSink(coreApiUrl, relaySecret) : null;
