@@ -36,9 +36,8 @@ and `onError` must name the `keep` option.
 }
 ```
 
-- `enforce` adds the chosen guardrails to the agent's context. Steering only adds context, so a
-  steer rule cannot be set to `observe`.
-- The flag is the off switch: a saved steer rule set to `off` falls back to the built-in rule.
+- Steer rules always `enforce`: the chosen guardrails are added to the agent's context. The
+  `auto_pilot` flag is the only switch; to stop steering for someone, turn the flag off for them.
 
 ## What it does
 

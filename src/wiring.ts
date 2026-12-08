@@ -1570,12 +1570,8 @@ export function buildApp(
   const decisionBackend =
     overrides.decisionBackend ??
     createDecisionBackend({
-      providers: async (tenant, ids) => {
-        const saved = await decisions.providers(tenant, ids);
-        return ids.includes(STEER_GATEWAY_PROVIDER.id) && !saved.some((p) => p.id === STEER_GATEWAY_PROVIDER.id)
-          ? [...saved, STEER_GATEWAY_PROVIDER]
-          : saved;
-      },
+      providers: (tenant, ids) => decisions.providers(tenant, ids),
+      builtIn: [STEER_GATEWAY_PROVIDER],
       ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
       credential: async (slug) => {
         const rec = keychain

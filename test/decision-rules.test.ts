@@ -72,7 +72,7 @@ test("parseDecisionRule validates hooks, options, actions, onError, provider and
   assert.match(err(parse({ ...route(), mode: "sometimes" })), /mode must be one of off, observe, enforce/);
   assert.match(
     err(parse({ ...builtInSteerRule("m"), model: { provider: "gw", model: "m" }, mode: "observe" })),
-    /steer rules are enforce or off/,
+    /steer rules take mode enforce/,
   );
   assert.match(err(parse({ ...route(), hook: "nope" })), /hook/);
   assert.match(err(parse({ ...route(), onError: "maybe" })), /onError/);
