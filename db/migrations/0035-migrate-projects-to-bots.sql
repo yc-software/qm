@@ -148,19 +148,21 @@ BEGIN
     )
   $ip$;
   CREATE FUNCTION pg_temp._pm_in_channel(p_pid text, p_keys text[]) RETURNS boolean LANGUAGE sql STABLE AS $ic$
-    SELECT p_pid IS NOT NULL AND EXISTS (
-      SELECT FROM _pm_channel_member cmk
-      WHERE cmk.project_id = p_pid
-        AND (
-          cmk.key_val = ANY(p_keys)
-          OR (
-            cmk.user_id IS NOT NULL AND EXISTS (
-              SELECT FROM _pm_identity i
-              WHERE (i.alias_id = ANY(p_keys) OR i.alias = ANY(p_keys))
-                AND i.active AND i.user_id = cmk.user_id
-            )
-          )
-        )
+    SELECT p_pid IS NOT NULL AND (
+      EXISTS (
+        SELECT FROM _pm_channel_member cmk
+        WHERE cmk.project_id = p_pid AND cmk.key_val = ANY(p_keys)
+      )
+      OR EXISTS (
+        SELECT FROM _pm_identity i
+        JOIN _pm_channel_member cmk ON cmk.project_id = p_pid AND cmk.user_id = i.user_id
+        WHERE i.alias_id = ANY(p_keys) AND i.active
+      )
+      OR EXISTS (
+        SELECT FROM _pm_identity i
+        JOIN _pm_channel_member cmk ON cmk.project_id = p_pid AND cmk.user_id = i.user_id
+        WHERE i.alias = ANY(p_keys) AND i.active
+      )
     )
   $ic$;
   CREATE FUNCTION pg_temp._pm_strings(value jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $strings$
@@ -574,7 +576,8 @@ BEGIN
     SELECT dm.org_id, pg_temp._pm_fold(dm.principal_id), pg_temp._pm_fold(dm.slack_id)
     FROM public.directory_members dm WHERE dm.tenant_id = t_id;
 
-    WITH raw_channel_members AS (
+    ANALYZE _pm_project, _pm_identity, _pm_dm_pairs, _pm_chat;
+    WITH raw_channel_members AS MATERIALIZED (
       SELECT p.id AS project_id, p.project->>'orgId' AS org_id, pg_temp._pm_fold(dcm.principal_id) AS m_key
       FROM _pm_project p
       JOIN public.directory_channel_members dcm
@@ -587,23 +590,30 @@ BEGIN
       CROSS JOIN LATERAL jsonb_array_elements_text(p.project->'channelMemberIds') cm(val)
       WHERE p.action <> 'skip' AND p.channel IS NOT NULL AND NOT p.channel_has_roster
         AND pg_temp._pm_fold(cm.val) IS NOT NULL
+    ),
+    channel_keys AS (
+      SELECT r.project_id, r.m_key AS key_val
+      FROM raw_channel_members r
+      UNION
+      SELECT r.project_id, dm.p_key
+      FROM raw_channel_members r
+      JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.s_key = r.m_key AND dm.p_key IS NOT NULL
+      UNION
+      SELECT r.project_id, dm.s_key
+      FROM raw_channel_members r
+      JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.p_key = r.m_key AND dm.s_key IS NOT NULL
+    ),
+    id_keys AS (
+      SELECT alias_id AS key_val, user_id FROM _pm_identity
+      UNION
+      SELECT alias AS key_val, user_id FROM _pm_identity
     )
     INSERT INTO _pm_channel_member(project_id, key_val, user_id)
-    SELECT r.project_id, r.m_key AS key_val, i.user_id
-    FROM raw_channel_members r
-    LEFT JOIN _pm_identity i ON i.alias_id = r.m_key OR i.alias = r.m_key
-    UNION
-    SELECT r.project_id, dm.p_key, i.user_id
-    FROM raw_channel_members r
-    JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.s_key = r.m_key AND dm.p_key IS NOT NULL
-    LEFT JOIN _pm_identity i ON i.alias_id = dm.p_key OR i.alias = dm.p_key
-    UNION
-    SELECT r.project_id, dm.s_key, i.user_id
-    FROM raw_channel_members r
-    JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.p_key = r.m_key AND dm.s_key IS NOT NULL
-    LEFT JOIN _pm_identity i ON i.alias_id = dm.s_key OR i.alias = dm.s_key;
+    SELECT ck.project_id, ck.key_val, ik.user_id
+    FROM channel_keys ck
+    LEFT JOIN id_keys ik ON ik.key_val = ck.key_val;
 
-    ANALYZE _pm_identity, _pm_dm_pairs, _pm_channel_member, _pm_chat;
+    ANALYZE _pm_channel_member;
     WITH web_chats AS MATERIALIZED (
       SELECT c.session_id, c.project_id, c.root_ref, c.thread_ref
       FROM _pm_chat c
@@ -868,6 +878,7 @@ BEGIN
         tp.raw_created_by,
         tp.new_scope,
         tp.new_owner,
+        (nullif(tp.next_json->'destination', 'null'::jsonb) IS NOT NULL) AS has_destination,
         split_part(tp.new_scope, ':', 1) AS scope_kind,
         CASE WHEN strpos(tp.new_scope, ':') > 0 THEN substr(tp.new_scope, strpos(tp.new_scope, ':') + 1) ELSE '' END AS scope_ref,
         CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END AS target_pid,
@@ -905,6 +916,7 @@ BEGIN
         OR (starts_with(coalesce(btrim(h.new_owner), ''), 'system:') AND (
           h.new_owner IS DISTINCT FROM 'system:' || h.new_scope
           OR (NOT h.is_sys AND NOT h.is_loop_bound)
+          OR (h.scope_kind = 'persona' AND h.has_destination)
         ))
         OR (NOT starts_with(coalesce(btrim(h.new_owner), ''), 'system:') AND CASE h.scope_kind
           WHEN 'persona' THEN
@@ -989,7 +1001,7 @@ BEGIN
     WHERE cp.tenant_id = t_id AND cp.org_id = x.project->>'orgId' AND cp.container = 'web-project-' || x.id;
 
 
-    WITH existing_mapped AS (
+    WITH existing_mapped AS MATERIALIZED (
       SELECT
         pt.session_id,
         COALESCE(id.alias, pt.principal_id) AS alias,
@@ -1260,23 +1272,35 @@ BEGIN
     DELETE FROM public.memory_facts mf USING _pm_project p
     WHERE mf.tenant_id = t_id AND mf.scope_id = p.old_scope AND p.bot IS NULL AND mf.deleted_at IS NOT NULL;
 
-    UPDATE public.memory_facts mf
-    SET sources = rewritten.new_sources, source_unknown = mf.source_unknown OR rewritten.dropped_source
-    FROM (
-      SELECT mf_in.id, EXISTS (SELECT FROM _pm_project p WHERE p.bot IS NULL AND p.old_scope = ANY(mf_in.sources)) AS dropped_source,
+    WITH old_scopes AS MATERIALIZED (
+      SELECT
+        COALESCE(array_agg(p.old_scope), ARRAY[]::text[]) AS scopes,
+        COALESCE(array_agg(p.old_scope) FILTER (WHERE p.bot IS NULL), ARRAY[]::text[]) AS skip_scopes
+      FROM _pm_project p
+    ),
+    matched AS MATERIALIZED (
+      SELECT mf_in.id, mf_in.sources, (mf_in.sources && os.skip_scopes) AS dropped_source
+      FROM public.memory_facts mf_in
+      JOIN old_scopes os ON mf_in.sources && os.scopes
+      WHERE mf_in.tenant_id = t_id
+    ),
+    rewritten AS MATERIALIZED (
+      SELECT m.id, m.dropped_source,
         COALESCE((
           SELECT array_agg(val ORDER BY first_ord)
           FROM (
             SELECT CASE WHEN p.id IS NULL THEN u.elem ELSE 'persona:' || p.bot END AS val, min(u.ord) AS first_ord
-            FROM unnest(mf_in.sources) WITH ORDINALITY AS u(elem, ord)
+            FROM unnest(m.sources) WITH ORDINALITY AS u(elem, ord)
             LEFT JOIN _pm_project p ON p.old_scope = u.elem
             WHERE p.id IS NULL OR p.bot IS NOT NULL
             GROUP BY 1
           ) d
         ), ARRAY[]::text[]) AS new_sources
-      FROM public.memory_facts mf_in
-      WHERE mf_in.tenant_id = t_id AND EXISTS (SELECT 1 FROM _pm_project p WHERE p.old_scope = ANY(mf_in.sources))
-    ) rewritten
+      FROM matched m
+    )
+    UPDATE public.memory_facts mf
+    SET sources = rewritten.new_sources, source_unknown = mf.source_unknown OR rewritten.dropped_source
+    FROM rewritten
     WHERE mf.tenant_id = t_id AND mf.id = rewritten.id AND mf.sources IS DISTINCT FROM rewritten.new_sources;
 
     UPDATE public.memory_facts mf

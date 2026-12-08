@@ -1717,17 +1717,23 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           ('c-priv-miss','{"id":"c-priv-miss","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
           ('c-web-miss','{"id":"c-web-miss","ownerScopeId":"${old}","owner":"${D}","createdBy":"${D}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
           ('c-sys-creator','{"id":"c-sys-creator","ownerScopeId":"${old}","owner":"${A}","createdBy":"system:${old}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+          ('c-sys-dest','{"id":"c-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
+          ('c-dis-sys-dest','{"id":"c-dis-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":false,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
+          ('c-sys-nodest','{"id":"c-sys-nodest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
           ('c-dis-sys-creator','{"id":"c-dis-sys-creator","ownerScopeId":"${old}","owner":"${A}","createdBy":"system:${old}","enabled":false,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
           ('c-priv-ok','{"id":"c-priv-ok","ownerScopeId":"${old}","owner":"${D}","createdBy":"${D}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
           ('c-web-ok','{"id":"c-web-ok","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}');
         INSERT INTO public.webhooks(id,json) VALUES
-          ('w-priv-miss','{"id":"w-priv-miss","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s1"},"destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}');
+          ('w-priv-miss','{"id":"w-priv-miss","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s1"},"destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
+          ('w-sys-dest','{"id":"w-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s2"},"destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}');
       `);
       const blocked = [
         `${t.tid}/${pid}/cron/c-priv-miss`,
         `${t.tid}/${pid}/cron/c-sys-creator`,
+        `${t.tid}/${pid}/cron/c-sys-dest`,
         `${t.tid}/${pid}/cron/c-web-miss`,
         `${t.tid}/${pid}/webhook/w-priv-miss`,
+        `${t.tid}/${pid}/webhook/w-sys-dest`,
       ];
       await assert.rejects(h.migrate(), {
         message: `Rehome, transfer, or disable active project automations whose post-cutover owner or creator cannot act in the resulting home before migrating (tenant/project/type/id): ${blocked.join(", ")}`,
@@ -1736,12 +1742,12 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         "SELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT count(*) FROM public.projects WHERE tenant_id=$1 => 1",
       );
       await t.tx(`
-        UPDATE public.crons SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('c-priv-miss','c-web-miss','c-sys-creator');
-        UPDATE public.webhooks SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id = 'w-priv-miss';
+        UPDATE public.crons SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('c-priv-miss','c-web-miss','c-sys-creator','c-sys-dest');
+        UPDATE public.webhooks SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('w-priv-miss','w-sys-dest');
       `);
       await h.migrate();
       await t.assertSql(`
-        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'createdBy') FROM public.crons WHERE tenant_id=$1 AND id IN ('c-priv-ok','c-web-ok','c-dis-sys-creator') => c-dis-sys-creator:persona:${pid}:${A}:system:persona:${pid} | c-priv-ok:channel:C_PRIV:${D}:${D} | c-web-ok:group:${wRef}:${B}:${B}
+        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'createdBy') FROM public.crons WHERE tenant_id=$1 AND id IN ('c-priv-ok','c-web-ok','c-dis-sys-creator','c-sys-nodest','c-dis-sys-dest') => c-dis-sys-creator:persona:${pid}:${A}:system:persona:${pid} | c-dis-sys-dest:persona:${pid}:system:persona:${pid}:${A} | c-priv-ok:channel:C_PRIV:${D}:${D} | c-sys-nodest:persona:${pid}:system:persona:${pid}:${A} | c-web-ok:group:${wRef}:${B}:${B}
       `);
       await assertClean(h.owner, t.tid);
     });
