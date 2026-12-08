@@ -350,10 +350,10 @@ export function createPersonaService(deps: {
         principalId,
         id,
         "read",
-        async (persona, held) => ({
-          status: "ok",
-          value: { ...persona, role: held, access: await store.access(id), credentials: await credentialsOf(id) },
-        }),
+        async (persona, held) => {
+          const [access, credentials] = await Promise.all([store.access(id), credentialsOf(id)]);
+          return { status: "ok", value: { ...persona, role: held, access, credentials } };
+        },
         onlyScopes,
       );
     },

@@ -65,12 +65,19 @@ BEGIN
     session_id text PRIMARY KEY, thread_ref text NOT NULL, root_ref text NOT NULL,
     project_id text NOT NULL, is_web boolean NOT NULL
   ) ON COMMIT DROP;
+  CREATE INDEX _pm_chat_proj_thread ON _pm_chat (project_id, thread_ref);
   CREATE TEMP TABLE _pm_live_thread (project_id text NOT NULL, thread_ref text NOT NULL, scope text NOT NULL) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_alias (raw text PRIMARY KEY, folded text NOT NULL) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_identity (
     alias_id text PRIMARY KEY, alias text NOT NULL, user_id uuid NOT NULL, active boolean NOT NULL
   ) ON COMMIT DROP;
+  CREATE INDEX _pm_identity_alias ON _pm_identity (alias);
+  CREATE TEMP TABLE _pm_dm_pairs (org_id text NOT NULL, p_key text, s_key text) ON COMMIT DROP;
+  CREATE INDEX _pm_dm_pairs_org_s ON _pm_dm_pairs (org_id, s_key) WHERE s_key IS NOT NULL;
+  CREATE INDEX _pm_dm_pairs_org_p ON _pm_dm_pairs (org_id, p_key) WHERE p_key IS NOT NULL;
   CREATE TEMP TABLE _pm_channel_member (project_id text NOT NULL, key_val text NOT NULL, user_id uuid) ON COMMIT DROP;
+  CREATE INDEX _pm_channel_member_key ON _pm_channel_member (project_id, key_val);
+  CREATE INDEX _pm_channel_member_uid ON _pm_channel_member (project_id, user_id) WHERE user_id IS NOT NULL;
   CREATE TEMP TABLE _pm_member (
     project_id text NOT NULL, alias text NOT NULL, user_id uuid NOT NULL, position bigint NOT NULL,
     PRIMARY KEY (project_id, alias)
@@ -115,6 +122,47 @@ BEGIN
   CREATE FUNCTION pg_temp._pm_live_monitor(m jsonb, at_ms bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $monitor$
     SELECT m @> '{"enabled":true}' AND CASE WHEN jsonb_typeof(m->'expiresAt') = 'number' THEN (m->>'expiresAt')::numeric > at_ms ELSE false END
   $monitor$;
+  CREATE FUNCTION pg_temp._pm_actor_keys(p_actor text, p_org text) RETURNS text[] LANGUAGE sql STABLE AS $ak$
+    WITH seed(k) AS (
+      SELECT pg_temp._pm_fold(p_actor)
+      UNION
+      SELECT i.alias FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(p_actor)
+      UNION
+      SELECT i.user_id::text FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(p_actor)
+    )
+    SELECT array_remove(ARRAY(
+      SELECT k FROM seed WHERE k IS NOT NULL
+      UNION
+      SELECT dm.p_key FROM seed s JOIN _pm_dm_pairs dm
+        ON (p_org IS NULL OR dm.org_id = p_org) AND dm.s_key = s.k AND dm.p_key IS NOT NULL
+      UNION
+      SELECT dm.s_key FROM seed s JOIN _pm_dm_pairs dm
+        ON (p_org IS NULL OR dm.org_id = p_org) AND dm.p_key = s.k AND dm.s_key IS NOT NULL
+    ), NULL)
+  $ak$;
+  CREATE FUNCTION pg_temp._pm_in_project(p_pid text, p_keys text[]) RETURNS boolean LANGUAGE sql STABLE AS $ip$
+    SELECT p_pid IS NOT NULL AND EXISTS (
+      SELECT FROM _pm_identity i
+      JOIN _pm_member m ON m.project_id = p_pid AND m.user_id = i.user_id
+      WHERE (i.alias_id = ANY(p_keys) OR i.alias = ANY(p_keys)) AND i.active
+    )
+  $ip$;
+  CREATE FUNCTION pg_temp._pm_in_channel(p_pid text, p_keys text[]) RETURNS boolean LANGUAGE sql STABLE AS $ic$
+    SELECT p_pid IS NOT NULL AND EXISTS (
+      SELECT FROM _pm_channel_member cmk
+      WHERE cmk.project_id = p_pid
+        AND (
+          cmk.key_val = ANY(p_keys)
+          OR (
+            cmk.user_id IS NOT NULL AND EXISTS (
+              SELECT FROM _pm_identity i
+              WHERE (i.alias_id = ANY(p_keys) OR i.alias = ANY(p_keys))
+                AND i.active AND i.user_id = cmk.user_id
+            )
+          )
+        )
+    )
+  $ic$;
   CREATE FUNCTION pg_temp._pm_strings(value jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $strings$
     SELECT CASE WHEN jsonb_typeof(value) = 'array' THEN NOT EXISTS (
       SELECT FROM jsonb_array_elements(value) item WHERE jsonb_typeof(item) <> 'string' OR nullif(btrim(item #>> '{}'), '') IS NULL
@@ -306,7 +354,7 @@ BEGIN
 
   FOR t_id IN SELECT DISTINCT tenant_id FROM _pm_seed ORDER BY tenant_id LOOP
     PERFORM set_config('qm.tenant_id', t_id::text, true);
-    TRUNCATE _pm_trig_plan, _pm_web_roster, _pm_project, _pm_chat, _pm_live_thread, _pm_alias, _pm_identity, _pm_channel_member, _pm_member, _pm_audience;
+    TRUNCATE _pm_trig_plan, _pm_web_roster, _pm_project, _pm_chat, _pm_live_thread, _pm_alias, _pm_identity, _pm_dm_pairs, _pm_channel_member, _pm_member, _pm_audience;
     v_mutated := ARRAY[]::text[];
     INSERT INTO _pm_project(id, old_scope, project, channel, has_assets)
     SELECT id, old_scope, project, nullif(project #>> '{slackChannel,channelId}', ''), has_assets FROM _pm_seed WHERE tenant_id = t_id;
@@ -450,11 +498,11 @@ BEGIN
       )
     WHERE p.action <> 'skip' AND p.channel IS NOT NULL;
 
-    WITH dm_pairs AS MATERIALIZED (
-      SELECT dm.org_id, pg_temp._pm_fold(dm.principal_id) AS p_key, pg_temp._pm_fold(dm.slack_id) AS s_key
-      FROM public.directory_members dm WHERE dm.tenant_id = t_id
-    ),
-    raw_channel_members AS (
+    INSERT INTO _pm_dm_pairs(org_id, p_key, s_key)
+    SELECT dm.org_id, pg_temp._pm_fold(dm.principal_id), pg_temp._pm_fold(dm.slack_id)
+    FROM public.directory_members dm WHERE dm.tenant_id = t_id;
+
+    WITH raw_channel_members AS (
       SELECT p.id AS project_id, p.project->>'orgId' AS org_id, pg_temp._pm_fold(dcm.principal_id) AS m_key
       FROM _pm_project p
       JOIN public.directory_channel_members dcm
@@ -475,12 +523,12 @@ BEGIN
     UNION
     SELECT r.project_id, dm.p_key, i.user_id
     FROM raw_channel_members r
-    JOIN dm_pairs dm ON dm.org_id = r.org_id AND dm.s_key = r.m_key AND dm.p_key IS NOT NULL
+    JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.s_key = r.m_key AND dm.p_key IS NOT NULL
     LEFT JOIN _pm_identity i ON i.alias_id = dm.p_key OR i.alias = dm.p_key
     UNION
     SELECT r.project_id, dm.s_key, i.user_id
     FROM raw_channel_members r
-    JOIN dm_pairs dm ON dm.org_id = r.org_id AND dm.p_key = r.m_key AND dm.s_key IS NOT NULL
+    JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.p_key = r.m_key AND dm.s_key IS NOT NULL
     LEFT JOIN _pm_identity i ON i.alias_id = dm.s_key OR i.alias = dm.s_key;
 
     WITH web_chats AS (
@@ -674,11 +722,7 @@ BEGIN
       ) USING t_id, v_tbl, now_ms;
     END LOOP;
 
-    WITH dm_pairs AS MATERIALIZED (
-      SELECT dm.org_id, pg_temp._pm_fold(dm.principal_id) AS p_key, pg_temp._pm_fold(dm.slack_id) AS s_key
-      FROM public.directory_members dm WHERE dm.tenant_id = t_id
-    ),
-    active_plan AS (
+    WITH active_plan AS (
       SELECT tp.*, p_own.project->>'orgId' AS own_org_id, rtrim(tp.tbl, 's') AS kind
       FROM _pm_trig_plan tp
       JOIN _pm_project p_own ON p_own.id = tp.own_pid
@@ -710,44 +754,10 @@ BEGIN
         EXISTS (
           SELECT FROM _pm_inactive inact WHERE inact.tenant_id = t_id AND inact.alias = ANY(ak.keys)
         ) AS in_inactive_table,
-        EXISTS (
-          SELECT FROM _pm_identity i
-          JOIN _pm_member m ON m.project_id = c.check_project_id AND m.user_id = i.user_id
-          WHERE (i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys)) AND i.active
-        ) AS in_project_members,
-        EXISTS (
-          SELECT FROM _pm_channel_member cmk
-          WHERE cmk.project_id = c.check_project_id
-            AND (
-              cmk.key_val = ANY(ak.keys)
-              OR (
-                cmk.user_id IS NOT NULL AND EXISTS (
-                  SELECT FROM _pm_identity i
-                  WHERE (i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys))
-                    AND i.active AND i.user_id = cmk.user_id
-                )
-              )
-            )
-        ) AS in_channel_members
+        pg_temp._pm_in_project(c.check_project_id, ak.keys) AS in_project_members,
+        pg_temp._pm_in_channel(c.check_project_id, ak.keys) AS in_channel_members
       FROM checks c
-      CROSS JOIN LATERAL (
-        WITH seed(k) AS (
-          SELECT pg_temp._pm_fold(c.raw_actor)
-          UNION
-          SELECT i.alias FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(c.raw_actor)
-          UNION
-          SELECT i.user_id::text FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(c.raw_actor)
-        )
-        SELECT array_remove(ARRAY(
-          SELECT k FROM seed WHERE k IS NOT NULL
-          UNION
-          SELECT dm.p_key FROM seed s JOIN dm_pairs dm
-            ON (c.check_org_id IS NULL OR dm.org_id = c.check_org_id) AND dm.s_key = s.k AND dm.p_key IS NOT NULL
-          UNION
-          SELECT dm.s_key FROM seed s JOIN dm_pairs dm
-            ON (c.check_org_id IS NULL OR dm.org_id = c.check_org_id) AND dm.p_key = s.k AND dm.s_key IS NOT NULL
-        ), NULL) AS keys
-      ) ak
+      CROSS JOIN LATERAL (SELECT pg_temp._pm_actor_keys(c.raw_actor, c.check_org_id) AS keys) ak
     ),
     violations AS (
       SELECT DISTINCT project_id, kind, id
@@ -766,11 +776,7 @@ BEGIN
       RAISE EXCEPTION 'Disable, archive, or transfer active project automations with revoked or removed human owners or creators before migrating (tenant/project/type/id): %', blocked_automations;
     END IF;
 
-    WITH dm_pairs AS MATERIALIZED (
-      SELECT dm.org_id, pg_temp._pm_fold(dm.principal_id) AS p_key, pg_temp._pm_fold(dm.slack_id) AS s_key
-      FROM public.directory_members dm WHERE dm.tenant_id = t_id
-    ),
-    home_eval AS (
+    WITH home_eval AS (
       SELECT
         tp.own_pid AS project_id,
         rtrim(tp.tbl, 's') AS kind,
@@ -789,25 +795,8 @@ BEGIN
         p_tgt.channel_is_private AS tgt_channel_is_private,
         (p_tgt.project ? 'channelMemberIds') AS tgt_has_chan_ids,
         ak.keys AS actor_keys,
-        EXISTS (
-          SELECT FROM _pm_identity i
-          JOIN _pm_member m ON m.project_id = CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END AND m.user_id = i.user_id
-          WHERE (i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys)) AND i.active
-        ) AS in_target_project,
-        EXISTS (
-          SELECT FROM _pm_channel_member cmk
-          WHERE cmk.project_id = CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END
-            AND (
-              cmk.key_val = ANY(ak.keys)
-              OR (
-                cmk.user_id IS NOT NULL AND EXISTS (
-                  SELECT FROM _pm_identity i
-                  WHERE (i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys))
-                    AND i.active AND i.user_id = cmk.user_id
-                )
-              )
-            )
-        ) AS in_target_channel,
+        pg_temp._pm_in_project(CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END, ak.keys) AS in_target_project,
+        pg_temp._pm_in_channel(CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END, ak.keys) AS in_target_channel,
         EXISTS (
           SELECT FROM _pm_web_roster wr
           JOIN _pm_identity i ON i.alias = wr.alias AND i.active
@@ -819,26 +808,7 @@ BEGIN
       JOIN _pm_project p_own ON p_own.id = tp.own_pid
       LEFT JOIN _pm_project p_tgt ON p_tgt.id = CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END
       CROSS JOIN LATERAL (
-        WITH seed(k) AS (
-          SELECT pg_temp._pm_fold(tp.new_owner)
-          UNION
-          SELECT i.alias FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(tp.new_owner)
-          UNION
-          SELECT i.user_id::text FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(tp.new_owner)
-        )
-        SELECT array_remove(ARRAY(
-          SELECT k FROM seed WHERE k IS NOT NULL
-          UNION
-          SELECT dm.p_key FROM seed s JOIN dm_pairs dm
-            ON (COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId') IS NULL
-              OR dm.org_id = COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId'))
-            AND dm.s_key = s.k AND dm.p_key IS NOT NULL
-          UNION
-          SELECT dm.s_key FROM seed s JOIN dm_pairs dm
-            ON (COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId') IS NULL
-              OR dm.org_id = COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId'))
-            AND dm.p_key = s.k AND dm.s_key IS NOT NULL
-        ), NULL) AS keys
+        SELECT pg_temp._pm_actor_keys(tp.new_owner, COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId')) AS keys
       ) ak
       WHERE tp.own_pid IS NOT NULL AND tp.is_active
     ),
@@ -869,6 +839,18 @@ BEGIN
                       SELECT FROM public.directory_channel_members dcm
                       WHERE dcm.tenant_id = t_id AND (h.target_org IS NULL OR dcm.org_id = h.target_org)
                         AND dcm.channel_id = substr(pa.grantee_scope_id, 9) AND pg_temp._pm_fold(dcm.principal_id) = ANY(h.actor_keys)
+                    ))
+                    OR (starts_with(pa.grantee_scope_id, 'group:') AND (
+                      (starts_with(substr(pa.grantee_scope_id, 7), 'web:') AND EXISTS (
+                        SELECT FROM public.sessions s
+                        JOIN public.participants pt ON pt.tenant_id = t_id AND pt.session_id = s.id
+                        WHERE s.tenant_id = t_id AND s.scope_id = pa.grantee_scope_id AND pg_temp._pm_fold(pt.principal_id) = ANY(h.actor_keys)
+                      ))
+                      OR (NOT starts_with(substr(pa.grantee_scope_id, 7), 'web:') AND EXISTS (
+                        SELECT FROM public.directory_group_members dgm
+                        WHERE dgm.tenant_id = t_id AND (h.target_org IS NULL OR dgm.org_id = h.target_org)
+                          AND dgm.group_id = substr(pa.grantee_scope_id, 7) AND pg_temp._pm_fold(dgm.principal_id) = ANY(h.actor_keys)
+                      ))
                     ))
                   )
               )
@@ -908,6 +890,11 @@ BEGIN
                   AND dgm.group_id = h.scope_ref AND pg_temp._pm_fold(dgm.principal_id) = ANY(h.actor_keys)
               )
             END
+          WHEN 'team' THEN NOT EXISTS (
+            SELECT FROM public.team_members tm
+            WHERE tm.tenant_id = t_id AND tm.team_id = h.scope_ref AND pg_temp._pm_fold(tm.principal_id) = ANY(h.actor_keys)
+          )
+          WHEN 'org' THEN h.target_org IS NOT NULL AND h.scope_ref IS DISTINCT FROM h.target_org
           WHEN 'personal' THEN NOT (
             pg_temp._pm_fold(h.scope_ref) = ANY(h.actor_keys)
             OR EXISTS (
@@ -1929,11 +1916,14 @@ BEGIN
   PERFORM set_config('qm.tenant_id', coalesce(previous_tenant, ''), true);
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
+  DROP FUNCTION pg_temp._pm_in_channel(text,text[]);
+  DROP FUNCTION pg_temp._pm_in_project(text,text[]);
+  DROP FUNCTION pg_temp._pm_actor_keys(text,text);
   DROP FUNCTION pg_temp._pm_live_monitor(jsonb,bigint);
   DROP FUNCTION pg_temp._pm_strings(jsonb);
   DROP FUNCTION pg_temp._pm_fold(text);
   DROP FUNCTION pg_temp._pm_live_invite(jsonb,bigint);
-  DROP TABLE _pm_trig_plan, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_channel_member, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_project;
+  DROP TABLE _pm_trig_plan, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_channel_member, _pm_dm_pairs, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_project;
 END
 $migration$;
 

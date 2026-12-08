@@ -256,6 +256,24 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
       destination: { type: "slack", target: "C-priv", audienceScopeId: scopeId("channel", "C-vis") },
     });
     assert.deepEqual([spoof.out.authzFailed, spoof.pending.length], [false, 0]);
+    const personalSpoof = await fire({
+      ownerScopeId: scopeId("personal", "U-carol"),
+      destination: { type: "slack", target: "C-priv", audienceScopeId: scopeId("personal", "U-carol") },
+    });
+    assert.deepEqual([personalSpoof.out.authzFailed, personalSpoof.pending.length], [false, 0]);
+    const webSpoof = await fire({
+      ownerScopeId: scopeId("personal", "U-carol"),
+      destination: { type: "web", target: "web:U-bob:missing", audienceScopeId: scopeId("personal", "U-carol") },
+    });
+    assert.deepEqual([webSpoof.out.authzFailed, webSpoof.pending.length], [false, 0]);
+    const partnerHid = await fire({
+      destination: {
+        type: "partner-chat",
+        target: "partner-chat:1:group:9",
+        audienceScopeId: scopeId("group", "G-priv"),
+      },
+    });
+    assert.deepEqual([partnerHid.out.authzFailed, partnerHid.pending.length], [false, 0]);
   });
 });
 
