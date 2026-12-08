@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { scopeId as makeScopeId } from "../types.ts";
 import { type DecryptedServiceCredential, isValidCredentialSlug } from "../credentials/keychain.ts";
-import { personalCredentialId, personalGitHubReader } from "../credentials/personal-git.ts";
+import { brokerCredentialReader, personalCredentialId } from "../credentials/personal-git.ts";
 import {
   admitBrokerDailyCall,
   brokerAuditError,
@@ -168,9 +168,7 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
   }
   const claims = ctx.capability;
   if (!claims) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  const reader = isValidCredentialSlug(slug)
-    ? ctx.deps.serviceCreds
-    : ctx.deps.keychain && personalGitHubReader(ctx.deps.keychain, claims.actorId, "git");
+  const reader = brokerCredentialReader(slug, ctx.deps, claims.actorId, "git");
   if (!reader) return sendJson(ctx.res, 404, { error: "not_found" });
   const grant = await grantedCredential(claims, slug, reader, makeScopeId("org", configOrgId()), appBorrows(ctx));
   if (!grant.rec) return sendDenied(ctx, claims, grant.status, grant.code, grant.message, slug, grant.host);

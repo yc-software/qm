@@ -1,6 +1,12 @@
 import { samePerson } from "../directory/person.ts";
 import { personalScope } from "../types.ts";
-import { credentialHandle, type Keychain, type KeychainCredential, type ServiceCredentialReader } from "./keychain.ts";
+import {
+  credentialHandle,
+  isValidCredentialSlug,
+  type Keychain,
+  type KeychainCredential,
+  type ServiceCredentialReader,
+} from "./keychain.ts";
 
 interface PersonalGitRemote {
   host: string;
@@ -26,7 +32,7 @@ export function personalCredentialId(handle: string): string | undefined {
   return separator > 0 ? handle.slice(separator + 1) : undefined;
 }
 
-export function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | "api"): ServiceCredentialReader {
+function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | "api"): ServiceCredentialReader {
   return {
     async getServiceCredentialSecret(_orgScopeId, handle) {
       const id = personalCredentialId(handle);
@@ -66,6 +72,16 @@ export function personalGitHubReader(keychain: Keychain, actorId: string, use: "
           };
     },
   };
+}
+
+export function brokerCredentialReader(
+  slug: string,
+  stores: { serviceCreds: ServiceCredentialReader; keychain?: Keychain },
+  actorId: string,
+  use: "git" | "api",
+): ServiceCredentialReader | undefined {
+  if (isValidCredentialSlug(slug)) return stores.serviceCreds;
+  return stores.keychain && personalGitHubReader(stores.keychain, actorId, use);
 }
 
 const GITHUB_TOKEN_PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];

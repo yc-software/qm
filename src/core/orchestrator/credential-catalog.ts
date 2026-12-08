@@ -53,7 +53,7 @@ export interface CredentialCatalogTurn {
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
 
 const githubTokenRefusal = (handle: string) =>
-  `auto-pilot keeps raw GitHub tokens off this computer, and ${handle} holds one. Reach GitHub through the credential broker with a personal github token (the auto-pilot skill's approve.md), or turn auto-pilot off for this conversation.`;
+  `auto-pilot keeps raw GitHub tokens off this computer, and ${handle} holds one. Use a personal github token credential instead: core adds it to each request through the git proxy and the credential broker (the auto-pilot skill's approve.md).`;
 
 export function withoutGitHubTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
@@ -63,7 +63,7 @@ export function withoutGitHubTokens(credential: CommandCredential): CommandCrede
     resolve: async () => {
       const resolved = await resolve();
       const raw = [
-        ...resolved.env.filter((entry) => !entry.key.startsWith("AGENT_")).map((entry) => entry.value),
+        ...resolved.env.filter((entry) => entry.key !== "AGENT_CREDENTIAL_TOKEN").map((entry) => entry.value),
         ...(resolved.files?.files ?? []).map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
       ];
       if (raw.some(carriesGitHubToken)) throw new Error(githubTokenRefusal(credential.handle));
