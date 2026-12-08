@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { defaultSandboxLoadLine, sandboxLoadLine } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { LoadSample } from "../src/sandbox/load-probe.ts";
 import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
@@ -713,7 +713,7 @@ test("retirement preserves core live-work and owning-scope guards before direct 
   };
   const guarded = createSandboxResources({
     ...options,
-    beforeRetire: async () => {
+    assertNoJobs: async () => {
       throw new Error("live background work");
     },
   });
@@ -736,7 +736,7 @@ test("retirement waits for background startup to commit its live registry row", 
   const registry = createPostgresProcessRegistry(url);
   const resources = createSandboxResources({
     ...options,
-    beforeRetire: async (record) => {
+    assertNoJobs: async (record) => {
       if ((await registry.listLive()).some((r) => r.sandboxId === record.id)) throw new Error("live background work");
     },
   });
@@ -1397,6 +1397,7 @@ function diskBackend(name: "sprites" | "modal", blobs: Map<string, Buffer>) {
       return id;
     },
     async stageIn(handle, rel, blobId) {
+      mkdirSync(dirname(join(handle.rootDir, rel)), { recursive: true });
       writeFileSync(join(handle.rootDir, rel), blobs.get(blobId)!);
     },
     importFiles: async () => {},
@@ -1444,7 +1445,9 @@ test("migrate moves a computer's home to another backend, keeps the source, and 
   assert.equal(readFileSync(join(target, "workspace/notes/plan.md"), "utf8"), "keep me");
   assert.equal(readFileSync(join(target, ".bashrc"), "utf8"), "export X=1");
   assert.equal(readFileSync(join(source, "workspace/notes/plan.md"), "utf8"), "keep me");
-  assert.equal(existsSync(join(target, ".qm-move.tgz")) || existsSync(join(source, ".qm-move.tgz")), false);
+  assert.equal(existsSync(join(target, ".qm-move")) || existsSync(join(source, ".qm-move")), false);
   await options.records.update(computer.id, (current) => ({ ...current, backend: "sprites", holders: ["run-1"] }));
   await assert.rejects(resources.migrate(computer.id, "modal"), /in use/);
+  await options.records.update(computer.id, (current) => ({ ...current, holders: [], migrating: "modal" }));
+  await assert.rejects(resources.hold(computer.id, "run-2"), /being moved/);
 });

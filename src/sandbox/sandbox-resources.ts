@@ -54,6 +54,7 @@ export interface SandboxResource {
   image?: string;
   swarmId?: string;
   personUsed?: true;
+  migrating?: SandboxBackendName;
 }
 
 export interface SandboxAccessPlan {
@@ -213,7 +214,7 @@ export function createSandboxResources(opts: {
   images?: SandboxImages;
   provisionOptions?: (scopeId: string) => Promise<ProvisionOptions>;
   beforeDefaultChange?: (scopeId: string) => Promise<void>;
-  beforeRetire?: (record: SandboxResource) => Promise<void>;
+  assertNoJobs?: (record: SandboxResource) => Promise<void>;
   lock: AdvisoryLock;
   canUseScope(actorId: string, scopeId: ScopeId): Promise<boolean>;
 }): SandboxResources {
@@ -343,9 +344,13 @@ export function createSandboxResources(opts: {
     recordLoad: (id, sample) => opts.loads.put(id, sample),
     load: (id) => opts.loads.get(id),
     async hold(id, runId) {
-      await opts.records.update(id, (current) =>
-        current.holders?.includes(runId) ? current : { ...current, holders: [...(current.holders ?? []), runId] },
-      );
+      await opts.records.update(id, (current) => {
+        if (current.migrating)
+          throw new SandboxAccessError("this computer is being moved to another provider; try again in a few minutes");
+        return current.holders?.includes(runId)
+          ? current
+          : { ...current, holders: [...(current.holders ?? []), runId] };
+      });
     },
     async release(id, runId, isLive) {
       const record = runId
@@ -374,7 +379,7 @@ export function createSandboxResources(opts: {
           const selected = await opts.defaults.get(current.ownerScopeId);
           if (selected?.sandboxId === id)
             throw new Error("unset or change this scope's default before retiring its computer");
-          await opts.beforeRetire?.(current);
+          await opts.assertNoJobs?.(current);
           await destroy(current);
         }),
       );
@@ -389,21 +394,30 @@ export function createSandboxResources(opts: {
           const record = await get(id);
           if (record.backend === to) return record;
           if (record.jobOnly) throw new Error("job computers are retired, not moved");
-          if (record.holders?.length) throw new Error("this computer is in use; move it once its turns end");
+          if (record.image) throw new Error(`computers started from image ${record.image} are not moved`);
           const source = provider(record.backend);
           if (!source) throw new Error(`sandbox backend unavailable: ${record.backend}`);
-          if (record.image) throw new Error(`computers started from image ${record.image} are not moved`);
-          await moveHome(source, target, record.backingScopeId, {
-            ...(await opts.provisionOptions?.(record.ownerScopeId)),
-            ...(record.memoryGb && target.profile.sizesMemory ? { memoryGb: record.memoryGb } : {}),
-          });
-          const moved = await opts.records.update(id, (current) =>
-            current.holders?.length
-              ? current
-              : { ...current, backend: to as SandboxBackendName, spec: target.profile.spec },
+          await opts.assertNoJobs?.(record);
+          const frozen = await opts.records.update(id, (current) =>
+            current.holders?.length ? current : { ...current, migrating: to as SandboxBackendName },
           );
-          if (moved?.backend !== to) throw new Error("a turn started on this computer during the move; move it again");
-          return moved;
+          if (frozen?.migrating !== to) throw new Error("this computer is in use; move it once its turns end");
+          try {
+            await moveHome(source, target, record.backingScopeId, {
+              ...(await opts.provisionOptions?.(record.ownerScopeId)),
+              ...(record.memoryGb && target.profile.sizesMemory ? { memoryGb: record.memoryGb } : {}),
+            });
+            await target.persistHomeSnapshot?.(record.backingScopeId);
+          } catch (error) {
+            await opts.records.update(id, (current) => ({ ...current, migrating: undefined }));
+            throw error;
+          }
+          return (await opts.records.update(id, (current) => ({
+            ...current,
+            backend: to as SandboxBackendName,
+            spec: target.profile.spec,
+            migrating: undefined,
+          })))!;
         },
         "exclusive",
       );

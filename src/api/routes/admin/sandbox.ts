@@ -52,6 +52,7 @@ export async function manageSandboxResources(ctx: ApiCtx): Promise<void> {
           status,
           detail,
         });
+      outcome("started", `${record.backend} -> ${backend}`);
       void resources.migrate(sandboxId, backend).then(
         () => outcome("ok", `${record.backend} -> ${backend}`),
         (error: unknown) => outcome("failed", `${record.backend} -> ${backend}: ${errMessage(error)}`),

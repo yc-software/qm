@@ -1254,9 +1254,9 @@ export function buildApp(
     defaultBackend: config.sandboxBackend,
     newComputerBackends: config.newComputerBackends,
     lock: advisoryLock,
-    beforeRetire: async (record) => {
+    assertNoJobs: async (record) => {
       if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))
-        throw new Error("stop this sandbox's background jobs before retiring it");
+        throw new Error("stop this sandbox's background jobs first");
     },
     provisionOptions: async (scopeId) => {
       const secret = config.capabilitySecret ?? config.signingSecret;
