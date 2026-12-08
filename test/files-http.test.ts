@@ -4,7 +4,7 @@ import { createApp, type AppDeps } from "../src/api/app.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { fileArtifactId, type FileArtifactStore } from "../src/files/file-artifact-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { scopeId } from "../src/types.ts";
+import { scopeId, type ScopeId } from "../src/types.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
@@ -297,38 +297,32 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   });
   const app = makeUploadApp(files, acl, { U1: "write", U2: "read" });
   const bot = scopeId("persona", "B1");
-  const upload = (who: string) =>
-    app.uploadFileForViewer(tenant, who, { scopeId: bot, name: "plan.md", data: chunks(Buffer.from("v1")) });
+  const upload = (who: string, scope?: ScopeId) =>
+    app.uploadFileForViewer(tenant, who, { ...(scope ? { scopeId: scope } : {}), name: "a.md", data: chunks(PNG) });
   const held = async (who: string) => {
     const page = await app.listFilesForViewer(tenant, who, { ownerScope: bot });
     return [...page.owned, ...page.shared].map((f) => f.id);
   };
-  const read = async (who: string) => {
-    const opened = await app.openFileForViewer(tenant, file!.id, who, false);
-    return opened ? (await drain(opened.stream)).toString() : null;
-  };
+  const grant = (owner: ScopeId, id: string) =>
+    acl.grant(tenant, {
+      ownerScopeId: owner,
+      ref: id,
+      granteeScopeId: scopeId("personal", "U3"),
+      permission: "read",
+      grantedBy: "U1",
+    });
 
-  await app.uploadFileForViewer(tenant, "U1", { name: "mine.txt", data: chunks(Buffer.from("mine")) });
-  const file = await upload("U1");
+  const mine = await upload("U1");
+  const file = await upload("U1", bot);
   assert.equal(file!.ownerScopeId, bot);
-  assert.equal(await upload("U2"), null);
-  assert.equal(await upload("U3"), null);
+  assert.deepEqual([await upload("U2", bot), await upload("U3", bot)], [null, null]);
+  assert.deepEqual([await held("U1"), await held("U2"), await held("U3")], [[file!.id], [file!.id], []]);
+  assert.ok(await app.openFileForViewer(tenant, file!.id, "U2", false));
+  assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 
-  assert.deepEqual(await held("U1"), [file!.id]);
-  assert.deepEqual(await held("U2"), [file!.id]);
-  assert.deepEqual(await held("U3"), []);
-  assert.equal(await read("U2"), "v1");
-  assert.equal(await read("U3"), null);
-
-  await acl.grant(tenant, {
-    ownerScopeId: bot,
-    ref: file!.id,
-    granteeScopeId: scopeId("personal", "U3"),
-    permission: "read",
-    grantedBy: "U1",
-  });
+  await grant(scopeId("personal", "U1"), mine!.id);
+  await grant(bot, file!.id);
   assert.deepEqual(await held("U3"), [file!.id]);
-  assert.equal(await read("U3"), "v1");
 });
 
 test("scoped file listing pages within the requested context", async () => {

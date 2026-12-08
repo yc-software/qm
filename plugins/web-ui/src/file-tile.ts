@@ -1,21 +1,11 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { repeat } from "lit/directives/repeat.js";
 import { Download } from "lucide";
 import { swallow } from "../../chassis/src/errors";
 import { fileContentUrl, webFetch } from "./core-bridge";
-import {
-  fileBadge,
-  fileIsRecent,
-  fileLook,
-  shelveFiles,
-  type FileLook,
-  type FileRow,
-  type FileSource,
-} from "./file-list";
-import { fileKind, filePreviewKind, openFilePreviews, type PreviewFile, type TextKind } from "./file-open";
+import { fileBadge, fileIsRecent, fileLook, type FileLook, type FileRow, type FileSource } from "./file-list";
+import { fileKind, filePreviewKind, type TextKind } from "./file-open";
 import { sheetPeek, type SheetPeek } from "./file-peek";
 import { icon } from "./icons";
-import { listGroupsTpl } from "./list-page";
 import { videoThumb } from "./media";
 import { formatDuration } from "./media-layout";
 import type { FileUpload } from "./file-upload";
@@ -182,7 +172,7 @@ function tileView(file: FileRow, look: FileLook, redraw: () => void): TemplateRe
   return sheet(file.name, look, file.sizeBytes, file.openable ? peeks.get(file.id) : "missing");
 }
 
-function fileWhen(createdAt: number): string {
+export function fileWhen(createdAt: number): string {
   if (fileIsRecent(createdAt, Date.now())) return relTime(createdAt);
   const made = new Date(createdAt);
   return (made.getFullYear() === new Date().getFullYear() ? dayFormat : yearFormat).format(made);
@@ -194,7 +184,7 @@ export function fileSourceLabel(source: FileSource | null): string {
   return source === "shared" ? "Shared with you" : "Added";
 }
 
-function fileProvenance(file: FileRow, place: string | null): string {
+export function fileProvenance(file: FileRow, place: string | null): string {
   const source = fileSourceLabel(file.source);
   if (!place) return source;
   return source ? `${source} in ${place}` : place;
@@ -244,7 +234,7 @@ const UPLOAD_SAYS: Record<FileUpload["state"], string> = {
   sending: "Adding…",
 };
 
-function uploadTile(upload: FileUpload): TemplateResult {
+export function uploadTile(upload: FileUpload): TemplateResult {
   const look = fileLook(upload.file.name, upload.file.type);
   return html`<div class="file-tile-slot">
     <article class="file-tile look-${look} uploading ${upload.state}" aria-label="Adding ${upload.file.name}">
@@ -260,115 +250,13 @@ function uploadTile(upload: FileUpload): TemplateResult {
   </div>`;
 }
 
-export function fileSheet<T extends FileRow>(sheet: {
-  loading: boolean;
-  adding: readonly FileUpload[];
-  files: readonly T[];
-  empty: () => TemplateResult | typeof nothing;
-  tile: (file: T) => TemplateResult;
-}): TemplateResult | typeof nothing {
-  if (sheet.loading && !sheet.adding.length)
-    return html`<section class="list-groups" aria-label="Loading files" aria-busy="true">${ghostTiles(8)}</section>`;
-  if (!sheet.adding.length && !sheet.files.length) return sheet.empty();
-  const grid = (tiles: unknown): TemplateResult => html`<div class="files-grid">${tiles}</div>`;
-  return listGroupsTpl([
-    ...(sheet.adding.length
-      ? [
-          {
-            label: "Adding",
-            body: grid(
-              repeat(
-                sheet.adding,
-                (upload) => upload.key,
-                (upload) => uploadTile(upload),
-              ),
-            ),
-          },
-        ]
-      : []),
-    ...shelveFiles(sheet.files, Date.now()).map(([label, files]) => ({
-      label,
-      body: grid(
-        repeat(
-          files,
-          (file) => file.id,
-          (file) => sheet.tile(file),
-        ),
-      ),
-    })),
-  ]);
-}
-
-export function filePreview(file: FileRow, place: string | null): PreviewFile {
-  const note = [fileProvenance(file, place), fileWhen(file.createdAt)].filter(Boolean).join(" · ");
-  return {
-    name: file.name,
-    href: fileContentUrl(file.id, file.name),
-    mimetype: file.mimetype,
-    size: file.sizeBytes,
-    detail: `${formatBytes(file.sizeBytes)} · ${note}`,
-  };
-}
-
-export function showFileTile<T extends FileRow>(
-  root: HTMLElement | null,
-  file: T,
-  among: readonly T[],
-  preview: (file: T) => PreviewFile,
-  onShow?: (shown: T | null) => void,
-): boolean {
-  const rows = among.includes(file) ? among.filter((f) => f.openable) : [file];
-  const tileOf = (shown: T): HTMLElement | null => (root ? fileTileOf(root, shown.id) : null);
-  let last: T | null = null;
-  return openFilePreviews(rows.map(preview), rows.indexOf(file), {
-    originOf: (index) => tileOf(rows[index]!)?.querySelector(".file-tile-view") ?? null,
-    onShow: (index) => {
-      const shown = index === null ? null : rows[index]!;
-      onShow?.(shown);
-      const tile = shown || !last ? null : tileOf(last);
-      tile?.focus({ preventScroll: true });
-      tile?.scrollIntoView({ block: "nearest" });
-      last = shown;
-    },
-  });
-}
-
-export const fileDropVeil = (): TemplateResult =>
-  html`<div class="files-drop" aria-hidden="true">
-    <div class="files-drop-frame">
-      <span class="files-fan"><i></i><i></i><i></i></span>
-      <strong>Drop to add</strong>
-      <span>Folders arrive as a zip.</span>
-    </div>
-  </div>`;
-
-export const isPlainKey = (event: KeyboardEvent): boolean =>
-  !(event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey);
-
-export function fileTileKey(root: HTMLElement, event: KeyboardEvent): boolean {
-  const tile = isPlainKey(event) ? (event.target as HTMLElement).closest<HTMLElement>("a.file-tile") : null;
-  if (!tile) return false;
-  if (event.key === " ") {
-    event.preventDefault();
-    tile.click();
-    return true;
-  }
-  if (!event.key.startsWith("Arrow")) return false;
-  const next = neighbourTile(root, tile, event.key);
-  if (next) {
-    event.preventDefault();
-    next.focus();
-  }
-  return true;
-}
-
-function fileTileOf(root: HTMLElement, id: string): HTMLElement | null {
+export function fileTileOf(root: HTMLElement, id: string): HTMLElement | null {
   return (
     [...root.querySelectorAll<HTMLElement>(".file-tile[data-file]")].find((tile) => tile.dataset.file === id) ?? null
   );
 }
 
-function neighbourTile(root: HTMLElement, from: HTMLElement, key: string): HTMLElement | null {
+export function neighbourTile(root: HTMLElement, from: HTMLElement, key: string): HTMLElement | null {
   const tiles = [...root.querySelectorAll<HTMLElement>("a.file-tile")];
   const at = tiles.indexOf(from);
   if (key === "ArrowLeft" || key === "ArrowRight") return tiles[at + (key === "ArrowLeft" ? -1 : 1)] ?? null;
@@ -385,7 +273,7 @@ function neighbourTile(root: HTMLElement, from: HTMLElement, key: string): HTMLE
     .tile;
 }
 
-function ghostTiles(count: number): TemplateResult {
+export function ghostTiles(count: number): TemplateResult {
   return html`<div class="files-grid" aria-hidden="true">
     ${Array.from(
       { length: count },

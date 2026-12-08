@@ -587,15 +587,8 @@ button.bot-head-description:focus-visible svg {
   }
 }
 
-.bot-tabs {
-  margin-top: 18px;
-}
-.bot-files-add {
-  margin-left: auto;
-}
-.bot-feed,
-.bot-files {
-  margin-top: 8px;
+.bot-feed {
+  margin-top: 24px;
   padding-bottom: 20px;
 }
 .bot-chat-item {

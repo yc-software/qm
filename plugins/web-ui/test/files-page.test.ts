@@ -24,7 +24,7 @@ test("the Files page shows every file as a tile, narrows by chip, and takes drop
         const name = new URL(path, "http://localhost").searchParams.get("name")!;
         uploaded.push(name);
         owned.unshift(file(`up${uploaded.length}`, name, "text/plain", 0));
-        return Response.json({ file: owned[0] });
+        return Response.json({ ok: true });
       }
       if (path.startsWith("/api/files?")) return Response.json({ owned, shared: [] });
       if (init?.method === undefined && path.includes("/content")) return new Response("# Notes");

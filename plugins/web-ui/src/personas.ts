@@ -19,6 +19,7 @@ import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
+import { openFilesOwnedBy } from "./files";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -79,6 +80,16 @@ function openPersonaSkill(skillId: string): void {
 function openPersonaCron(cronId: string): void {
   openCronById(cronId);
   switchView("crons");
+}
+
+function openPersonaFiles(persona: PersonaView): void {
+  openFilesOwnedBy({
+    scope: `persona:${persona.id}`,
+    name: persona.name,
+    canAdd: canEditPersona(persona.role),
+    back: () => viewPersona(persona.id),
+  });
+  switchView("files");
 }
 
 export function viewPersona(personaId: string, focusEditor = false): void {
@@ -531,6 +542,7 @@ async function openPersona(
             if (field) focusManageField(field);
           }),
         onOpenCron: openPersonaCron,
+        onOpenFiles: openPersonaFiles,
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },

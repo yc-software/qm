@@ -143,9 +143,3 @@ export function shelveFiles<T extends { createdAt: number }>(files: readonly T[]
   }
   return [...shelves];
 }
-
-export function mergeFileRows<T extends { id: string }>(held: readonly T[], rows: readonly T[]): T[] {
-  const byId = new Map(held.map((file) => [file.id, file]));
-  for (const row of rows) byId.set(row.id, row);
-  return [...byId.values()];
-}

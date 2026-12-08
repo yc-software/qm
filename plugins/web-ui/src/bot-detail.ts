@@ -1,5 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { MessageSquare, Pencil, Settings2 } from "lucide";
+import { Folder, MessageSquare, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
@@ -22,7 +22,6 @@ import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
 import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
-import { botFiles, type BotFiles } from "./bot-files";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
@@ -109,6 +108,7 @@ export interface PersonaDetailDeps {
   onChat: (persona: PersonaDetail) => void;
   onManage: (personaId: string, field?: ManageField) => void;
   onOpenCron: (cronId: string) => void;
+  onOpenFiles: (persona: PersonaDetail) => void;
   updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
   statusTextOf: (status: BotStatus) => ReturnType<typeof botStatusText>;
@@ -193,21 +193,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         },
       })}
     </div>`;
-  let files: BotFiles | null = null;
-  const showFiles = (shown: boolean): void => {
-    files = shown ? botFiles(host, persona, editable, draw) : null;
-    draw();
-  };
-  const tab = (label: string, shown: boolean): TemplateResult =>
-    html`<button
-      type="button"
-      role="tab"
-      aria-selected=${Boolean(files) === shown}
-      class="cron-filter-chip ${Boolean(files) === shown ? "active" : ""}"
-      @click=${() => showFiles(shown)}
-    >
-      ${label}
-    </button>`;
   const drop = botDropHandlers(persona.id);
   const draw = (): void => {
     const status = deps.statusOf(persona);
@@ -233,6 +218,9 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
                 <button class="bot-head-manage" type="button" @click=${() => manage()}>
                   ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
                 </button>
+                <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
+                  ${icon(Folder, 14)}<span>Files</span>
+                </button>
               </div>
             </div>
             ${description()}
@@ -244,14 +232,10 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${deps.actionError() ? html`<div class="form-error persona-action-error" role="alert">${deps.actionError()}</div>` : nothing}
-        <div class="cron-list-controls bot-tabs" role="tablist" aria-label="Bot sections">
-          ${tab("Chats", false)}${tab("Files", true)}${files?.addButton() ?? nothing}
-        </div>
-        ${files ? files.tpl() : html`${feed(status)} ${composer()}`}
+        ${feed(status)} ${composer()}
       </div>`,
       host,
     );
-    files?.watchPeeks();
   };
   deps.setRedraw(draw);
   draw();

@@ -832,12 +832,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     });
+    const owner = opts?.ownerScope;
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
       const ownedScopes = new Set(myScopes);
-      const handles =
-        opts?.ownerScope && ownedScopes.has(opts.ownerScope) ? [] : await deps.acl.handlesFor(tenant, myScopes);
+      const handles = owner && ownedScopes.has(owner) ? [] : await deps.acl.handlesFor(tenant, myScopes, owner);
       return toPage(
         await deps.files.listDocuments(myScopes, toRefs(handles), {
           ...opts,
@@ -854,14 +854,18 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
-    const fileGrants = (await deps.acl.find(tenant, { granteeScopeIds })).filter(
+    const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
+    const grants =
+      owner && readableScopes.includes(owner)
+        ? []
+        : await deps.acl.find(tenant, { granteeScopeIds, ...(owner ? { ownerScopeId: owner } : {}) });
+    const fileGrants = grants.filter(
       (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
     );
     const byFile = Map.groupBy(fileGrants, (g) => `${g.ownerScopeId}\n${g.ref}`);
     const refs = [...byFile.values()]
       .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, effectiveInternal, audienceSets))
       .map((grants) => ({ ownerScopeId: grants[0]!.ownerScopeId, id: grants[0]!.ref }));
-    const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
     return toPage(
       await deps.files.listDocuments(readableScopes, refs, {
         ...opts,
