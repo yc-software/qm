@@ -794,6 +794,47 @@ a.navrow {
   padding-left: 6px;
 }
 
+.skeleton-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skeleton :is(.dense-row, tr) {
+  pointer-events: none;
+}
+.bone {
+  display: inline-block;
+  max-width: 100%;
+  height: 0.75em;
+  border-radius: 4px;
+  vertical-align: middle;
+  background:
+    linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--foreground) 7%, transparent) 50%, transparent 70%)
+      0 0 / 250% 100% no-repeat,
+    color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: bone-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes bone-shimmer {
+  from {
+    background-position:
+      100% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -150% 0,
+      0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bone {
+    animation: none;
+  }
+}
+
 .settings-layout {
   max-width: 1180px;
   margin: 12px auto 0;
@@ -6365,6 +6406,33 @@ a.file-card:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.context-session-item {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  transition: background 0.12s ease;
+}
+.context-session-item:hover {
+  background: var(--secondary);
+}
+.context-session-item > .context-session-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding-right: 6px;
+}
+.context-session-item > .context-session-row:hover {
+  background: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-session-item {
+    transition: none;
+  }
 }
 .context-session-row {
   display: flex;

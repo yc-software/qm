@@ -322,6 +322,26 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.length > 0 ? (rows[0]!.is_private as boolean) : undefined;
     },
 
+    async channelsByIds(tenant, channelIds) {
+      if (!channelIds.length) return new Map();
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          "SELECT channel_id, name, is_private FROM directory_channels WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])",
+          [tenant.id, orgId, [...new Set(channelIds)]],
+        );
+      return new Map(
+        rows.map((row) => [
+          row.channel_id as string,
+          {
+            channelId: row.channel_id as string,
+            name: row.name as string,
+            isPrivate: row.is_private as boolean,
+          },
+        ]),
+      );
+    },
+
     async resolveGroupByParticipants(participants, surface) {
       const key = groupParticipantsKey(participants);
       if (!key) return { kind: "none" };
@@ -376,14 +396,17 @@ export function createPostgresDirectoryStore(connectionString: string): Director
 
     groupRosters: readGroupRosters,
 
-    async listChannelsFor(principalId) {
+    async listChannelsFor(principalId, channelIds) {
+      if (channelIds && !channelIds.length) return [];
       const rows = await q(
         `SELECT channel_id, name, is_private, is_external FROM directory_channels c
-         WHERE org_id = $1 AND (is_private = FALSE OR EXISTS (
-           SELECT 1 FROM directory_channel_members m
-           WHERE m.org_id = c.org_id AND m.channel_id = c.channel_id AND m.principal_id = ANY($2::text[])))
+         WHERE org_id = $1
+           ${channelIds ? "AND c.channel_id = ANY($3::text[])" : ""}
+           AND (is_private = FALSE OR EXISTS (
+             SELECT 1 FROM directory_channel_members m
+             WHERE m.org_id = c.org_id AND m.channel_id = c.channel_id AND m.principal_id = ANY($2::text[])))
          ORDER BY name_lc`,
-        [orgId, rosterIds(principalId)],
+        channelIds ? [orgId, rosterIds(principalId), [...new Set(channelIds)]] : [orgId, rosterIds(principalId)],
       );
       return rows.map(channelRow);
     },

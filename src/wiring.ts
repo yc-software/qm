@@ -1,3 +1,5 @@
+import type { ReviewRecord } from "./auto-pilot/review.ts";
+import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -8,9 +10,16 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
+import { createSteering } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
-import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
+import {
+  availableRuntimeError,
+  personalRuntimeAccess,
+  requestedRuntimeError,
+  type RuntimeDeps,
+} from "./api/runtime-config.ts";
+import { currentModelRequestContext } from "./model/request-context.ts";
 import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
@@ -1363,6 +1372,7 @@ export function buildApp(
   const consentLinks: ConsentLinkStore = createConsentLinkStore(artifactMap<ConsentLinkRecord>("consent_links"));
   const oauthFlows: OAuthFlowStore = createOAuthFlowStore(artifactMap<OAuthState>("oauth_flows"));
   const secretDrops: SecretDropStore = createSecretDropStore(artifactMap("secret_drops"));
+  const autoPilotReviews = artifactMap<ReviewRecord>("auto_pilot_reviews");
 
   const sessions: SessionStore = withMentionNotices(createPostgresSessionStore(databaseUrl), (notices) =>
     sendNotices(notices),
@@ -1519,6 +1529,19 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
+  const autoPilot = {
+    store: autoPilotReviews,
+    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
+      const route = await modelRoutes.route(modelRoutes.baseModelId());
+      assertReviewFits(system, prompt, route.model.contextWindow);
+      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+        ...(route.gateway ? { modelGateway: route.gateway } : {}),
+        purpose: "judge",
+        ...(signal ? { signal } : {}),
+      });
+      return answer === undefined ? undefined : { answer, model: route.modelId };
+    },
+  };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -1535,21 +1558,20 @@ export function buildApp(
       return deploymentDefaultModel();
     },
   };
-  const decide = createDecisionHooks(
-    decisions,
+  const decisionBackend =
     overrides.decisionBackend ??
-      createDecisionBackend({
-        providers: (tenant, ids) => decisions.providers(tenant, ids),
-        ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
-        credential: async (slug) => {
-          const rec = keychain
-            ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
-            : null;
-          return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
-        },
-      }),
-    auditLog,
-    (tenant, actorId, scope) => personas.summaries(tenant, actorId, scope),
+    createDecisionBackend({
+      providers: (tenant, ids) => decisions.providers(tenant, ids),
+      ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
+      credential: async (slug) => {
+        const rec = keychain
+          ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
+          : null;
+        return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
+      },
+    });
+  const decide = createDecisionHooks(decisions, decisionBackend, auditLog, (tenant, actorId, scope) =>
+    personas.summaries(tenant, actorId, scope),
   );
   const utilityModelId = (): string => modelRoutes.utilityModelId();
   const judgeModelId = (): string => modelRoutes.utilityModelId(config.judgeModelId);
@@ -2138,6 +2160,13 @@ export function buildApp(
     modelCredentials,
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
+    userModelCredentials,
+  };
+  const personalAuthorization = async () => {
+    const { actorId, personalKeys } = currentModelRequestContext();
+    return personalKeys && actorId
+      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
+      : undefined;
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
@@ -2158,6 +2187,9 @@ export function buildApp(
       list: (viewer) => app.listSessions(viewer),
       canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
+      listPins: (tenant, scope, viewer, opts) => app.listScopePins(tenant, scope, viewer, opts),
+      pin: (tenant, scope, sessionId, viewer) => app.pinScopeSession(tenant, scope, sessionId, viewer),
+      unpin: (tenant, scope, sessionId, viewer) => app.unpinScopeSession(tenant, scope, sessionId, viewer),
     },
     async validateRuntime(input, scope) {
       const requested = {
@@ -2177,7 +2209,13 @@ export function buildApp(
         );
         return;
       }
-      const error = await requestedRuntimeError({ deps: runtimeDeps }, scope, requested, "subagent");
+      const error = await requestedRuntimeError(
+        { deps: runtimeDeps },
+        scope,
+        requested,
+        "subagent",
+        input.model ? await personalAuthorization() : undefined,
+      );
       if (error) throw new Error(error);
     },
     async defaultModel(scope) {
@@ -2241,6 +2279,7 @@ export function buildApp(
     sessions,
     files,
     toolOutput,
+    autoPilot,
     sandbox,
     sandboxResources,
     swarms,
@@ -2301,7 +2340,13 @@ export function buildApp(
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
-    ...(decisions ? { replyCheck: createReplyCheck(decisions, decide), decide } : {}),
+    ...(decisions
+      ? {
+          replyCheck: createReplyCheck(decisions, decide),
+          decide,
+          steer: createSteering(decisions, decisionBackend, auditLog),
+        }
+      : {}),
     environments,
     brokeredTools,
     deploymentLayer,
@@ -2849,11 +2894,21 @@ export function buildApp(
     crons,
     scheduler: { notifyChanged: (id) => scheduler.notifyChanged(id) },
   });
+  const managedCronServices = () => [memoryTidy, suggestedActivities, todos];
   const scheduler = createScheduler({
     admittedWork,
-    skipFire: async (cron) =>
-      (await memoryTidy.skipFire(cron)) ?? (await suggestedActivities.skipFire(cron)) ?? todos.skipFire(cron),
+    skipFire: async (cron) => {
+      for (const service of managedCronServices()) {
+        const reason = await service.skipFire(cron);
+        if (reason) return reason;
+      }
+      return undefined;
+    },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
+    managedByQm: async (cron) => {
+      for (const service of managedCronServices()) if (await service.manages(cron)) return true;
+      return false;
+    },
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime, "cron"),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),
@@ -2886,8 +2941,8 @@ export function buildApp(
   const todos = createTodoService({ store: artifactMap<TodoProfile>("todo_profiles"), sessions, crons, scheduler });
   cronChanged.notify = (id) => scheduler.notifyChanged(id);
   orchestratorDeps.control = createControlService(app, scheduler);
-  orchestratorDeps.validateScheduledRuntime = (scope, choice, purpose) =>
-    availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose);
+  orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose) =>
+    availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose, await personalAuthorization());
   orchestratorDeps.runtime = createRuntimeService(runtimeDeps, app);
   const monitorPoller =
     processes && supportsProcessSessions(sandbox)
@@ -3265,6 +3320,7 @@ export function buildApp(
     consentLinks,
     oauthFlows,
     secretDrops,
+    autoPilotReviews,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,
     budget,

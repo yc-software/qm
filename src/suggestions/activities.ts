@@ -4,11 +4,17 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { isAgentReply } from "../sessions/items.ts";
 import type { CronStore } from "../cron/cron-store.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
-import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { claimManagedCron, nightlyAt, personalManagedProfile, type ManagedCronClaim } from "../cron/managed.ts";
 import { scopeId } from "../types.ts";
 import { personIds } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Cron } from "../triggers/types.ts";
+
+export const ACTIVITY_FIELDS = `id: a unique lowercase slug, at most 64 characters.
+title: a polished invitation of 4–9 words, at most 65 characters. Use sentence case, lead with a verb and an outcome, and keep it understated. For owed work, name the person waiting where it fits (e.g. "Reply to Dana about the launch plan").
+prompt: a natural, collaborative request, at most 1200 characters. Prefer phrasing such as "Let's..." to introduce the desired outcome, then briefly share the relevant grounded context in neutral language, usually in 2–4 sentences. For owed work, say who is waiting, what they asked for or were promised, where it lives, and how long it has been open. State uncertainties about the situation directly, without attributing knowledge, feelings, or beliefs to the user. Leave the approach and any necessary follow-up questions to the responding agent. Preserve explicit user preferences and scope, but do not add procedural checklists, precautionary prohibitions, approval requirements, or instructions about how the agent should think or use tools. Never invent people, metrics, deadlines, source access, or completed actions.
+Example prompt: "Let's get the staging playground working again for testing. The latest checkpoint is in the playground conversation and HANDOFF.md. Last time, staging returned a 503 and AWS access was blocked. Either may have changed in the meantime."
+icon: one relevant emoji, or "yc" for YC-specific work only when deployment guidance establishes a YC context. Never use image URLs or markup.`;
 
 const SUGGESTED_ACTIVITIES_TASK = `Generate five suggested activities for the owner of this personal session's new-chat screen.
 First look for urgent work the owner owes another person and has not yet done: an unanswered direct question or request, a promise they made, a review or approval someone is waiting on, a reply in a thread where someone is waiting on them, an assigned ticket someone is blocked on, or an action only they can take that blocks a teammate. Their own project work counts only if a specific person is waiting on it. Check the sources you can already access (messages, email, assigned issues, review requests, recent conversations, memory, and scheduled-task notes), confirm each item is still open, and drop anything already handled or stale. Rank owed items by how blocked the other person is, explicit deadlines, how long they have waited, and how many people are affected. Never invent an obligation.
@@ -16,11 +22,7 @@ Fill any remaining slots, or all five if nothing is genuinely owed, with useful 
 This is a quiet research and recommendation task. Do not execute the suggested activities, send messages, create or modify apps, documents, schedules, or other external resources. Do not request new credentials or permissions. Use existing authorized access; if a source is unavailable, work with what you have. Do not notify the owner. Your final response is consumed by the suggestions UI.
 Prefer concrete next steps tailored to current work. Avoid completed tasks and duplicates of existing apps or crons. Consider recurring work and private apps when useful, without forcing them. Deployment guidance and seeds are fallback priorities, not a substitute for understanding this person.
 Return only a JSON array of exactly five objects with id, title, prompt, and icon. No markdown or surrounding prose.
-id: a unique lowercase slug, at most 64 characters.
-title: a polished invitation of 4–9 words, at most 65 characters. Use sentence case, lead with a verb and an outcome, and keep it understated. For owed work, name the person waiting where it fits (e.g. "Reply to Dana about the launch plan").
-prompt: a natural, collaborative request, at most 1200 characters. Prefer phrasing such as "Let's..." to introduce the desired outcome, then briefly share the relevant grounded context in neutral language, usually in 2–4 sentences. For owed work, say who is waiting, what they asked for or were promised, where it lives, and how long it has been open. State uncertainties about the situation directly, without attributing knowledge, feelings, or beliefs to the user. Leave the approach and any necessary follow-up questions to the responding agent. Preserve explicit user preferences and scope, but do not add procedural checklists, precautionary prohibitions, approval requirements, or instructions about how the agent should think or use tools. Never invent people, metrics, deadlines, source access, or completed actions.
-Example prompt: "Let's get the staging playground working again for testing. The latest checkpoint is in the playground conversation and HANDOFF.md. Last time, staging returned a 503 and AWS access was blocked. Either may have changed in the meantime."
-icon: one relevant emoji, or "yc" for YC-specific work only when deployment guidance establishes a YC context. Never use image URLs or markup.`;
+${ACTIVITY_FIELDS}`;
 
 export interface SuggestedActivityProfile extends ManagedCronClaim {
   timezone: string;
@@ -215,10 +217,13 @@ export function createSuggestedActivityService(deps: {
       return true;
     },
 
+    async manages(cron: Cron): Promise<boolean> {
+      return !!(await personalManagedProfile(deps.store, cron));
+    },
+
     async skipFire(cron: Cron): Promise<string | undefined> {
-      if (!cron.ownerScopeId.startsWith("personal:")) return undefined;
-      const profile = await deps.store.get(cron.owner);
-      if (profile?.cronId !== cron.id) return undefined;
+      const profile = await personalManagedProfile(deps.store, cron);
+      if (!profile) return undefined;
       if (!deps.enabled) return "suggested activities are turned off";
       const { runs } = await deps.crons.listFires(cron.id, { limit: 1 });
       const last = runs.at(-1);

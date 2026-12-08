@@ -1,5 +1,6 @@
 import type { RuntimeChoice, SessionRoute } from "../../agent/agent.ts";
 import type { ScopeId, Session } from "../../types.ts";
+import type { ModelAccount } from "../../resolution/config-store.ts";
 import { loadPersonalModelAuth } from "../individual-auth-routing.ts";
 import { NonRetryableTurnError } from "../turn-error.ts";
 import { turnRuntimePurpose } from "../turn-options.ts";
@@ -12,11 +13,11 @@ export interface TurnRuntimeAuthTurn {
   actor: OrchestratorInput["actor"];
   session: Session;
   scopeId: ScopeId;
-  external: boolean;
   strictReadOnly: boolean;
   allInternal: boolean;
   automatedTurn: boolean;
   humanInput: boolean;
+  modelAccount: ModelAccount;
   swarmBinding: Awaited<ReturnType<NonNullable<OrchestratorDeps["swarms"]>["binding"]>> | undefined;
   connectorEnv: Record<string, string>;
 }
@@ -28,11 +29,11 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
     actor,
     session,
     scopeId,
-    external,
     strictReadOnly,
     allInternal,
     automatedTurn,
     humanInput,
+    modelAccount: account,
     swarmBinding,
     connectorEnv,
   } = turn;
@@ -42,11 +43,8 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
   );
   const purposeDefault = runtimePurpose ? await deps.config.getPurposeRuntimeDurable(runtimePurpose) : undefined;
   const loadRuntimeAuth = async (runtime: Partial<RuntimeChoice>) => {
-    const userCredStore = external ? undefined : deps.userModelCredentials;
-    const account = external
-      ? "company"
-      : (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company");
-    if (!userCredStore || !humanInput || account === "company")
+    const userCredStore = deps.userModelCredentials;
+    if (!userCredStore || account === "company")
       return {
         userProviderKeys: undefined,
         userModelOverride: undefined,
@@ -54,14 +52,10 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
         authLabel: "api-key",
         account: "company" as const,
       };
-    const personal = await loadPersonalModelAuth(
-      userCredStore,
-      actor.id,
-      account,
-      account === "personal" || input.surface === "web"
-        ? (runtime.modelId ?? input.model ?? purposeDefault?.modelId)
-        : (runtime.modelId ?? purposeDefault?.modelId),
-    );
+    const picked = runtime.modelId ?? input.model;
+    const personal =
+      (await loadPersonalModelAuth(userCredStore, actor.id, account, picked ?? purposeDefault?.modelId)) ??
+      (humanInput && picked ? undefined : await loadPersonalModelAuth(userCredStore, actor.id, account, undefined));
     if (!personal)
       throw new NonRetryableTurnError(
         "Your personal AI account is unavailable. Open Settings → AI access to reconnect Claude or ChatGPT / Codex, or choose company access. The chat cannot continue on company access.",

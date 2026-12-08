@@ -46,7 +46,6 @@ export interface StoreOptions {
 interface ParticipantViewPatch {
   title?: string | null;
   archived?: boolean;
-  pinned?: boolean;
   color?: string | null;
   readAt?: number;
 }
@@ -477,7 +476,7 @@ export interface SessionStore {
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
   addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
-  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[], tenant?: Tenant): Promise<void>;
   listByParticipant(
     principalId: string,
     opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
@@ -502,6 +501,15 @@ export interface SessionStore {
   ): Promise<Array<{ tenantId: string; id: string }>>;
 
   updateParticipantView(sessionId: string, principalId: string, patch: ParticipantViewPatch): Promise<void>;
+
+  pinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, pinnedBy: string): Promise<boolean>;
+  unpinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string): Promise<boolean>;
+  listPinnedSessions(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    principalId: string,
+    opts?: { shared?: boolean; botActor?: boolean; limit?: number },
+  ): Promise<Map<ScopeId, Session[]>>;
 
   addPin(sessionId: string, pin: NewSessionPin, maxPins?: number): Promise<SessionPin | null>;
   listPins(sessionId: string): Promise<SessionPin[]>;

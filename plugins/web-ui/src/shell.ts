@@ -1,5 +1,6 @@
 import { loadMessageTranscript, messageLinkSeq } from "./message-link.ts";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "./browser-errors";
+import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
 import { clearTranscriptCache } from "./transcript-cache";
@@ -1230,6 +1231,7 @@ function updateSidebarToggleLabels(): void {
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
   if (!appState.mainEl) return;
+  hideTooltip();
   replaceChildrenPreservingFocus(appState.mainEl, host);
 }
 
@@ -1332,6 +1334,7 @@ export async function boot(): Promise<void> {
       .catch((e: unknown) => {
         reportHandledError("web-ui: app-share", e);
         renderAuthGate({ kind: "unreachable" });
+        showAppShare();
       });
     return;
   }

@@ -434,7 +434,8 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
     "Team Sync",
   );
   assert.equal(
-    (await built.app.updateSession(sMsg.id, { ...c1Claims, actorId: principals[0]!.id }, { pinned: true }))?.title,
+    (await built.app.updateSession(sMsg.id, { ...c1Claims, actorId: principals[0]!.id }, { pinned: true }, tenant))
+      ?.title,
     "Team Sync",
   );
   const titleHit = (await built.app.search({ query: "Harbor", principals, capability: c1Claims })).hits.find(
