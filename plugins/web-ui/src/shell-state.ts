@@ -20,6 +20,7 @@ export interface Me {
   slackWorkspaceUrl?: string | null;
   slackAppIconUrl?: string | null;
   chatSurfaces?: { kind: string; label: string; mark?: string }[];
+  genericChatWebReplies?: boolean;
   impersonatedBy?: string | null;
   displayName?: string | null;
   teammate?: string;

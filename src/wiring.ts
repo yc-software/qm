@@ -3224,7 +3224,7 @@ export function buildApp(
     webhookReceiver,
     connectionWake,
     ...(genericChatInbound ? { genericChatEvents: genericChatInbound.handle } : {}),
-    ...(genericChatClient && genericChatAccountTenant
+    ...(config.genericChat?.webReplies && genericChatClient && genericChatAccountTenant
       ? { genericChatReply: { client: genericChatClient, accountTenant: genericChatAccountTenant } }
       : {}),
     loopIngress,

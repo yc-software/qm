@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 import { item } from "./item-fixture.ts";
 
-test("a generic-chat reply keeps its retry identity when another view sends to the same host chat", async () => {
+test("a generic-chat reply keeps Search focus and retries with the original ID", async () => {
   const session = {
     ...SESSION,
     type: "dm" as const,
@@ -14,13 +14,14 @@ test("a generic-chat reply keeps its retry identity when another view sends to t
   };
   const posts: Array<{ clientMessageId: string; text: string; sessionId: string }> = [];
   const items = [item("UserMessage", { seq: 1, text: "A chat message with a [link](https://example.com)" })];
-  let succeed = false;
+  const firstReply = Promise.withResolvers<Response>();
   const h = await harness({
+    genericChatWebReplies: true,
     api: (path, init) => {
       if (!path.endsWith("/generic-chat/reply")) return undefined;
       const reply = JSON.parse(String(init?.body));
       posts.push(reply);
-      if (!succeed) return Response.json({ message: "Could not send your message." }, { status: 502 });
+      if (posts.length === 1) return firstReply.promise;
       if (reply.text === "Continue our conversation")
         items.push(item("UserMessage", { seq: 2, text: "Saved by the host" }));
       return Response.json({ sent: true });
@@ -45,9 +46,15 @@ test("a generic-chat reply keeps its retry identity when another view sends to t
     field.value = "Continue our conversation";
     field.dispatchEvent(new window.Event("input", { bubbles: true }));
     widget.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await until(() => posts.length === 1);
+    h.openChatSearch();
+    await until(() => document.activeElement?.matches(".chat-search-input") === true);
+    firstReply.resolve(Response.json({ message: "Could not send your message." }, { status: 502 }));
     await until(() => !!widget.querySelector('[role="alert"]'));
     assert.equal(field.value, "Continue our conversation");
-    succeed = true;
+    const searchInput = document.querySelector(".chat-search-input")!;
+    assert.equal(document.activeElement, searchInput);
+    searchInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     const otherView = Object.assign(document.createElement("qm-generic-chat-reply"), {
       sessionId: session.id,
       user: "tester",
@@ -72,6 +79,7 @@ test("a generic-chat reply keeps its retry identity when another view sends to t
     assert.equal(document.querySelector(".readonly-chat a[href='https://example.com']")?.textContent, "link");
     assert.equal(document.querySelector("qm-slack-reply"), null);
   } finally {
+    firstReply.resolve(Response.json({ sent: true }));
     await h.close();
   }
 });

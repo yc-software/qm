@@ -61,8 +61,7 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     const host = s.surface === "partner-chat" ? chatSurfaceOf(s) : null;
     const hostReply =
       host &&
-      me &&
-      !me.impersonatedBy &&
+      me?.genericChatWebReplies &&
       s.type === "dm" &&
       s.scopeId === me.personalScope &&
       s.threadRef.split(":").length === 4;

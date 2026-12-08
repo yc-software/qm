@@ -124,7 +124,7 @@ export interface Config extends SandboxSettings, DeploySettings {
   requireSignedPortalIdentity?: boolean;
   connectorSecretKey?: string;
   slackEventsPort?: number;
-  genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string; webReplies?: boolean };
   apns?: { keyId: string; teamId: string; privateKey: string };
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
@@ -575,6 +575,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
     throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
+  const genericChatWebReplies = boolEnvStrict("GENERIC_CHAT_WEB_REPLIES", env.GENERIC_CHAT_WEB_REPLIES);
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
   if (
@@ -708,6 +709,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             issuer: env.GENERIC_CHAT_ISSUER.trim(),
             ...(env.GENERIC_CHAT_LABEL?.trim() ? { label: env.GENERIC_CHAT_LABEL.trim() } : {}),
             ...(genericChatMark ? { mark: genericChatMark } : {}),
+            ...(genericChatWebReplies ? { webReplies: true } : {}),
           },
         }
       : {}),

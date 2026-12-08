@@ -173,11 +173,11 @@ function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
 }
 
-async function genericChatApp() {
+async function genericChatApp(webReplies = false) {
   const genericChat = await fakeGenericChat();
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "generic-chat-surface-")),
-    genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER },
+    genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER, webReplies },
     emailAuthDomain: "example.com",
   });
   const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
@@ -201,6 +201,7 @@ const CONTAINER = "partner-chat:7001:group:88";
 test("generic-chat events are rejected unless signed with the shared secret inside five minutes", async () => {
   const { built, genericChat, deliver } = await genericChatApp();
   try {
+    assert.equal(built.genericChatReply, undefined);
     const [ts, , raw] = signed(event());
     assert.equal((await built.genericChatEvents!(ts, "v1=00", raw)).status, 401);
     assert.equal((await built.genericChatEvents!(ts, signGenericChat("other-secret", ts, raw), raw)).status, 401);
@@ -636,6 +637,7 @@ test("generic-chat config requires the url, secret and issuer together", () => {
     label: "Acme Chat",
   });
   assert.equal(loadConfig({ ...base, GENERIC_CHAT_MARK: "M2 2h20v20H2z" }).genericChat?.mark, "M2 2h20v20H2z");
+  assert.equal(loadConfig({ ...base, GENERIC_CHAT_WEB_REPLIES: "true" }).genericChat?.webReplies, true);
   assert.throws(() => loadConfig({ ...base, GENERIC_CHAT_MARK: '<svg onload="x()"/>' }), /SVG path data/);
 });
 
@@ -1394,7 +1396,7 @@ test("a person's reaction to the agent's message starts one turn, while the agen
 });
 
 test("a browser reply is saved at the host and its event continues the original direct session once", async () => {
-  const { built, genericChat, deliver } = await genericChatApp();
+  const { built, genericChat, deliver } = await genericChatApp(true);
   const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/generic-chat/reply`;

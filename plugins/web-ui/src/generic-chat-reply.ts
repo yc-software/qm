@@ -55,8 +55,6 @@ export class GenericChatReply extends LitElement {
       return;
     } finally {
       this.sending = false;
-      await this.updateComplete;
-      this.querySelector("textarea")?.focus();
     }
     this.onSent?.();
   };

@@ -31,6 +31,7 @@ export interface Harness {
 }
 
 interface HarnessOptions {
+  genericChatWebReplies?: boolean;
   api?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined;
   path: string;
   session?: CoreSession;
@@ -173,6 +174,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
           { kind: "slack", label: "Slack" },
           { kind: "partner-chat", label: "Community chat" },
         ],
+        ...(opts.genericChatWebReplies ? { genericChatWebReplies: true } : {}),
         ...(opts.welcome ? { welcome: welcomeSeeds } : {}),
       });
     if (path === "/api/composio/slack/complete")
