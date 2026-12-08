@@ -421,6 +421,53 @@ function parseSessionPatch(b: Record<string, unknown>): { patch: SessionPatch } 
   return { patch };
 }
 
+function scopePinViewer(ctx: ApiCtx, principalId: string | null) {
+  return ctx.capability ?? (principalId ? { actorId: principalId } : null);
+}
+
+async function listScopePins(ctx: ApiCtx): Promise<void> {
+  const principalId = ctx.capability?.actorId ?? ctx.url.searchParams.get("principalId");
+  const viewer = scopePinViewer(ctx, principalId);
+  const scope = ctx.url.searchParams.get("scope")?.trim() || ctx.capability?.scopeId;
+  if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
+  const result = await ctx.app.listScopePins(tenantOf(ctx), scope as ScopeId, viewer);
+  if (!result) return sendJson(ctx.res, 404, { error: "not_found" });
+  return sendJson(ctx.res, 200, result);
+}
+
+async function putScopePin(ctx: ApiCtx): Promise<void> {
+  const b = isObj(ctx.body) ? ctx.body : {};
+  const principalId = ctx.capability?.actorId ?? (typeof b.principalId === "string" ? b.principalId : null);
+  const viewer = scopePinViewer(ctx, principalId);
+  const scope = (typeof b.scopeId === "string" ? b.scopeId.trim() : "") || ctx.capability?.scopeId || "";
+  if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scopeId required" });
+  const result = await ctx.app.pinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer);
+  if (result.status === "ok") return sendJson(ctx.res, 200, result);
+  if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "bad_request", message: result.message });
+  if (result.status === "forbidden") return sendJson(ctx.res, 403, { error: "forbidden" });
+  return sendJson(ctx.res, 404, { error: "not_found" });
+}
+
+async function deleteScopePin(ctx: ApiCtx): Promise<void> {
+  const b = isObj(ctx.body) ? ctx.body : {};
+  const principalId =
+    ctx.capability?.actorId ??
+    (typeof b.principalId === "string" ? b.principalId : null) ??
+    ctx.url.searchParams.get("principalId");
+  const viewer = scopePinViewer(ctx, principalId);
+  const scope =
+    ctx.url.searchParams.get("scope")?.trim() ||
+    (typeof b.scopeId === "string" ? b.scopeId.trim() : "") ||
+    ctx.capability?.scopeId ||
+    "";
+  if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
+  const result = await ctx.app.unpinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer);
+  if (result.status === "ok") return sendJson(ctx.res, 200, result);
+  if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "bad_request", message: result.message });
+  if (result.status === "forbidden") return sendJson(ctx.res, 403, { error: "forbidden" });
+  return sendJson(ctx.res, 404, { error: "not_found" });
+}
+
 async function patchSession(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   const id = ctx.params.id!;
@@ -430,7 +477,7 @@ async function patchSession(ctx: ApiCtx): Promise<void> {
   const parsed = parseSessionPatch(b);
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   const patch = parsed.patch;
-  const session = await app.updateSession(id, { actorId: principalId }, patch);
+  const session = await app.updateSession(id, { actorId: principalId }, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, { session });
 }
@@ -455,7 +502,7 @@ async function patchAgentConversation(ctx: ApiCtx): Promise<void> {
   const parsed = parseSessionPatch(b);
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   const patch = parsed.patch;
-  const session = await app.updateSession(ctx.params.id!, capability, patch);
+  const session = await app.updateSession(ctx.params.id!, capability, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
   audit(ctx, {
     principalId: capability.actorId,
@@ -1565,6 +1612,8 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id/goal/cancel", browser: true, auth: "source", handle: cancelSessionGoal },
     { method: "POST", path: "/v1/sessions/:id/goal/resume", browser: true, auth: "source", handle: resumeSessionGoal },
     { method: "POST", path: "/v1/sessions/:id", browser: true, auth: "source", handle: patchSession },
+    { method: "PUT", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: putScopePin },
+    { method: "DELETE", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: deleteScopePin },
     { method: "PATCH", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "DELETE", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "POST", path: "/v1/skills", browser: true, auth: "either", handle: createSkill },
@@ -1591,6 +1640,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/sessions/:id/children", browser: true, auth: "source", handle: listSessionChildren },
     { method: "GET", path: "/v1/contexts", browser: true, auth: "either", handle: listContexts },
     { method: "GET", path: "/v1/scope-resources", browser: true, auth: "source", handle: listScopeResources },
+    { method: "GET", path: "/v1/scope-pins", browser: true, auth: "either", handle: listScopePins },
     { method: "GET", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "GET", path: "/v1/spend", browser: true, auth: "either", handle: selfSpend },
     { method: "GET", path: "/v1/skills", browser: true, auth: "either", handle: listSkills },

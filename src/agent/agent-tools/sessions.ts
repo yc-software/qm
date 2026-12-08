@@ -258,7 +258,8 @@ export function sessionTools(kit: ToolKit) {
     label: "sessions",
     description:
       "Work with sessions, other conversations you can access (subagents are not sessions). " +
-      "search: entries across conversations visible to everyone here, with sessionId/seq references. list: sessions you can see here. read: a session's recent transcript. " +
+      "search: entries across conversations visible to everyone here, with sessionId/seq references. list: sessions you can see here, or pinned sessions for a given scope. read: a session's recent transcript. " +
+      "pin/unpin: pin or unpin a session on a scope (default: this session, this conversation's scope; pass scope like persona:<id> for a bot). " +
       "send_message: a private note delivered to another session as internal context. wake:true (default) hands over work that needs a turn: it wakes the session if idle, otherwise the session gets it at its next step as a task. Send replies, status reports and completion notes with wake:false, an FYI that wakes nothing. " +
       "new: a clean session starting with `text`. fork: copy this conversation's visible history into a new session, optionally running `text` there. " +
       "Create new/forked sessions only when the person asks for one (they appear under their name).",
@@ -270,9 +271,21 @@ export function sessionTools(kit: ToolKit) {
         Type.Literal("send_message"),
         Type.Literal("new"),
         Type.Literal("fork"),
+        Type.Literal("pin"),
+        Type.Literal("unpin"),
       ]),
       query: Type.Optional(Type.String({ description: "search: words to find." })),
-      target: Type.Optional(Type.String({ description: "read/send_message: a sessionId from list." })),
+      target: Type.Optional(
+        Type.String({
+          description: "read/send_message: a sessionId from list. pin/unpin: sessionId (default: this session).",
+        }),
+      ),
+      scope: Type.Optional(
+        Type.String({
+          description:
+            "list/pin/unpin: scope id (e.g. persona:<id>, group:<ref>, team:<id>, channel:<id>, personal:<id>); omitted defaults to this conversation's scope.",
+        }),
+      ),
       text: Type.Optional(
         Type.String({
           description: "send_message: the note. new: first message (required). fork: optional next message.",
@@ -290,9 +303,10 @@ export function sessionTools(kit: ToolKit) {
     async execute(callId, params) {
       const syscalls = ref.current?.sessionSyscalls;
       const p = params as {
-        action: "search" | "list" | "read" | "send_message" | "new" | "fork";
+        action: "search" | "list" | "read" | "send_message" | "new" | "fork" | "pin" | "unpin";
         query?: string;
         target?: string;
+        scope?: string;
         text?: string;
         title?: string;
         limit?: number;
@@ -302,6 +316,7 @@ export function sessionTools(kit: ToolKit) {
         tool: "sessions",
         action: p.action,
         ...(p.target ? { target: p.target } : {}),
+        ...(p.scope ? { scope: p.scope } : {}),
         ...(p.text ? { text: p.text } : {}),
         ...(p.title ? { name: p.title } : {}),
       });
@@ -319,15 +334,35 @@ export function sessionTools(kit: ToolKit) {
       }
       if (!syscalls?.list || !syscalls.start) return fail("sessions aren't available on this turn.");
       if (p.action === "list") {
-        const result = await syscalls.list();
+        const result = await syscalls.list(p.scope ? { scope: p.scope } : undefined);
         if (!result.ok) return fail(result.message);
         const lines = result.sessions.map(
-          (s) => `- ${s.title} (${s.sessionId}) — ${s.status}${s.current ? " — this conversation" : ""}`,
+          (s) =>
+            `- ${s.title} (${s.sessionId}) — ${s.status}${s.pinned ? " [pinned]" : ""}${s.current ? " — this conversation" : ""}`,
         );
+        const empty = p.scope ? `[no pinned sessions on ${p.scope}]` : "[no sessions here]";
         return recordResult(
           callId,
-          { tool: "sessions", action: "list", count: result.sessions.length },
-          text(lines.length ? lines.join("\n") : "[no sessions here]"),
+          { tool: "sessions", action: "list", count: result.sessions.length, ...(p.scope ? { scope: p.scope } : {}) },
+          text(lines.length ? lines.join("\n") : empty),
+        );
+      }
+      if (p.action === "pin" || p.action === "unpin") {
+        const fn = p.action === "pin" ? syscalls.pin : syscalls.unpin;
+        if (!fn) return fail("scope pins aren't available on this turn.");
+        const result = await fn({
+          ...(p.target ? { target: p.target } : {}),
+          ...(p.scope ? { scope: p.scope } : {}),
+        });
+        if (!result.ok) return fail(result.message);
+        return recordResult(
+          callId,
+          { tool: "sessions", action: p.action, scopeId: result.scopeId, sessionId: result.sessionId },
+          text(
+            result.pinned
+              ? `Pinned session ${result.sessionId} to ${result.scopeId}.`
+              : `Unpinned session ${result.sessionId} from ${result.scopeId}.`,
+          ),
         );
       }
       if (p.action === "new" || p.action === "fork") {

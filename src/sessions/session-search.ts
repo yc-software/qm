@@ -1,6 +1,6 @@
 import { likeContains } from "../persistence/like.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
-import type { ScopeId, Session } from "../types.ts";
+import { personalScope, type ScopeId, type Session } from "../types.ts";
 import type { EntrySearchHit, SessionSearchRoom, SessionStore } from "./session-store.ts";
 import { tsPrefixQuery } from "./entry-search.ts";
 import { msOf, SEARCHABLE_ITEM, searchTypeExpr, TENANT, USER_KINDS } from "./items.ts";
@@ -96,10 +96,20 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       const filter = roomFilter(room);
       const sharedTitle = shared || room !== undefined;
       const titleExpr = sessionTitleExpr(sharedTitle);
+      const args = [
+        rosterIds(principalId),
+        likeContains(needle),
+        Math.max(1, Math.min(Math.floor(limit), 100)),
+        ...filter.args,
+        personalScope(principalId),
+      ];
       const rows = await q(
-        participantSessionsSql(` AND ${OWN_CHAT("s")} AND ${titleExpr} ILIKE $2${BOT_VISIBLE(botActor)}${filter.sql}`) +
-          " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $3",
-        [rosterIds(principalId), likeContains(needle), Math.max(1, Math.min(Math.floor(limit), 100)), ...filter.args],
+        participantSessionsSql(
+          ` AND ${OWN_CHAT("s")} AND ${titleExpr} ILIKE $2${BOT_VISIBLE(botActor)}${filter.sql}`,
+          undefined,
+          `$${args.length}`,
+        ) + " ORDER BY COALESCE(s.last_activity, s.created_at) DESC, s.id LIMIT $3",
+        args,
         { timeoutMs: SEARCH_TIMEOUT_MS },
       );
       return rows.map((row) => rowToParticipantSession(sharedTitle ? { ...row, p_title: null } : row));
