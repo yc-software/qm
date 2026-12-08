@@ -306,7 +306,9 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
     assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-vis" }), true);
     assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-priv" }), false);
     assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-vis" }), true);
+    assert.equal(await destinationVisible(visDeps, "U-bob", { type: "web", target: "web:U-carol:c-vis" }), false);
     assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-priv" }), false);
+    assert.equal(await destinationVisible(visDeps, "U-carol", { type: "slack", target: "D999" }), false);
     assert.equal(
       await destinationVisible(
         {

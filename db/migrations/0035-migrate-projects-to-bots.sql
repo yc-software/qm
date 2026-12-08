@@ -603,42 +603,45 @@ BEGIN
     JOIN _pm_dm_pairs dm ON dm.org_id = r.org_id AND dm.p_key = r.m_key AND dm.s_key IS NOT NULL
     LEFT JOIN _pm_identity i ON i.alias_id = dm.s_key OR i.alias = dm.s_key;
 
-    WITH web_chats AS (
+    ANALYZE _pm_identity, _pm_dm_pairs, _pm_channel_member, _pm_chat;
+    WITH web_chats AS MATERIALIZED (
       SELECT c.session_id, c.project_id, c.root_ref, c.thread_ref
       FROM _pm_chat c
       JOIN _pm_project p ON p.id = c.project_id
       WHERE c.is_web AND p.bot IS NOT NULL
-    ), current_access(project_id, root_ref, alias) AS (
-      SELECT c.project_id, c.root_ref, pt.principal_id FROM web_chats c
-      JOIN public.participants pt ON pt.tenant_id = t_id AND pt.session_id = c.session_id
-      WHERE c.thread_ref = c.root_ref
-      UNION ALL
-      SELECT project_id, NULL::text, key_val FROM _pm_channel_member
-    ), authorized AS (
-      SELECT a.project_id, a.root_ref, u.user_id FROM current_access a
-      JOIN _pm_identity u ON u.alias_id = pg_temp._pm_fold(a.alias)
+    ), speakers AS MATERIALIZED (
+      SELECT DISTINCT chat.project_id, chat.root_ref, id.user_id, id.alias
+      FROM web_chats chat
+      JOIN public.items i
+        ON i.tenant_id = t_id AND i.session_id = chat.session_id
+       AND i.author IS NOT NULL
+       AND i.author NOT LIKE 'system:%'
+       AND i.kind IN ('UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind)
+       AND NOT (i.body @> '{"overheard":true}'::jsonb)
+       AND i.hidden IS DISTINCT FROM true
+       AND i.body ->> 'speakerId' = i.author
+      JOIN _pm_identity id
+        ON id.active
+       AND id.alias_id = pg_temp._pm_fold(i.author)
     )
     INSERT INTO _pm_web_roster (project_id, root_ref, alias)
     SELECT DISTINCT chat.project_id, chat.root_ref, m.alias
     FROM web_chats chat
     JOIN _pm_member m ON m.project_id = chat.project_id
     UNION
-    SELECT DISTINCT chat.project_id, chat.root_ref, id.alias
-    FROM web_chats chat
-    JOIN public.items i
-      ON i.tenant_id = t_id AND i.session_id = chat.session_id
-     AND i.author IS NOT NULL
-     AND i.author NOT LIKE 'system:%'
-     AND i.kind IN ('UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind)
-     AND NOT (i.body @> '{"overheard":true}'::jsonb)
-     AND i.hidden IS DISTINCT FROM true
-     AND i.body ->> 'speakerId' = i.author
-    JOIN _pm_identity id
-      ON id.active
-     AND id.alias_id = pg_temp._pm_fold(i.author)
-    WHERE EXISTS (SELECT FROM authorized a WHERE a.project_id = chat.project_id AND a.user_id = id.user_id
-      AND (a.root_ref IS NULL OR a.root_ref = chat.root_ref))
+    SELECT s.project_id, s.root_ref, s.alias
+    FROM speakers s
+    WHERE EXISTS (
+      SELECT FROM _pm_channel_member cm
+      WHERE cm.project_id = s.project_id AND cm.user_id = s.user_id
+    ) OR EXISTS (
+      SELECT FROM _pm_chat rc
+      JOIN public.participants pt ON pt.tenant_id = t_id AND pt.session_id = rc.session_id
+      JOIN _pm_identity u ON u.alias_id = pg_temp._pm_fold(pt.principal_id)
+      WHERE rc.project_id = s.project_id AND rc.thread_ref = s.root_ref AND rc.is_web AND u.user_id = s.user_id
+    )
     ON CONFLICT (project_id, root_ref, alias) DO NOTHING;
+    ANALYZE _pm_web_roster;
 
     FOREACH v_tbl IN ARRAY ARRAY['loops', 'crons', 'webhooks', 'monitors'] LOOP
       EXECUTE format(
@@ -823,11 +826,13 @@ BEGIN
     actor_eval AS (
       SELECT
         c.kind, c.id, c.project_id, c.check_project_id, c.actor_key,
-        EXISTS (
-          SELECT FROM _pm_identity i WHERE i.alias_id = ANY(c.keys) OR i.alias = ANY(c.keys)
+        (
+          EXISTS (SELECT FROM _pm_identity i WHERE i.alias_id = ANY(c.keys))
+          OR EXISTS (SELECT FROM _pm_identity i WHERE i.alias = ANY(c.keys))
         ) AS has_identity,
-        EXISTS (
-          SELECT FROM _pm_identity i WHERE (i.alias_id = ANY(c.keys) OR i.alias = ANY(c.keys)) AND NOT i.active
+        (
+          EXISTS (SELECT FROM _pm_identity i WHERE i.alias_id = ANY(c.keys) AND NOT i.active)
+          OR EXISTS (SELECT FROM _pm_identity i WHERE i.alias = ANY(c.keys) AND NOT i.active)
         ) AS has_inactive_identity,
         EXISTS (
           SELECT FROM _pm_inactive inact WHERE inact.tenant_id = t_id AND inact.alias = ANY(c.keys)
