@@ -18,9 +18,7 @@ export async function canContinueLinkedOnWeb(
   const key = `linked-web:${account.id}`;
   const existing = decisions?.get(key);
   if (existing) return existing;
-  const decision = deps.sessions.tenantLookup
-    .boundExternalOrg(undefined, deps.linkedWebContinuation.issuer)
-    .then((org) => org === account.id);
+  const decision = deps.sessions.tenantLookup.isServingExternalOrg(deps.linkedWebContinuation.issuer, account.id);
   decisions?.set(key, decision);
   return decision;
 }
