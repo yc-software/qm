@@ -213,7 +213,10 @@ export function steeringCheckpoints(steer: Steer, messages: () => readonly unkno
     },
     async take(): Promise<SteerNote | undefined> {
       const choosing = selecting ? running : undefined;
-      if (choosing) await withTimeout(() => choosing, wait, "steering: waiting for guardrails").catch(() => {});
+      if (choosing)
+        await withTimeout(() => choosing, wait, "steering: waiting for guardrails").catch(
+          swallowAs("steering: waiting for guardrails", undefined),
+        );
       const note = ready;
       ready = undefined;
       return note;

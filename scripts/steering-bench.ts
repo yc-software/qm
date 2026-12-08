@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 import { marked } from "marked";
 import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import { loadConfig } from "../src/config.ts";
@@ -13,14 +14,14 @@ import { personalScope } from "../src/types.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { readCases, scoreCase, toMessages, type Observed } from "./steering-bench/lib.ts";
 
-const opts = { "base-url": "https://api.openai.com/v1", protocol: "decisions", model: "gpt-6-luna" };
-const wanted: string[] = [];
-for (const args = process.argv.slice(2); args.length;) {
-  const arg = args.shift()!;
-  const name = arg.slice(2) as keyof typeof opts;
-  if (arg.startsWith("--") && name in opts) opts[name] = args.shift() ?? "";
-  else wanted.push(arg);
-}
+const { values: opts, positionals: wanted } = parseArgs({
+  allowPositionals: true,
+  options: {
+    "base-url": { type: "string", default: "https://api.openai.com/v1" },
+    protocol: { type: "string", default: "decisions" },
+    model: { type: "string", default: "gpt-6-luna" },
+  },
+});
 const protocol = DECISION_PROTOCOLS.find((p) => p === opts.protocol);
 if (!protocol) throw new Error(`--protocol must be one of ${DECISION_PROTOCOLS.join(", ")}`);
 
