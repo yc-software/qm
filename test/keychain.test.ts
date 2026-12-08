@@ -24,6 +24,7 @@ import {
 import { type DurableMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
 import { envKey } from "../src/credentials/connector-token.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { hashId } from "../src/util/crypto.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
@@ -65,6 +66,7 @@ test("save → list returns metadata only (no secret material), and re-save upse
   const again = await k.save({ ...GH, secret: "ghp_rotated" });
   assert.equal(again.id, meta.id, "same owner+service+envKey is one record");
   assert.notEqual(again.fingerprint, meta.fingerprint, "rotation changes the fingerprint");
+  assert.notEqual(meta.fingerprint, hashId([GH.secret]), "a listed fingerprint cannot confirm a guessed secret");
   assert.equal((await k.listByOwner("U1")).length, 1);
   assert.deepEqual(await k.listByOwner("U9"), []);
 });
