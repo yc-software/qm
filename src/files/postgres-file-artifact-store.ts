@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import { pipeline } from "node:stream/promises";
 import { MIMEType } from "node:util";
 import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
@@ -63,14 +61,6 @@ export function createPostgresFileArtifactStore(
     return (await getRows([id]))[0] ?? null;
   }
 
-  async function storedSha256(blobKey: string): Promise<string | null> {
-    const bytes = await byteStore.open(blobKey);
-    if (!bytes) return null;
-    const hash = createHash("sha256");
-    await pipeline(bytes.stream, hash);
-    return hash.digest("hex");
-  }
-
   async function listFiles(
     scopes: readonly ScopeId[],
     opts?: ListOwnedOptions,
@@ -106,7 +96,7 @@ export function createPostgresFileArtifactStore(
     }
     const visible = `SELECT * FROM file_artifacts WHERE ${filters.join(" AND ")}`;
     const documents =
-      sharedRefs === undefined
+      sharedRefs === undefined || opts?.ownerScope != null
         ? visible
         : `
       SELECT DISTINCT ON (COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id)) *
@@ -241,12 +231,17 @@ export function createPostgresFileArtifactStore(
     },
 
     async replaceContent(tenant, held, data, opts) {
-      if (!held.blobKey || (held.sha256 ?? (await storedSha256(held.blobKey))) !== opts.replacesSha256) return null;
       const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes: opts.maxBytes });
       const rows = await forTenant(tenant).q(
-        `UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
-          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 RETURNING *`,
-        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey],
+        `WITH edited AS (
+           UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
+            WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 RETURNING *
+         ), audited AS (
+           INSERT INTO audit_log (tenant_id, at, principal_id, action, resource, scope_label)
+           SELECT tenant_id, $6, $8, 'file.edit', path, owner_scope_id FROM edited
+         )
+         SELECT * FROM edited`,
+        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, opts.editedBy],
       );
       return rows[0] ? rowToArtifact(rows[0]) : null;
     },

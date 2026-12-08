@@ -49,10 +49,8 @@ export function botFiles(
     redraw();
     try {
       const page = await fetchFilePage(cursor, { owner });
-      const listed = new Set(page.rows.map((row) => row.id));
-      const kept = rows.filter((row) => !listed.has(row.id));
-      rows = cursor ? [...kept, ...page.rows] : [...page.rows, ...kept];
-      if (cursor || !nextCursor) nextCursor = page.nextCursor;
+      rows = cursor ? [...rows, ...page.rows] : page.rows;
+      nextCursor = page.nextCursor;
     } catch (e) {
       notice = errMessage(e, "Couldn't load these files.");
     }
@@ -69,12 +67,12 @@ export function botFiles(
       picture: browserRenderableImage(file.type) ? URL.createObjectURL(file) : null,
       state: "waiting",
     }));
-    const known = new Set(rows.map((row) => row.id));
+    const added: FileRow[] = [];
     for (const upload of adding) {
       upload.state = "sending";
       redraw();
       try {
-        await uploadFile(upload.file, owner);
+        added.unshift({ ...(await uploadFile(upload.file, owner)), source: "added" });
       } catch (e) {
         notice = [notice, `Couldn't add "${upload.file.name}": ${errMessage(e, "Upload failed.")}`]
           .filter(Boolean)
@@ -83,8 +81,8 @@ export function botFiles(
       if (upload.picture) URL.revokeObjectURL(upload.picture);
       adding = adding.filter((other) => other !== upload);
     }
-    await load();
-    fresh = new Set(rows.filter((row) => !known.has(row.id)).map((row) => row.id));
+    fresh = new Set(added.map((file) => file.id));
+    rows = [...added, ...rows];
     redraw();
   };
 
@@ -100,13 +98,14 @@ export function botFiles(
       detail: detail(file),
     };
     if (editable)
-      shown.save = async (text, previous) => {
-        await saveFileText(file, text, previous);
-        const saved = { ...file, sizeBytes: new Blob([text]).size };
+      shown.save = async (text, etag) => {
+        const sent = await saveFileText(file, text, etag);
+        const saved = { ...sent.file, source: file.source };
         rows = rows.map((row) => (row.id === saved.id ? saved : row));
         forgetFilePeek(saved.id);
         Object.assign(shown, { size: saved.sizeBytes, detail: detail(saved) });
         redraw();
+        return sent.etag;
       };
     return shown;
   };

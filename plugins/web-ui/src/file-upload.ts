@@ -16,34 +16,38 @@ async function sha256Hex(data: Blob): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function sendFile(method: "POST" | "PUT", path: string, q: URLSearchParams, type: string, body: Blob) {
+async function sendFile(
+  method: "POST" | "PUT",
+  path: string,
+  q: URLSearchParams,
+  body: Blob,
+  headers: Record<string, string>,
+): Promise<{ file: FileItem; etag: string }> {
   q.set("sha", await sha256Hex(body));
-  const r = await webFetch(withBase(`${path}?${q.toString()}`), {
-    method,
-    headers: { "content-type": type || "application/octet-stream" },
-    body,
-  });
-  if (r.ok) return;
+  const r = await webFetch(withBase(`${path}?${q.toString()}`), { method, headers, body });
   const text = await r.text();
-  let message = `Couldn't send this file (${r.status}).`;
+  let parsed: { file?: FileItem; message?: string; error?: string } = {};
   try {
-    const parsed = JSON.parse(text) as { message?: string; error?: string };
-    message = parsed.message ?? parsed.error ?? message;
+    parsed = JSON.parse(text) as typeof parsed;
   } catch {
-    if (text.trim()) message = text.trim();
+    parsed = { message: text.trim() };
   }
-  throw new Error(message);
+  if (r.ok) return { file: parsed.file!, etag: r.headers.get("etag") ?? "" };
+  throw new Error(parsed.message || parsed.error || `Couldn't send this file (${r.status}).`);
 }
 
-export function uploadFile(file: File, scope: string | null): Promise<void> {
+export async function uploadFile(file: File, scope: string | null): Promise<FileItem> {
   const q = new URLSearchParams({ name: file.name || "file" });
   if (scope) q.set("scope", scope);
-  return sendFile("POST", "/api/files/upload", q, file.type, file);
+  const type = file.type || "application/octet-stream";
+  return (await sendFile("POST", "/api/files/upload", q, file, { "content-type": type })).file;
 }
 
-export async function saveFileText(file: FileItem, text: string, previous: string): Promise<void> {
-  const q = new URLSearchParams({ replaces: await sha256Hex(new Blob([previous])) });
-  return sendFile("PUT", `/api/files/${encodeURIComponent(file.id)}/content`, q, file.mimetype, new Blob([text]));
+export function saveFileText(file: FileItem, text: string, etag: string): Promise<{ file: FileItem; etag: string }> {
+  return sendFile("PUT", `/api/files/${encodeURIComponent(file.id)}/content`, new URLSearchParams(), new Blob([text]), {
+    "content-type": file.mimetype,
+    "if-match": etag,
+  });
 }
 
 export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; troubles: string[] }> {

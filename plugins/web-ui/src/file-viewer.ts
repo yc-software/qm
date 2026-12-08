@@ -26,7 +26,7 @@ type ViewerKind = Exclude<FileKind, "image" | "video">;
 
 interface Reading {
   text: string | null;
-  exact: boolean;
+  etag: string | null;
   draft: string | null;
   saving: boolean;
   notice: string;
@@ -37,7 +37,7 @@ interface Reading {
 
 const unread = (): Reading => ({
   text: null,
-  exact: false,
+  etag: null,
   draft: null,
   saving: false,
   notice: "",
@@ -98,8 +98,16 @@ async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
   const blob = await response.blob();
   const text = await blob.text();
-  const exact = new TextEncoder().encode(text).byteLength === blob.size;
-  return { text, exact, ...(await textBody(text, kind, blob.size)) };
+  const etag = decodesExactly(await blob.arrayBuffer(), text) ? response.headers.get("etag") : null;
+  return { text, etag, ...(await textBody(text, kind, blob.size)) };
+}
+
+function decodesExactly(bytes: ArrayBuffer, text: string): boolean {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) === text;
+  } catch {
+    return false;
+  }
 }
 
 async function textBody(text: string, kind: ViewerKind, size: number): Promise<Pick<Reading, "notice" | "body">> {
@@ -143,7 +151,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
       </button>`
     : nothing;
   const pencil =
-    file.save && reading.exact && READ_KINDS.has(kind)
+    file.save && reading.etag && READ_KINDS.has(kind)
       ? html`<button
           type="button"
           class="mv-btn"
@@ -312,18 +320,17 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   const save = async (): Promise<void> => {
     const file = files[index]!;
     const live = request.signal;
-    const { draft, text } = reading;
-    if (draft === null || text === null || reading.saving || !file.save) return;
+    const { draft, etag } = reading;
+    if (draft === null || !etag || reading.saving || !file.save) return;
     Object.assign(reading, { saving: true, error: "" });
     void present().then(draw);
     try {
-      await file.save(draft, text);
+      const saved = await file.save(draft, etag);
       if (live.aborted) return;
-      const size = new Blob([draft]).size;
       Object.assign(
         reading,
-        { text: draft, draft: null, copied: false },
-        await textBody(draft, viewerKind(file), size),
+        { text: draft, draft: null, copied: false, etag: saved },
+        await textBody(draft, viewerKind(file), file.size ?? 0),
       );
     } catch (err) {
       if (live.aborted) return;

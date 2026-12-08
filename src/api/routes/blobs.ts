@@ -194,19 +194,22 @@ function uploadFile(ctx: ApiCtx): Promise<void> {
 const EDIT_REFUSALS = {
   not_found: [404, "no file with that ID that you can open"],
   forbidden: [403, "only people who manage this file's home can edit it"],
-  conflict: [409, "this file changed after you opened it; reopen it to edit the latest version"],
+  stale: [412, "this file changed after you opened it; reopen it to edit the latest version"],
 } as const;
 
 function editFile(ctx: ApiCtx): Promise<void> {
-  const { res, app, url, params } = ctx;
+  const { req, res, app, params } = ctx;
   return withStagedFile(ctx, async (data) => {
-    const file = await app.editFileForViewer(tenantOf(ctx), params.id!, ctx.actor!.p, {
-      replacesSha256: url.searchParams.get("replaces") ?? "",
+    const edited = await app.editFileForViewer(tenantOf(ctx), params.id!, ctx.actor!.p, {
+      ifMatch: headerValue(req, "if-match") ?? "",
       data,
     });
-    if (typeof file !== "string") return sendJson(res, 200, { file });
-    const [status, message] = EDIT_REFUSALS[file];
-    return sendJson(res, status, { error: file, message });
+    if (typeof edited !== "string") {
+      res.setHeader("etag", edited.etag);
+      return sendJson(res, 200, { file: edited.file });
+    }
+    const [status, message] = EDIT_REFUSALS[edited];
+    return sendJson(res, status, { error: edited, message });
   });
 }
 

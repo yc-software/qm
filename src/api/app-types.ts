@@ -575,8 +575,8 @@ export interface App {
     tenant: Tenant,
     id: string,
     principalId: string,
-    input: { replacesSha256: string; data: AsyncIterable<Uint8Array> },
-  ): Promise<FileListItem | "not_found" | "forbidden" | "conflict">;
+    input: { ifMatch: string; data: AsyncIterable<Uint8Array> },
+  ): Promise<{ file: FileListItem; etag: string } | "not_found" | "forbidden" | "stale">;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,
@@ -1029,6 +1029,7 @@ export interface FileListPage {
 interface OpenedFile {
   name: string;
   mimetype: string;
+  etag: string;
   sizeBytes: number;
   stream: Readable;
   range?: ByteRange;

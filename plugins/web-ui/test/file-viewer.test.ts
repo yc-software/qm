@@ -51,16 +51,18 @@ test("an editable text file saves the edited text and shows it; other files offe
   const { dom, vite, close } = await createInboxFixture();
   try {
     globalThis.fetch = async (input) =>
-      new Response(String(input).includes("latin1") ? new Uint8Array([0xe9]) : "old,1");
+      new Response(String(input).includes("cut") ? new Uint8Array([0xf0, 0x9f, 0x92]) : "old,1", {
+        headers: { etag: '"v1"' },
+      });
     dom.window.HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
     };
     const saved: string[][] = [];
-    const save = async (text: string, previous: string) => void saved.push([text, previous]);
+    const save = async (text: string, etag: string) => `"v${saved.push([text, etag]) + 1}"`;
     const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
     openFileViewer([
       { name: "plan.csv", href: "/api/files/plan/content", save },
-      { name: "latin1.csv", href: "/api/files/latin1/content", save },
+      { name: "cut.csv", href: "/api/files/cut/content", save },
       { name: "fixed.csv", href: "/api/files/fixed/content" },
     ]);
     const dialog = document.querySelector("dialog")!;
@@ -75,8 +77,8 @@ test("an editable text file saves the edited text and shows it; other files offe
     area.dispatchEvent(new dom.window.Event("input"));
     button("Save")!.click();
     await until(() => dialog.querySelector("td")?.textContent === "new");
-    assert.deepEqual(saved, [["new,2", "old,1"]]);
-    for (const name of ["latin1.csv", "fixed.csv"]) {
+    assert.deepEqual(saved, [["new,2", '"v1"']]);
+    for (const name of ["cut.csv", "fixed.csv"]) {
       button("Next")!.click();
       await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
       assert.equal(button("Edit"), undefined);
