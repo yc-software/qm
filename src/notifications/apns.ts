@@ -100,10 +100,19 @@ export function createApnsPush(deps: {
         .filter((active) => active.at > since)
         .map((active) => personKey(active.principalId)),
     );
-  const deliverAll = async (notices: readonly AddressedReplyNotice[]): Promise<void> => {
+  const devicesOf = (notices: readonly AddressedReplyNotice[]): Promise<ApnsDeviceRecord[]> =>
+    deps.devices.select({
+      where: {
+        field: "principalId",
+        anyOfFold: [...new Set(notices.map(({ principalId }) => personKey(principalId)))],
+      },
+    });
+  const deliverAll = async (
+    notices: readonly AddressedReplyNotice[],
+    known?: readonly ApnsDeviceRecord[],
+  ): Promise<void> => {
     if (!notices.length) return;
-    const owners = [...new Set(notices.map(({ principalId }) => personKey(principalId)))];
-    const devices = await deps.devices.select({ where: { field: "principalId", anyOfFold: owners } });
+    const devices = known ?? (await devicesOf(notices));
     const sends = devices.flatMap((device) =>
       notices
         .filter(({ principalId }) => personKey(principalId) === personKey(device.principalId))
@@ -136,16 +145,24 @@ export function createApnsPush(deps: {
       await deps.activity.put(personKey(principalId), { principalId: canonicalPerson(principalId), at: now() });
     },
     async send(notices) {
+      if (!notices.length) return;
+      const devices = await devicesOf(notices);
+      const owners = new Set(devices.map((device) => personKey(device.principalId)));
+      const reachable = notices.filter(({ principalId }) => owners.has(personKey(principalId)));
+      if (!reachable.length) return;
       const active = await activeSince(
-        notices.map(({ principalId }) => principalId),
+        reachable.map(({ principalId }) => principalId),
         now() - WEB_ACTIVE_QUIET_MS,
       );
       await deps.held.mutateMany(
-        notices
+        reachable
           .filter((n) => n.highSignal && active.has(personKey(n.principalId)))
           .map((n) => ({ id: randomUUID(), apply: () => ({ ...n, principalId: canonicalPerson(n.principalId) }) })),
       );
-      await deliverAll(notices.filter(({ principalId }) => !active.has(personKey(principalId))));
+      await deliverAll(
+        reachable.filter(({ principalId }) => !active.has(personKey(principalId))),
+        devices,
+      );
     },
     async releaseDue() {
       const waiting = await deps.held.entries();

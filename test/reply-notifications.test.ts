@@ -265,7 +265,8 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
   await push.register("alice@example.com", { token: "aaaa", topic: "org.example.qm", environment: "production" });
   await push.register("bob@example.com", { token: "cccc", topic: "org.example.qm", environment: "production" });
   await push.markWebActive("Alice@example.com");
-  const notices = ["alice@example.com", "bob@example.com"].map((principalId) => ({
+  await push.markWebActive("carol@example.com");
+  const notices = ["alice@example.com", "bob@example.com", "carol@example.com"].map((principalId) => ({
     principalId,
     threadRef: session.threadRef,
     notice: { sessionId: session.id, title: "t", body: "b" },
@@ -274,6 +275,10 @@ test("while a person uses QM on the web a plain reply skips their iPhone, and a 
   clock += WEB_ACTIVE_QUIET_MS - 1;
   await push.send([...notices, ...urgent]);
   assert.deepEqual(sent, ["cccc", "cccc"]);
+  assert.deepEqual(
+    (await held.all()).map(({ principalId }) => principalId),
+    ["alice@example.com"],
+  );
   await push.releaseDue();
   assert.deepEqual(sent, ["cccc", "cccc"]);
   clock += 1;
