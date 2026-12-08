@@ -2,11 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cronIdOf, sessionCategory, sessionOrigin } from "../src/sessions/session-store.ts";
 import { parseSessionWakeRef } from "../src/api/routes/admin/origins.ts";
-import { scopeId } from "../src/types.ts";
+import { personalScope, scopeId } from "../src/types.ts";
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
 import { assertSpendRollupParity } from "./support/spend-rollup-parity.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 test("sessionOrigin classifies trigger threads by prefix", () => {
   assert.equal(sessionOrigin("agent:main:cron:abc"), "cron");
@@ -45,6 +47,66 @@ test(`fork provenance is available through get and participant lists`, async () 
   assert.deepEqual(await store.get(session.id), { ...session, ...provenance });
   assert.deepEqual((await store.listByParticipant("U1"))[0]?.forkedFrom, provenance.forkedFrom);
   assert.equal((await store.listByParticipant("U1"))[0]?.forkBoundarySeq, 7);
+});
+
+test("a meeting row owns its recording state and goes with its conversation", async () => {
+  const store = createPostgresSessionStore(testDatabaseUrl());
+  const tenant = ambientTenant();
+  const id = "6f1c2a4e-0b7d-4c55-9a8e-3d2f1e0c9b8a";
+  const session = await store.getOrCreateByThread("web:U1:m", "dm", scopeId("personal", "U1"), undefined, "web");
+  await store.addParticipant(session.id, "U1");
+  const fresh = {
+    id,
+    sessionId: session.id,
+    owner: "U1",
+    app: "Zoom",
+    timezone: "UTC",
+    startedAt: 1_000,
+    lastSeenAt: 1_500,
+    calendar: { calendar: "none" as const },
+  };
+  const opened = await store.openMeeting(tenant, fresh);
+  assert.deepEqual(await store.participantsOf(session.id), ["U1"]);
+  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3", "U2", "U1"]);
+  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3"]);
+  assert.deepEqual((await store.participantsOf(session.id)).sort(), ["U1", "U2", "U3"]);
+  assert.ok((await store.getMeeting(tenant, id))?.sharedAt);
+  assert.deepEqual(await store.openMeeting(tenant, { ...fresh, app: "Meet", startedAt: 9_000 }), {
+    ...opened,
+    sharedAt: (await store.getMeeting(tenant, id))!.sharedAt,
+  });
+  await store.meetingRan(tenant, id, "start", "run-1");
+  await store.meetingRan(tenant, id, "start", "run-2");
+  assert.equal(await store.meetingSeen(tenant, id, 4_000), true);
+  assert.equal(await store.meetingSeen(tenant, id, 3_000), true);
+  assert.deepEqual(
+    [
+      await store.claimCheckIn(tenant, id, 2),
+      await store.claimCheckIn(tenant, id, 2),
+      await store.claimCheckIn(tenant, id, 1),
+    ],
+    [true, false, false],
+  );
+  await store.saveMeetingNotes(tenant, id, "U1", "Ask about churn");
+  await store.saveMeetingNotes(tenant, id, "U2", "Mine");
+  await store.saveMeetingNotes(tenant, id, "U2", "");
+  assert.equal(await store.endMeeting(tenant, id, 5_000), 5_000);
+  assert.equal(await store.endMeeting(tenant, id, 6_000), 5_000);
+  assert.equal(await store.meetingSeen(tenant, id, 7_000), false);
+  assert.deepEqual(await store.getMeeting(tenant, id), {
+    ...fresh,
+    threadRef: "web:U1:m",
+    lastSeenAt: 4_000,
+    endedAt: 5_000,
+    startRunId: "run-1",
+    notes: { U1: "Ask about churn" },
+    checkInSlot: 2,
+    sharedAt: (await store.getMeeting(tenant, id))!.sharedAt,
+  });
+  assert.equal((await store.listByParticipant("U1")).find((s) => s.id === session.id)?.meetingId, id);
+  assert.equal((await store.getForParticipant(session.id, "U1"))?.meetingId, id);
+  await store.deleteSession(session.id);
+  assert.equal(await store.getMeeting(tenant, id), null);
 });
 
 test(`one session per thread (getOrCreateByThread is idempotent)`, async () => {
@@ -530,7 +592,8 @@ test(`removing a participant clears their view; re-adding starts fresh`, async (
   const scope = scopeId("personal", "U1");
   const s = await store.getOrCreateByThread("dm:D1", "dm", scope);
   await store.addParticipant(s.id, "U1");
-  await store.updateParticipantView(s.id, "U1", { title: "My name", archived: true, pinned: true, color: "#3b82f6" });
+  await store.updateParticipantView(s.id, "U1", { title: "My name", archived: true, color: "#3b82f6" });
+  await store.pinSession(testTenant, personalScope("U1"), s.id, "U1");
 
   await store.removeParticipant(s.id, "U1");
   assert.equal(
@@ -584,7 +647,8 @@ test(`updateParticipantView pin/color is per-participant and clears`, async () =
   assert.ok(!before.pinned);
   assert.equal(before.color ?? null, null);
 
-  await store.updateParticipantView(s.id, "U1", { pinned: true, color: "#ef4444" });
+  await store.updateParticipantView(s.id, "U1", { color: "#ef4444" });
+  await store.pinSession(testTenant, personalScope("U1"), s.id, "U1");
   const u1 = (await store.listByParticipant("U1")).find((x) => x.id === s.id)!;
   assert.equal(u1.pinned, true);
   assert.equal(u1.color, "#ef4444");
@@ -593,7 +657,8 @@ test(`updateParticipantView pin/color is per-participant and clears`, async () =
   assert.ok(!u2.pinned, "one participant's pin never pins the thread for another");
   assert.equal(u2.color ?? null, null, "one participant's color never colors it for another");
 
-  await store.updateParticipantView(s.id, "U1", { pinned: false, color: null });
+  await store.updateParticipantView(s.id, "U1", { color: null });
+  await store.unpinSession(testTenant, personalScope("U1"), s.id);
   const u1b = (await store.listByParticipant("U1")).find((x) => x.id === s.id)!;
   assert.ok(!u1b.pinned);
   assert.equal(u1b.color ?? null, null);
@@ -721,5 +786,13 @@ test("deleteSessionIfEmpty refuses after entries land, and a discarded session t
     store.append({ sessionId: empty.id }, { kind: "UserMessage" }),
     /foreign key/,
     "a late writer cannot append after the discard",
+  );
+});
+
+test("previews show id mentions by name", async () => {
+  const { userMessagePreview } = await import("../src/sessions/session-store.ts");
+  assert.equal(
+    userMessagePreview("hi <@carol@example.com|Carol Demo>, see <@U1> and <https://x.example|x>"),
+    "hi @Carol Demo, see @U1 and <https://x.example|x>",
   );
 });

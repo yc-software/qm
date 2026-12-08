@@ -15,7 +15,7 @@ import { errMessage } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
-import { routeSignOff } from "../../action-approval.ts";
+import { actionApproved, routeSignOff } from "../../action-approval.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { personNamer } from "./common.ts";
@@ -616,6 +616,8 @@ export async function createAdminKeychainGrant(ctx: ApiCtx): Promise<void> {
   const reason = typeof body.purpose === "string" ? body.purpose.trim() : "";
   const credential = await deps.keychain.getCredential(body.credentialId);
   if (!credential) return sendJson(res, 404, { error: "not_found", message: "unknown credential" });
+  const summary = `Grant ${credential.ownerId}'s ${credential.service} credential to ${audience}`;
+  if (!(await actionApproved(ctx, { summary }))) return;
   try {
     const grant = await deps.keychain.createGrant({
       credentialId: credential.id,

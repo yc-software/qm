@@ -13,6 +13,20 @@ mock.module("../permissions.mjs", {
   },
 });
 
+let recording = false;
+mock.module("../meetings.mjs", {
+  namedExports: {
+    configureMeetings() {},
+    refreshMeetings: async () => {},
+    meetingMenu: () => [],
+    meetingState() {},
+    startMeeting() {},
+    stopRecording() {},
+    isRecording: () => recording,
+    quitRecording: async () => {},
+  },
+});
+
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test(
@@ -62,6 +76,8 @@ test(
       fetch: (url, options) => new Promise((resolve) => requests.push({ url, options, resolve })),
     };
     let menu = [];
+    let contextMenu;
+    let copied;
     const updater = new EventEmitter();
     class BrowserWindow extends EventEmitter {
       static getFocusedWindow() {
@@ -109,9 +125,13 @@ test(
         app,
         autoUpdater: updater,
         BrowserWindow,
+        clipboard: { writeText: (text) => (copied = text) },
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         Menu: {
-          buildFromTemplate: (template) => template,
+          buildFromTemplate: (template) =>
+            Object.assign(template, {
+              popup: ({ window }) => (contextMenu = { template, window }),
+            }),
           setApplicationMenu: (template) => {
             menu = template;
           },
@@ -179,6 +199,22 @@ test(
       input("Tab", true);
       assert.equal(reserved, true);
       assert.deepEqual(sent, [["qm:cycle-tab", 1]]);
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "https://old.example/s/1", selectionText: "" });
+      assert.equal(contextMenu.window, windows[0]);
+      assert.deepEqual(
+        contextMenu.template.map((item) => item.label),
+        ["Copy Link"],
+      );
+      contextMenu.template[0].click();
+      assert.equal(copied, "https://old.example/s/1");
+      contextMenu = undefined;
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "", selectionText: "  " });
+      assert.equal(contextMenu, undefined);
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "", selectionText: "hello" });
+      assert.deepEqual(
+        contextMenu.template.map((item) => item.role),
+        ["copy"],
+      );
       const newSession = menu.flatMap((item) => item.submenu ?? []).find((item) => item.label === "New Session");
       assert.equal(newSession.accelerator, "CmdOrCtrl+N");
       newSession.click();
@@ -260,6 +296,11 @@ test(
       let answers = [false];
       active.webContents.executeJavaScript = async (source) =>
         source.includes("qm:prepare-update") ? (answers.shift() ?? true) : true;
+      recording = true;
+      assert.equal(await prepareUpdate(), false, "a meeting recording defers restart");
+      assert.equal(active.enabled, undefined, "a deferred recording leaves input alone");
+      assert.deepEqual(answers, [false], "a recording defers before the page is asked");
+      recording = false;
       assert.equal(await prepareUpdate(), false);
       resumeUpdate();
       assert.equal(active.enabled, undefined, "a busy page defers the update without its window being touched");

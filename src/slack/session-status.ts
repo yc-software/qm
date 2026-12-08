@@ -34,11 +34,12 @@ export interface SlackSessionStatusState {
 
 interface StatusClient {
   apiCall(method: string, args: Record<string, unknown>): Promise<unknown>;
+  personaId?: string;
 }
 
 export interface SlackStatusActivity {
   work?: Pick<SessionWorkReader, "of">;
-  publicWebUrl?: string;
+  chatWebUrl?: string;
   persona?(runId: string): WornPersona | null;
 }
 
@@ -85,7 +86,7 @@ export function createSlackSessionStatus(
           const startedAt = current.startedAt ?? now();
           const cardId = current.cardId ?? randomUUID();
           const elapsed = now() - startedAt;
-          const followUrl = work?.sessionId ? conversationWebUrl(activity.publicWebUrl, work.sessionId) : undefined;
+          const followUrl = work?.sessionId ? conversationWebUrl(activity.chatWebUrl, work.sessionId) : undefined;
           const card = renderCard(work, { cardId, elapsed, followUrl });
           const blocks = current.host ? [...hostBlocks(current.host), ...card.blocks] : card.blocks;
           const quiet = now() - (current.host?.at ?? startedAt);
@@ -107,7 +108,7 @@ export function createSlackSessionStatus(
           try {
             if (post && ongoing) {
               const target = state.cardTs ?? state.host?.ts;
-              const identity = botIdentityArgs(activity.persona?.(state.anchorRunId) ?? undefined);
+              const identity = botIdentityArgs(activity.persona?.(state.anchorRunId) ?? undefined, client.personaId);
               const result = (await client.apiCall(target ? "chat.update" : "chat.postMessage", {
                 channel: state.channel,
                 ...(target ? { ts: target } : { thread_ts: state.threadTs, client_msg_id: state.cardId, ...identity }),

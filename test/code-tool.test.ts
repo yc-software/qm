@@ -12,12 +12,13 @@ import type { ToolContext } from "../src/tools/primitives.ts";
 
 const run = promisify(execFile);
 
-async function machine() {
+async function machine(skillBody: string | null = null) {
   const dir = await mkdtemp(join(tmpdir(), "qm-code-"));
   const scripts: string[] = [];
   const hooks: { beforeSplice?: () => Promise<void> } = {};
   const ref: ToolContextRef = {
     current: {
+      skill: async () => ({ content: skillBody, sourceScopeId: null }),
       async execute(command: string) {
         scripts.push(command);
         if (command.includes("changed on the computer after it was read")) await hooks.beforeSplice?.();
@@ -37,15 +38,17 @@ async function machine() {
   };
   const tools = codeTools(createToolKit(ref));
   const guides: string[] = [];
-  const call = async (name: keyof typeof tools, params: Record<string, unknown>) => {
+  const content = async (name: keyof typeof tools, params: Record<string, unknown>) => {
     const r = (await (tools[name].execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c", params)) as {
-      content: Array<{ text: string }>;
+      content: Array<{ type: string; text: string; data?: string; mimeType?: string }>;
       details: { guides?: string[] };
     };
     guides.push(...(r.details.guides ?? []));
-    return r.content[0]!.text;
+    return r.content;
   };
-  return { dir, call, guides, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
+  const call = async (name: keyof typeof tools, params: Record<string, unknown>) =>
+    (await content(name, params))[0]!.text;
+  return { dir, call, content, guides, scripts, ref, hooks, done: () => rm(dir, { recursive: true, force: true }) };
 }
 
 test("read numbers lines and pages with offset", async () => {
@@ -59,6 +62,31 @@ test("read numbers lines and pages with offset", async () => {
     );
     assert.match(await m.call("read", { path: "missing.txt" }), /no such file: missing\.txt/);
     assert.equal(await m.call("read", { path: "~/a.txt" }), "1\tone\n2\ttwo\n3\tthree");
+  } finally {
+    await m.done();
+  }
+});
+
+test("read returns png, jpeg, gif and webp files as images the model sees, typed by their bytes", async () => {
+  const m = await machine();
+  try {
+    const png = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+    png.write("IHDR", 12, "ascii");
+    png.writeUInt32BE(40, 16);
+    png.writeUInt32BE(30, 20);
+    await writeFile(join(m.dir, "shot.JPG"), png);
+    assert.deepEqual(await m.content("read", { path: "shot.JPG" }), [
+      { type: "text", text: "[shot.JPG: image/png image, 40x30]" },
+      { type: "image", mimeType: "image/png", data: png.toString("base64") },
+    ]);
+    await writeFile(join(m.dir, "fake.png"), "not an image");
+    assert.match(
+      await m.call("read", { path: "fake.png" }),
+      /fake\.png is not a readable png, jpeg, gif or webp image/,
+    );
+    await writeFile(join(m.dir, "huge.webp"), Buffer.alloc(5_000_001));
+    assert.match(await m.call("read", { path: "huge.webp" }), /huge\.webp is 5000001 bytes; images over 5000000 bytes/);
   } finally {
     await m.done();
   }
@@ -165,6 +193,28 @@ test("the first edit in a repo each turn saves a checkpoint of the work tree, un
     assert.ok(!second.includes("checkpoint"), "one checkpoint per repo per turn");
     m.ref.repoCheckpoints = undefined;
     assert.match(await m.call("write", { path: "new/dir/c.txt", content: "c\n" }), /there is commit/);
+  } finally {
+    await m.done();
+  }
+});
+
+test("the coding skill and AGENTS.md attach on a turn's first computer call, unless still in context", async () => {
+  const m = await machine("coding rules");
+  try {
+    await run("git", ["init", "-q"], { cwd: m.dir });
+    await writeFile(join(m.dir, "AGENTS.md"), "root rules\n");
+    m.ref.guideInContext = (id) => m.guides.includes(id);
+    const turn = (path: string) => {
+      m.ref.codingSkillShown = undefined;
+      return m.call("read", { path });
+    };
+    const first = await turn("/no/such.txt");
+    assert.ok(first.includes("no such file") && first.endsWith("coding rules"));
+    const second = await m.call("read", { path: "AGENTS.md" });
+    assert.ok(second.includes("[instructions from") && !second.includes("coding rules"));
+    assert.equal(await turn("AGENTS.md"), "1\troot rules");
+    m.guides.length = 0;
+    assert.ok((await turn("AGENTS.md")).endsWith("coding rules"));
   } finally {
     await m.done();
   }

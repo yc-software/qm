@@ -1,0 +1,185 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font:
+    13px -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    system-ui,
+    sans-serif;
+  user-select: none;
+}
+body {
+  display: grid;
+  place-items: center;
+}
+[hidden] {
+  display: none !important;
+}
+#pill,
+.prompt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 20px);
+  box-sizing: border-box;
+  padding: 8px 10px 8px 16px;
+  border-radius: 999px;
+  background: #111;
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+.clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #ff8a65;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff8a65;
+  animation: pulse 1.2s infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+.wave {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  height: 18px;
+}
+.wave i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: #fff;
+  transition: height 0.1s;
+}
+.line {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #bbb;
+}
+.line.problem {
+  color: #ffc078;
+}
+.stop {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #333;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.stop::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #ff6b6b;
+}
+.stopping .dot {
+  animation: none;
+  background: #888;
+}
+.stopping .clock {
+  color: #888;
+}
+.stopping .stop {
+  display: none;
+}
+.prompt {
+  gap: 10px;
+  padding: 7px 8px 7px 16px;
+  cursor: default;
+}
+.mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #ff8a65;
+  box-sizing: border-box;
+}
+.what {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.what b {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+#detail {
+  flex: none;
+  color: #999;
+  font-variant-numeric: tabular-nums;
+}
+.take {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #111;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.take:hover {
+  background: #e8e8e8;
+}
+.dismiss {
+  flex: none;
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.dismiss:hover {
+  background: #2a2a2a;
+}
+.dismiss::before,
+.dismiss::after {
+  content: "";
+  position: absolute;
+  top: 11px;
+  left: 6px;
+  width: 12px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: #888;
+  transform: rotate(45deg);
+}
+.dismiss::after {
+  transform: rotate(-45deg);
+}

@@ -1,6 +1,9 @@
 import { errMessage } from "../../chassis/src/errors.ts";
 import { reportHandledError } from "./browser-errors.ts";
 
+export const QM_MAC_DOWNLOAD_URL =
+  "https://github.com/yc-software/qm/releases/download/desktop-v0.1.0/QM-mac-arm64.zip";
+
 type Result = {
   content: string;
   isError?: boolean;
@@ -41,6 +44,32 @@ export function webClientSurface(): "desktop" | "browser" {
 export function desktopTurnId(): string | undefined {
   return desktop() ? windowId : undefined;
 }
+
+let machineName: string | undefined;
+let asking: Promise<void> | undefined;
+
+export function primeDesktopName(desk = desktop()): Promise<void> {
+  if (!desk?.name || machineName) return Promise.resolve();
+  asking ??= desk
+    .name()
+    .then(
+      (name) => {
+        machineName = name || undefined;
+      },
+      (error: unknown) => reportHandledError("desktop-computer", error),
+    )
+    .finally(() => {
+      asking = undefined;
+    });
+  return asking;
+}
+
+export function desktopTurnName(desk = desktop()): string | undefined {
+  if (!machineName) void primeDesktopName(desk);
+  return machineName;
+}
+
+void primeDesktopName();
 
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
@@ -83,13 +112,10 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
-  const name = await desk.name?.().catch((error: unknown) => {
-    reportHandledError("desktop-computer", error);
-    return undefined;
-  });
+  await primeDesktopName(desk);
   await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
     desktopClientId: windowId,
-    ...(name ? { name } : {}),
+    ...(machineName ? { name: machineName } : {}),
   }).catch(unlessGone);
 }
 

@@ -1,5 +1,6 @@
 import { isObj } from "../util/objects.ts";
 import { LRUCache } from "lru-cache";
+import { decodeSlackEntities } from "./mrkdwn.ts";
 
 export const SLACK_STATUS_TASK_PREFIX = "qm_status:";
 
@@ -52,17 +53,25 @@ export function mentionsBot(text: string, botUserId: string): boolean {
   return botUserId ? text.includes(`<@${botUserId}>`) : false;
 }
 
+type Bot = { botUserId: string; ownBotId: string };
+
+export function writtenByAny(bots: readonly Bot[], m: { user?: string; bot_id?: string }): boolean {
+  return bots.some((b) => isOwnSlackMessage(m, b.botUserId, b.ownBotId));
+}
+
+export function mentionsAny(bots: readonly Bot[], text: string): boolean {
+  return bots.some((b) => mentionsBot(text, b.botUserId));
+}
+
 export function threadHasBotStake(
-  messages: readonly { user?: string; bot_id?: string; text?: string; mentionsSelf?: boolean }[],
+  messages: readonly { user?: string; bot_id?: string; text?: string }[],
   botUserId: string,
   ownBotId = "",
 ): boolean {
   if (!botUserId && !ownBotId) return false;
   return messages.some(
     (m) =>
-      m.mentionsSelf ||
-      isOwnSlackMessage(m, botUserId, ownBotId) ||
-      mentionsBot(m.text ? String(m.text) : "", botUserId),
+      isOwnSlackMessage(m, botUserId, ownBotId) || mentionsBot(decodeSlackEntities(String(m.text ?? "")), botUserId),
   );
 }
 

@@ -304,6 +304,17 @@ export async function addConversationBlocks(turn: {
   if (keychainBlock) turnContextBlocks["Credentials"] = keychainBlock;
 }
 
+export function forkTurnEvent(
+  session: Pick<Session, "forkedFrom" | "forkBoundarySeq" | "sideChat">,
+  history: readonly Pick<Item, "seq" | "kind" | "variant">[],
+): string {
+  const source = session.forkedFrom?.sessionId;
+  const boundary = session.forkBoundarySeq;
+  if (!source || boundary === undefined || session.sideChat) return "";
+  if (history.some((item) => item.seq > boundary && isAgentReply(item))) return "";
+  return `This conversation is a fork of session ${source}, copied up to the fork point. The person may want a different task here, especially if their message departs from that session's subject or narrows in on one part of it. Before starting, glance at what the original is doing now (\`sessions\` read, target ${source}) so you don't duplicate its work.`;
+}
+
 export async function finishSystemPrompt(turn: {
   deps: OrchestratorDeps;
   input: OrchestratorInput;

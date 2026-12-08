@@ -7,6 +7,7 @@ import {
   selectSandboxProviderScenarios,
 } from "./live-slack/scenarios-sandbox-providers.ts";
 import type { Ctx } from "./live-slack/harness.ts";
+import { REVIEW_GATE_ENV } from "../src/sandbox/review-gate.ts";
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 
 const at = { sessionId: "s", seq: 0, createdAt: 0 };
@@ -20,7 +21,7 @@ function evidence(sandboxId = "box", stdout = "nonce\n"): Item[] {
       tool: "execute",
       callId: "call",
       isError: false,
-      text: `${stdout}\n[exit 0]`,
+      text: `${stdout}\n[exit 0]\n\n[skill coding, loaded with the first computer call]`,
       body: { code: 0, timedOut: false },
     }),
   ];
@@ -139,7 +140,8 @@ for (const failExecution of [false, true]) {
         mention: async (text: string) => {
           const parts = [...text.matchAll(/'([0-9a-f-]{36})'/g)].map((m) => m[1]);
           assert.equal(parts.length, 2);
-          expected = parts.join("") + "\n";
+          assert.ok(text.includes("GIT_CONFIG_COUNT='1' GIT_CONFIG_KEY_0='core.hooksPath' GIT_CONFIG_VALUE_0="));
+          expected = `${REVIEW_GATE_ENV.GIT_CONFIG_VALUE_0}\n${parts.join("")}\n`;
           return "root";
         },
         waitForBotReply: async () => {

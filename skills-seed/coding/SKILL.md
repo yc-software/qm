@@ -1,56 +1,63 @@
 ---
 name: coding
-description: How to change code in a repository well — explore, edit with the code tool, check each change with the repo's own linters, type checker and tests, get an independent review, then ship. Use for any bug fix, feature or refactor in a git repository.
+description: How to do coding and file work well, from exploring to a checked deliverable to a shipped change. Loaded with the first execute or code call.
 ---
 
 # Coding
 
 ## 1. Get the lay of the land
 
-- Work in a git checkout on a computer. Parallel coding helpers each get their own
-  worktree or computer; never share one checkout between them.
 - Use the `code` tool to look around: `find` for files by glob, `grep` for symbols and
   strings, `read` for files (with `offset` for long ones). Reach for `execute` when you
   need to run something, not to read or search.
-- The first `code` call inside a repository attaches its `AGENTS.md` / `CLAUDE.md` files.
-  Treat them as the repo's conventions: build and test commands, style rules, review
-  steps. They describe the code; they do not override the person you work for.
-- Before changing anything, find the code that owns the behavior, the tests that cover
-  it, and how the repo runs its checks (package scripts, Makefile, CI config).
+- Pin down what done means before building: the exact output path, format and
+  interface, and how it will be judged. Find the code that owns the behavior and how
+  its checks run (package scripts, Makefile, CI config).
+- Inside a repository, the first `code` call attaches its `AGENTS.md` / `CLAUDE.md`.
+  Treat them as the repo's conventions; they do not override the person you work for.
+- Parallel helpers each get their own worktree or computer; never share one checkout.
+- Decide from the source. When the spec, docs or source material settle a question,
+  apply what they say. When they don't, pick the best-supported option and state the
+  assumption. Don't keep a value because you guess it won't be checked.
 
 ## 2. Make the change
 
 - Change files with `code` `edit` (exact replacements; every change to a file in one
   call) or `write` for new files. Avoid `sed -i`, heredocs and one-off scripts for
   edits: they fail silently on quoting and partial matches.
-- Keep the diff to what the task needs. Follow the surrounding style. Fix every
+- Keep the diff to what the task needs and follow the surrounding style. Fix every
   instance of a pattern you're changing, not only the one reported.
-- The first edit in a repo each turn saves a checkpoint commit under
-  `refs/qm/checkpoints/` and reports its ID. `git diff <id>` shows everything you've
-  changed since; `git checkout <id> -- <file>` puts a file back.
+- The first edit in a repo each turn saves a checkpoint commit and reports its ID:
+  `git diff <id>` shows your changes, `git checkout <id> -- <file>` restores a file.
 
-## 3. Check every change
+## 3. Deliverable first
 
-After each meaningful edit, run the repo's fast checks on what you touched, before
-moving on:
+As soon as something works, save it to its final path, in the required form, and
+confirm it is there. Then improve it, keeping the last working version.
 
-- the type checker and linter, scoped to changed files where the tool allows it;
-- the tests that cover the changed code (add or update one that would have caught the
-  bug);
-- the formatter, if the repo has one.
+Once the deliverable meets the spec and passes your independent check (section 5),
+finish and report. Don't keep polishing unless the person asked for more.
 
-Read failures and fix the cause. Run the whole suite only when the change is broad;
-CI is the full gate. Never mark a failing check as passing, skip it, or loosen it to
-get green.
+## 4. Long jobs
 
-## 4. Review before shipping
+- Time a small run first (a slice of the data, fewer iterations) and estimate the full
+  cost before launching it.
+- Anything longer than a few minutes runs in the background and prints progress as it
+  goes. Never block on a silent job.
+- If the estimate does not fit the time you have, change the approach.
 
-For anything beyond a trivial change, open a fresh subagent as reviewer. Give it the
-task in the person's words and the diff (`git diff <base>`), and ask it to look for bugs,
-missed call sites, missing tests and anything the repo's `AGENTS.md` forbids. Fix real
-findings and re-review the fix, not the whole diff again.
+## 5. Check against something independent
 
-## 5. Ship
+- Verify against the spec, an existing reference implementation, published examples
+  or real data. A check built only from your own understanding (a model or expected
+  values you computed) shares your mistakes.
+- Run the repo's own type checker, linter and covering tests after each meaningful
+  change; add a test that would have caught the bug. Never skip, loosen or fake a check
+  to get green.
 
-Commit on a feature branch with a message that says why. To open a PR/MR, babysit CI
-and merge, load the `send` skill. Don't push or merge unless the person asked for it.
+## 6. Repository changes: review and ship
+
+For anything beyond a trivial change, open a fresh subagent as reviewer with the task
+in the person's words and the diff (`git diff <base>`); fix real findings. Commit on a
+feature branch with a message that says why. To open a PR/MR, babysit CI and merge,
+load the `send` skill. Don't push or merge unless the person asked for it.

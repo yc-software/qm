@@ -1206,7 +1206,7 @@ async function snapshotFiles(deployDir: string, files: DeployFile[]): Promise<st
   for (const f of files) {
     const target = resolve(dir, normalizeRelPath(f.path));
     const rel = relative(dir, target);
-    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`deploy file escapes snapshot: ${f.path}`);
+    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`app file escapes snapshot: ${f.path}`);
     await mkdir(dirname(target), { recursive: true });
     if (typeof f.data === "string") await writeFile(target, f.data, "utf8");
     else await writeFile(target, Buffer.from(f.data));

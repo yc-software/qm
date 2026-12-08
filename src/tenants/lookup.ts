@@ -2,7 +2,16 @@ import type { PgPool } from "../persistence/pg-pool.ts";
 import { type Tenant, withTenant } from "./context.ts";
 
 export type TenantKey =
-  "slack_team" | "webhook" | "loop_ingress" | "oauth_flow" | "deployment" | "share" | "slack_bridge" | "app_host";
+  | "slack_team"
+  | "webhook"
+  | "loop_ingress"
+  | "oauth_flow"
+  | "deployment"
+  | "share"
+  | "secret_drop"
+  | "consent_link"
+  | "slack_bridge"
+  | "app_host";
 
 export interface TenantLookup {
   tenantFor(key: TenantKey, value: string | undefined): Promise<string | undefined>;

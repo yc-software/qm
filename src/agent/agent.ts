@@ -78,6 +78,7 @@ export interface AgentTurnInput {
   triggerTs?: string;
   entryTs?: string;
   environment?: string;
+  turnLocalMemory?: string;
   timezone?: string;
   priorTurns?: ConversationTurn[];
   overheard?: OverheardEntryPayload[];
@@ -141,6 +142,7 @@ export interface AgentTurnInput {
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
+  steer?: import("../decisions/steer.ts").Steer;
   onInterimReply?(text: string): boolean | Promise<boolean>;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;

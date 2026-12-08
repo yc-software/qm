@@ -4,6 +4,7 @@ import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
+import { personaWornBy } from "../personas/persona-service.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
 import { formatCronRuntime } from "../cron/runtime.ts";
 import { samePerson } from "../directory/person.ts";
@@ -182,17 +183,14 @@ export function createCronShareMethods(
       const source = (cron.sharedFrom ? await deps.crons.get(cron.sharedFrom) : null) ?? cron;
       const origin = await originOf(source, cron.ownerScopeId, cron.sessionRef);
       if (cron.message === undefined || parseScopeId(source.ownerScopeId).kind !== "persona") return origin;
-      const held = await app.personas?.forTurn(origin.personaId, cron.owner, cron.ownerScopeId);
-      if (typeof held === "string")
-        recordErrorInBinding(deps.errors, {
-          category: "cron",
-          code: "persona_unavailable",
-          message: `cron ${cron.id} posts without its persona: ${held}`,
-          scopeLabel: cron.ownerScopeId,
-        });
-      if (!held || typeof held === "string") return origin;
-      const { id, name, icon } = held.persona;
-      return { ...origin, persona: { id, name, ...(icon ? { icon } : {}) } };
+      const persona = await personaWornBy(
+        { personas: app.personas, errors: deps.errors },
+        origin.personaId,
+        cron.owner,
+        cron.ownerScopeId,
+        `cron ${cron.id}`,
+      );
+      return persona ? { ...origin, persona } : origin;
     },
     cronCopies: async (id) => (await deps.crons.copiesOf(id)).map(asCopy),
     cronSharing: (cron) => sharingFor(deps.crons, cron),

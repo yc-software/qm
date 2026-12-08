@@ -5,7 +5,8 @@ import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSessionSyscalls, sessionContextOf } from "../src/sessions/session-syscalls.ts";
+import { sessionContextOf } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
@@ -50,19 +51,20 @@ async function syscallsRig() {
     context: sessionContextOf({ origin: { kind: "human" }, surface: "web", text: "", actor, conversation }),
   });
   await sessions.addParticipant(room.id, actor.id);
-  const syscallsFor = (session: Session) =>
-    factory.forTurn({ session, scopeId: scope, request: { surface: "web", conversation, actor } });
+  const syscallsFor = (session: Session, extra: { personaId?: string } = {}) =>
+    factory.forTurn({ session, scopeId: scope, request: { surface: "web", conversation, actor, ...extra } });
   const child = async (id: string): Promise<Session> => {
     const session = await sessions.get(id);
     assert.ok(session);
     return session;
   };
-  const taskText = async (session: Session): Promise<string> => {
+  const runRequest = async (session: Session) => {
     const [run] = await runs.inFlightForThread(session.threadRef);
     assert.ok(run);
-    return run.request.text;
+    return run.request;
   };
-  return { room, syscallsFor, child, taskText };
+  const taskText = async (session: Session): Promise<string> => (await runRequest(session)).text;
+  return { room, syscallsFor, child, taskText, runRequest };
 }
 
 async function openChild(
@@ -128,6 +130,13 @@ test("sandbox isolation reserves a sandbox named by the child's own id; open rep
   assert.equal(replay.sessionId, opened.sessionId);
   assert.deepEqual(replay.isolation, opened.isolation);
   assert.ok(isolationBrief(opened.isolation)?.includes(opened.sessionId));
+});
+
+test("a helper wears the persona its parent turn wore", async () => {
+  const rig = await syscallsRig();
+  const opened = await rig.syscallsFor(rig.room, { personaId: "persona-1" }).open({ task: "note" });
+  assert.ok(opened.ok);
+  assert.equal((await rig.runRequest(await rig.child(opened.sessionId))).personaId, "persona-1");
 });
 
 test("children without a computer get no isolation", async () => {

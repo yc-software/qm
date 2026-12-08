@@ -41,6 +41,7 @@ interface McpMemoryProviderConfig {
   forget?: McpMemoryOperationConfig;
   timeoutMs: number;
   attestActor: boolean;
+  scopeRead?: true;
 }
 
 type AnyMemoryProviderConfig = McpMemoryProviderConfig | MemorableMemoryProviderConfig;

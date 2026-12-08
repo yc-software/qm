@@ -1,15 +1,17 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { AppWindow, CalendarDays, Pin, PinOff } from "lucide";
+import { AppWindow, CalendarDays, ListTodo, Pin, PinOff } from "lucide";
 import { api, ApiError, type ProjectIcon } from "./core-bridge";
 import { icon } from "./icons";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { errMessage } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 import { trapDialogFocus, focusDialogCancel } from "./dialog-focus";
 import type { AppView } from "./app-view";
 
 const APP_DRAG_TYPE = "application/x-qm-app-id";
+const PIN_DRAG_TYPE = "application/x-qm-pin-id";
 
 export interface AppPinRow {
   id: string;
@@ -33,6 +35,7 @@ export const pinsState = {
   limit: 4,
   pins: [] as AppPinRow[],
   dropActive: false,
+  reorderTarget: null as { id: string; after: boolean } | null,
   error: "",
 };
 
@@ -57,8 +60,7 @@ export async function refreshPins(): Promise<void> {
   try {
     apply(await api<PinList>("/api/app-pins"));
   } catch (cause) {
-    pinsState.error = errMessage(cause, "Couldn't load your pinned apps.");
-    emit();
+    reportHandledError("app_pins_refresh", cause);
   }
 }
 
@@ -166,8 +168,13 @@ function drawReplaceDialog(): void {
   );
 }
 
+const SEED_GLYPHS = new Map([
+  ["calendar", CalendarDays],
+  ["todos", ListTodo],
+]);
+
 export function appGlyph(chosen: ProjectIcon | undefined, seed: string | null | undefined): TemplateResult {
-  return projectIconTpl(chosen, 17) ?? icon(seed === "calendar" ? CalendarDays : AppWindow, 17);
+  return projectIconTpl(chosen, 17) ?? icon(SEED_GLYPHS.get(seed ?? "") ?? AppWindow, 17);
 }
 
 function pinGlyph(pin: AppPinRow): TemplateResult {
@@ -183,14 +190,101 @@ function unavailableReason(pin: AppPinRow): string {
   return "";
 }
 
+let draggingPin: string | null = null;
+
+function setReorderTarget(target: { id: string; after: boolean } | null): void {
+  const now = pinsState.reorderTarget;
+  if (now?.id === target?.id && now?.after === target?.after) return;
+  pinsState.reorderTarget = target;
+  emit();
+}
+
+function movedOrder(id: string, target: string, after: boolean): string[] {
+  const ids = pinsState.pins.map((pin) => pin.id).filter((pinId) => pinId !== id);
+  const at = ids.indexOf(target);
+  if (at < 0) return pinsState.pins.map((pin) => pin.id);
+  ids.splice(after ? at + 1 : at, 0, id);
+  return ids;
+}
+
+async function reorderPins(order: string[]): Promise<void> {
+  const before = pinsState.pins;
+  if (order.join("\n") === before.map((pin) => pin.id).join("\n")) return;
+  const byId = new Map(before.map((pin) => [pin.id, pin]));
+  pinsState.pins = order.flatMap((id) => byId.get(id) ?? []);
+  emit();
+  try {
+    apply(await api<PinList>("/api/app-pins", { method: "PUT", body: JSON.stringify({ order }) }));
+  } catch (cause) {
+    pinsState.pins = before;
+    pinsState.error = errMessage(cause, "Couldn't reorder your pins.");
+    emit();
+  }
+}
+
+function pinReorderHandlers(pin: AppPinRow) {
+  return {
+    dragstart: (event: DragEvent) => {
+      if (!event.dataTransfer) return;
+      hideTooltip();
+      draggingPin = pin.id;
+      event.dataTransfer.setData(PIN_DRAG_TYPE, pin.id);
+      event.dataTransfer.effectAllowed = "move";
+    },
+    dragover: (event: DragEvent) => {
+      if (!draggingPin || !event.dataTransfer?.types.includes(PIN_DRAG_TYPE)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      setReorderTarget(
+        pin.id === draggingPin ? null : { id: pin.id, after: event.clientY > rect.top + rect.height / 2 },
+      );
+    },
+    drop: (event: DragEvent) => {
+      if (!draggingPin || !event.dataTransfer?.types.includes(PIN_DRAG_TYPE)) return;
+      event.preventDefault();
+      const target = pinsState.reorderTarget;
+      const moving = draggingPin;
+      draggingPin = null;
+      setReorderTarget(null);
+      if (target) void reorderPins(movedOrder(moving, target.id, target.after));
+    },
+    dragend: () => {
+      draggingPin = null;
+      setReorderTarget(null);
+    },
+    keydown: (event: KeyboardEvent) => {
+      if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      const ids = pinsState.pins.map((p) => p.id);
+      const at = ids.indexOf(pin.id);
+      const to = event.key === "ArrowUp" ? at - 1 : at + 1;
+      event.preventDefault();
+      if (at < 0 || to < 0 || to >= ids.length) return;
+      void reorderPins(movedOrder(pin.id, ids[to]!, to > at)).then(() =>
+        document.querySelector<HTMLElement>(`.pinned-app-row[data-pin="${CSS.escape(pin.id)}"]`)?.focus(),
+      );
+    },
+  };
+}
+
 export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }): TemplateResult {
+  const target = pinsState.reorderTarget;
   return html`${pinsState.pins.map((pin) => {
     const reason = unavailableReason(pin);
+    const reorder = pinReorderHandlers(pin);
+    const drop = target?.id === pin.id ? `pin-drop-${target.after ? "after" : "before"}` : "";
     return html`<a
-      class="navrow pinned-app-row ${opts.activeId === pin.id ? "active" : ""} ${reason ? "pinned-unavailable" : ""}"
+      class="navrow pinned-app-row ${opts.activeId === pin.id ? "active" : ""} ${reason ? "pinned-unavailable" : ""} ${drop}"
       href=${deepLinkPath(UI_BASE, "app", null, null, pin.id)}
       data-pin=${pin.id}
       aria-label=${pin.title}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      draggable="true"
+      @dragstart=${reorder.dragstart}
+      @dragover=${reorder.dragover}
+      @drop=${reorder.drop}
+      @dragend=${reorder.dragend}
+      @keydown=${reorder.keydown}
       ${tip(reason || (opts.collapsed ? pin.title : ""))}
     >
       ${pinGlyph(pin)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
@@ -211,22 +305,44 @@ async function togglePin(id: string, title: string): Promise<void> {
   }
 }
 
-export function pinButton(id: string, title: string): TemplateResult {
-  const pinned = Boolean(findPin(id));
+export function pinToggleButton(opts: {
+  pinned: boolean;
+  busy?: boolean;
+  ariaLabel: string;
+  tooltip: string;
+  onClick: () => void;
+}): TemplateResult {
   return html`<button
-    class="pin-btn ${pinned ? "pinned" : ""}"
+    class="pin-btn ${opts.pinned ? "pinned" : ""}"
     type="button"
     draggable="false"
-    aria-label=${pinned ? `Unpin ${title}` : `Pin ${title} to sidebar`}
-    ${tip(pinned ? "Unpin" : "Pin to sidebar")}
+    aria-label=${opts.ariaLabel}
+    aria-pressed=${opts.pinned ? "true" : "false"}
+    ?disabled=${Boolean(opts.busy)}
+    ${tip(opts.tooltip)}
     @click=${(event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      void togglePin(id, title);
+      hideTooltip();
+      opts.onClick();
     }}
   >
-    ${pinned ? html`<span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>` : icon(Pin, 14)}
+    ${
+      opts.pinned
+        ? html`<span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>`
+        : icon(Pin, 14)
+    }
   </button>`;
+}
+
+export function pinButton(id: string, title: string): TemplateResult {
+  const pinned = Boolean(findPin(id));
+  return pinToggleButton({
+    pinned,
+    ariaLabel: pinned ? `Unpin ${title}` : `Pin ${title} to sidebar`,
+    tooltip: pinned ? "Unpin" : "Pin to sidebar",
+    onClick: () => void togglePin(id, title),
+  });
 }
 
 function draggingApp(event: DragEvent): boolean {

@@ -1,11 +1,12 @@
 import { cardClass, choiceGroup, settingStatus, saveFooter, textField, toggleField } from "./setting-controls.ts";
-import { badge } from "./shared.ts";
+import { badge, skeletonCards } from "./shared.ts";
 import { html, nothing, render } from "lit";
 import type { AdminPage } from "./sections.ts";
 import { putSetting } from "./setting-state.ts";
 import { reviewChange } from "./setting-controls.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { slackMark } from "../slack-mark.ts";
+import { connectorLogo } from "../connector-logo.ts";
 import { repeat } from "lit/directives/repeat.js";
 import {
   states,
@@ -20,6 +21,7 @@ import {
 
 let page: AdminPage;
 let failure = "";
+let loading = false;
 const draw = () => page?.host.isConnected && render(template(), page.host);
 for (const owner of [...states.values(), connectors, installation]) owner.render = draw;
 for (const s of states.values()) s.save = () => save(s);
@@ -28,11 +30,17 @@ export async function mount(next: AdminPage) {
   page = next;
   Object.assign(context, { api: next.api, orgScope: () => next.orgScope });
   failure = "";
+  loading = true;
   draw();
-  if (next.view === "connectors") return connectors.load();
+  if (next.view === "connectors") {
+    await connectors.load();
+    if (next.current()) loading = false;
+    return draw();
+  }
   void installation.load();
   const r = await next.api("GET", "/api/scopes/" + encodeURIComponent(next.orgScope) + "?view=slack-settings");
   if (!next.current()) return;
+  loading = false;
   if (!r.ok) failure = r.status === 403 ? "You don't administer this scope." : r.data?.message || "Failed to load.";
   else loadScope(r.data, next.orgScope);
   if (states.get("ack-emoji")!.available) void emoji.load();
@@ -66,6 +74,10 @@ async function save(s: SlackSetting) {
 }
 
 function template() {
+  if (loading)
+    return page.view === "connectors"
+      ? html`<div id="view-connectors">${skeletonCards("Loading connectors…")}</div>`
+      : html`<div id="view-governance">${skeletonCards("Loading Slack settings…", 4)}</div>`;
   return page.view === "connectors"
     ? html`<div id="view-connectors">${connectorsCard()}${builtIns()}</div>`
     : html`<div id="view-governance">
@@ -413,27 +425,30 @@ function openConnector(connector?: Parameters<typeof connectors.edit>[0]) {
 }
 function connectorRows() {
   if (!connectors.displayed.length) return "No connectors configured. Add one below to make it linkable in the web UI.";
-  return repeat(
-    connectors.displayed,
-    (c) => c.provider,
-    (c) =>
-      html`<div class=${classMap({ "credential-row": true, "is-editing": c.provider === connectors.editing })}>
-        <div class="credential-main">
-          <div class="credential-title">
-            <strong>${connectorName(c.provider)}</strong><span class="credential-slug">${c.provider}</span>
+  return html`<div class="settings-card oauth-app-list">
+    ${repeat(
+      connectors.displayed,
+      (c) => c.provider,
+      (c) =>
+        html`<div class=${classMap({ "oauth-app-row": true, "is-editing": c.provider === connectors.editing })}>
+          ${connectorLogo(c.provider)}
+          <div class="credential-main">
+            <div class="credential-title">
+              <strong>${connectorName(c.provider)}</strong><span class="credential-slug">${c.provider}</span>
+            </div>
+            <div class="hint">
+              ${c.inherited ? "Configured by deployment secrets" : "client " + (c.clientId || "None") + (c.updatedBy ? " · by " + c.updatedBy : "") + (c.updatedAt ? " · " + new Date(c.updatedAt).toLocaleString() : "")}
+            </div>
+            <div class="credential-badges">
+              ${badge(c.enabled === false ? "Disabled" : "Enabled", c.enabled === false ? "warn" : "ok")}${badge(c.inherited || c.hasSecret ? "Secret set" : "Secret missing", c.inherited || c.hasSecret ? "ok" : "err")}
+            </div>
           </div>
-          <div class="hint">
-            ${c.inherited ? "Configured by deployment secrets" : "client " + (c.clientId || "None") + (c.updatedBy ? " · by " + c.updatedBy : "") + (c.updatedAt ? " · " + new Date(c.updatedAt).toLocaleString() : "")}
+          <div class="credential-actions">
+            ${c.inherited ? html`<button class="btn" type="button" @click=${() => openConnector(c)}>Override here</button>` : html`<button class="btn" type="button" @click=${() => openConnector(c)}>Edit</button><button type="button" class="btn compact rowbtn danger" title="Delete connector" aria-label=${"Delete " + connectorName(c.provider)} @click=${() => connectors.remove(c.provider)}>Delete</button>`}
           </div>
-          <div class="credential-badges">
-            ${badge(c.enabled === false ? "Disabled" : "Enabled", c.enabled === false ? "warn" : "ok")}${badge(c.inherited || c.hasSecret ? "Secret set" : "Secret missing", c.inherited || c.hasSecret ? "ok" : "err")}
-          </div>
-        </div>
-        <div class="credential-actions">
-          ${c.inherited ? html`<button class="btn" type="button" @click=${() => openConnector(c)}>Override here</button>` : html`<button class="btn" type="button" @click=${() => openConnector(c)}>Edit</button><button type="button" class="btn compact rowbtn danger" title="Delete connector" aria-label=${"Delete " + connectorName(c.provider)} @click=${() => connectors.remove(c.provider)}>Delete</button>`}
-        </div>
-      </div>`,
-  );
+        </div>`,
+    )}
+  </div>`;
 }
 function connectorGuide() {
   const c = connectors.catalog.find((c) => c.provider === connectors.draft.provider);

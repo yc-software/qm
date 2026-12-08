@@ -38,6 +38,38 @@ export interface WornPersona {
   id: string;
   name: string;
   icon?: ProjectIcon;
+  app?: string;
+}
+
+export function wornPersona(persona: WornPersona, app?: string): WornPersona {
+  return {
+    id: persona.id,
+    name: persona.name,
+    ...(persona.icon ? { icon: persona.icon } : {}),
+    ...(app ? { app } : {}),
+  };
+}
+
+export function appAccount(persona: WornPersona | undefined): SurfaceAccount | undefined {
+  return persona?.app ? { id: persona.app } : undefined;
+}
+
+export function viaApp<D extends Destination>(destination: D, account: SurfaceAccount | undefined): D {
+  return destination.account || !account ? destination : { ...destination, account };
+}
+
+export function wornOn<D extends Destination>(destination: D, persona: WornPersona, account?: SurfaceAccount): D {
+  return { ...viaApp(destination, account ?? appAccount(persona)), persona };
+}
+
+export const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
+
+export function slackAppOf(destination: Pick<Destination, "type" | "account">): SurfaceAccount | undefined {
+  return SLACK_DELIVERY_TYPES.includes(destination.type) ? destination.account : undefined;
+}
+
+export function personaSlackAccount(personaId: string): string {
+  return `persona:${personaId}`;
 }
 
 export function personalScope(principalId: string): ScopeId {
@@ -132,6 +164,7 @@ export interface ChildIsolation {
 
 export interface SpawnMeta {
   surfaceOrigin?: TurnSurfaceOrigin;
+  personaId?: string;
   surfaceTools?: boolean;
   liveReplies?: boolean;
   gatewayContext?: GatewayContext;
@@ -171,6 +204,7 @@ export interface Session {
   pinned?: boolean;
   color?: string;
   unread?: boolean;
+  mentions?: number;
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
@@ -181,6 +215,7 @@ export interface Session {
   surfaceBinding?: TurnSurfaceOrigin;
   runtime?: TurnRuntime;
   personaId?: string;
+  meetingId?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
@@ -263,6 +298,15 @@ export interface Destination {
 export interface CandidateDestination extends Destination {
   key: string;
   label: string;
+}
+
+export function candidateDestination(c: CandidateDestination): Destination {
+  return {
+    type: c.type,
+    target: c.target,
+    ...(c.account ? { account: c.account } : {}),
+    ...(c.audienceScopeId ? { audienceScopeId: c.audienceScopeId } : {}),
+  };
 }
 
 export type BackgroundWakeTrigger = "cron" | "webhook" | "monitor" | (string & {});
@@ -401,6 +445,7 @@ export interface ClientToolResult {
 
 export interface TurnRequest {
   desktopClientId?: string;
+  desktopName?: string;
   clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -429,6 +474,7 @@ export interface TurnRequest {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
+  modelAccount?: "company";
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;
@@ -445,6 +491,7 @@ export interface TurnRequest {
   ephemeral?: boolean;
   fireAndForget?: boolean;
   skipMemory?: boolean;
+  replyOptional?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
   addressed?: boolean;

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
+import { conversationHeaderEvent } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
@@ -543,6 +544,31 @@ test("the situational conversationHeader rides in the <environment> block, not a
   assert.doesNotMatch(userText, /<environment>/);
 });
 
+test("a conversation header is sent again only when it differs from the last one the model can see", async () => {
+  const { app } = freshApp();
+  const long = "This conversation records a meeting. It has ended.";
+  const short = "This conversation records a meeting.";
+  const sent = async (text: string, conversationHeader?: string) => {
+    const reply = (await app.turn(channel(text, conversationHeader ? { conversationHeader } : {}))).reply ?? "";
+    return reply.slice(reply.lastIndexOf(text)).includes(short);
+  };
+  assert.deepEqual(
+    [
+      await sent("first", long),
+      await sent("second", long),
+      await sent("third", short),
+      await sent("fourth", long),
+      await sent("fifth"),
+      await sent("sixth", long),
+      await sent("seventh", long),
+    ],
+    [true, false, true, true, false, true, false],
+  );
+  const recorded = { seq: 1, kind: "UserMessage", text: "hi", body: { conversationHeader: long } } as unknown as Item;
+  assert.deepEqual(conversationHeaderEvent(long, [recorded]), { text: "" });
+  assert.deepEqual(conversationHeaderEvent(long, []), { text: long, record: long });
+});
+
 test("Slack names people set reach the screen as data, never in the trusted conversation header", async () => {
   const parts: Array<{ source: string; content: string }> = [];
   const screener: SecurityScreener = {
@@ -767,17 +793,14 @@ test("only a conversation where several people can speak names the sender of eac
   assert.match(environmentOf(room.reply), /This message is from @Ada\./);
 });
 
-test("inventories ride a byte-stable system prompt; a warm turn's environment carries only the message id and the clock", async () => {
+test("inventories ride a byte-stable system prompt; a warm turn's environment carries only the clock", async () => {
   const { app } = freshApp();
   const first = await app.turn(dm("!sysprompt", { timezone: "America/Los_Angeles" }));
   const second = await app.turn(dm("!sysprompt", { timezone: "America/Los_Angeles" }));
   const [system1, environment1] = (first.reply ?? "").split("<environment>");
   const [system2, environment2] = (second.reply ?? "").split("<environment>");
   assert.equal(system2, system1);
-  assert.match(
-    environment2!,
-    /^\nQM message id: [0-9a-f]{16}\.\n\nLocal time: \S+ \d\d:\d\d P[SD]T \(America\/Los_Angeles\)\n<\/environment>$/,
-  );
+  assert.match(environment2!, /^\nLocal time: \S+ \d\d:\d\d P[SD]T \(America\/Los_Angeles\)\n<\/environment>$/);
   assert.doesNotMatch(environment1!, /## /);
 });
 

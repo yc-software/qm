@@ -37,6 +37,17 @@ export interface SurfaceRegistry {
   list(): readonly Surface[];
 }
 
+export async function threadTargetIn(
+  surfaces: SurfaceRegistry,
+  destination: { type: string; target: string },
+  messageTs: string,
+): Promise<string> {
+  const surface = surfaces.get(destination.type === "group" ? SLACK : destination.type);
+  if (surface?.threadTarget) return surface.threadTarget(destination.target, messageTs);
+  const i = destination.target.lastIndexOf(":");
+  return `${i < 0 ? destination.target : destination.target.slice(0, i)}:${messageTs}`;
+}
+
 export function createSurfaceRegistry(deps: { surfaces: readonly Surface[] }): SurfaceRegistry {
   const byKind = new Map<string, Surface>();
   for (const surface of deps.surfaces) {

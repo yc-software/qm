@@ -1,6 +1,10 @@
 import type { ModelProvider } from "../../model/provider-endpoints.ts";
-import { completeClaudeLogin, startClaudeLogin } from "../../model/subscription-oauth.ts";
-import { createCodexDeviceLogin } from "../../model/codex-device-login.ts";
+import {
+  completeClaudeLogin,
+  pollChatGPTLogin,
+  startChatGPTLogin,
+  startClaudeLogin,
+} from "../../model/subscription-oauth.ts";
 import { errMessage } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { validateProviderApiKey } from "./admin/model-providers.ts";
@@ -85,7 +89,20 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
     resource: provider,
     scopeLabel: principal,
   });
-  return sendJson(ctx.res, 200, { ok: true });
+  const status = await modelAuthStatus(ctx.deps, principal);
+  const usable = status.connections.some((c) => status.account === "personal" || status.account === c.provider);
+  const remaining = status.connections
+    .map((c) => c.provider)
+    .find((p): p is "anthropic" | "openai" => p === "anthropic" || p === "openai");
+  if (status.account === "company" || usable || (status.required && !remaining)) return sendJson(ctx.res, 200, status);
+  await ctx.deps.config.setPersonalModelAuth(principal, status.required, remaining);
+  audit(ctx, {
+    principalId: principal,
+    action: "user-model-auth.account",
+    resource: status.required ? "personal" : "company",
+    scopeLabel: principal,
+  });
+  return getStatus(ctx);
 }
 
 async function putApiKey(ctx: ApiCtx): Promise<void> {
@@ -109,15 +126,14 @@ async function putApiKey(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { ok: true });
 }
 
-const codexDeviceLogin = createCodexDeviceLogin();
-
 async function chatgptStart(ctx: ApiCtx): Promise<void> {
   const principal = caller(ctx);
   if (!principal) return sendJson(ctx.res, 401, { error: "unauthorized" });
   try {
-    const prompt = await codexDeviceLogin.start(principal);
+    const prompt = await startChatGPTLogin();
     return sendJson(ctx.res, 200, prompt);
   } catch (e) {
+    console.warn(`[user-model-auth] chatgpt start failed: ${errMessage(e)}`);
     return sendJson(ctx.res, 502, { error: "oauth_start_failed", message: errMessage(e) });
   }
 }
@@ -126,12 +142,11 @@ async function chatgptPoll(ctx: ApiCtx): Promise<void> {
   const principal = caller(ctx);
   if (!principal) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const body = bodyObj(ctx);
-  const deviceAuthId = typeof body.deviceAuthId === "string" ? body.deviceAuthId : "";
-  if (!deviceAuthId) return sendJson(ctx.res, 400, { error: "bad_request" });
+  const deviceAuthId = typeof body.deviceAuthId === "string" ? body.deviceAuthId.trim() : "";
+  const userCode = typeof body.userCode === "string" ? body.userCode.trim() : "";
+  if (!deviceAuthId || !userCode) return sendJson(ctx.res, 400, { error: "bad_request" });
   try {
-    const result = await codexDeviceLogin.poll(deviceAuthId, principal);
-    if (result === "unknown")
-      return sendJson(ctx.res, 404, { error: "oauth_poll_failed", message: "login expired or unknown — start again" });
+    const result = await pollChatGPTLogin(deviceAuthId, userCode);
     if (result === "pending") return sendJson(ctx.res, 200, { status: "pending" });
     await ctx.deps.userModelCredentials.setOAuth(principal, "openai", result);
     audit(ctx, {
@@ -142,6 +157,7 @@ async function chatgptPoll(ctx: ApiCtx): Promise<void> {
     });
     return sendJson(ctx.res, 200, { status: "connected" });
   } catch (e) {
+    console.warn(`[user-model-auth] chatgpt poll failed: ${errMessage(e)}`);
     return sendJson(ctx.res, 502, { error: "oauth_poll_failed", message: errMessage(e) });
   }
 }
@@ -169,6 +185,7 @@ async function claudeComplete(ctx: ApiCtx): Promise<void> {
     });
     return sendJson(ctx.res, 200, { ok: true });
   } catch (e) {
+    console.warn(`[user-model-auth] claude complete failed: ${errMessage(e)}`);
     return sendJson(ctx.res, 502, { error: "oauth_complete_failed", message: errMessage(e) });
   }
 }

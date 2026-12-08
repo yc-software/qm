@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { Check } from "typebox/value";
 import { fromJSONSchema, z, type ZodObject } from "zod";
 import { createAgentTools, pauseStampAfterToolCall, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import { createTurnClock } from "../src/agent/turn-wall-clock.ts";
 import { surfaceToolPrompt } from "../src/surfaces/registry.ts";
 import { reconcile } from "../src/core/turn-resume.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
@@ -19,7 +20,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, type ChildIsolation, type ClientToolDeclaration, personalScope } from "../src/types.ts";
 import type { ComputerStatus } from "../src/sandbox/sandbox.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
-import { connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
+import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testSurfaces } from "./support/single-process.ts";
 
@@ -841,6 +842,35 @@ test("a quarantined result over the inline cap never stores the withheld text", 
   const blobsAfter = await pool.q("SELECT count(*)::int AS n FROM blobs");
   assert.equal(blobsAfter[0]!.n, blobsBefore[0]!.n, "no blob row is written for the withheld text");
   await pool.close();
+});
+
+test("mixed memory search caps live and replay output without saving either", async (t) => {
+  const emitted: Emitted[] = [];
+  const local = "notebook " + "n".repeat(1000);
+  const save = t.mock.fn(async () => "unexpected");
+  const memory = createAgentTools(
+    {
+      current: {
+        ...fakeToolContext(),
+        memorySearch: async () => ({ hits: ["shared fact", local], replayHits: [local], problems: [] }),
+        toolOutput: { inlineTokens: async () => 100, save },
+      },
+      emit: sink(emitted),
+      scopeLabel: personalScope("U1"),
+    },
+    { controlTools: true },
+  ).find((tool) => tool.name === "memory");
+  const ret = (await call(memory, { action: "search", query: "fact" })) as { content: { text: string }[] };
+  const live = ret.content[0]!.text;
+  const replay = emitted.find((item) => item.kind === "ToolResult")!.text!;
+  for (const text of [live, replay]) {
+    assert.match(text, /rerun the call narrower/);
+    assert.doesNotMatch(text, /tool-output\/|n{201}/);
+  }
+  assert.match(live, /shared fact/);
+  assert.match(replay, /notebook/);
+  assert.doesNotMatch(replay, /shared fact/);
+  assert.equal(save.mock.callCount(), 0);
 });
 
 test("a result over the inline cap that cannot be parked drops the file reference from its marker", async () => {
@@ -1788,6 +1818,69 @@ test("execute forwards the agent's timeout_seconds into tc.execute; omitting it 
 
   await call(execute, { command: "echo hi", purpose: "Run test command" });
   assert.equal(sink.lastExecOpts, undefined);
+});
+
+const textsOf = (r: unknown): string[] => (r as { content: Array<{ text: string }> }).content.map((c) => c.text);
+
+test("a known deadline caps execute timeouts and poll waits to the time left, not background lifetimes", async () => {
+  const seen: unknown[] = [];
+  const tc: ToolContext = {
+    ...fakeToolContext(),
+    execute: async (_command, opts) => {
+      seen.push(opts?.timeoutSeconds);
+      return { stdout: "", stderr: "", code: 124, timedOut: true };
+    },
+    backgroundStart: async (_command, opts) => {
+      seen.push(opts.ttlSeconds);
+      return { processId: "bg-1", output: "", cursor: 0, status: { state: "running" }, reattached: false };
+    },
+    backgroundPoll: async (processId, opts) => {
+      seen.push(opts?.waitSeconds);
+      return { processId, chunks: "", cursor: 0, status: { state: "exited", code: 0 } };
+    },
+  };
+  const turnClock = createTurnClock({ startedAt: Date.now(), timeLeftMs: () => 72_500 });
+  const tools = createAgentTools({ current: tc, turnClock }, { sandboxResources: true });
+  const execute = tools.find((t) => t.name === "execute");
+  const timedOut = textOut(await call(execute, { command: "make", purpose: "Building" }));
+  await call(execute, { command: "ls", timeout_seconds: 5, purpose: "Listing" });
+  await call(execute, { command: "srv", background: true, purpose: "Serving" });
+  await call(
+    tools.find((t) => t.name === "background"),
+    { action: "poll", process_id: "bg-1", wait_seconds: 300 },
+  );
+  assert.deepEqual(seen, [42, 5, undefined, 42]);
+  assert.match(timedOut, /timed-out: capped to 42s, leaving 30s of this turn to answer/);
+});
+
+test("the turn clock note reaches tool results only when its text changes", async () => {
+  let now = 0;
+  let left: number | undefined = 600_000;
+  const turnClock = createTurnClock({ startedAt: 0, timeLeftMs: () => left, now: () => now });
+  const [execute] = createAgentTools({ current: fakeToolContext(), turnClock });
+  const run = async () => textsOf(await call(execute, { command: "true", purpose: "Checking" }));
+  assert.deepEqual(await run(), [
+    "ran true\n[exit 0]",
+    "[clock] under 1 min elapsed this turn, 10 min left before it is stopped",
+  ]);
+  assert.deepEqual(await run(), ["ran true\n[exit 0]"]);
+  now = 90_000;
+  left = undefined;
+  assert.deepEqual(await run(), ["ran true\n[exit 0]", "[clock] 1 min elapsed this turn"]);
+  assert.equal(turnClock.capSeconds(300), 300);
+  assert.equal(createTurnClock({ startedAt: 0, timeLeftMs: () => undefined, now: () => 0 }).note(), undefined);
+});
+
+test("the coding skill loads with the first execute call too, once", async () => {
+  const tc: ToolContext = {
+    ...fakeToolContext(),
+    skill: async () => ({ content: "coding rules", sourceScopeId: null }),
+  };
+  const ref: ToolContextRef = { current: tc };
+  const execute = createAgentTools(ref).find((t) => t.name === "execute");
+  const first = textsOf(await call(execute, { command: "true", purpose: "Checking" }));
+  assert.ok(first.at(-1)?.endsWith("coding rules"));
+  assert.deepEqual(textsOf(await call(execute, { command: "true", purpose: "Checking" })), ["ran true\n[exit 0]"]);
 });
 
 test("publish reply states owner + resolved audience in human terms (ADR 0003 D7)", async () => {
@@ -5245,6 +5338,23 @@ test("connector note lists servers by name with their own description and each t
       "  - get_cart // Show the cart contents.",
     ].join("\n"),
   );
+});
+
+test("connector instructions show each server's whole text once, catalogs included", () => {
+  assert.equal(connectorInstructionsNote(shopTools), "");
+  const told = (serverId: string, serverInstructions: string, extra: Partial<McpToolDescriptor> = {}) =>
+    connectorTool(serverId, "", { serverId, serverName: serverId.toUpperCase(), serverInstructions, ...extra });
+  const long = `Start here.\n${"y".repeat(9_000)}`;
+  const note = connectorInstructionsNote([
+    told("long", long),
+    told("cat", "Pages first.\n- /a", { catalog: true }),
+    told("long", long),
+  ]);
+  const [heading, , cat, whole, ...rest] = note.split("\n\n");
+  assert.equal(heading, "## Connector instructions");
+  assert.equal(cat, "### CAT [cat]\nPages first.\n- /a");
+  assert.equal(whole, `### LONG [long]\n${long}`);
+  assert.deepEqual(rest, []);
 });
 
 test("a connector note over its budget shows every server, fills shorter tool lines first in turns, and says it is partial", () => {

@@ -8,6 +8,8 @@ import type {
   TurnRequest,
   ActorAssertion,
 } from "../../types.ts";
+import { candidateDestination, wornOn, wornPersona } from "../../types.ts";
+import { accountOf } from "../../surfaces/contract.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item, proseText } from "../../sessions/items.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
@@ -42,7 +44,7 @@ export function stripAckPrefix(text: string, ack: string | undefined): string {
   return lead.slice(ack.length).trimStart();
 }
 
-const CONNECTOR_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true }>> = {
+const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true } | "review-gate">> = {
   dropbox: { provider: "dropbox", appConnection: true },
   "email-draft-in-voice": { provider: "google" },
   "email-voice-profile": { provider: "google" },
@@ -50,19 +52,22 @@ const CONNECTOR_SKILLS: Readonly<Record<string, { provider: string; appConnectio
   "google-workspace": { provider: "google", appConnection: true },
   linear: { provider: "linear", appConnection: true },
   "morning-digest": { provider: "x" },
+  "auto-pilot": "review-gate",
   "slack-drafts": { provider: "slack" },
   x: { provider: "x" },
   zoom: { provider: "zoom", appConnection: true },
 };
 
-export function filterConnectorSkills(
+export function filterAvailableSkills(
   resolved: SkillResolution[],
   availableProviders: readonly string[],
   appConnections: boolean,
+  reviewGate: boolean,
 ): SkillResolution[] {
   const available = new Set(availableProviders);
   return resolved.filter((entry) => {
-    const skill = CONNECTOR_SKILLS[entry.skill?.manifest.name ?? ""];
+    const skill = GATED_SKILLS[entry.skill?.manifest.name ?? ""];
+    if (skill === "review-gate") return reviewGate;
     return !skill || available.has(skill.provider) || (appConnections && skill.appConnection === true);
   });
 }
@@ -295,12 +300,6 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
   };
 }
 
-export function replaceThreadSegment(target: string, threadTs: string): string {
-  const i = target.lastIndexOf(":");
-  const channel = i < 0 ? target : target.slice(0, i);
-  return `${channel}:${threadTs}`;
-}
-
 export function deliveryCandidatesFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
@@ -337,31 +336,19 @@ export function resolveTurnDelivery(turn: {
   const { deps, input, scopeId, persona } = turn;
   const delivery = deliveryCandidatesFor(input, scopeId);
   if (input.surfaceOrigin)
-    for (const candidate of delivery.candidates)
-      candidate.account = { id: input.surfaceOrigin.author.account, workspace: input.surfaceOrigin.workspace };
+    for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);
   let defaultDestination: Destination | undefined;
   if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
     defaultDestination = input.origin.destination;
   } else if (defaultCandidate) {
-    defaultDestination = {
-      type: defaultCandidate.type,
-      target: defaultCandidate.target,
-      ...(defaultCandidate.account ? { account: defaultCandidate.account } : {}),
-      ...(defaultCandidate.audienceScopeId ? { audienceScopeId: defaultCandidate.audienceScopeId } : {}),
-    };
+    defaultDestination = candidateDestination(defaultCandidate);
   }
-  const wornPersona = persona
-    ? {
-        id: persona.persona.id,
-        name: persona.persona.name,
-        ...(persona.persona.icon ? { icon: persona.persona.icon } : {}),
-      }
-    : undefined;
-  if (defaultDestination && wornPersona) defaultDestination = { ...defaultDestination, persona: wornPersona };
+  const worn = persona ? wornPersona(persona.persona, persona.app) : undefined;
+  if (defaultDestination && worn) defaultDestination = wornOn(defaultDestination, worn);
   const cronBlock =
     delivery.candidates.length > 1 && deps.signingSecret && deps.apiBaseUrl
       ? `\n\n${deliveryMenu(delivery.candidates, delivery.defaultKey)}`
       : "";
-  return { delivery, defaultDestination, wornPersona, cronBlock };
+  return { delivery, defaultDestination, wornPersona: worn, cronBlock };
 }

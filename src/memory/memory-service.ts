@@ -38,6 +38,7 @@ interface MemoryOutcomeSink {
 }
 
 export interface MemoryRecallContext extends MemoryOutcomeSink {
+  sourceId?: string;
   query?: string;
   input?: string;
   disclosedFacts?: Promise<ReadonlyMap<ScopeId, readonly MemoryFact[]>>;

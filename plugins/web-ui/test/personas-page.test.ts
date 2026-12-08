@@ -47,7 +47,21 @@ const defaultAccess = (): Grant[] => [
 let calls: Call[] = [];
 let disabled = false;
 let accessError = false;
+let confirmExposure = "";
+let teams: Array<{ id: string; scopeId: string; name: string; memberCount: number }> = [];
 let access = defaultAccess();
+let personaPins: Record<
+  string,
+  Array<{
+    id: string;
+    title: string;
+    type: string;
+    scopeId: string;
+    threadRef: string;
+    createdAt: number;
+    personaId?: string;
+  }>
+> = {};
 let personaGate: Promise<unknown> = Promise.resolve();
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
@@ -62,9 +76,57 @@ const { vite, dom, close } = await browserEnv({
     if (path === "/api/personas" && method === "GET")
       return disabled
         ? json({ error: "personas_disabled", message: "personas are not enabled for you" }, 404)
-        : json({ personas });
-    if (path === "/api/personas" && method === "POST")
-      return json({ persona: { ...persona("p-fork", String(calls.at(-1)!.body!.name), "owner") } }, 201);
+        : json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
+    if (path.startsWith("/api/scope-pins")) {
+      const url = new URL(path, "http://localhost");
+      const scope = url.searchParams.get("scope") ?? String(calls.at(-1)?.body?.scopeId ?? "");
+      const botId = scope.startsWith("persona:") ? scope.slice("persona:".length) : "";
+      const id = path.split("?")[0]!.split("/")[3];
+      if (method === "PUT" && id) {
+        const list = personaPins[botId] ?? [];
+        if (!list.some((s) => s.id === id))
+          list.unshift({
+            id,
+            title: "Pinned chat",
+            type: "dm",
+            scopeId: "personal:tester",
+            threadRef: `web:${id}`,
+            createdAt: 2,
+            personaId: botId,
+          });
+        personaPins[botId] = list;
+        return json({ status: "ok", scopeId: scope, sessionId: id, pinned: true });
+      }
+      if (method === "DELETE" && id) {
+        personaPins[botId] = (personaPins[botId] ?? []).filter((s) => s.id !== id);
+        return json({ status: "ok", scopeId: scope, sessionId: id, pinned: false });
+      }
+      return json({ scopeId: scope, canPin: botId !== "p-cy", sessions: personaPins[botId] ?? [] });
+    }
+    if (path === "/api/personas" && method === "POST") {
+      const body = calls.at(-1)!.body!;
+      const created = { ...persona("p-fork", String(body.name), "owner") };
+      const slack = body.slack as
+        { createChannel?: { name: string; isPrivate?: boolean }; channelId?: string } | undefined;
+      return json(
+        {
+          persona: created,
+          ...(slack?.createChannel
+            ? {
+                slackChannel: {
+                  channelId: "C_NEW",
+                  name: slack.createChannel.name,
+                  isPrivate: slack.createChannel.isPrivate !== false,
+                },
+              }
+            : {}),
+          ...(slack?.channelId
+            ? { slackChannel: { channelId: slack.channelId, name: "eng-launch", isPrivate: false } }
+            : {}),
+        },
+        201,
+      );
+    }
     if (path.startsWith("/api/skills")) return json({ skills: [] });
     if (path === "/api/keychain/overview")
       return json({
@@ -84,11 +146,20 @@ const { vite, dom, close } = await browserEnv({
         persona: { ...personas[0], instructions: "Ada instructions", version: 4 },
         slackIconWarning: "Slack app icon not set.",
       });
-    if (path.includes("/credentials")) return json({ credential: { grantId: "g-2" } });
-    if (path.startsWith("/api/personas/") && path.endsWith("/access"))
+    if (path.includes("/credentials")) {
+      const body = calls.at(-1)!.body;
+      if (confirmExposure && body?.confirmPublicCredentialAccess !== true)
+        return json({ error: "confirm_credential_exposure", message: confirmExposure }, 409);
+      return json({ credential: { grantId: "g-2" } });
+    }
+    if (path.startsWith("/api/personas/") && path.endsWith("/access")) {
+      const body = calls.at(-1)!.body;
+      if (confirmExposure && body?.confirmPublicCredentialAccess !== true)
+        return json({ error: "confirm_credential_exposure", message: confirmExposure }, 409);
       return accessError
         ? json({ error: "invalid", message: "a persona must keep at least one owner" }, 400)
         : json({ access: [] });
+    }
     if (path.startsWith("/api/personas/")) {
       await personaGate;
       const id = decodeURIComponent(path.split("/")[3]!);
@@ -97,6 +168,7 @@ const { vite, dom, close } = await browserEnv({
         persona: {
           ...found,
           access,
+          pinnedSessions: personaPins[found.id] ?? [],
           version: 3,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
         },
@@ -112,6 +184,7 @@ const { vite, dom, close } = await browserEnv({
     }
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
+    if (path.startsWith("/api/directory/teams")) return json({ teams });
     if (path === "/api/contexts")
       return json({ contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0 }] });
     if (path === "/api/sessions" && method === "POST")
@@ -175,7 +248,10 @@ beforeEach(() => {
   calls = [];
   disabled = false;
   accessError = false;
+  confirmExposure = "";
+  teams = [];
   access = defaultAccess();
+  personaPins = {};
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
   window.history.replaceState(null, "", "/bots");
@@ -620,4 +696,177 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
   assert.match(section.textContent ?? "", /Only owners can change who has access: ask Alice Smith or Bob Jones\./);
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
+});
+
+test("bot page shows Pinned above Chats, toggles scope pins for editors only, and Chat opens the pinned thread", async () => {
+  const pinned = {
+    id: "s-pin",
+    title: "Weekly Ops",
+    type: "dm",
+    scopeId: "personal:tester",
+    threadRef: "web:tester:pin",
+    createdAt: 10,
+    lastActivityAt: 10,
+    personaId: "p-ada",
+  };
+  const recent = {
+    id: "s-recent",
+    title: "Ad-hoc check",
+    type: "dm",
+    scopeId: "personal:tester",
+    threadRef: "web:tester:recent",
+    createdAt: 5,
+    lastActivityAt: 5,
+    personaId: "p-ada",
+  };
+  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
+  sessionsState.list = [pinned, recent];
+  personaPins = { "p-ada": [pinned], "p-cy": [{ ...pinned, personaId: "p-cy" }] };
+
+  const { main } = await mountPage();
+  calls = [];
+  button(main, "Chat", "Ada").click();
+  await settle();
+  assert.equal(
+    calls.some((c) => c.method === "POST" && c.path === "/api/sessions"),
+    false,
+  );
+  assert.ok(calls.some((c) => c.path.startsWith("/api/sessions/s-pin")));
+
+  const detail = await mountPage("p-ada");
+  const groups = [...detail.main.querySelectorAll(".list-group")].map((g) => ({
+    label: g.getAttribute("aria-label"),
+    rows: [...g.querySelectorAll(".bot-chat-row .list-row-title")].map((t) => t.textContent?.trim()),
+  }));
+  assert.deepEqual(groups, [
+    { label: "Pinned", rows: ["Weekly Ops"] },
+    { label: "Chats", rows: ["Ad-hoc check"] },
+  ]);
+
+  calls = [];
+  detail.main.querySelector<HTMLButtonElement>('button[aria-label="Unpin Weekly Ops"]')!.click();
+  await settle();
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === "/api/scope-pins/s-pin?scope=persona%3Ap-ada"));
+
+  const reader = await mountPage("p-cy");
+  assert.equal(reader.main.querySelector(".pin-btn"), null);
+  sessionsState.list = [];
+});
+
+test("New bot allows blank instructions, defaults to Only you, and hides Slack when Slack is not configured", async () => {
+  const { main } = await mountPage();
+  button(main, "New bot").click();
+  await settle();
+  assert.match(main.querySelector(".new-bot-access-list")?.textContent ?? "", /Only you/);
+  assert.equal(main.querySelector(".new-bot-slack"), null);
+  const nameInput = main.querySelector<HTMLInputElement>('input[name="name"]')!;
+  nameInput.value = "Ops Space";
+  nameInput.dispatchEvent(new window.Event("input"));
+  calls = [];
+  button(main, "Create bot").click();
+  await settle();
+  const post = calls.find((c) => c.method === "POST" && c.path === "/api/personas");
+  assert.deepEqual(post?.body, { name: "Ops Space", description: "", instructions: "" });
+});
+
+test("New bot with Slack lets users add a Team with role and creates a private Slack channel in one request", async () => {
+  teams = [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 4 }];
+  const { main } = await mountPage();
+  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  appState.me = {
+    ...appState.me!,
+    slackConnected: true,
+    chatSurfaces: [{ kind: "slack", label: "Slack" }],
+  };
+  button(main, "New bot").click();
+  await settle();
+  assert.ok(main.querySelector(".new-bot-slack"));
+  const nameInput = main.querySelector<HTMLInputElement>('input[name="name"]')!;
+  nameInput.value = "VC Relations";
+  nameInput.dispatchEvent(new window.Event("input"));
+  await settle();
+  button(main, "GPs").click();
+  await settle();
+  const teamRow = accessRow(main, "team:gps");
+  assert.match(teamRow.textContent ?? "", /GPs/);
+  await pickRole(main, "team:gps", "Can edit");
+  const slackCtrl = main.querySelector<HTMLElement>(".new-bot-slack-select")!;
+  slackCtrl.querySelector<HTMLButtonElement>(".menu-button")!.click();
+  [...slackCtrl.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    .find((o) => o.textContent?.includes("Create private #vc-relations"))!
+    .click();
+  await settle();
+  const slugInput = main.querySelector<HTMLInputElement>('input[name="slackChannelName"]')!;
+  assert.equal(slugInput.value, "vc-relations");
+  const privBox = main.querySelector<HTMLInputElement>('input[name="slackChannelPrivate"]')!;
+  assert.equal(privBox.checked, true);
+  calls = [];
+  button(main, "Create bot").click();
+  await settle();
+  const post = calls.find((c) => c.method === "POST" && c.path === "/api/personas");
+  assert.deepEqual(post?.body, {
+    name: "VC Relations",
+    description: "",
+    instructions: "",
+    access: [
+      { scopeId: "personal:tester", role: "owner" },
+      { scopeId: "team:gps", role: "write" },
+    ],
+    slack: { createChannel: { name: "vc-relations", isPrivate: true } },
+  });
+});
+
+test("Share dialog searches Teams with human names, offers Bot roles, and confirms public-channel credential exposure", async () => {
+  teams = [{ id: "acme-labs", scopeId: "team:acme-labs", name: "Acme Labs", memberCount: 6 }];
+  const { main } = await openPersonaPage("Ada");
+  button(main, "Add people").click();
+  await settle();
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
+  const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;
+  input.value = "labs";
+  input.dispatchEvent(new window.Event("input"));
+  await new Promise((r) => setTimeout(r, 180));
+  const result = [...dialog.querySelectorAll<HTMLButtonElement>(".project-member-result")].find((b) =>
+    b.textContent?.includes("Acme Labs"),
+  );
+  assert.ok(result, "expected Acme Labs team in share search");
+  result.click();
+  await settle();
+  const invite = dialog.querySelector<HTMLElement>(".permission-invite")!;
+  invite.querySelector<HTMLButtonElement>(".menu-button")!.click();
+  const labels = [...invite.querySelectorAll('[role="menuitemradio"]')].map((el) => el.textContent?.trim());
+  assert.deepEqual(labels, ["Owner", "Can edit", "Can chat"]);
+  [...invite.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    .find((el) => el.textContent?.trim() === "Owner")!
+    .click();
+  await settle();
+  calls = [];
+  button(dialog, "Add").click();
+  await settle();
+  assert.deepEqual(putBody(), {
+    access: [
+      { scopeId: "personal:tester", role: "owner" },
+      { scopeId: "channel:C9", role: "read" },
+      { scopeId: "team:acme-labs", role: "owner" },
+    ],
+  });
+  assert.match(dialog.textContent ?? "", /Acme Labs/);
+  dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+
+  confirmExposure = "Anyone in Acme can join #eng-launch and use your github credential through Ada.";
+  button(main, "Add channel").click();
+  await settle();
+  const chanDialog = document.querySelector<HTMLDialogElement>("dialog.bot-pick")!;
+  calls = [];
+  chanDialog.querySelector<HTMLButtonElement>(".bot-pick-row")!.click();
+  await settle();
+  const confirmBox = chanDialog.querySelector(".bot-exposure-confirm");
+  assert.ok(confirmBox);
+  assert.match(
+    confirmBox.textContent ?? "",
+    /Anyone in Acme can join #eng-launch and use your github credential through Ada./,
+  );
+  button(confirmBox, "Add channel").click();
+  await settle();
+  assert.equal(accessPuts().at(-1)?.body?.confirmPublicCredentialAccess, true);
 });

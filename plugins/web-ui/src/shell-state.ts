@@ -19,9 +19,11 @@ export interface Me {
   org: string;
   slackWorkspaceUrl?: string | null;
   slackAppIconUrl?: string | null;
+  slackConnected?: boolean;
   chatSurfaces?: { kind: string; label: string; mark?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
+  hasSentWebMessage?: boolean;
   teammate?: string;
   permissions?: string[];
 }
@@ -41,6 +43,7 @@ const VIEWS = [
   "memory",
   "skills",
   "personas",
+  "meetings",
   "settings",
 ] as const;
 export type View = (typeof VIEWS)[number];
@@ -60,6 +63,10 @@ export const appState = {
 
 export function freshThreadRef(): string {
   return `web:${appState.me?.user ?? "anon"}:${crypto.randomUUID()}`;
+}
+
+export function orgName(fallback = "your organization"): string {
+  return appState.me?.companyName?.trim() || fallback;
 }
 
 export function can(key: string): boolean {

@@ -268,6 +268,15 @@ test("every boolean knob accepts the shared vocabulary (off means off)", () => {
   assert.equal(unset.captureLlmRequests, true, "capture defaults on");
 });
 
+test("CHAT_WEB_LINKS=off keeps QM web links out of chat while the web app keeps its URL", () => {
+  const web = "https://qm.example.com";
+  assert.equal(loadConfig({ PUBLIC_WEB_URL: web }).chatWebUrl, web);
+  const off = loadConfig({ PUBLIC_WEB_URL: web, CHAT_WEB_LINKS: "off" });
+  assert.equal(off.publicWebUrl, web);
+  assert.equal(off.chatWebUrl, undefined);
+  assert.throws(() => loadConfig({ CHAT_WEB_LINKS: "2" }), /CHAT_WEB_LINKS="2" is not a recognized boolean/);
+});
+
 test("numEnv: empty and non-numeric values fall back instead of poisoning config with NaN", () => {
   assert.equal(numEnv(""), undefined);
   assert.equal(numEnv("abc"), undefined);
