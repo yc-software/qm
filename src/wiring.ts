@@ -1,4 +1,5 @@
 import type { ReviewRecord } from "./auto-pilot/review.ts";
+import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -1524,6 +1525,7 @@ export function buildApp(
     store: autoPilotReviews,
     ask: async (system: string, prompt: string, signal?: AbortSignal) => {
       const route = await modelRoutes.route(modelRoutes.baseModelId());
+      assertReviewFits(system, prompt, route.model.contextWindow);
       const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
         ...(route.gateway ? { modelGateway: route.gateway } : {}),
         purpose: "judge",

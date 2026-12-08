@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleared, findingText, mergeable, TIER_REVIEWER_PROMPT, type ReviewRecord } from "../src/auto-pilot/review.ts";
-import { createAutoPilot } from "../src/auto-pilot/service.ts";
+import { assertReviewFits, createAutoPilot } from "../src/auto-pilot/service.ts";
 
 function checkout(carried = true, initial = false) {
   const dir = mkdtempSync(join(tmpdir(), "auto-pilot-review-"));
@@ -184,4 +184,16 @@ test("findings hold the commit until the person waives each one with a reason", 
   const waived = await autoPilot.waive(head, [{ finding: findingAsShown, reason: "internal tool only" }]);
   assert.equal(cleared(waived), true);
   assert.equal(waived.waivers?.[0]?.by, "U1");
+});
+
+test("a change larger than the reviewer's window fails closed as too large to review, recording nothing", async () => {
+  const { dir, sh } = checkout();
+  sh("seq 1 5000 >big.txt && git add -A && git -c user.name=A -c user.email=a@x commit -qm big");
+  const { autoPilot, turn, records } = pilot(dir, ACCEPT);
+  turn.ask = async (system, prompt) => {
+    assertReviewFits(system, prompt, 20_000);
+    return { answer: ACCEPT, model: "reviewer-model" };
+  };
+  await assert.rejects(autoPilot.review({ dir, base: "main" }), /too large to review: about \d+ tokens/);
+  assert.equal(records.size, 0);
 });
