@@ -68,7 +68,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const rows = (
       await q(
         `SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1
-        AND (principal_id = ANY($2::text[]) OR lower(principal_id) = ANY($3::text[]))`,
+        AND (principal_id = ANY($2::text[]) OR slack_id = ANY($2::text[]) OR lower(principal_id) = ANY($3::text[]))`,
         [orgId, principalIds, emails],
       )
     ).map(memberRow);
@@ -77,6 +77,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         const key = foldPrincipalId(id);
         const row =
           rows.find((member) => member.principalId === id) ??
+          rows.find((member) => member.slackId === id) ??
           (key.includes("@") ? rows.find((member) => member.principalId.toLowerCase() === key) : undefined);
         return row ? [[id, row]] : [];
       }),

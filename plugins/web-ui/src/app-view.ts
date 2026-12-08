@@ -136,14 +136,3 @@ export function filterApps(
       return appLatestAt(b) - appLatestAt(a) || appTitle(a).localeCompare(appTitle(b));
     });
 }
-
-export function friendlyPrincipal(principal: string | undefined): string {
-  const local = (principal ?? "").split("@")[0]!.trim();
-  if (!local) return "Unknown owner";
-  if (local.includes(":")) return "Unknown person";
-  return local
-    .split(/[._-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
-    .join(" ");
-}
