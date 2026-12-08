@@ -1906,6 +1906,8 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
+    orgMembers: async () =>
+      (await directory.list()).filter((member) => member.type === "internal").map((member) => member.principalId),
     memberOf: (principalId, scopes) =>
       currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,

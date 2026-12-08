@@ -12,6 +12,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
 import type { PersonaResult, PersonaService, PersonaView } from "./persona-service.ts";
+import { useGrants } from "./persona-schema.ts";
 import type { PersonaAccessEntry } from "./persona-store.ts";
 
 interface SlackApiResponse {
@@ -67,7 +68,7 @@ async function inviteAccessToSlackChannel(
 ): Promise<{ invited: number; warning?: string }> {
   const personalRefs: string[] = [];
   const teamIds: string[] = [];
-  for (const entry of access) {
+  for (const entry of useGrants(access)) {
     const { kind, ref } = parseScopeId(entry.scopeId);
     if (kind === "personal" && ref) personalRefs.push(ref);
     else if (kind === "team" && ref) teamIds.push(ref);

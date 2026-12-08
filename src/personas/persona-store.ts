@@ -5,7 +5,7 @@ import { foldPrincipalId } from "../directory/person.ts";
 import { ensureUserIn } from "../identity/user-store.ts";
 import type { ScopeId } from "../types.ts";
 import type { ProjectIcon } from "../projects/project-store.ts";
-import { PERSONA_ROLES, type PersonaRole } from "./persona-schema.ts";
+import { PERSONA_ROLES, PERSONA_USE_ROLES, type PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallowAs } from "../util/errors.ts";
 
@@ -99,9 +99,8 @@ export interface PersonaStore {
 }
 
 const sqlList = (roles: readonly PersonaRole[]) => roles.map((r) => `'${r}'`).join(", ");
-const USE_ROLE_VALUES = PERSONA_ROLES.filter((role) => role !== "ask");
-const USE_ROLES = `role IN (${sqlList(USE_ROLE_VALUES)})`;
-const BEST_ROLE = `(ARRAY[${sqlList(USE_ROLE_VALUES)}])[MAX(array_position(ARRAY[${sqlList(USE_ROLE_VALUES)}], role))]`;
+const USE_ROLES = `role IN (${sqlList(PERSONA_USE_ROLES)})`;
+const BEST_ROLE = `(ARRAY[${sqlList(PERSONA_USE_ROLES)}])[MAX(array_position(ARRAY[${sqlList(PERSONA_USE_ROLES)}], role))]`;
 const ACCESS_ROLE_ORDER = `ARRAY[${sqlList([...PERSONA_ROLES].reverse())}]`;
 
 const PERSONA_SELECT = `SELECT p.*, u.primary_alias AS created_by_alias,

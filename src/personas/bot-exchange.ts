@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { foldPrincipalId, hasAllPeople, samePerson } from "../directory/person.ts";
@@ -10,7 +10,7 @@ import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import type { BotAskMeta, BotReplyMeta, SessionMailbox, SessionMessage } from "../sessions/session-mailbox.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { SESSION_MESSAGE_DEPTH_CAP, storedContext } from "../sessions/session-syscalls.ts";
+import { resolveInternalRoomAudience, SESSION_MESSAGE_DEPTH_CAP, storedContext } from "../sessions/session-syscalls.ts";
 import { wakeBotSession } from "../sessions/subagent-mail.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isSharedScope, scopeId, type Principal, type ScopeId, type Session } from "../types.ts";
@@ -21,7 +21,6 @@ import { snippet } from "../util/text.ts";
 import type { PersonaService } from "./persona-service.ts";
 import type { PersonaSummary } from "./persona-store.ts";
 
-const MAX_BOT_MESSAGE_CHARS = 16_000;
 const SOURCE_TOOL_NAMES = new Set(["files", "memory", "history", "skills", "sessions", "subagents", "execute", "code"]);
 
 interface BotApprovalSpec {
@@ -114,14 +113,20 @@ function sourceItemDetail(body: Record<string, unknown>): string {
   return "";
 }
 
+function sourceItemHead(tool: string, mcpServer: string, action: string): string {
+  if (mcpServer) return `${mcpServer}/${tool}`;
+  return action ? `${tool} ${action}` : tool;
+}
+
 function summarizeSourceItem(item: Item): string | null {
   if (item.kind !== "ToolCall" || !item.tool || item.body.blocked) return null;
   const tool = item.tool;
-  const isMcp = tool.startsWith("mcp__") || tool === "mcp_call";
+  const mcpServer = typeof item.body.mcpServer === "string" ? item.body.mcpServer : "";
+  const isMcp = Boolean(mcpServer) || tool === "mcp_call";
   if (!isMcp && !SOURCE_TOOL_NAMES.has(tool)) return null;
   const action = typeof item.body.action === "string" ? item.body.action : "";
   const detail = sourceItemDetail(item.body);
-  const head = action ? `${tool} ${action}` : tool;
+  const head = sourceItemHead(tool, mcpServer, action);
   return detail ? `${head} (${detail})` : head;
 }
 
@@ -151,32 +156,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
       const actorId = binding.request.actor.id;
       const callerTitle = binding.session.title?.trim() || binding.request.actor.displayName?.trim() || actorId;
 
-      async function resolveLiveAudience(): Promise<{ members: Principal[]; inOwnPrivate: boolean } | null> {
-        if (binding.request.surfaceOrigin?.audience === "external") return null;
-        const live = await deps.roomAudience(binding.capability);
-        if (!live.internalRoom) return null;
-        const combined = [
-          ...live.members,
-          ...binding.request.conversation.audience,
-          ...(binding.request.conversation.publishMembers ?? []),
-        ];
-        if (combined.some((person) => person.type !== "internal")) return null;
-        const seen = new Map<string, Principal>();
-        for (const person of combined) {
-          const key = foldPrincipalId(person.id);
-          if (!seen.has(key)) seen.set(key, person);
-        }
-        const members = [...seen.values()];
-        if (!members.length) return null;
-        return {
-          members,
-          inOwnPrivate:
-            members.length === 1 &&
-            samePerson(members[0]!.id, actorId) &&
-            !isSharedScope(binding.scopeId) &&
-            binding.request.conversation.kind === "dm",
-        };
-      }
+      const resolveLiveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
 
       async function visiblePendingAsks(): Promise<BotAskMeta[]> {
         const rows = await deps.mailbox.unansweredBotAsks(binding.session.id);
@@ -206,8 +186,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
         const replyText = rawText.trim();
         if (!cleanId) return { ok: false, message: "reply requires askId." };
         if (!replyText) return { ok: false, message: "reply requires non-empty text." };
-        if (replyText.length > MAX_BOT_MESSAGE_CHARS)
-          return { ok: false, message: `reply exceeds ${MAX_BOT_MESSAGE_CHARS} characters.` };
+
         if (hasSecretMismatch(replyText))
           return {
             ok: false,
@@ -297,8 +276,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
           const targetQuery = bot.trim();
           const question = rawQuestion.trim();
           if (!targetQuery || !question) return { ok: false, message: "ask requires both bot and question." };
-          if (question.length > MAX_BOT_MESSAGE_CHARS)
-            return { ok: false, message: `question exceeds ${MAX_BOT_MESSAGE_CHARS} characters.` };
+
           const audience = await resolveLiveAudience();
           if (!audience) return { ok: false, message: "Only internal conversations can ask other bots." };
           const messageDepth = (binding.request.sessionMessageDepth ?? 0) + 1;
@@ -334,7 +312,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
             deps.sessions.participantsOf(targetSession.id),
           ]);
           const callerAudienceIds = [...new Set(audience.members.map((member) => foldPrincipalId(member.id)))].sort();
-          const callerAudienceHash = createHash("sha256").update(callerAudienceIds.join(",")).digest("hex");
           const sharedAccess =
             callerUseRole !== null &&
             !binding.request.readOnly &&
@@ -352,7 +329,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
             callerLabel: callerTitle,
             callerActorId: actorId,
             callerAudienceIds,
-            callerAudienceHash,
             ...(!audience.inOwnPrivate ? { callerSharedChat: true } : {}),
             targetPersonaId: target.id,
             targetPersonaName: target.name,
@@ -397,7 +373,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
             botAsk,
           });
           if (deps.deliveries) {
-            const owners = await deps.personas.activeOwners(target.id);
+            const owners = await deps.personas.activeOwners(binding.tenant, target.id);
             const askerName = binding.request.actor.displayName?.trim() || actorId;
             const note = `${askerName} asked ${target.name} (from ${callerTitle}): "${snippet(question, 180)}"\nOpen ${target.name}'s pinned chat in QM to draft and approve a reply (askId: ${askId}).`;
             for (const ownerId of owners) {
@@ -420,7 +396,10 @@ export function createBotExchange(deps: BotExchangeDeps) {
         async prepareReply(askId, rawText) {
           const checked = await validateReply(askId, rawText);
           if (!checked.ok || !checked.ask.crossOwner) return null;
-          const items = await deps.sessions.getItems(binding.session.id, { limit: 120 });
+          const items = await deps.sessions.getItems(
+            binding.session.id,
+            binding.request.runId ? { turnId: binding.request.runId } : undefined,
+          );
           const sources = sourcesReadInTurn(items);
           const toBase = audienceLabel(checked.ask);
           const toLine = checked.ask.callerSharedChat
@@ -442,8 +421,9 @@ export function createBotExchange(deps: BotExchangeDeps) {
           if (checked.ask.crossOwner && !opts.approved)
             return { ok: false, message: "Cross-owner bot replies require explicit human approval." };
           return deps.advisoryLock.withLock(`bot-ask:${checked.ask.askId}`, async (): Promise<BotExchangeResult> => {
-            const marked = await deps.mailbox.markBotAskAnswered(binding.session.id, checked.ask.askId);
-            if (!marked) return { ok: false, message: "That bot question was already answered." };
+            const fresh = await deps.mailbox.get(checked.ask.askId);
+            if (!fresh || fresh.recipientId !== binding.session.id || !fresh.botAsk || fresh.botAsk.answeredAt)
+              return { ok: false, message: "That bot question was already answered." };
             const approver = checked.ask.crossOwner ? binding.request.actor.displayName?.trim() || actorId : undefined;
             const botReply: BotReplyMeta = {
               askId: checked.ask.askId,
@@ -451,7 +431,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
               fromPersonaName: checked.ask.targetPersonaName,
               ...(approver ? { approvedBy: approver } : {}),
             };
-            const replyId = `reply-${randomBytes(8).toString("hex")}`;
+            const replyId = `reply-${checked.ask.askId}`;
             const replyXml = renderBotReply(botReply, checked.replyText);
             const nextDepth = Math.min(SESSION_MESSAGE_DEPTH_CAP, (checked.askMsg.peerDepth ?? 0) + 1);
             const outcome = await wakeBotSession(
@@ -467,6 +447,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
             ).catch((error: unknown) => ({ failed: errMessage(error) }));
             if (typeof outcome === "object")
               return { ok: false, message: `Could not deliver reply to ${checked.ask.callerLabel}: ${outcome.failed}` };
+            await deps.mailbox.markBotAskAnswered(binding.session.id, checked.ask.askId);
             return {
               ok: true,
               askId: checked.ask.askId,

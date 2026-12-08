@@ -336,6 +336,25 @@ export async function wakeOwnParent(
   return mailParent(deps, sender, parent, turn, marked, messageWake(mail.id));
 }
 
+async function wakeDirectedMail(
+  deps: ParentMailDeps,
+  sender: Session,
+  recipient: Session,
+  source: ParentSource & { peerDepth: number; personaId?: string; botMessage?: boolean },
+  mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
+  kind: "peer" | "bot_ask" | "bot_reply",
+): Promise<"woken" | "busy" | "settled"> {
+  const wake = messageWake(mail.id, kind);
+  const turn = await parentTurn(deps, sender, recipient, source, mail.text, wake.displayText);
+  const marked: ParentMail = {
+    ...mail,
+    wake: true,
+    peerDepth: source.peerDepth,
+    ...(source.runId ? { senderRunId: source.runId } : {}),
+  };
+  return mailParent(deps, sender, recipient, turn, marked, wake);
+}
+
 export async function wakePeer(
   deps: ParentMailDeps,
   sender: Session,
@@ -344,14 +363,7 @@ export async function wakePeer(
   mail: Pick<SessionMessage, "id" | "text">,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
   if (!isPeerMessage(sender, recipient)) return undefined;
-  const turn = await parentTurn(deps, sender, recipient, source, mail.text, PEER_DISPLAY);
-  const marked: ParentMail = {
-    ...mail,
-    wake: true,
-    peerDepth: source.peerDepth,
-    ...(source.runId ? { senderRunId: source.runId } : {}),
-  };
-  return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, "peer"));
+  return wakeDirectedMail(deps, sender, recipient, source, mail, "peer");
 }
 
 export async function wakeBotSession(
@@ -361,16 +373,14 @@ export async function wakeBotSession(
   source: ParentSource & { peerDepth: number; personaId?: string },
   mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
 ): Promise<"woken" | "busy" | "settled"> {
-  const kind = mail.botAsk ? "bot_ask" : "bot_reply";
-  const wake = messageWake(mail.id, kind);
-  const turn = await parentTurn(deps, sender, recipient, { ...source, botMessage: true }, mail.text, wake.displayText);
-  const marked: ParentMail = {
-    ...mail,
-    wake: true,
-    peerDepth: source.peerDepth,
-    ...(source.runId ? { senderRunId: source.runId } : {}),
-  };
-  return mailParent(deps, sender, recipient, turn, marked, wake);
+  return wakeDirectedMail(
+    deps,
+    sender,
+    recipient,
+    { ...source, botMessage: true },
+    mail,
+    mail.botAsk ? "bot_ask" : "bot_reply",
+  );
 }
 
 type UnreadMailDeps = ParentMailDeps & {

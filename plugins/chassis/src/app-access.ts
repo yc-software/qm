@@ -11,7 +11,7 @@ export const PUBLIC_ACCESS_NOTE = "Anyone on the internet with the link can open
 
 const orgNameOrNull = (name?: string | null): string | null => name?.trim() || null;
 
-export const orgAccessNote = (name?: string | null): string =>
-  `Anyone signed in to ${orgNameOrNull(name) ?? "your organization"} can open`;
+export const orgAccessNote = (name?: string | null, action = "open"): string =>
+  `Anyone signed in to ${orgNameOrNull(name) ?? "your organization"} can ${action}`;
 
 export const orgDisplayName = (name?: string | null): string => orgNameOrNull(name) ?? "Your organization";

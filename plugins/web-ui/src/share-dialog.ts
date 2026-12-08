@@ -51,7 +51,10 @@ const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "
 function personaGrantsOf(access: PersonaAccessInput[], owner: string): Grant[] {
   return access
     .filter((entry) => entry.scopeId !== owner)
-    .map((entry) => ({ scope: entry.scopeId, permission: entry.role === "read" ? "read" : "write" }));
+    .map((entry) => ({
+      scope: entry.scopeId,
+      permission: entry.role === "read" || entry.role === "ask" ? "read" : "write",
+    }));
 }
 
 export async function openShare(
@@ -259,11 +262,8 @@ export async function openShare(
     const level = generalAccess();
     if (level === "public") return `${PUBLIC_ACCESS_NOTE}. No sign-in required`;
     if (level === "org") {
-      if (type === "bot" && botRoleOf(orgGrant()?.scope ?? "") === "ask") {
-        const name = appState.me?.companyName?.trim();
-        return name ? `Anyone signed in to ${name} can ask` : "Anyone signed in to your organization can ask";
-      }
-      return orgAccessNote(appState.me?.companyName);
+      const action = type === "bot" && botRoleOf(orgGrant()?.scope ?? "") === "ask" ? "ask" : "open";
+      return orgAccessNote(appState.me?.companyName, action);
     }
     return "Only people with access can open";
   };

@@ -1713,6 +1713,57 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
   assert.equal(refreshFailed.slackChannel.invited, 0);
   assert.match(String(refreshFailed.slackWarning), /invitations were skipped/);
   assert.ok(!refreshCalls.includes("conversations.invite"));
+
+  const invitedSlackIds: string[] = [];
+  const askSkipRes = await provisionPersonaSlackChannel(
+    {
+      tenant: testTenant,
+      personas: {
+        create: async () => ({
+          status: "ok",
+          value: {
+            id: "p2",
+            name: "AskSkip",
+            description: "",
+            instructions: "",
+            role: "owner",
+            version: 1,
+            createdBy: ALICE,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        }),
+        pinnedIn: async () => new Map(),
+      },
+      slackInstallation: { get: async () => null, status: async () => ({ configured: false, managed: false }) },
+      slackEnvBotToken: "synthetic-slack-bot-token",
+      slackEnvTenant: TEST_TENANT,
+      slackWebClient: () => ({
+        apiCall: async (method: string, params?: Record<string, unknown>) => {
+          if (method === "conversations.create") return { ok: true, channel: { id: "C_ASK_SKIP", name: "ask-skip" } };
+          if (method === "conversations.invite" && typeof params?.users === "string")
+            invitedSlackIds.push(...params.users.split(","));
+          return { ok: true };
+        },
+      }),
+      isActive: () => true,
+      directoryMembersFor: async () =>
+        new Map([
+          [ALICE, { principalId: ALICE, slackId: "U_ALICE_01", displayName: "Alice", type: "internal" }],
+          [BOB, { principalId: BOB, slackId: "U_BOB_01", displayName: "Bob", type: "internal" }],
+        ]),
+      upsertChannels: async () => true,
+    },
+    ALICE,
+    { name: "AskSkip" },
+    [
+      { scopeId: scopeId("personal", ALICE), role: "owner" },
+      { scopeId: scopeId("personal", BOB), role: "ask" },
+    ],
+    { name: "ask-skip" },
+  );
+  assert.equal(askSkipRes.ok, true);
+  assert.deepEqual(invitedSlackIds, ["U_ALICE_01"]);
 });
 
 test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot be pinned, and fails closed", async () => {

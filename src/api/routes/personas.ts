@@ -5,6 +5,7 @@ import { viewerScopeLabels } from "./directory.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
+import { useGrants } from "../../personas/persona-schema.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
@@ -432,11 +433,8 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
         );
         if (!(await requirePinnedScopeMembership(ctx, principalId, validated.entries, alreadyPinned))) return;
         if (body.confirmPublicCredentialAccess !== true && current.value.credentials.length > 0) {
-          const existing = new Set<string>(
-            current.value.access.filter((grant) => grant.role !== "ask").map((grant) => grant.scopeId),
-          );
-          const addedScopes = validated.entries
-            .filter((entry) => entry.role !== "ask")
+          const existing = new Set<string>(useGrants(current.value.access).map((grant) => grant.scopeId));
+          const addedScopes = useGrants(validated.entries)
             .map((entry) => entry.scopeId)
             .filter((scope) => !existing.has(scope));
           if (addedScopes.length) {
@@ -486,7 +484,7 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
             ctx,
             principalId,
             current.value.name,
-            current.value.access.filter((grant) => grant.role !== "ask").map((grant) => grant.scopeId),
+            useGrants(current.value.access).map((grant) => grant.scopeId),
             [cred.service],
           );
           if (message) return sendJson(ctx.res, 409, { error: "confirm_credential_exposure", message });

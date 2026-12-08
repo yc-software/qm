@@ -227,6 +227,43 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
 }
 
 export const SESSION_MESSAGE_DEPTH_CAP = 8;
+
+function uniqueInternalPrincipals(principals: readonly Principal[]): Principal[] {
+  const seen = new Map<string, Principal>();
+  for (const person of principals) {
+    const key = personKey(person.id);
+    if (!key) return [];
+    if (!seen.has(key)) seen.set(key, person);
+  }
+  return [...seen.values()];
+}
+
+export async function resolveInternalRoomAudience(
+  roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>,
+  binding: {
+    capability: CapabilityClaims;
+    request: Pick<OrchestratorInput, "actor" | "conversation" | "surfaceOrigin">;
+  },
+): Promise<{ members: Principal[]; inOwnPrivate: boolean } | null> {
+  if (binding.request.surfaceOrigin?.audience === "external") return null;
+  const live = await roomAudience(binding.capability);
+  if (!live.internalRoom) return null;
+  const combined = [
+    ...live.members,
+    ...binding.request.conversation.audience,
+    ...(binding.request.conversation.publishMembers ?? []),
+  ];
+  if (combined.some((person) => person.type !== "internal")) return null;
+  const members = uniqueInternalPrincipals(combined);
+  if (!members.length) return null;
+  return {
+    members,
+    inOwnPrivate:
+      members.length === 1 &&
+      samePerson(members[0]!.id, binding.request.actor.id) &&
+      selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
+  };
+}
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
@@ -822,36 +859,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      function uniquePrincipals(principals: readonly Principal[]): Principal[] {
-        const seen = new Map<string, Principal>();
-        for (const person of principals) {
-          const key = personKey(person.id);
-          if (!key) return [];
-          if (!seen.has(key)) seen.set(key, person);
-        }
-        return [...seen.values()];
-      }
-
-      async function liveAudience(): Promise<{ members: Principal[]; inOwnPrivate: boolean } | null> {
-        if (binding.request.surfaceOrigin?.audience === "external") return null;
-        const live = await deps.roomAudience(binding.capability);
-        if (!live.internalRoom) return null;
-        const combined = [
-          ...live.members,
-          ...binding.request.conversation.audience,
-          ...(binding.request.conversation.publishMembers ?? []),
-        ];
-        if (combined.some((person) => person.type !== "internal")) return null;
-        const members = uniquePrincipals(combined);
-        if (!members.length) return null;
-        return {
-          members,
-          inOwnPrivate:
-            members.length === 1 &&
-            samePerson(members[0]!.id, binding.request.actor.id) &&
-            selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
-        };
-      }
+      const liveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
 
       async function allParticipantsPresent(sessionId: string, members: readonly Principal[]): Promise<boolean> {
         return hasAllPeople(
@@ -1474,7 +1482,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             ...caller.conversation.audience,
             ...(caller.conversation.publishMembers ?? []),
           ];
-          const principals = uniquePrincipals(combined);
+          const principals = uniqueInternalPrincipals(combined);
           if (
             !audience ||
             caller.surfaceOrigin?.audience === "external" ||

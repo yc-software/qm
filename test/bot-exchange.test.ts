@@ -305,6 +305,12 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     assert.equal(badSecret.isError, true);
     assert.match(badSecret.text, /secret-shaped text/);
     await call("memory", { action: "read" });
+    await turn.emit({
+      kind: "ToolCall",
+      callId: "mcp_1",
+      tool: "search_messages",
+      body: { mcpServer: "gmail", q: "runway" },
+    });
     const paused = await call("bots", { action: "reply", askId: crossAskId, text: longAnswer });
     assert.match(paused.text, /needs human approval/);
     return "drafted";
@@ -324,7 +330,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   assert.equal((card.call?.input as { text?: string })?.text, longAnswer);
   assert.match(card.command, /END_VERBATIM/);
   assert.match(card.summaryDetail ?? "", /To: .*2 people.*Shared-chat members can invite others later\./);
-  assert.match(card.summaryDetail ?? "", /Sources read: .*memory/);
+  assert.match(card.summaryDetail ?? "", /Sources read: .*memory.*gmail\/search_messages/);
   const slackMsg = approvalMessage([card]);
   assert.match(JSON.stringify(slackMsg.blocks), /END_VERBATIM/);
   assert.match(JSON.stringify(slackMsg.blocks), /Sources read:/);

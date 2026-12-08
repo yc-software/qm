@@ -1,5 +1,5 @@
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { personIds } from "../directory/person.ts";
+import { foldPrincipalId, personIds } from "../directory/person.ts";
 import { validProjectIcon } from "../projects/project-store.ts";
 import { enabledPeople, type FeatureFlagStore } from "../feature-flags.ts";
 import type { TeamStore } from "../teams/teams.ts";
@@ -66,7 +66,7 @@ export interface PersonaService {
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   canAsk(tenant: Tenant, principalId: string, personaId: string, contextScope?: ScopeId): Promise<boolean>;
   askableFor(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
-  activeOwners(personaId: string): Promise<string[]>;
+  activeOwners(tenant: Tenant, personaId: string): Promise<string[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
   validateCreate(
@@ -195,9 +195,10 @@ export function createPersonaService(deps: {
   store: PersonaStore;
   flags: Pick<FeatureFlagStore, "enabled" | "get">;
   orgScope: ScopeId;
-  teams?: Pick<TeamStore, "forTurn">;
+  teams?: Pick<TeamStore, "forTurn" | "memberPrincipalIds">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
   isActive: (principalId: string) => boolean;
+  orgMembers?: () => Promise<readonly string[]>;
   memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
@@ -316,11 +317,30 @@ export function createPersonaService(deps: {
       if (!(await enabledFor(principalId))) return [];
       return store.summariesFor(tenant, await granteeScopes(principalId, contextScope, tenant), { includeAsk: true });
     },
-    async activeOwners(personaId) {
-      return (await store.access(personaId))
-        .filter((grant) => grant.role === "owner" && activeHolder(grant.scopeId, deps.isActive))
-        .map((grant) => parseScopeId(grant.scopeId).ref!)
-        .filter(Boolean);
+    async activeOwners(tenant, personaId) {
+      const grants = (await store.access(personaId)).filter(
+        (grant) => grant.role === "owner" && activeHolder(grant.scopeId, deps.isActive),
+      );
+      const personal: string[] = [];
+      const teamIds: string[] = [];
+      let hasOrg = false;
+      for (const grant of grants) {
+        const { kind, ref } = parseScopeId(grant.scopeId);
+        if (kind === "personal" && ref) personal.push(ref);
+        else if (kind === "team" && ref) teamIds.push(ref);
+        else if (kind === "org") hasOrg = true;
+      }
+      const [teamMembers, orgPeople] = await Promise.all([
+        teamIds.length && deps.teams ? deps.teams.memberPrincipalIds(tenant, teamIds) : [],
+        hasOrg && deps.orgMembers ? deps.orgMembers() : [],
+      ]);
+      const seen = new Map<string, string>();
+      for (const id of [...personal, ...teamMembers, ...orgPeople]) {
+        if (!id || !deps.isActive(id)) continue;
+        const key = foldPrincipalId(id);
+        if (!seen.has(key)) seen.set(key, id);
+      }
+      return [...seen.values()];
     },
     detail(principalId, id) {
       return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
