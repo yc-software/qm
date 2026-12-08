@@ -10,7 +10,7 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
-import { createSteering } from "./decisions/steer.ts";
+import { builtInSteerRule, createSteering, STEER_GATEWAY_PROVIDER } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
@@ -1570,7 +1570,12 @@ export function buildApp(
   const decisionBackend =
     overrides.decisionBackend ??
     createDecisionBackend({
-      providers: (tenant, ids) => decisions.providers(tenant, ids),
+      providers: async (tenant, ids) => {
+        const saved = await decisions.providers(tenant, ids);
+        return ids.includes(STEER_GATEWAY_PROVIDER.id) && !saved.some((p) => p.id === STEER_GATEWAY_PROVIDER.id)
+          ? [...saved, STEER_GATEWAY_PROVIDER]
+          : saved;
+      },
       ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
       credential: async (slug) => {
         const rec = keychain
@@ -2354,7 +2359,10 @@ export function buildApp(
       ? {
           replyCheck: createReplyCheck(decisions, decide),
           decide,
-          steer: createSteering(decisions, decisionBackend, auditLog),
+          steer: createSteering(decisions, decisionBackend, auditLog, () => {
+            const model = modelRoutes.gateway?.models[modelRoutes.utilityModelId()];
+            return model ? builtInSteerRule(model) : undefined;
+          }),
         }
       : {}),
     environments,

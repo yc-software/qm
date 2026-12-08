@@ -4,7 +4,15 @@ import type { AuditLog } from "../audit/audit-log.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
 import { withTimeout } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
-import { errorChain, MAX_STATE_CHARS, runHook, type DecisionBackend, type DecisionQuestion } from "./decisions.ts";
+import {
+  errorChain,
+  MAX_STATE_CHARS,
+  runHook,
+  type DecisionBackend,
+  type DecisionProvider,
+  type DecisionQuestion,
+  type DecisionRule,
+} from "./decisions.ts";
 import { auditDecision, hookSignal, type DecisionTurn } from "./hooks.ts";
 import type { DecisionStore } from "./store.ts";
 
@@ -34,6 +42,28 @@ const RECENT_MESSAGES = 80;
 const BASIS_CHARS = 2_500;
 const SINCE_CHARS = MAX_STATE_CHARS - BASIS_CHARS - 500;
 const guideId = (g: Guardrail) => `guardrail ${g.id}`;
+
+export const STEER_GATEWAY_PROVIDER: DecisionProvider = { id: "steer-gateway", protocol: "chat-completions" };
+
+export const builtInSteerRule = (model: string): DecisionRule => ({
+  id: "steer-guardrails",
+  hook: "steer",
+  question:
+    "Has the work changed since guardrails were last chosen, so that rules not yet in the agent's context may apply?",
+  options: {
+    same: {
+      action: "keep",
+      description: "The same work, or routine steps within it such as reading files or running tests",
+    },
+    changed: {
+      action: "select",
+      description: "The person changed the goal, or the agent moved to a different kind of work or part of the system",
+    },
+  },
+  model: { provider: STEER_GATEWAY_PROVIDER.id, model },
+  mode: "enforce",
+  onError: "same",
+});
 
 export function parseGuardrails(markdown: string, source: string): Guardrail[] {
   const tokens = marked.lexer(markdown).filter((token) => token.type !== "space");
@@ -110,9 +140,12 @@ export function createSteering(
   store: Pick<DecisionStore, "rules"> | undefined,
   backend: DecisionBackend,
   audit: AuditLog,
+  builtIn: () => DecisionRule | undefined = () => undefined,
 ) {
   return async (turn: DecisionTurn, guardrails: () => Promise<Guardrail[]>): Promise<Steer | undefined> => {
-    const rules = (await store?.rules(turn.tenant, "steer")) ?? [];
+    const saved = (await store?.rules(turn.tenant, "steer")) ?? [];
+    const fallback = saved.length ? undefined : builtIn();
+    const rules = fallback ? [fallback] : saved;
     if (!rules.length) return undefined;
     let candidates: Promise<Guardrail[]> | undefined;
     return async (messages, selecting) => {
@@ -121,7 +154,6 @@ export function createSteering(
       const shown = new Set(messages.flatMap(guidesOf));
       const last = messages.findLastIndex((m) => guidesOf(m).includes(CHOSEN));
       if (last === messages.length - 1) return undefined;
-      let enforce = rules.some((r) => r.mode === "enforce");
       if (last >= 0) {
         const inContext = all.filter((g) => shown.has(guideId(g)));
         const state = [
@@ -138,7 +170,6 @@ export function createSteering(
         for (const result of results) auditDecision(audit, "steer", result, turn);
         const selecting = results.filter((r) => r.action === "select" && !r.error);
         if (!selecting.length) return undefined;
-        enforce = selecting.some((r) => r.mode === "enforce");
       }
       const open = all.filter((g) => !shown.has(guideId(g)));
       selecting?.();
@@ -151,7 +182,7 @@ export function createSteering(
             tenant: turn.tenant,
             questions: Object.fromEntries(open.map((g, i) => [`g${i}`, question(g)])),
             state: piGoalWork(messages.slice(-RECENT_MESSAGES), MAX_STATE_CHARS).toWellFormed(),
-            model: (rules.find((r) => r.mode === "enforce") ?? rules[0]!).model,
+            model: rules[0]!.model,
             signal: hookSignal(turn, SELECT_TIMEOUT_MS),
           });
           open.forEach((g, i) => {
@@ -164,7 +195,6 @@ export function createSteering(
           failed.push(errorChain(e));
         }
       const error = open.length > 0 && !Object.keys(yes).length;
-      const outcome = enforce ? "injected" : "observed";
       const picks = open.filter((g) => (yes[g.id] ?? 0) >= PICK_AT).sort((a, b) => yes[b.id]! - yes[a.id]!);
       audit.record(turn.tenant, {
         at: Date.now(),
@@ -172,7 +202,7 @@ export function createSteering(
         action: "steering.select",
         resource: "steer",
         scopeLabel: turn.scopeLabel,
-        status: error ? "error" : outcome,
+        status: error ? "error" : "injected",
         detail: JSON.stringify({
           trigger: last >= 0 ? "changed" : "first",
           ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
@@ -183,7 +213,7 @@ export function createSteering(
           ...(failed.length ? { failed } : {}),
         }),
       });
-      return enforce && picks.length
+      return picks.length
         ? { text: render(picks, packRead(messages)), guides: [CHOSEN, ...picks.map(guideId)] }
         : { text: "", guides: [CHOSEN] };
     };

@@ -17,6 +17,7 @@ import {
 } from "../src/decisions/decisions.ts";
 import { createDecisionBackend } from "../src/decisions/providers.ts";
 import { withModelRequestContext } from "../src/model/request-context.ts";
+import { builtInSteerRule } from "../src/decisions/steer.ts";
 import { turnStartState } from "../src/decisions/hooks.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
@@ -69,6 +70,10 @@ test("parseDecisionRule validates hooks, options, actions, onError, provider and
   assert.match(err(parse(injection())), /tool_response is not available yet/);
   assert.deepEqual(parse(route()), { rule: route() });
   assert.match(err(parse({ ...route(), mode: "sometimes" })), /mode must be one of off, observe, enforce/);
+  assert.match(
+    err(parse({ ...builtInSteerRule("m"), model: { provider: "gw", model: "m" }, mode: "observe" })),
+    /steer rules are enforce or off/,
+  );
   assert.match(err(parse({ ...route(), hook: "nope" })), /hook/);
   assert.match(err(parse({ ...route(), onError: "maybe" })), /onError/);
   assert.match(

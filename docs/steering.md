@@ -6,9 +6,11 @@ never blocks, approves or changes a tool call, and any failure adds nothing.
 
 ## Turning it on
 
-Steering runs only for people with the `auto_pilot` feature flag on (Settings → Feature flags),
-and only when an org admin has saved a decision rule at the `steer` hook (Settings → Decision rules,
-or the `decisions` admin resource). The rule asks whether the work has changed
+Steering runs for everyone with the `auto_pilot` feature flag on (Settings → Feature flags). With
+no rule saved at the `steer` hook, QM uses the built-in rule below, asking the deployment's utility
+model through the model gateway; a deployment without a gateway needs a saved rule. An org admin can
+replace it by saving a rule at the `steer` hook (Settings → Decision rules, or the `decisions` admin
+resource), for example to use another classifier. The rule asks whether the work has changed
 since guardrails were last chosen; its `keep` option means no, its `select` option means yes,
 and `onError` must name the `keep` option.
 
@@ -28,14 +30,14 @@ and `onError` must name the `keep` option.
     }
   },
   "model": { "provider": "<decision provider>", "model": "<classifier>" },
-  "mode": "observe",
+  "mode": "enforce",
   "onError": "same"
 }
 ```
 
-- `observe` chooses guardrails and records the choice in the audit log without showing the agent anything.
-- `enforce` adds the chosen guardrails to the agent's context.
-- `off`, or no rule, turns steering off for everyone, flag or not.
+- `enforce` adds the chosen guardrails to the agent's context. Steering only adds context, so a
+  steer rule cannot be set to `observe`.
+- The flag is the off switch: a saved steer rule set to `off` falls back to the built-in rule.
 
 ## What it does
 

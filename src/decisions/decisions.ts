@@ -132,6 +132,10 @@ export function parseDecisionRule(
   if (typeof r.question !== "string" || !r.question.trim()) return { error: `${r.id}: question is required` };
   if (!DECISION_MODES.includes(r.mode as DecisionRule["mode"]))
     return { error: `${r.id}: mode must be one of ${DECISION_MODES.join(", ")}` };
+  if (r.hook === "steer" && r.mode === "observe")
+    return {
+      error: `${r.id}: steer rules are enforce or off; steering only adds guardrails to context, so there is nothing to observe`,
+    };
   if (typeof r.options !== "object" || r.options === null || Array.isArray(r.options))
     return { error: `${r.id}: options must be an object` };
   const options: Record<string, DecisionOption> = {};
@@ -219,7 +223,7 @@ export function checkRuleSet(all: readonly DecisionRule[]): string | undefined {
   for (const [i, r] of rules.entries()) {
     const clash = acts(r).find((a) => rules.some((o, j) => j < i && o.hook === r.hook && acts(o).includes(a)));
     if (clash)
-      return `${r.id}: ${r.hook} allows one enforcing rule per action, and another already uses ${clash}; set one to observe`;
+      return `${r.id}: ${r.hook} allows one enforcing rule per action, and another already uses ${clash}; set one to ${r.hook === "steer" ? "off" : "observe"}`;
   }
   const text = rules.reduce(
     (n, r) => n + r.question.length + Object.values(r.options).reduce((m, o) => m + o.description.length, 0),
