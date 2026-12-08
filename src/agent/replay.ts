@@ -22,7 +22,7 @@ import {
 } from "../sessions/items.ts";
 import { deliveryNote } from "../core/attachments.ts";
 import { goalCancelledNote } from "./goal.ts";
-import { messageRevision, renderMessageRevision } from "../slack/message-revisions.ts";
+import { messageRevision, renderMessageRevision } from "../sessions/message-revisions.ts";
 import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
 import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";

@@ -7,6 +7,7 @@ import { starterActivities } from "../../suggestions/company-seeds.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
+import { workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgScope } from "./shared.ts";
 import { modelAuthStatus } from "./user-model-auth.ts";
@@ -45,7 +46,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
-  if (notifications && ctx.deps.apns) permissions.push("push");
+  if (ctx.deps.apns) permissions.push("push");
   return permissions;
 }
 
@@ -54,17 +55,21 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
-  const [permissions, slack, auth, branding, starters, teammate, hasSentWebMessage] = await Promise.all([
-    permissionsOf(ctx, user),
-    app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
-    modelAuthStatus(deps, user),
-    resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
-    starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
-    deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
-    deps.sessions
-      .personHasSentWebMessage(tenantOf(ctx), personIds(user))
-      .catch(swallowAs("web: /me web message history", true)),
-  ]);
+  const [permissions, slack, slackInstalled, auth, branding, starters, teammate, hasSentWebMessage] = await Promise.all(
+    [
+      permissionsOf(ctx, user),
+      app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
+      workspaceSlackConfigured(deps, tenantOf(ctx).id).catch(swallowAs("web: /me slack installation", false)),
+      modelAuthStatus(deps, user),
+      resolveBranding(deps.config, orgScope(deps), deps.brandingDefault),
+      starterActivities({ ...deps, fallback: config.suggestedActivities }, orgScope(deps)),
+      deps.directory.teammateName(tenantOf(ctx), user).catch(swallowAs("web: /me teammate", null)),
+      deps.sessions
+        .personHasSentWebMessage(tenantOf(ctx), personIds(user))
+        .catch(swallowAs("web: /me web message history", true)),
+    ],
+  );
+  const slackConnected = Boolean(slackInstalled);
   const generated = Boolean(deps.suggestedActivities);
   return sendJson(res, 200, {
     user,
@@ -77,6 +82,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     mode: "portal",
     slackWorkspaceUrl: slack.workspaceUrl,
     slackAppIconUrl: slack.appIconUrl,
+    ...(slackConnected ? { slackConnected: true } : {}),
     chatSurfaces: app.chatSurfaces(),
     individualModelAuth: auth.individualModelAuth,
     modelAuthConnected: auth.connections.some(

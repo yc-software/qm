@@ -9,7 +9,7 @@ import { getRuntimeConfig, type RuntimeConfig } from "./runtime-config-cache.ts"
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { createFileDragState } from "./file-drag";
 import type { Attachment } from "@earendil-works/pi-web-ui";
-import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems, type DropEntryLike } from "./folder-drop";
+import { carriesFiles, dropContents, folderDropMessage, folderToZipFile, type DropEntryLike } from "./folder-drop";
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -44,6 +44,7 @@ import {
   type ApprovalDecision,
   type AssistantWork,
   type CoreAttachment,
+  type CoreSession,
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
@@ -66,7 +67,7 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
+import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
@@ -88,6 +89,9 @@ import {
 } from "./composer-loadout";
 
 import { createModelPicker } from "./model-picker";
+import { createMentionAdds } from "./mention-add";
+import { addToChat, peopleNames, type ChatMember } from "./members";
+import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
 import { sendToNewChat } from "./bot-chat";
@@ -285,6 +289,30 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function fireArmed(): boolean {
     return ctx.chat.state.fireAndForget && canFireAndForget();
+  }
+
+  const mentionAdds = createMentionAdds(
+    () => ctx.chat.state,
+    () => focusComposerEnd(),
+  );
+
+  function mentionsOn(): boolean {
+    return (
+      !options.slack &&
+      !options.prepareSubmit &&
+      !ctx.chat.state.ephemeral &&
+      !ctx.chat.state.forkSession?.sideChat &&
+      !fireArmed() &&
+      !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
+    );
+  }
+
+  function wired(text: string): string {
+    return mentionsOn() ? mentionAdds.wire(text) : text;
+  }
+
+  function pendingAdds(): ChatMember[] {
+    return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
   }
 
   function persistDraft(): void {
@@ -743,6 +771,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           value: composerState.draft,
           placeholder,
           disabled: inputBlocked,
+          mentions: mentionsOn() ? mentionAdds.source : undefined,
           onInput: (e) => onDraftInput(e, agent),
           onKeydown: (e) => onComposerKeydown(e, agent),
           onPaste: (e) => void onComposerPaste(e, agent),
@@ -1552,7 +1581,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function queueDraft(agent: Agent, flipSteer = false): Promise<void> {
     const threadRef = ctx.chat.state.threadRef;
-    const text = composerState.draft.trim();
+    const typed = composerState.draft.trim();
+    const text = wired(typed);
     const staged = composerState.attachments;
     if ((!text && !staged.length) || !threadRef) return;
     clearActiveDraft();
@@ -1568,12 +1598,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const transientIds = new Set(skipped.filter((s) => !s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const sendable = staged.filter((a) => !droppedIds.has(a.id));
     if ((!text && !uploaded.length) || transientIds.size) {
-      if (stillHere()) restoreStagedOnFailure(text, sendable, composerState.error || "Could not queue the files.");
+      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error || "Could not queue the files.");
       return ctx.chat.drawActiveChat(agent);
     }
     const steer = willSteer(agent, flipSteer);
     if (!(await enqueueTurn(agent, threadRef, text, uploaded, queuedFilesKey(sendable), steer, sendable))) {
-      if (stillHere()) restoreStagedOnFailure(text, sendable, composerState.error);
+      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error);
     }
     ctx.chat.drawActiveChat(agent);
   }
@@ -1771,6 +1801,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendPromptNow(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     if (!composerCanSend()) return;
+    const adds = pendingAdds();
+    const adding = adds.length ? await mentionAdds.confirm(adds) : "skip";
+    if (adding === "cancel") return;
+    if (adding === "add") return addThenSend(agent, adds, flipSteer, fromKey);
     if (composerState.pasteView) closePasteView(agent);
     if (agent.state.isStreaming) return queueDraft(agent, flipSteer);
     const draft = composerState.draft.trim();
@@ -1783,15 +1817,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (declining.length) declineOnSend(agent, declining);
     if (fireArmed()) return fireAway(agent, draft);
     const bot = canRouteToBot() ? botRoute.target() : null;
-    if (bot) return sendToBot(agent, bot, draft);
+    if (bot) return sendToBot(agent, bot, wired(draft));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
       !sideChat.expanded &&
       !agent.state.messages.length &&
       (options.includeSideChatExcerpt?.() ?? true)
-        ? sideChatExcerpt(sideChat.quote) + draft
-        : draft;
+        ? sideChatExcerpt(sideChat.quote) + wired(draft)
+        : wired(draft);
     const submit = options.prepareSubmit?.();
     if (submit) {
       const selection = submission();
@@ -1817,6 +1851,32 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
+  }
+
+  async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
+    const draft = wired(composerState.draft);
+    const attachments = [...composerState.attachments];
+    let started: CoreSession | null;
+    submitting = true;
+    composerState.error = "";
+    composerState.note = `Adding ${peopleNames(people)}…`;
+    ctx.chat.drawActiveChat(agent);
+    try {
+      started = await addToChat(ctx.chat.state.sessionId, people);
+    } catch (error) {
+      reportHandledError("web:mention_add", error);
+      composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
+      return;
+    } finally {
+      submitting = false;
+      composerState.note = "";
+      ctx.chat.drawActiveChat();
+    }
+    mentionAdds.forget();
+    if (!started) return sendPromptNow(agent, flipSteer, fromKey);
+    clearActiveDraft();
+    void refreshSessions();
+    await sendInStartedChat(started, draft, attachments);
   }
 
   function submission(): ComposerSubmission {
@@ -1945,7 +2005,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
       { role?: string; sendBlocked?: string; errorMessage?: string } | undefined;
-    if (last?.role !== "assistant" || last.sendBlocked !== "pending_approval") return;
+    if (last?.role !== "assistant" || !last.sendBlocked) return;
     if (agent !== ctx.chat.state.agent) {
       if (sentFromThread && !ctx.chat.state.ephemeral) saveDraft(sentFromThread, text);
       return;
@@ -2099,31 +2159,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerState.attachments = [...composerState.attachments, ...loaded];
       if (plan.note) composerState.error = plan.note;
     } catch (err) {
-      let message: string;
-      if (err instanceof FolderDropError) message = err.message;
-      else if (isFolderReadError(err))
-        message = "That drop included a folder this browser can't read. Zip it and drop the archive instead.";
-      else message = errMessage(err, "Could not attach that file.");
-      composerState.error = combineNote(plan.note ?? "", message);
+      composerState.error = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
     } finally {
       composerState.processingFiles = false;
       ctx.chat.drawActiveChat(agent);
     }
   }
 
-  function dragHasFiles(e: DragEvent): boolean {
-    const types = e.dataTransfer?.types;
-    return types ? Array.from(types).includes("Files") : false;
-  }
-
   function onDragEnter(e: DragEvent): void {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     fileDrag.enter(e);
   }
 
   function onDragOver(e: DragEvent): void {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
   }
@@ -2133,11 +2183,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function onDrop(e: DragEvent, agent: Agent): Promise<void> {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     fileDrag.reset();
-    const { files, folders } = splitDropItems(Array.from(e.dataTransfer?.items ?? []));
-    if (!files.length && !folders.length) files.push(...Array.from(e.dataTransfer?.files ?? []));
+    const { files, folders } = dropContents(e.dataTransfer);
     ctx.chat.drawActiveChat(agent);
     await addFiles(files, agent, folders);
   }

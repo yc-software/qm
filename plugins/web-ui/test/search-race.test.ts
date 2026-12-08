@@ -7,11 +7,19 @@ let requests: Pending[] = [];
 let titleRequests: Pending[] = [];
 let resourceRequests: Pending[] = [];
 let opened: string[] = [];
+let reads: string[] = [];
+let release = () => {};
+let held = Promise.resolve();
+const hold = () => {
+  held = new Promise((resolve) => (release = resolve));
+};
+const shown = () => [reads, location.pathname, Boolean(document.querySelector(".readonly-chat"))];
 const sessions = ["old", "document", "first", "second", "chat", "chat1"].map((id) => ({
   id,
   threadRef: `web:tester:${id}`,
   scopeId: "personal:tester",
   title: id,
+  createdAt: 1,
 }));
 const runtimeConfig = {
   scopeId: "personal:tester",
@@ -37,11 +45,17 @@ const env = await browserEnv({
         }),
       );
     const id = path.match(/^\/api\/sessions\/([^/?]+)\?/)?.[1];
-    if (id) opened.push(id);
+    if (id && !document.querySelector(".chat-search-input")) opened.push(id);
     if (path.startsWith("/api/runtime-config")) return Promise.resolve(Response.json(runtimeConfig));
     if (path.endsWith("/approvals")) return Promise.resolve(Response.json({ approvals: [] }));
     if (path.startsWith("/api/sessions?")) return Promise.resolve(Response.json({ sessions }));
-    if (id) return Promise.resolve(Response.json({ session: sessions.find((s) => s.id === id), items: [] }));
+    if (id) {
+      reads.push(id);
+      return held.then(() => {
+        init?.signal?.throwIfAborted();
+        return Response.json({ session: sessions.find((s) => s.id === id), items: [] });
+      });
+    }
     return Promise.resolve(Response.json({}));
   },
 });
@@ -66,6 +80,7 @@ beforeEach(async () => {
   titleRequests = [];
   resourceRequests = [];
   opened = [];
+  reads = [];
   document.body.innerHTML = '<div id="app"></div><main></main>';
   env.vite.moduleGraph.invalidateAll();
   const { appState } = await env.vite.ssrLoadModule("/src/shell.ts");
@@ -93,14 +108,11 @@ const press = (key: string, init: KeyboardEventInit = {}) =>
   input()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
 const close = () => press("Escape");
 const results = () => document.querySelector(".chat-search-results")?.textContent ?? "";
-const chatRows = () =>
-  [...document.querySelectorAll(".chat-search-row")]
-    .filter((row) => row.querySelector(".chat-search-who.user, .chat-search-who.agent"))
-    .map((row) => row.querySelector(".chat-search-snippet")!.textContent);
-const resourceRows = () =>
-  [...document.querySelectorAll(".chat-search-row:not(.chat-search-ask)")]
-    .filter((row) => !row.querySelector(".chat-search-who.user, .chat-search-who.agent"))
-    .map((row) => row.querySelector(".chat-search-snippet")!.textContent);
+const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent);
+const chatRows = () => texts(".chat-search-row.hit .chat-search-snippet");
+const chatTitles = () => texts(".chat-search-row.chat .chat-search-title");
+const resourceRows = () => texts(".chat-search-row.resource .chat-search-title");
+const searching = /Searching messages…/;
 const asked = () => document.querySelector("main")!.textContent!.includes("Find the chat");
 const hit = (sessionId: string) => ({ sessionId, entryType: "user", snippet: `${sessionId} text`, createdAt: 1 });
 const resource = (title: string) => ({ kind: "skills", id: title.toLowerCase(), title, snippet: "" });
@@ -116,12 +128,12 @@ for (const outcome of ["resolve", "reject"] as const) {
     await settle();
     assert.deepEqual(chatRows(), []);
     assert.doesNotMatch(results(), /Search failed/);
-    assert.match(results(), /Searching…/);
+    assert.match(results(), searching);
     await fire();
     requests[1]!.resolve({ hits: [hit("document")] });
     await settle();
     assert.deepEqual(chatRows(), ["document text"]);
-    assert.doesNotMatch(results(), /Searching…/);
+    assert.doesNotMatch(results(), searching);
   });
 }
 
@@ -151,9 +163,10 @@ test("closing and reopening cannot accept a previous request", async () => {
   await settle();
   assert.deepEqual(chatRows(), []);
   assert.equal(input()!.value, "");
+  assert.deepEqual(chatTitles(), ["old", "document", "first", "second", "chat", "chat1"]);
   press("Enter");
   await settle();
-  assert.deepEqual(opened, []);
+  assert.equal(opened[0], "old");
 });
 
 test("clearing the query cancels pending and in-flight searches", async () => {
@@ -166,14 +179,11 @@ test("clearing the query cancels pending and in-flight searches", async () => {
   requests[0]!.resolve({ hits: [hit("old")] });
   await settle();
   assert.deepEqual(chatRows(), []);
-  assert.doesNotMatch(results(), /Searching…/);
-  press("Enter");
-  await settle();
-  assert.deepEqual(opened, []);
+  assert.doesNotMatch(results(), searching);
 });
 
 test("Enter while searching does not start an unintended agent conversation", async () => {
-  type("document");
+  type("zzq");
   press("Enter");
   await settle();
   assert.equal(asked(), false);
@@ -202,6 +212,7 @@ test("chats come before resources and offset resource selection correctly", asyn
   requests[2]!.resolve({ hits: [hit("chat1")] });
   await settle();
   press("ArrowDown");
+  press("ArrowDown");
   press("Enter");
   await settle();
   assert.deepEqual(opened, ["/skills/skill", "chat1", "/skills/skill"]);
@@ -211,8 +222,7 @@ test("chats come before resources and offset resource selection correctly", asyn
   resourceRequests[3]!.resolve({ hits: [resource("Skill")], failed: [] });
   requests[3]!.resolve({ hits: [hit("chat1")] });
   await settle();
-  press("ArrowDown");
-  press("ArrowDown");
+  for (let i = 0; i < 3; i++) press("ArrowDown");
   press("Enter");
   await settle();
   assert.equal(asked(), true);
@@ -224,14 +234,16 @@ test("title matches render before message search returns and stay first", async 
   resourceRequests[0]!.resolve({ hits: [resource("Skill")], failed: [] });
   titleRequests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }] });
   await settle();
-  assert.deepEqual(chatRows(), ["first title"]);
-  assert.match(results(), /Searching…/);
+  assert.deepEqual(chatTitles(), ["first"]);
+  assert.equal(document.querySelector(".chat-search-row.chat .chat-search-title")!.getAttribute("dir"), "auto");
+  assert.match(results(), searching);
   const rows = [...document.querySelectorAll(".chat-search-row")].map((row) => row.textContent ?? "");
-  assert.ok(rows.findIndex((t) => t.includes("first title")) < rows.findIndex((t) => t.includes("Skill")));
+  assert.ok(rows.findIndex((t) => t.includes("first")) < rows.findIndex((t) => t.includes("Skill")));
   requests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title", snippet: "first title" }, hit("second")] });
   await settle();
-  assert.deepEqual(chatRows(), ["first title", "second text"]);
-  assert.doesNotMatch(results(), /Searching…/);
+  assert.deepEqual(chatTitles(), ["first", "second"]);
+  assert.deepEqual(chatRows(), ["second text"]);
+  assert.doesNotMatch(results(), searching);
   press("Enter");
   await settle();
   assert.deepEqual(opened, ["first"]);
@@ -262,6 +274,15 @@ test("a late title reply cannot replace finished message results", async () => {
   assert.deepEqual(chatRows(), ["second text"]);
 });
 
+test("a hit row starts its snippet near the match", async () => {
+  type("zzq");
+  await fire();
+  requests[0]!.resolve({ hits: [{ ...hit("first"), snippet: `${"filler ".repeat(30)}zzq found` }] });
+  await settle();
+  assert.equal(document.querySelector(".chat-search-snippet mark")!.textContent, "zzq");
+  assert.ok(chatRows()[0]!.startsWith("…") && chatRows()[0]!.indexOf("zzq") < 30);
+});
+
 test("resources are capped per kind", async () => {
   type("zzq");
   await fire();
@@ -286,7 +307,7 @@ test("chat results do not wait for resource results, and stale resource replies 
   resourceRequests[1]!.resolve({ hits: [resource("New")], failed: [] });
   await settle();
   assert.deepEqual(resourceRows(), ["New"]);
-  assert.match(results(), /Searching…/);
+  assert.match(results(), searching);
 });
 
 test("closing search aborts both requests and prevents old resources reappearing after reopen", async () => {
@@ -306,7 +327,7 @@ for (const navigate of [false, true]) {
     await fire();
     requests[0]!.resolve({ hits: [hit("first"), hit("second")] });
     await settle();
-    if (navigate) press("ArrowDown");
+    if (navigate) for (let i = 0; i < 2; i++) press("ArrowDown");
     resourceRequests[0]!.resolve({ hits: [resource("One"), resource("Two")], failed: [] });
     await settle();
     press("Enter");
@@ -325,6 +346,7 @@ for (const first of ["chats", "resources"] as const) {
     else resourceRequests[0]!.resolve(resources);
     await settle();
     press("ArrowDown");
+    if (first === "chats") press("ArrowDown");
     if (first === "chats") resourceRequests[0]!.resolve(resources);
     else requests[0]!.resolve(chats);
     await settle();
@@ -342,4 +364,46 @@ test("initial resources select the first result instead of retaining the default
   await settle();
   press("Enter");
   assert.deepEqual(opened, ["/skills/resource"]);
+});
+
+test("Enter on a chat whose preview is still loading opens it from that one read", async () => {
+  hold();
+  await fire();
+  press("Enter");
+  release();
+  await fire();
+  assert.deepEqual(shown(), [["old"], "/s/old", true]);
+});
+
+test("clicking a row whose peek is still loading opens it from that one read", async () => {
+  close();
+  const { appState } = await env.vite.ssrLoadModule("/src/shell.ts");
+  const { renderList } = await env.vite.ssrLoadModule("/src/sessions.ts");
+  appState.listEl = document.querySelector("#app");
+  renderList();
+  const row = document.querySelector<HTMLElement>('[data-session-id="first"] .session')!;
+  hold();
+  row.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  row.click();
+  release();
+  await fire();
+  assert.deepEqual(shown(), [["first"], "/s/first", true]);
+});
+
+test("clicking a row whose peek already loaded reads it again", async () => {
+  close();
+  const { appState } = await env.vite.ssrLoadModule("/src/shell.ts");
+  const { renderList } = await env.vite.ssrLoadModule("/src/sessions.ts");
+  appState.listEl = document.querySelector("#app");
+  renderList();
+  const row = document.querySelector<HTMLElement>('[data-session-id="second"] .session')!;
+  row.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await fire();
+  row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  row.click();
+  await fire();
+  assert.deepEqual(shown(), [["second", "second"], "/s/second", true]);
 });

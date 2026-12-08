@@ -356,11 +356,14 @@ authentication failure, and impersonation.
 
 ## Personal AI accounts
 
-Open **Settings → AI access**, or use the account label beside the model picker.
-Choose Company, Claude, or ChatGPT / Codex. Sign in with your subscription
-or use the secondary API-key option; connecting automatically selects that account. **Company access** switches back without disconnecting
-personal credentials. The choice is durable per person and applies to their human
-chat turns on the web and in Slack; background tasks retain company access.
+Open **Settings → AI access** and choose Company access, Claude, or ChatGPT / Codex.
+Choosing an account that is not connected opens its sign-in in place: sign in with your
+subscription or use the secondary API-key option; connecting automatically selects that
+account. **Company access** switches back without disconnecting personal credentials.
+Disconnecting the account in use falls back to company access, or to the other connected
+account when the organization requires a personal one. The choice is durable per person and
+applies to their human chat turns on the web and in Slack; background tasks retain company
+access.
 
 A submitted turn keeps its account choice, so switching affects new turns. Personal
 access failures do not retry on company credentials. Messages using a different

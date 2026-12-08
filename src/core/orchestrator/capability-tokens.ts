@@ -1,6 +1,7 @@
 import { maxHeaderSize } from "node:http";
 import { CAPABILITY_HEADER, SANDBOX_MODEL_PREFIX } from "../../api/contract.ts";
 import {
+  AUTO_PILOT_REVIEW_AUD,
   BROWSER_MODEL_AUD,
   CAPABILITY_TTL_MS,
   CapabilityClaimsTooLarge,
@@ -64,6 +65,7 @@ export interface CapabilityTurn {
   sessionAuth: { account: NonNullable<CapabilityClaims["browserAccount"]> } | undefined;
   connectorEnv: Record<string, string>;
   turnContextBlocks: SystemContextBlocks;
+  reviewGate: boolean;
 }
 
 export async function mintTurnCapabilities(turn: CapabilityTurn) {
@@ -262,6 +264,12 @@ async function mintControlPlaneTokens(
           aud: OAUTH_CONSENT_AUD,
           exp: sandboxTokenExpiry,
         },
+        deps.capabilitySecret ?? deps.signingSecret,
+        deps.capabilityTokenCompression,
+      );
+    if (turn.reviewGate)
+      connectorEnv.AUTO_PILOT_REVIEW_TOKEN = await mintCapabilityToken(
+        { ...scopeAttestation, aud: AUTO_PILOT_REVIEW_AUD, exp: sandboxTokenExpiry },
         deps.capabilitySecret ?? deps.signingSecret,
         deps.capabilityTokenCompression,
       );

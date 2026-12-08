@@ -415,7 +415,9 @@ async function fixture(
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
         ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
-        ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
+        ...(options.webUiPublicUrl
+          ? { webUiPublicUrl: options.webUiPublicUrl, chatWebUrl: options.webUiPublicUrl }
+          : {}),
         ...(options.personaApp ? { accountId: `persona:${options.personaApp}`, personaId: options.personaApp } : {}),
       },
       core,
@@ -1347,8 +1349,8 @@ test("an unaddressed top-level channel message is mirrored but never becomes a t
   }
 });
 
-test("a group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
-  const f = await fixture();
+test("a persona app's group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
+  const f = await fixture({ personaApp: "p1" });
   try {
     f.client.channelsById.set("G1", { id: "G1", name: "", is_member: true, is_private: true, is_mpim: true });
     f.client.membersByChannel.set("G1", ["U1", "U2", "UBOT"]);

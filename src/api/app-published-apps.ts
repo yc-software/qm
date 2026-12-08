@@ -3,16 +3,22 @@ import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../admin/invite-
 import { appShareScope } from "../deploy/email-access.ts";
 import { errMessage } from "../util/errors.ts";
 import { DeployAccessError, type Reach } from "../deploy/deploy-service.ts";
-import { mintDeployGitAccess } from "../deploy/access-token.ts";
+import { mintDeployGitAccess, RENDER_DEPLOY_PRINCIPAL_PREFIX, type DeployGitAccess } from "../deploy/access-token.ts";
 import { ensureSeededApp } from "../deploy/seeded-apps.ts";
+import { selfReadAudience } from "../auth/self-read-audience.ts";
+import {
+  hydrateCapabilityMembers,
+  scopeAuthorizationClaims,
+  type CapabilityClaims,
+  type ScopeAuthorizationClaims,
+} from "../auth/capability-token.ts";
 
 import type { Tenant } from "../tenants/context.ts";
-import type { App, AppDeps, ViewerApp } from "./app-types.ts";
+import type { App, AppDeps, AppGitCaller, AppGitUrl, AppGitUrlOptions, ViewerApp } from "./app-types.ts";
 import { appView } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
-import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { appSubdomainUrlOf, type PublishedApp } from "../deploy/deploy-store.ts";
-import { personalScope } from "../types.ts";
+import { parseScopeId, personalScope } from "../types.ts";
 
 export function createAppMethods(
   deps: AppDeps,
@@ -60,7 +66,16 @@ export function createAppMethods(
   | "resolveEnvironmentByName"
   | "attachScope"
 > {
-  const { effectiveAppPermission, principalCanReadApp, principalGitPermission, appPermissions } = h;
+  const {
+    authorizesCapabilityScope,
+    authorizesInternalRoom,
+    hasAttestedInternalActor,
+    effectiveAppPermission,
+    principalCanReadApp,
+    principalGitPermission,
+    appPermissions,
+  } = h;
+  type AppGitTokenBinding = Pick<DeployGitAccess, "scopeId" | "scopeVersion" | "botActor" | "attestedRoomActor">;
   async function forCaller(
     d: PublishedApp,
     caller: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
@@ -73,16 +88,63 @@ export function createAppMethods(
   async function callerGitPermissions(
     tenant: Tenant,
     publishedApps: readonly PublishedApp[],
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
+    caller: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
   ): Promise<Array<"read" | "write" | null>> {
     const permissions = await appPermissions(tenant, publishedApps, caller.actorId);
     return Promise.all(publishedApps.map((d, i) => forCaller(d, caller, permissions[i]!)));
   }
   async function callerGitPermission(
     d: PublishedApp,
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
+    caller: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
   ): Promise<"read" | "write" | null> {
     return forCaller(d, caller, await principalGitPermission(d, caller.actorId));
+  }
+  async function resolveAppGitBinding(
+    caller: AppGitCaller,
+  ): Promise<{ ok: true; binding: AppGitTokenBinding } | { ok: false }> {
+    const botActor: Pick<AppGitTokenBinding, "botActor"> = caller.botActor ? { botActor: true } : {};
+    await deps.identity.refresh?.(true);
+    if (!("scopeId" in caller)) {
+      if (!deps.identity.isInternal(deps.identity.classify(caller.actorId))) return { ok: false };
+      return { ok: true, binding: botActor };
+    }
+    const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(caller, caller.actorId);
+    if (inOwnPrivate) {
+      return (await authorizesCapabilityScope(scopeAuthorizationClaims(caller)))
+        ? { ok: true, binding: botActor }
+        : { ok: false };
+    }
+    if (!internalRoom || !roomScope || caller.scopeId !== roomScope) return { ok: false };
+    const claims = await hydrateCapabilityMembers(scopeAuthorizationClaims(caller), deps.runs);
+    if (!(await authorizesInternalRoom(claims))) return { ok: false };
+    return {
+      ok: true,
+      binding: {
+        scopeId: roomScope,
+        ...(caller.scopeVersion ? { scopeVersion: caller.scopeVersion } : {}),
+        ...botActor,
+        ...(hasAttestedInternalActor(claims) ? { attestedRoomActor: true } : {}),
+      },
+    };
+  }
+  async function mintGitUrl(
+    deploymentId: string,
+    permission: "read" | "write",
+    principalId: string,
+    binding: AppGitTokenBinding,
+    opts: AppGitUrlOptions,
+  ): Promise<AppGitUrl> {
+    const token = await mintDeployGitAccess(opts.secret, {
+      deploymentId,
+      permission,
+      principalId,
+      ...binding,
+      exp: Date.now() + (opts.ttlMs ?? 60 * 60 * 1000),
+    });
+    const url = new URL(`/v1/apps/${encodeURIComponent(deploymentId)}/git`, opts.baseUrl);
+    url.username = "app";
+    url.password = token;
+    return { url: url.toString(), permission };
   }
   const invitationLock = deps.advisoryLock;
   return {
@@ -153,14 +215,27 @@ export function createAppMethods(
     appUrl(publishedApp) {
       return deps.deploy.appUrl?.(publishedApp);
     },
-    async listAppsForViewer(tenant, viewer) {
+    async listAppsForViewer(tenant, viewer, git) {
       const publishedApps = await deps.deploy.listApps();
       const permissions = await callerGitPermissions(tenant, publishedApps, viewer);
-      return publishedApps.flatMap((d, i): ViewerApp[] => {
-        const permission = permissions[i];
-        const webUrl = deps.deploy.appUrl?.(d);
-        return permission ? [{ ...appView(d), permission, ...(webUrl ? { webUrl } : {}) }] : [];
-      });
+      const binding =
+        git && permissions.some((permission) => permission !== null) ? await resolveAppGitBinding(viewer) : null;
+      return Promise.all(
+        publishedApps.flatMap((d, i) => {
+          const permission = permissions[i];
+          if (!permission) return [];
+          const webUrl = deps.deploy.appUrl?.(d);
+          return [
+            (async (): Promise<ViewerApp> => {
+              const gitUrl =
+                git && binding?.ok
+                  ? (await mintGitUrl(d.id, permission, viewer.actorId, binding.binding, git)).url
+                  : undefined;
+              return { ...appView(d), permission, ...(webUrl ? { webUrl } : {}), ...(gitUrl ? { gitUrl } : {}) };
+            })(),
+          ];
+        }),
+      );
     },
     effectiveAppPermission(d, principalId) {
       return effectiveAppPermission(d, principalId);
@@ -248,31 +323,53 @@ export function createAppMethods(
     appGitRepoPath(id) {
       return deps.deploy.gitRepoPath(id);
     },
-    runAppGitPush(id, actor, runReceivePack) {
-      return deps.deploy.pushGit(id, runReceivePack, actor);
+    async runAppGitPush(id, actor, runReceivePack, scope) {
+      const parsed = scope?.scopeId ? parseScopeId(scope.scopeId) : null;
+      const groupRef = parsed?.kind === "group" && deps.managedGroups.recognizes(parsed.ref) ? parsed.ref : null;
+      if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor);
+      return deps.deploy.pushGit(
+        id,
+        async () => {
+          const fenced = await deps.managedGroups.withVersion(groupRef, scope!.scopeVersion, runReceivePack);
+          return fenced ?? { result: null as Awaited<ReturnType<typeof runReceivePack>>["result"], ok: false };
+        },
+        actor,
+      );
     },
     async appGitUrlFor(idOrName, caller, opts) {
+      const resolved = await resolveAppGitBinding(caller);
+      if (!resolved.ok) return null;
       const d = await deps.deploy.getApp(idOrName);
       if (!d) return null;
       const permission = await callerGitPermission(d, caller);
       if (!permission) return null;
-      const token = await mintDeployGitAccess(opts.secret, {
-        deploymentId: d.id,
-        permission,
-        principalId: caller.actorId,
-        exp: Date.now() + (opts.ttlMs ?? 60 * 60 * 1000),
-      });
-      const url = new URL(`/v1/apps/${encodeURIComponent(d.id)}/git`, opts.baseUrl);
-      url.username = "app";
-      url.password = token;
-      return { url: url.toString(), permission };
+      return mintGitUrl(d.id, permission, caller.actorId, resolved.binding, opts);
     },
-    async authorizesAppGitAccess(id, principalId, permission) {
+    async authorizesAppGitAccess(id, principalId, permission, scope) {
       const d = await deps.deploy.getApp(id);
       if (!d) return false;
-      const external = await deps.appGitPrincipals?.authorizes(d, principalId, permission);
-      if (external !== undefined) return external;
-      const current = await principalGitPermission(d, principalId);
+      if (!scope?.scopeId && (await deps.appGitPrincipals?.authorizes(d, principalId, permission)) === true) {
+        return true;
+      }
+      if (principalId.startsWith(RENDER_DEPLOY_PRINCIPAL_PREFIX)) return false;
+      await deps.identity.refresh?.(true);
+      if (!scope?.scopeId) {
+        if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;
+      } else {
+        const roomClaims: ScopeAuthorizationClaims = {
+          actorId: principalId,
+          scopeId: scope.scopeId,
+          internalAudience: true,
+          ...(scope.scopeVersion ? { scopeVersion: scope.scopeVersion } : {}),
+          ...(scope.botActor ? { botActor: true } : {}),
+          ...(scope.attestedRoomActor ? { members: [{ id: principalId, type: "internal" }] } : {}),
+        };
+        if (!(await authorizesInternalRoom(roomClaims))) return false;
+      }
+      const current = await callerGitPermission(d, {
+        actorId: principalId,
+        ...(scope?.botActor ? { botActor: true } : {}),
+      });
       return permission === "write" ? current === "write" : current !== null;
     },
     reapIdleApps(ttlMs, now) {

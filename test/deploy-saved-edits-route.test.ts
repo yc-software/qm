@@ -55,6 +55,7 @@ describe("deployment view with saved edits", () => {
       appGitPermissionFor: async (_id: string, who: { actorId: string }) =>
         who.actorId === "owner" ? "write" : "read",
       canManageApp: async (_id: string, who: { actorId: string }) => who.actorId === "owner",
+      canManageArtifactHome: async (_home: string, _createdBy: string, who: string) => who === "owner",
       appGitUrlFor: async () => null,
       appUrl: () => undefined,
       appLiveEdit: async () => ({

@@ -51,6 +51,7 @@
     "livetest": "node scripts/api-livetest.ts",
     "bench:compaction": "node --env-file-if-exists=.env scripts/compaction-bench.ts",
     "bench:memory": "node --env-file-if-exists=.env scripts/memory-bench.ts",
+    "bench:auto-pilot": "node --env-file-if-exists=.env scripts/auto-pilot-bench.ts",
     "prepare": "node .husky/install.mjs",
     "typecheck": "tsrs --noEmit",
     "typecheck:contract": "tsrs -p tsconfig.contract.json",
@@ -128,12 +129,14 @@
       "fast-uri": "3.1.9"
     },
     "brace-expansion": "^5.0.12",
+    "cross-spawn": "7.1.1",
     "fast-json-stringify": {
       "fast-uri": "4.2.3"
     },
     "undici": "$undici",
     "e2b": {
-      "undici8": "npm:undici@8.12.3"
+      "undici8": "npm:undici@8.12.3",
+      "tar": "8.0.2"
     },
     "ip-address": "10.7.4",
     "protobufjs": "7.6.5",

@@ -1,3 +1,5 @@
+import { isObj } from "../util/objects.ts";
+import { autoPilotTools } from "./agent-tools/auto-pilot.ts";
 import type { DocumentInput } from "../core/documents.ts";
 import type { TurnHandoff } from "./runtime-types.ts";
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -29,10 +31,12 @@ import {
   withRuntimeBarrier,
   withToolApprovalGate,
   withToolSpan,
+  withSteering,
   withTurnClock,
 } from "./agent-tools/wrappers.ts";
 import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
 import type { TurnClock } from "./turn-wall-clock.ts";
+import type { steeringCheckpoints } from "../decisions/steer.ts";
 
 export interface ToolContextRef {
   documents?: DocumentInput[];
@@ -95,6 +99,7 @@ export interface ToolContextRef {
   codingSkillShown?: boolean;
   guideInContext?: (id: string) => boolean;
   turnClock?: TurnClock;
+  steering?: ReturnType<typeof steeringCheckpoints>;
 }
 
 export interface AgentToolsOptions {
@@ -163,7 +168,7 @@ export function pauseStampAfterToolCall(
   return async () => (endedOnPurpose(ref) ? { terminate: true } : undefined);
 }
 
-const APP_EDIT_TOOL_NAMES = new Set(["app_files", "apps", "execute", "skills", "files", "history"]);
+const APP_EDIT_TOOL_NAMES = new Set(["app_files", "apps", "auto_pilot", "execute", "skills", "files", "history"]);
 const EPHEMERAL_OMITTED_TOOLS = new Set([
   "apps",
   "app_files",
@@ -193,7 +198,8 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const { surface } = surfaceTool(kit);
   const { createGoal, getGoal, updateGoal } = goalTools(kit);
   const { clientTools } = pageClientTools(kit);
-  const { attach, finishSilently, context, runtime, withdrawApproval } = turnTools(kit);
+  const { attach, finishSilently, context, runtime, withdrawApproval, editSideChatSource } = turnTools(kit);
+  const autoPilot = autoPilotTools(kit);
 
   const tools = [
     ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
@@ -215,6 +221,15 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     }),
     ...(ref.current?.appFiles ? [resourceTool("app_files", appFileTools(kit))] : []),
     ...(!delegateWork ? [resourceTool("code", codeTools(kit))] : []),
+    ...(ref.current?.autoPilot
+      ? [
+          {
+            ...resourceTool("auto_pilot", { review: autoPilot.review, waive: autoPilot.waive }),
+            needsApproval: (params: unknown) => isObj(params) && params.action === "waive",
+            approvalReason: "only the person can waive a finding of QM's review",
+          },
+        ]
+      : []),
     memory,
     history,
     ...(!delegateWork ? [background] : []),
@@ -239,6 +254,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     ...(opts?.surfaceName === "web" ? [cardTool(kit)] : []),
     finishSilently,
     withdrawApproval,
+    ...(ref.current?.editSideChatSource ? [editSideChatSource] : []),
     { ...resourceTool("goal", { create: createGoal, get: getGoal, update: updateGoal }), handlesAbort: true },
     runtime,
     context,
@@ -256,8 +272,11 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   );
   const clientNames = new Set(clientTools.map((tool) => tool.name));
   return active.map((tool) => {
-    const wrapped = withTurnClock(
-      withRuntimeBarrier(withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref), kit),
+    const wrapped = withSteering(
+      withTurnClock(
+        withRuntimeBarrier(withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref), kit),
+        ref,
+      ),
       ref,
     );
     return clientNames.has(tool.name) ? wrapped : withRetrySafety(wrapped, retryMarks);

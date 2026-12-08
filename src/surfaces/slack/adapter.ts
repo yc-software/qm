@@ -1,6 +1,7 @@
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import { reachEnqueue, withThread } from "../../reach/reach.ts";
 import { classifyUser, slackUserTimezone, type SlackIdentityMode, type SlackUser } from "../../slack/identity.ts";
+import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { Destination } from "../../types.ts";
 import type { ExternalAudienceAccess, Surface, SurfaceUser, TurnSurfaceOrigin } from "../contract.ts";
 import { SLACK } from "../registry.ts";
@@ -48,7 +49,11 @@ export function slackSurfaceOrigin(source: {
   };
 }
 
-export function createSlackSurface(deps: { deliveries: DeliveryStore }): Surface<SlackNative> {
+export function createSlackSurface(deps: {
+  deliveries: DeliveryStore;
+  surfaceCache: Pick<SurfaceCache, "readMessages">;
+}): Surface<SlackNative> {
+  const containerOf = (target: string) => target.split(":")[0]!;
   const slack: SlackNative = {
     userFrom(user, account) {
       const timezone = slackUserTimezone(user);
@@ -93,7 +98,17 @@ export function createSlackSurface(deps: { deliveries: DeliveryStore }): Surface
         provenance: message.provenance,
       });
     },
-    containerOf: (target) => target.split(":")[0]!,
+    async threadTarget(target, threadTs) {
+      const container = containerOf(target);
+      const [message] = await deps.surfaceCache.readMessages(container, {
+        timestamps: [threadTs],
+        limit: 1,
+        includeDeleted: true,
+        noFallback: true,
+      });
+      return `${container}:${message?.sub ?? threadTs}`;
+    },
+    containerOf,
     principalFor: (user) => user.principal,
     mention: (user) => `<@${user.id}>`,
     native: (kind) => (kind === "slack" ? slack : null),

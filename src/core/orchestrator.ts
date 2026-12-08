@@ -75,10 +75,11 @@ import type {
   PendingApproval,
   PendingApprovalRecord,
 } from "../types.ts";
-import { actsAsScope, isSystemActor, scopeId as toScopeId, scopeLabel } from "../types.ts";
+import { actsAsScope, isSystemActor, scopeId as toScopeId, personalScope, scopeLabel } from "../types.ts";
 import {
   desktopClientForTurn,
   introducesUser,
+  isOwnWork,
   isPersonAuthored,
   isSessionTurn,
   mayDriveDesktop,
@@ -98,7 +99,7 @@ import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
 import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
-import { contextSummary, sessionOrigin } from "../sessions/session-store.ts";
+import { contextSummary, isWebThread, sessionOrigin } from "../sessions/session-store.ts";
 import {
   recordPromptBody,
   type PromptSnapshot,
@@ -171,7 +172,9 @@ import {
   type OverheardEntryPayload,
 } from "../agent/replay.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../util/errors.ts";
+import { mentionedPeople } from "../sessions/mention-text.ts";
 import { turnStartOnce } from "../decisions/hooks.ts";
+import { skillGuardrails } from "../decisions/steer.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { absoluteAppLinks } from "../util/markdown.ts";
 import {
@@ -196,7 +199,7 @@ import { createSessionTitles } from "./session-title.ts";
 import {
   completedSurfaceEnqueues,
   resolveTurnDelivery,
-  filterConnectorSkills,
+  filterAvailableSkills,
   recentPrincipalDeliveryNote,
   renderTitleTranscript,
   replayableRequest,
@@ -223,6 +226,8 @@ import { createCompaction } from "./orchestrator/compaction.ts";
 import { mintTurnCapabilities } from "./orchestrator/capability-tokens.ts";
 import {
   admitAudienceAndBudget,
+  admitSharedChat,
+  sharedChatInput,
   admitSubagentSession,
   checkSpendLimit,
   createManagedRoster,
@@ -273,13 +278,14 @@ import {
 } from "./orchestrator/credential-catalog.ts";
 import { createSurfaceToolDeps, type SpineState } from "../surfaces/surface-tools.ts";
 import { createAttachStaging } from "./orchestrator/attach-tool.ts";
+import { editSideChatSource } from "./side-chat-edit.ts";
 import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-revisions.ts";
 import { type ProviderKeys } from "../model/model-runtime.ts";
 import { surfaceToolPrompt, turnCapabilities } from "../surfaces/registry.ts";
 import { BOT_REQUESTER_APPROVAL_NOTE, unavailableApprovalRefusal } from "./approval-requester.ts";
 import { handleModelBudgetCap } from "./orchestrator/model-budget.ts";
 
-export { egressClaimAllowingControlPlane, filterConnectorSkills } from "./orchestrator/turn-helpers.ts";
+export { egressClaimAllowingControlPlane, filterAvailableSkills } from "./orchestrator/turn-helpers.ts";
 export type { Orchestrator, OrchestratorDeps, OrchestratorInput, SurfaceContextPuller } from "./orchestrator/types.ts";
 
 const ACTIVITY_KINDS = new Set<ItemKind>([
@@ -541,6 +547,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const swarmEntryProvenance = input.swarm ? { origin: "automation", swarm: input.swarm } : {};
       await deps.refreshModels?.();
       input = await scopeTeamsToTurn(tenant, input, deps, external);
+      const webSession = isWebThread(input.conversation.threadRef)
+        ? await deps.sessions.getByThread(input.conversation.threadRef)
+        : undefined;
+      input = await sharedChatInput(tenant, deps, input, webSession);
       const { actor, conversation } = input;
       const automatedTurn = input.origin.kind === "automation";
       const ambientTurn = input.origin.kind === "ambient";
@@ -577,7 +587,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const { delegatedSession, refusal: subagentRefusal } = await admitSubagentSession(deps, conversation, actor);
       if (subagentRefusal) return subagentRefusal;
-      const storedSession = delegatedSession ?? (await deps.sessions.getByThread(conversation.threadRef));
+      const storedSession =
+        delegatedSession ??
+        (webSession === undefined ? await deps.sessions.getByThread(conversation.threadRef) : webSession);
       const botRequest = input.botActor;
       if (doesBotWork(delegatedSession, input) || (await forkOfBotWork(tenant, storedSession, deps)))
         input = { ...input, botActor: true };
@@ -629,6 +641,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           if (step) deps.turnStream.settleReasoning(input.runId, step.id, step.index);
         }
       };
+      const sharedRefusal = admitSharedChat(conversation, storedSession);
+      if (sharedRefusal) return sharedRefusal;
       if (!(await managedRosterIsCurrent())) return rosterChanged();
       const surface = input.surface ? deps.surfaces.get(input.surface) : undefined;
       const capabilities = turnCapabilities(surface, input);
@@ -637,6 +651,30 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (admissionRefusal) return admissionRefusal;
 
       const scopeId = deps.resolution.scopeFor(conversation, actor);
+      const delegatingRequest =
+        sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
+      const parentRequest = sessionTurn ? delegatingRequest : input;
+      const delegatedAccount =
+        sessionTurn || input.swarm
+          ? (parentRequest?.actor.id === actor.id && parentRequest.modelAccount) || "company"
+          : undefined;
+      const ownWorkTurn =
+        !external &&
+        !!deps.userModelCredentials &&
+        (delegatedAccount
+          ? input.botActor !== true
+          : isOwnWork({
+              actorId: actor.id,
+              scopeId,
+              typed: humanInput,
+              botActor: input.botActor,
+              personaId: input.personaId,
+            }));
+      const modelAccount = ownWorkTurn
+        ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
+        : "company";
+      if (modelAccount !== (input.modelAccount ?? "company") && input.runId && input.runLeaseToken)
+        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;
@@ -690,7 +728,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             .filter((principalId) => !desired.has(principalId))
             .map((principalId) => deps.sessions.removeParticipant(sessionId, principalId)),
         );
-        await Promise.all(participantIds.map((principalId) => deps.sessions.addParticipant(sessionId, principalId)));
+        await Promise.all(
+          participantIds
+            .filter((principalId) => !existing.includes(principalId))
+            .map((principalId) => deps.sessions.addParticipant(sessionId, principalId)),
+        );
       };
       const securityPolicy = resolution.securityPolicy;
       const enforceScreen = securityPolicy.screening === "enforce";
@@ -930,11 +972,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 !!storedSession?.parentSessionId || !!swarmBinding?.member.parentId,
               ),
               ...(input.model ? { runtime: { modelId: input.model } } : {}),
-              runtimePinned:
-                !external &&
-                humanInput &&
-                !!deps.userModelCredentials &&
-                (input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company") !== "company",
+              runtimePinned: modelAccount !== "company",
               continueTurn: (input.attempt ?? 1) > 1,
               scopeLabel: scopeId,
               conversation: conversation.kind,
@@ -1013,18 +1051,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const toolSurface = destinationSurface ?? effectiveSurface ?? deps.surfaces.get(surfaceName || "slack");
       const effectiveGatewayContext = input.gatewayContext ?? inheritedContext?.gatewayContext;
       const branding = await resolveBranding(deps.config, resolution.orgScopeId, deps.brandingDefault);
-      const botName = branding.selfLabel ?? "QM";
+      const productName = branding.selfLabel ?? "QM";
+      const botName = cleanBrandingLabel(persona?.persona.name, Infinity) ?? productName;
       const orgName = branding.orgName ?? "this organization";
       const rawHandle = cleanBrandingLabel(effectiveGatewayContext?.botHandle?.replace(/^@/, ""), 40);
       const botHandle = rawHandle && rawHandle.toLowerCase() !== botName.toLowerCase() ? rawHandle : undefined;
       let frameMd = MODE_FALLBACK_MD;
       if (modeName === "mode-autonomous") frameMd = MODE_AUTONOMOUS_MD;
       else if (modeName === "mode-conversation") frameMd = appEdit?.frameMd ?? MODE_CONVERSATION_MD;
+      const appLabel = `${productName} app`;
       const frameVars: PromptVars = {
         botName,
         orgName,
         surfaceTool,
-        surfaceLabel: isWeb ? `the ${botName} web app` : (toolSurface?.label ?? "Slack"),
+        surfaceLabel: isWeb ? `the ${appLabel}` : (toolSurface?.label ?? "Slack"),
         conversationType: { dm: "private 1:1", group: "group conversation", channel: "channel conversation" }[
           conversation.kind
         ],
@@ -1112,12 +1152,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
-      const configuredProviders =
+      const [configuredProviders, reviewGate] = await Promise.all([
         !external && deps.resolveConnectorClient
-          ? await configuredConnectorProviders(deps.resolveConnectorClient).catch(
+          ? configuredConnectorProviders(deps.resolveConnectorClient).catch(
               swallowAs("orchestrator: configured connector providers", []),
             )
-          : [];
+          : [],
+        deps.autoPilot && deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+          ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
+          : false,
+      ]);
       const {
         aclGrantedServiceCredSlugs,
         orgWideAudience,
@@ -1142,6 +1186,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         context,
         configuredProviders,
         appConnections,
+        reviewGate,
         securityPolicy,
         enforceScreen,
         classifyAs,
@@ -1154,7 +1199,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         .sort();
       if (otherSkillSources.length)
         systemPrompt += `\n\nAdditional skill sources: ${otherSkillSources.map(scopeLabel).join(", ")}. Use skills list/search with source to discover their authorized skills; read with the same source.`;
-      const nativeSkills = filterConnectorSkills(skillSourceContext.skills, configuredProviders, appConnections);
+      const nativeSkills = filterAvailableSkills(
+        skillSourceContext.skills,
+        configuredProviders,
+        appConnections,
+        reviewGate,
+      );
       turnContextBlocks["Skills"] = skillsIndex(nativeSkills);
       const transferId = turnFileId(input.runId, input.attempt);
       const turnSessionKey = hashId([conversation.threadRef], 24);
@@ -1166,6 +1216,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversationSurface,
         effectiveGatewayContext,
         conversation.kind === "dm" ? (cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id)) : undefined,
+        isWeb ? appLabel : undefined,
       );
       if (gatewayBlock) turnContextBlocks["Where you are"] = gatewayBlock;
       if (homeChannel) turnContextBlocks["Project home channel"] = renderProjectHomeChannel(homeChannel.channelName);
@@ -1357,6 +1408,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         aclGrantedServiceCredSlugs,
         grantedServiceCredSlugs,
         orgWideAudience,
+        reviewGate,
       });
       const {
         connectorEnv,
@@ -1393,11 +1445,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         actor,
         session,
         scopeId,
-        external,
         strictReadOnly,
         allInternal,
         automatedTurn,
         humanInput,
+        modelAccount,
         swarmBinding,
         connectorEnv,
       });
@@ -1438,6 +1490,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionAuth,
         connectorEnv,
         turnContextBlocks,
+        reviewGate,
       });
       const egressTokenForTurn = await egressTokenForPolicy(resolution.egress);
       await tracePhase("turn.credentials", () =>
@@ -1527,6 +1580,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         egressTokenForPolicy,
         openResourceAccess: !external && (personAuthorityTurn || openOwnerKeychain),
         visibleSkillsForTurn,
+        reviewGate,
       });
       if (input.shutdown?.aborted)
         return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
@@ -1796,10 +1850,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
+          sessionId: session.id,
+          ...(defaultDestination ? { destination: defaultDestination } : {}),
           exp: Date.now() + CAPABILITY_TTL_MS,
           ...(personAuthorityTurn ? { personAuthority: true } : {}),
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
+        const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
           deps,
@@ -1809,7 +1866,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           session,
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
-          ...(inInternalRoom ? { inInternalRoom } : {}),
+          ...(roomAudience ? { roomAudience } : {}),
           strictReadOnly,
           defaultDestination,
           blobTransfer,
@@ -1834,9 +1891,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           );
 
         const turnSessionSyscalls = sessionSyscalls?.forTurn({
+          tenant,
           session,
           scopeId: scopeId as ScopeId,
           orgScopeId: resolution.orgScopeId,
+          capability: runtimeClaims,
           request: {
             ...input,
             ...(persona ? { personaId: persona.persona.id } : {}),
@@ -1852,6 +1911,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
+          ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
@@ -1957,6 +2017,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
@@ -1985,6 +2046,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
         baseTools.withdrawApproval = (card: string) =>
           withdrawCallApprovals(pending, session.id, actor.id, card, audit);
+        if (focusedSideChat && storedSession && deps.runs && !external && !strictReadOnly) {
+          const sideChatDeps = { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus };
+          baseTools.editSideChatSource = (oldText, newText) =>
+            editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
+        }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
         const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
         const script = input.surface === "cron" && !input.sessionSenderId && !isRetry ? input.cronScript : undefined;
@@ -2324,6 +2390,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnStart = Date.now();
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
+        const earlierAttempts = isRetry
+          ? (recorded?.items ?? rawEntries).filter((item) => item.turnId === input.runId)
+          : [];
         const persistedRoomSources = new Set<ScopeId>();
         if (isRetry && input.runId) {
           for (const source of await deps.sessions.turnRoomSources(tenant, session.id, input.runId)) {
@@ -2357,7 +2426,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           (keys ? personalModelId(requested, keys) : requested) === routed;
         const requestedModel = input.model ?? purposeDefault?.modelId;
         let { userProviderKeys, userModelOverride, personalAuth, authLabel } = await initialRuntimeAuth;
+        Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
         if (
+          humanInput &&
           (input.surface === "web" || purposeDefault) &&
           personalAuth &&
           requestedModel &&
@@ -2396,6 +2467,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           agentSwitch = lifetime;
           switchedRuntime = choice;
           ({ userProviderKeys, userModelOverride, personalAuth, authLabel } = await loadRuntimeAuth(choice));
+          Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
           requestedRuntime = userModelOverride ? { ...choice, modelId: userModelOverride } : choice;
         };
         if (restoredRuntime) await adoptRuntime(restoredRuntime.choice, restoredRuntime.lifetime);
@@ -2431,6 +2503,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        const steer = await (reviewGate ? deps.steer : undefined)?.(
+          {
+            tenant,
+            actorId: actor.id,
+            scopeLabel: scopeId,
+            sessionId: session.id,
+            ...(input.runId ? { runId: input.runId } : {}),
+            cancel: turnAbort.signal,
+          },
+          async () => skillGuardrails(await visibleSkillsForTurn()),
+        ).catch(swallowAs("orchestrator: steering setup", undefined));
         const runAgentSegment = async (
           agentInput: string,
           extras: {
@@ -2453,7 +2536,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             currentPromptState = await resolvePromptState(segmentHistory, segmentFullHistory);
           }
           const { promptSnapshot, promptDelta } = currentPromptState;
-          const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id);
+          const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id, {
+            desktopClientId: input.desktopClientId,
+            desktopName: input.desktopName,
+            resumed: continueTurn || !!continuation,
+          });
           let promptBodyRecorded = appEdit || snapshotLastBody(promptSnapshot) === freshBody;
           const header = conversationHeaderEvent(input.conversationHeader, segmentHistory);
           const turnEnvironmentContents = buildTurnEnvironmentContents(
@@ -2497,7 +2584,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
-              if (rewrites && replacesReply(entry)) Object.assign(body, supersedeMarker(rewrites, emittedEntries));
+              if (rewrites && replacesReply(entry))
+                Object.assign(body, supersedeMarker(rewrites, [...earlierAttempts, ...emittedEntries]));
               return { ...entry, body };
             };
             const baseStored = ((): NewItem => {
@@ -2525,6 +2613,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
+              const mentions =
+                session.surface === "web" && typeof body.speakerId === "string"
+                  ? mentionedPeople(entry.text ?? "", body.speakerId)
+                  : [];
+              if (mentions.length) body.mentions = mentions;
               const ownWords = !steered || !entry.author || samePerson(entry.author, actor.id);
               if (ownWords && actor.displayName?.trim() && typeof body.name !== "string")
                 body.name = actor.displayName.trim();
@@ -2747,6 +2840,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             saveGoal,
             ...(goalInbox ? { goalInbox } : {}),
             ...(checkReply ? { checkReply } : {}),
+            ...(steer ? { steer } : {}),
             onInterimReply: interimReplyDelivery({
               surfaceName,
               spineTurn: input.surfaceTools === true,

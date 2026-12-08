@@ -6,6 +6,8 @@ export const SHARE_CSS = `
   #share-dialog { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
     background: transparent; }
   #share-dialog::backdrop { background: transparent; }
+  #share-dialog:not(.ready) { cursor: progress; }
+  #share-dialog:not(.ready) #share { visibility: hidden; }
   #share-dialog:focus { outline: none; }
   #share { display: block; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; }
 `;
@@ -38,16 +40,32 @@ export const SHARE_JS = String.raw`
     accessBtn.append(text);
   };
   const shareUrl = portal + "/app-share?slug=" + encodeURIComponent(slug);
+  let shareWanted = false;
+  const warmShare = () => {
+    if (share.getAttribute("src")) return;
+    share.src = shareUrl + "&name=" + encodeURIComponent(document.getElementById("name").textContent || "");
+  };
+  const askShare = () => {
+    if (shareWanted) share.contentWindow.postMessage({ type: "qm:app-share-open" }, portalOrigin);
+  };
+  const shareShown = () => {
+    shareWanted = false;
+    shareDialog.classList.add("ready");
+    share.focus();
+  };
   const closeShare = () => shareDialog.close();
   shareDialog.addEventListener("close", () => {
-    share.src = "about:blank";
+    shareWanted = false;
+    shareDialog.classList.remove("ready");
   });
   accessBtn.addEventListener("click", () => {
-    share.src = shareUrl + "&name=" + encodeURIComponent(document.getElementById("name").textContent || "");
+    warmShare();
+    shareWanted = true;
     shareDialog.showModal();
     shareDialog.focus();
+    askShare();
   });
   share.addEventListener("load", () => {
-    if (shareDialog.open) share.contentWindow.postMessage({ type: "qm:theme-request" }, portalOrigin);
+    share.contentWindow.postMessage({ type: "qm:theme-request" }, portalOrigin);
   });
 `;
