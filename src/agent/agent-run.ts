@@ -139,6 +139,7 @@ import {
 } from "./turn-wall-clock.ts";
 
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, type GovernorVerdict } from "./goal.ts";
+import { steeringCheckpoints } from "../decisions/steer.ts";
 
 export interface AgentOptions {
   routes?: ModelRoutes;
@@ -630,6 +631,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         const messagesBefore = entry.agentSession.messages.length;
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
+        entry.ref.steering = turn.steer
+          ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages)
+          : undefined;
         entry.ref.guideInContext = (id) =>
           entry.agentSession.messages.some((m) => {
             const guides = (m as { details?: { guides?: unknown } }).details?.guides;

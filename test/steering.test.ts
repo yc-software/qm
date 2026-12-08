@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
+import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
+import { createSteering, parseGuardrails, type Guardrail } from "../src/decisions/steer.ts";
+import { personalScope } from "../src/types.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
+
+const pack = parseGuardrails(
+  readFileSync(new URL("../skills-seed/auto-pilot/generic-guardrails.md", import.meta.url), "utf8"),
+  "skill auto-pilot, generic-guardrails.md",
+);
+const rules = pack.slice(0, 4);
+
+const rule = (mode: DecisionRule["mode"]): DecisionRule => ({
+  id: "steer-guardrails",
+  hook: "steer",
+  question: "Has the work changed?",
+  options: {
+    same: { description: "same work", action: "keep" },
+    changed: { description: "different work", action: "select" },
+  },
+  model: { provider: "gw", model: "classifier" },
+  mode,
+  onError: "same",
+});
+
+function harness(mode: DecisionRule["mode"], answer: (key: string, question: string) => Record<string, number>) {
+  const calls: Array<{ keys: string[]; state: string }> = [];
+  const events: AuditEvent[] = [];
+  const backend: DecisionBackend = {
+    async choose({ questions, state }) {
+      calls.push({ keys: Object.keys(questions), state });
+      return Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, answer(k, q.question)]));
+    },
+  };
+  const audit = { record: (_t: unknown, e: AuditEvent) => events.push(e) } as unknown as AuditLog;
+  const steering = createSteering({ rules: async () => [rule(mode)] }, backend, audit);
+  const turn = { tenant, actorId: "u1", scopeLabel: personalScope("u1"), sessionId: "s1" };
+  return { calls, events, start: () => steering(turn, async (): Promise<Guardrail[]> => rules) };
+}
+
+const user = (text: string) => ({ role: "user", content: text });
+const result = (guides: string[]) => ({ role: "toolResult", toolName: "code", content: "ok", details: { guides } });
+const yesFor = (ids: string[]) => (_key: string, question: string) =>
+  ids.some((id) => question.includes(`guardrail ${id},`)) ? { yes: 0.9, no: 0.1 } : { yes: 0.1, no: 0.9 };
+
+test("the pack in the auto-pilot skill parses into rules with what to do and never do", () => {
+  assert.equal(pack.length, 43);
+  assert.deepEqual(pack[0], {
+    id: "SC-ACCESS-1",
+    title: "Authorize every record loaded by a supplied identifier",
+    severity: "high",
+    appliesTo: "code that loads a record by an id, slug or key from a request, message or job argument",
+    do: "load it through the caller's own scope, or run the project's authorization check before reading, returning or changing it.",
+    never: "fetch by a supplied identifier and use the record unchecked.",
+    source: "skill auto-pilot, generic-guardrails.md",
+  });
+});
+
+test("without a steer rule nothing is checked", async () => {
+  const steering = createSteering({ rules: async () => [] }, {} as DecisionBackend, {} as AuditLog);
+  assert.equal(await steering({ tenant, scopeLabel: personalScope("u1") }, async () => rules), undefined);
+});
+
+test("the first checkpoint chooses guardrails without asking whether the work changed", async () => {
+  const h = harness("enforce", yesFor([rules[1]!.id, rules[3]!.id]));
+  const note = await (await h.start())!([user("add an export endpoint")]);
+  assert.deepEqual(
+    h.calls.map((c) => c.keys),
+    [["g0", "g1", "g2", "g3"]],
+  );
+  assert.deepEqual(note?.guides, ["guardrails chosen", `guardrail ${rules[1]!.id}`, `guardrail ${rules[3]!.id}`]);
+  assert.ok(note!.text.startsWith("[guardrails for this work, chosen by QM from skill auto-pilot"));
+  assert.ok(note!.text.includes(`${rules[1]!.id} (${rules[1]!.severity}) ${rules[1]!.title}\nDo: ${rules[1]!.do}`));
+  const [select] = h.events.filter((e) => e.action === "steering.select");
+  assert.equal(select?.status, "injected");
+  assert.equal(JSON.parse(select!.detail!).trigger, "first");
+});
+
+test("later checkpoints ask whether the work changed and only offer guardrails not yet in context", async () => {
+  const shown = [user("add an export endpoint"), result(["guardrails chosen", `guardrail ${rules[0]!.id}`])];
+  const keep = harness("enforce", () => ({ same: 0.8, changed: 0.2 }));
+  assert.equal(await (await keep.start())!([...shown, user("run the tests")]), undefined);
+  assert.equal(await (await keep.start())!(shown), undefined);
+  assert.deepEqual(
+    keep.calls.map((c) => c.keys),
+    [["steer-guardrails"]],
+  );
+  assert.match(keep.calls[0]!.state, new RegExp(`- ${rules[0]!.id} `));
+
+  const change = harness("enforce", (key): Record<string, number> =>
+    key === "steer-guardrails" ? { same: 0.1, changed: 0.9 } : { yes: 0.7, no: 0.3 },
+  );
+  const note = await (await change.start())!([...shown, user("now let people upload files")]);
+  assert.deepEqual(
+    change.calls.map((c) => c.keys),
+    [["steer-guardrails"], ["g0", "g1", "g2"]],
+  );
+  assert.equal(note?.guides.length, 4);
+  assert.equal(note?.guides.includes(`guardrail ${rules[0]!.id}`), false);
+});
+
+test("observe mode records a choice without showing the agent anything", async () => {
+  const h = harness("observe", yesFor([rules[0]!.id]));
+  assert.deepEqual(await (await h.start())!([user("add an export endpoint")]), {
+    text: "",
+    guides: ["guardrails chosen"],
+  });
+  assert.equal(h.events.find((e) => e.action === "steering.select")?.status, "observed");
+});
+
+test("a failed classifier adds nothing and leaves its error in the audit log", async () => {
+  const backend: DecisionBackend = {
+    async choose() {
+      throw new Error("classifier HTTP 503");
+    },
+  };
+  const events: AuditEvent[] = [];
+  const steering = createSteering({ rules: async () => [rule("enforce")] }, backend, {
+    record: (_t: unknown, e: AuditEvent) => events.push(e),
+  } as unknown as AuditLog);
+  const steer = await steering({ tenant, scopeLabel: personalScope("u1") }, async () => rules);
+  assert.equal(await steer!([user("add an export endpoint")]), undefined);
+  assert.equal(events[0]?.status, "error");
+  assert.match(JSON.parse(events[0]!.detail!).error, /classifier HTTP 503/);
+});

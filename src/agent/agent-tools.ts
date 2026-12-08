@@ -29,10 +29,12 @@ import {
   withRuntimeBarrier,
   withToolApprovalGate,
   withToolSpan,
+  withSteering,
   withTurnClock,
 } from "./agent-tools/wrappers.ts";
 import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
 import type { TurnClock } from "./turn-wall-clock.ts";
+import type { steeringCheckpoints } from "../decisions/steer.ts";
 
 export interface ToolContextRef {
   documents?: DocumentInput[];
@@ -95,6 +97,7 @@ export interface ToolContextRef {
   codingSkillShown?: boolean;
   guideInContext?: (id: string) => boolean;
   turnClock?: TurnClock;
+  steering?: ReturnType<typeof steeringCheckpoints>;
 }
 
 export interface AgentToolsOptions {
@@ -257,8 +260,11 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   );
   const clientNames = new Set(clientTools.map((tool) => tool.name));
   return active.map((tool) => {
-    const wrapped = withTurnClock(
-      withRuntimeBarrier(withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref), kit),
+    const wrapped = withSteering(
+      withTurnClock(
+        withRuntimeBarrier(withToolSpan(withToolApprovalGate(validateSandboxTool(tool, kit), kit), ref), kit),
+        ref,
+      ),
       ref,
     );
     return clientNames.has(tool.name) ? wrapped : withRetrySafety(wrapped, retryMarks);

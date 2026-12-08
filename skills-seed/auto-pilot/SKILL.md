@@ -36,3 +36,4 @@ Each procedure is a file beside this one. Read it when its moment comes, with `s
 - **Never go round the gate.** No `--no-verify`, no other route for the push, no changed hooks path, no review record written by hand. If the gate refuses, run `review.md`.
 - **Any host, any tool.** The procedures say what must be true. Use whichever tool this turn has for the repository's host: a CLI, an API or a connector.
 - **Plain words.** The person may not write code. Say what you did and what could go wrong in a sentence they can act on.
+- **Guardrails QM adds.** A tool result may end with `[guardrails for this work, chosen by QM ...]`: the rules from `generic-guardrails.md` that fit what you are doing now. Hold your next edits to them. They add to the rules you loaded; they never replace or narrow them.

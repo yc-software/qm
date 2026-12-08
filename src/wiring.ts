@@ -8,6 +8,7 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
+import { createSteering } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
@@ -1534,21 +1535,20 @@ export function buildApp(
       return deploymentDefaultModel();
     },
   };
-  const decide = createDecisionHooks(
-    decisions,
+  const decisionBackend =
     overrides.decisionBackend ??
-      createDecisionBackend({
-        providers: (tenant, ids) => decisions.providers(tenant, ids),
-        ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
-        credential: async (slug) => {
-          const rec = keychain
-            ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
-            : null;
-          return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
-        },
-      }),
-    auditLog,
-    (tenant, actorId, scope) => personas.summaries(tenant, actorId, scope),
+    createDecisionBackend({
+      providers: (tenant, ids) => decisions.providers(tenant, ids),
+      ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
+      credential: async (slug) => {
+        const rec = keychain
+          ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
+          : null;
+        return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
+      },
+    });
+  const decide = createDecisionHooks(decisions, decisionBackend, auditLog, (tenant, actorId, scope) =>
+    personas.summaries(tenant, actorId, scope),
   );
   const utilityModelId = (): string => modelRoutes.utilityModelId();
   const judgeModelId = (): string => modelRoutes.utilityModelId(config.judgeModelId);
@@ -2298,7 +2298,13 @@ export function buildApp(
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
-    ...(decisions ? { replyCheck: createReplyCheck(decisions, decide), decide } : {}),
+    ...(decisions
+      ? {
+          replyCheck: createReplyCheck(decisions, decide),
+          decide,
+          steer: createSteering(decisions, decisionBackend, auditLog),
+        }
+      : {}),
     environments,
     brokeredTools,
     deploymentLayer,

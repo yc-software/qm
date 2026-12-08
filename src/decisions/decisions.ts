@@ -5,11 +5,12 @@ const DECISION_HOOK_POINTS = {
   turn_start: { actions: ["keep", "use_runtime", "use_persona"], decide: "most_confident" },
   turn_end: { actions: ["keep", "retry", "prod"], decide: "most_confident" },
   goal_check: { actions: ["continue", "complete", "step_back", "pause"], decide: "most_confident" },
+  steer: { actions: ["keep", "select"], decide: "most_confident" },
 } as const satisfies Record<string, { actions: readonly string[]; decide: "most_restrictive" | "most_confident" }>;
 export type DecisionHook = keyof typeof DECISION_HOOK_POINTS;
 type DecisionAction<H extends DecisionHook = DecisionHook> = (typeof DECISION_HOOK_POINTS)[H]["actions"][number];
 const DECISION_HOOKS = Object.keys(DECISION_HOOK_POINTS) as DecisionHook[];
-const LIVE_DECISION_HOOKS: readonly DecisionHook[] = ["turn_start", "turn_end"];
+const LIVE_DECISION_HOOKS: readonly DecisionHook[] = ["turn_start", "turn_end", "steer"];
 const rank = (hook: DecisionHook, action: string) =>
   (DECISION_HOOK_POINTS[hook].actions as readonly string[]).indexOf(action);
 
@@ -84,7 +85,7 @@ const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_RULES = 32;
 const MAX_OPTIONS = 8;
 const MAX_TEXT_CHARS = 500;
-const MAX_STATE_CHARS = 8_000;
+export const MAX_STATE_CHARS = 8_000;
 const MAX_RULE_TEXT_CHARS = 16_000;
 const WILDCARD_PERSONA = "*";
 
@@ -189,8 +190,8 @@ export function parseDecisionRule(
     return { error: `${r.id}: onError must name one of its options` };
   if (options[r.onError]!.persona === WILDCARD_PERSONA)
     return { error: `${r.id}: onError cannot name a wildcard persona option` };
-  if (r.hook === "turn_end" && options[r.onError]!.action !== "keep")
-    return { error: `${r.id}: onError must name a keep option; a classifier failure must not change the reply` };
+  if ((r.hook === "turn_end" || r.hook === "steer") && options[r.onError]!.action !== "keep")
+    return { error: `${r.id}: onError must name a keep option; a classifier failure must not change the turn` };
   const m = (r.model ?? {}) as Record<string, unknown>;
   if (typeof m.provider !== "string" || !providers.some((p) => p.id === m.provider))
     return { error: `${r.id}: model.provider must name a configured decision provider` };

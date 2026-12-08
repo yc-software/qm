@@ -73,6 +73,11 @@ function toolResultWire(
   return { wire: { ...(sameError ? {} : { isError }), ...(sameContent ? {} : { content: stored }) } };
 }
 
+function guidesOf(details: unknown): string[] {
+  const guides = (details as { guides?: unknown } | undefined)?.guides;
+  return Array.isArray(guides) ? guides.filter((id): id is string => typeof id === "string") : [];
+}
+
 function resultText(content: ToolResultMessage["content"]): string {
   return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
@@ -108,7 +113,12 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     }
     pending = null;
   };
-  const recordResult = (rawCallId: string, content: ToolResultMessage["content"], isError: boolean): void => {
+  const recordResult = (
+    rawCallId: string,
+    content: ToolResultMessage["content"],
+    isError: boolean,
+    guides: readonly string[] = [],
+  ): void => {
     const callId = resolveCallId(rawCallId);
     const call = calls.get(callId);
     if (!call) return;
@@ -125,7 +135,16 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       isError,
       text: resultText(content),
     };
-    write({ ...result, body: { ...result.body, ...toolResultWire(result, content, isError) } });
+    const recorded = Array.isArray(result.body?.guides) ? (result.body.guides as string[]) : [];
+    const added = guides.filter((id) => !recorded.includes(id));
+    write({
+      ...result,
+      body: {
+        ...result.body,
+        ...toolResultWire(result, content, isError),
+        ...(added.length ? { guides: [...recorded, ...added] } : {}),
+      },
+    });
   };
   return {
     emit: async (item: NewItem): Promise<Item | undefined> => {
@@ -179,7 +198,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     },
     toolReturned: recordResult,
     toolResult(message: ToolResultMessage): void {
-      recordResult(message.toolCallId, message.content, message.isError);
+      recordResult(message.toolCallId, message.content, message.isError, guidesOf(message.details));
     },
     flush: () => flush(),
     mark: (verdict: { action: "retry" | "prod"; reason: string }) =>
@@ -219,6 +238,7 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
           callId,
           saved === undefined ? (result.content ?? []) : [{ type: "text", text: saved }],
           false,
+          guidesOf(result.details),
         );
         return result;
       } catch (error) {
