@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
-import { createSteering, parseGuardrails, type Guardrail } from "../src/decisions/steer.ts";
+import {
+  createSteering,
+  parseGuardrails,
+  steeringCheckpoints,
+  type Guardrail,
+  type Steer,
+} from "../src/decisions/steer.ts";
 import { personalScope } from "../src/types.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
@@ -111,7 +117,7 @@ test("observe mode records a choice without showing the agent anything", async (
   assert.equal(h.events.find((e) => e.action === "steering.select")?.status, "observed");
 });
 
-test("a failed classifier adds nothing and leaves its error in the audit log", async () => {
+test("a failed classifier shows nothing, leaves its error in the audit log, and is not retried until the work changes", async () => {
   const backend: DecisionBackend = {
     async choose() {
       throw new Error("classifier HTTP 503");
@@ -122,7 +128,28 @@ test("a failed classifier adds nothing and leaves its error in the audit log", a
     record: (_t: unknown, e: AuditEvent) => events.push(e),
   } as unknown as AuditLog);
   const steer = await steering({ tenant, scopeLabel: personalScope("u1") }, async () => rules);
-  assert.equal(await steer!([user("add an export endpoint")]), undefined);
+  assert.deepEqual(await steer!([user("add an export endpoint")]), { text: "", guides: ["guardrails chosen"] });
   assert.equal(events[0]?.status, "error");
-  assert.match(JSON.parse(events[0]!.detail!).error, /classifier HTTP 503/);
+  assert.match(JSON.parse(events[0]!.detail!).failed[0], /classifier HTTP 503/);
+});
+
+test("a tool result waits for guardrails being chosen, but not for a check that keeps", async () => {
+  const note = { text: "[guardrails]", guides: ["guardrails chosen"] };
+  let release!: () => void;
+  const choosing: Steer = async (_messages, selecting) => {
+    selecting?.();
+    await new Promise<void>((resolve) => (release = resolve));
+    return note;
+  };
+  const chosen = steeringCheckpoints(choosing, () => []);
+  chosen.start();
+  const taken = chosen.take();
+  release();
+  assert.deepEqual(await taken, note);
+  const asking = steeringCheckpoints(
+    () => new Promise(() => {}),
+    () => [],
+  );
+  asking.start();
+  assert.equal(await asking.take(), undefined);
 });

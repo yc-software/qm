@@ -112,6 +112,7 @@ import {
   renderDetectPrompt,
 } from "./utility-prompts.ts";
 import {
+  guidesOf,
   messagesSince,
   piAssistantFailure,
   piGoalWork,
@@ -593,6 +594,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.emit = steps.emit;
         const onMessageEnd = async (message: unknown): Promise<void> => {
           const role = (message as { role?: string }).role;
+          if (role === "user") entry.ref.steering?.start();
           if (role === "assistant") steps.assistant(message as AssistantMessage);
           else if (role === "toolResult") steps.toolResult(message as ToolResultMessage);
           else if (role === "user" && !triggerSeen) triggerSeen = true;
@@ -634,11 +636,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.steering = turn.steer
           ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages)
           : undefined;
-        entry.ref.guideInContext = (id) =>
-          entry.agentSession.messages.some((m) => {
-            const guides = (m as { details?: { guides?: unknown } }).details?.guides;
-            return Array.isArray(guides) && guides.includes(id);
-          });
+        entry.ref.guideInContext = (id) => entry.agentSession.messages.some((m) => guidesOf(m).includes(id));
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(messagesBefore);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as

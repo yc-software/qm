@@ -1,10 +1,10 @@
 import { marked } from "marked";
-import { piGoalWork } from "../agent/pi-messages.ts";
+import { guidesOf, piGoalWork } from "../agent/pi-messages.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
-import { MAX_STATE_CHARS, runHook, type DecisionBackend, type DecisionQuestion } from "./decisions.ts";
-import { auditDecision, HOOK_TIMEOUT_MS, type DecisionTurn } from "./hooks.ts";
+import { swallowAs } from "../util/errors.ts";
+import { errorChain, MAX_STATE_CHARS, runHook, type DecisionBackend, type DecisionQuestion } from "./decisions.ts";
+import { auditDecision, hookSignal, type DecisionTurn } from "./hooks.ts";
 import type { DecisionStore } from "./store.ts";
 
 export interface Guardrail {
@@ -22,12 +22,13 @@ export interface SteerNote {
   guides: string[];
 }
 
-export type Steer = (messages: readonly unknown[]) => Promise<SteerNote | undefined>;
+export type Steer = (messages: readonly unknown[], selecting?: () => void) => Promise<SteerNote | undefined>;
 
 const PACK = { skill: "auto-pilot", file: "generic-guardrails.md" };
 const CHOSEN = "guardrails chosen";
-const MAX_PICKS = 3;
 const PICK_AT = 0.5;
+const SELECT_TIMEOUT_MS = 30_000;
+const RECENT_MESSAGES = 80;
 const BASIS_CHARS = 2_500;
 const SINCE_CHARS = MAX_STATE_CHARS - BASIS_CHARS - 500;
 const guideId = (g: Guardrail) => `guardrail ${g.id}`;
@@ -67,11 +68,6 @@ export function skillGuardrails(skills: readonly SkillResolution[]): Guardrail[]
   return file ? parseGuardrails(file.content, `skill ${PACK.skill}, ${PACK.file}`) : [];
 }
 
-const guidesOf = (message: unknown): readonly unknown[] => {
-  const guides = (message as { details?: { guides?: unknown } }).details?.guides;
-  return Array.isArray(guides) ? guides : [];
-};
-
 const question = (g: Guardrail): DecisionQuestion => ({
   question: `Does the agent need guardrail ${g.id}, "${g.title}", for the work it is doing now or is about to do? The guardrail applies to: ${g.appliesTo}`,
   options: {
@@ -82,7 +78,7 @@ const question = (g: Guardrail): DecisionQuestion => ({
 
 const render = (picks: readonly Guardrail[]) =>
   [
-    `[guardrails for this work, chosen by QM from ${[...new Set(picks.map((g) => g.source))].join("; ")}; apply them to what you write or change from here on]`,
+    `[guardrails for this work, chosen by QM from ${[...new Set(picks.map((g) => g.source))].join("; ")}; check what you already changed in this turn against them, and hold every later change to them]`,
     ...picks.map((g) => `${g.id} (${g.severity}) ${g.title}\nDo: ${g.do}\nNever: ${g.never}`),
   ].join("\n");
 
@@ -95,13 +91,12 @@ export function createSteering(
     const rules = (await store?.rules(turn.tenant, "steer")) ?? [];
     if (!rules.length) return undefined;
     let candidates: Promise<Guardrail[]> | undefined;
-    return async (messages) => {
+    return async (messages, selecting) => {
       const all = await (candidates ??= guardrails());
       if (!all.length) return undefined;
       const shown = new Set(messages.flatMap(guidesOf));
       const last = messages.findLastIndex((m) => guidesOf(m).includes(CHOSEN));
       if (last === messages.length - 1) return undefined;
-      const signal = AbortSignal.any([AbortSignal.timeout(HOOK_TIMEOUT_MS), ...(turn.cancel ? [turn.cancel] : [])]);
       let enforce = rules.some((r) => r.mode === "enforce");
       if (last >= 0) {
         const inContext = all.filter((g) => shown.has(guideId(g)));
@@ -110,45 +105,42 @@ export function createSteering(
           ...(inContext.length ? inContext.map((g) => `- ${g.id} ${g.title}`) : ["(none)"]),
           "",
           "The work when guardrails were last chosen:",
-          piGoalWork(messages.slice(0, last + 1), BASIS_CHARS),
+          piGoalWork(messages.slice(Math.max(0, last + 1 - RECENT_MESSAGES), last + 1), BASIS_CHARS),
           "",
           "The work since then:",
-          piGoalWork(messages.slice(last + 1), SINCE_CHARS),
+          piGoalWork(messages.slice(last + 1).slice(-RECENT_MESSAGES), SINCE_CHARS),
         ].join("\n");
-        const { results } = await runHook(turn.tenant, rules, "steer", state, backend, signal);
+        const { results } = await runHook(turn.tenant, rules, "steer", state, backend, hookSignal(turn));
         for (const result of results) auditDecision(audit, "steer", result, turn);
         const selecting = results.filter((r) => r.action === "select" && !r.error);
         if (!selecting.length) return undefined;
         enforce = selecting.some((r) => r.mode === "enforce");
       }
       const open = all.filter((g) => !shown.has(guideId(g)));
+      selecting?.();
       const started = Date.now();
       const yes: Record<string, number> = {};
-      let error: string | undefined;
+      const failed: string[] = [];
       if (open.length)
         try {
           const answers = await backend.choose({
             tenant: turn.tenant,
             questions: Object.fromEntries(open.map((g, i) => [`g${i}`, question(g)])),
-            state: piGoalWork(messages, MAX_STATE_CHARS),
+            state: piGoalWork(messages.slice(-RECENT_MESSAGES), MAX_STATE_CHARS),
             model: (rules.find((r) => r.mode === "enforce") ?? rules[0]!).model,
-            signal,
+            signal: hookSignal(turn, SELECT_TIMEOUT_MS),
           });
-          const failures: string[] = [];
           open.forEach((g, i) => {
             const answer = answers[`g${i}`];
-            if (answer instanceof Error) failures.push(`${g.id}: ${errMessage(answer)}`);
+            if (answer instanceof Error) failed.push(`${g.id}: ${errorChain(answer)}`);
             else yes[g.id] = answer?.yes ?? 0;
           });
-          if (failures.length === open.length) error = failures.join("; ");
         } catch (e) {
-          error = errMessage(e);
+          failed.push(errorChain(e));
         }
+      const error = open.length > 0 && !Object.keys(yes).length;
       const outcome = enforce ? "injected" : "observed";
-      const picks = open
-        .filter((g) => (yes[g.id] ?? 0) >= PICK_AT)
-        .sort((a, b) => yes[b.id]! - yes[a.id]!)
-        .slice(0, MAX_PICKS);
+      const picks = open.filter((g) => (yes[g.id] ?? 0) >= PICK_AT).sort((a, b) => yes[b.id]! - yes[a.id]!);
       audit.record(turn.tenant, {
         at: Date.now(),
         principalId: turn.actorId ?? "system",
@@ -163,10 +155,9 @@ export function createSteering(
           candidates: open.length,
           picks: picks.map((g) => ({ id: g.id, p: yes[g.id] })),
           ms: Date.now() - started,
-          ...(error ? { error } : {}),
+          ...(failed.length ? { failed } : {}),
         }),
       });
-      if (error) return undefined;
       return enforce && picks.length
         ? { text: render(picks), guides: [CHOSEN, ...picks.map(guideId)] }
         : { text: "", guides: [CHOSEN] };
@@ -175,13 +166,15 @@ export function createSteering(
 }
 
 export function steeringCheckpoints(steer: Steer, messages: () => readonly unknown[]) {
-  let running = false;
+  let running: Promise<void> | undefined;
+  let selecting = false;
   let ready: SteerNote | undefined;
   return {
     start(): void {
       if (running || ready) return;
-      running = true;
-      void steer([...messages()])
+      running = steer([...messages()], () => {
+        selecting = true;
+      })
         .then(
           (note) => {
             ready = note;
@@ -189,10 +182,12 @@ export function steeringCheckpoints(steer: Steer, messages: () => readonly unkno
           swallowAs("steering: checkpoint", undefined),
         )
         .finally(() => {
-          running = false;
+          running = undefined;
+          selecting = false;
         });
     },
-    take(): SteerNote | undefined {
+    async take(): Promise<SteerNote | undefined> {
+      if (selecting) await running;
       const note = ready;
       ready = undefined;
       return note;

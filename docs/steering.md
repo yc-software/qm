@@ -41,18 +41,23 @@ and `onError` must name the `keep` option.
 The guardrails are the rules in the `auto-pilot` skill's `generic-guardrails.md`, so a turn that
 cannot see that skill is never steered.
 
-Each time a tool call starts, QM checks the session in the background, one check at a time:
+When a message from the person arrives and each time a tool call starts, QM checks the session in
+the background, one check at a time:
 
 1. If no guardrails have been chosen in the agent's current context (a new session, a subagent's
    brief, or after compaction dropped them), it goes straight to step 2. Otherwise it asks the
    rule's question about the work since the last choice, and stops on `keep`.
 2. It asks the same classifier, once per guardrail not already in context, whether the agent
-   needs that guardrail for the work it is doing now or is about to do, and keeps up to three
-   with a probability of at least one half.
+   needs that guardrail for the work it is doing now or is about to do, and keeps those with a
+   probability of at least one half.
 
-The result is appended to the next tool result that finishes, after a header naming the skill
-file it came from. Each guardrail shown is recorded on that tool result, so it is not shown again
-while it is still in context, and is offered again once compaction removes it.
+The chosen guardrails are appended to the next tool result that finishes, after a header naming
+the skill file they came from. A tool result waits for guardrails that are being chosen, so they
+reach the agent right after the call that started the work; a check that answers `keep` never
+delays a tool. Each guardrail shown is recorded on that tool result, so it is not shown again
+while it is still in context, and is offered again once compaction removes it. A choice that
+fails is recorded in the audit log and treated as made, so an outage costs one step 1 question
+per check rather than a full choice per tool call.
 
 ## Seeing what it did
 

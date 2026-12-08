@@ -82,7 +82,7 @@ export function withSteering(tool: ToolDefinition, ref: Pick<ToolContextRef, "st
     async execute(...args: Parameters<ToolDefinition["execute"]>) {
       ref.steering?.start();
       const result = await inner(...args);
-      const note = ref.steering?.take();
+      const note = await ref.steering?.take();
       if (!note) return result;
       const details = (result.details ?? {}) as { guides?: unknown };
       return {

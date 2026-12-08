@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
+import { guidesOf } from "./pi-messages.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import {
   recordedToolArguments,
@@ -71,11 +72,6 @@ function toolResultWire(
   const sameError = isError === (result.isError === true);
   if (sameContent && sameError) return {};
   return { wire: { ...(sameError ? {} : { isError }), ...(sameContent ? {} : { content: stored }) } };
-}
-
-function guidesOf(details: unknown): string[] {
-  const guides = (details as { guides?: unknown } | undefined)?.guides;
-  return Array.isArray(guides) ? guides.filter((id): id is string => typeof id === "string") : [];
 }
 
 function resultText(content: ToolResultMessage["content"]): string {
@@ -198,7 +194,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     },
     toolReturned: recordResult,
     toolResult(message: ToolResultMessage): void {
-      recordResult(message.toolCallId, message.content, message.isError, guidesOf(message.details));
+      recordResult(message.toolCallId, message.content, message.isError, guidesOf(message));
     },
     flush: () => flush(),
     mark: (verdict: { action: "retry" | "prod"; reason: string }) =>
@@ -238,7 +234,7 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
           callId,
           saved === undefined ? (result.content ?? []) : [{ type: "text", text: saved }],
           false,
-          guidesOf(result.details),
+          guidesOf(result),
         );
         return result;
       } catch (error) {

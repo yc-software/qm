@@ -19,7 +19,10 @@ import type { ScopeId } from "../types.ts";
 import { swallowAs } from "../util/errors.ts";
 import type { Tenant } from "../tenants/context.ts";
 
-export const HOOK_TIMEOUT_MS = 5_000;
+const HOOK_TIMEOUT_MS = 5_000;
+
+export const hookSignal = (turn: Pick<DecisionTurn, "cancel">, ms = HOOK_TIMEOUT_MS): AbortSignal =>
+  AbortSignal.any([AbortSignal.timeout(ms), ...(turn.cancel ? [turn.cancel] : [])]);
 
 export function turnStartState(turn: {
   input: string;
@@ -123,7 +126,7 @@ export function createDecisionHooks(
 ) {
   const run = async (rules: readonly DecisionRule[], hook: DecisionHook, state: string, turn: DecisionTurn) => {
     if (!rules.length) return [];
-    const signal = AbortSignal.any([AbortSignal.timeout(HOOK_TIMEOUT_MS), ...(turn.cancel ? [turn.cancel] : [])]);
+    const signal = hookSignal(turn);
     let active = rules;
     let failed: DecisionResult[] = [];
     if (rules.some(hasWildcardPersona)) {

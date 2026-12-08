@@ -32,6 +32,11 @@ export function textFromContent(content: unknown): string {
     .join("");
 }
 
+export function guidesOf(message: unknown): string[] {
+  const guides = (message as { details?: { guides?: unknown } } | undefined)?.details?.guides;
+  return Array.isArray(guides) ? guides.filter((id): id is string => typeof id === "string") : [];
+}
+
 export function piGoalWork(messages: ReadonlyArray<unknown>, maxChars?: number): string {
   const lines: string[] = [];
   for (const m of messages as ReadonlyArray<{ role?: string; content?: unknown; toolName?: string }>) {

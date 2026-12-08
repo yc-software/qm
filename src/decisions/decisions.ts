@@ -250,7 +250,7 @@ function pick(rule: DecisionRule, probabilities: Record<string, number>): string
   return best;
 }
 
-function errorChain(error: unknown): string {
+export function errorChain(error: unknown): string {
   const parts: string[] = [];
   for (let e = error, depth = 0; e !== undefined && depth < 5; depth++) {
     parts.push(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
