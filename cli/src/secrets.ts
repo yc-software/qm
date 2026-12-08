@@ -546,7 +546,7 @@ function conditionMatches(config: QmConfig, condition: SecretCondition): boolean
       config.env.core?.SANDBOX_BACKEND ??
       config.sandbox?.backend ??
       targetEnvDefault(config, "core", "SANDBOX_BACKEND");
-    return backend?.trim() === condition.backend;
+    return (backend ?? "").split(",").some((name) => name.trim() === condition.backend);
   }
   if (condition.kind === "service-enabled") return config.services.includes(condition.service);
   if (condition.kind === "service-absent") return !config.services.includes(condition.service);
