@@ -85,6 +85,7 @@ const RESOURCE_TOOL_NAMES = new Set([
   "goal",
   "cron",
   "admin",
+  "auto_pilot",
 ]);
 const TOOL_APPROVAL_EXEMPT = new Set(["finish_silently", "tool_search", "mcp_call", "withdraw_approval"]);
 const STRICT_TOOL_APPROVAL_REASON = "strict posture: this tool call requires human approval";
