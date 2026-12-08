@@ -329,7 +329,7 @@ export function createSandboxResources(opts: {
     async defaultBackend(scopeId) {
       const spread = opts.newComputerBackends ?? [];
       const preferred =
-        scopeId !== undefined && spread.length
+        scopeId !== undefined && spread.length > 1
           ? spread[createHash("sha256").update(scopeId).digest().readUInt32BE(0) % spread.length]!
           : opts.defaultBackend;
       const { backend } = await tenantSandboxChoice({ backend: preferred, scopeBackends: {} });
