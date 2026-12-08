@@ -4,7 +4,13 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "./support/unbound-test.ts";
 import { testBareDatabaseUrl, testDatabaseUrl } from "./support/test-database.ts";
 import { appUrl, ownerUrl, seedTestTenant } from "./support/test-tenant.ts";
-import { createPgPool, pgvectorAvailable, withPgTransaction, type PgPool } from "../src/persistence/pg-pool.ts";
+import {
+  createPgPool,
+  migrateDatabase,
+  pgvectorAvailable,
+  withPgTransaction,
+  type PgPool,
+} from "../src/persistence/pg-pool.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import { createPostgresPersonaStore } from "../src/personas/persona-store.ts";
@@ -50,6 +56,10 @@ const [FUT, PAST, SPK, EXT, MATE, EXPM] = [
   "expm-ext@acme.test",
 ];
 const ISO = new Date(PAST).toISOString();
+const MIGRATION_0030 = readFileSync(
+  new URL("../db/migrations/0030-migrate-projects-to-bots.sql", import.meta.url),
+  "utf8",
+);
 const CONN_KEY = deriveConnectorKey("synthetic-migration-connector-key");
 const KC_KEY = deriveConnectorKey("synthetic-migration-keychain-key");
 const HIST_COLS = new Set([
@@ -137,14 +147,14 @@ async function mkEnv(opts: { bare?: boolean; vector?: boolean; tenants?: number 
     Array.from({ length: opts.tenants ?? 1 }, () => randomUUID()),
   ];
   const app = createPgPool(appDb);
-  await owner.q("ALTER TABLE public.projects DISABLE TRIGGER projects_read_only");
+  await owner.q(
+    "DROP TRIGGER projects_read_only ON public.projects; DROP FUNCTION public.qm_refuse_project_write(); DROP TABLE public.project_bot_map; DELETE FROM public.qm_schema_migrations WHERE id = 'migrations/0030-migrate-projects-to-bots'",
+  );
   for (const tid of tenants) await owner.q("INSERT INTO tenants(id) VALUES ($1)", [tid]);
   const q = (sql: string, p: unknown[] = []) => owner.q(sql, p);
-  const migrate = (tid?: string) =>
-    q(
-      tid ? "SELECT public.qm_migrate_projects_to_bots($1::uuid)" : "SELECT public.qm_migrate_projects_to_bots()",
-      tid ? [tid] : [],
-    );
+  const migrate = async () => {
+    await withPgTransaction(await owner.pool(), (c) => c.query(MIGRATION_0030));
+  };
   const t = (tid: string) => {
     const tq = (sql: string, p: unknown[] = []) => q(sql, [tid, ...p]);
     const col = async (sql: string, p: unknown[] = []) => (await tq(sql, p)).map((r) => String(Object.values(r)[0]));
@@ -196,6 +206,18 @@ async function mkEnv(opts: { bare?: boolean; vector?: boolean; tenants?: number 
   return { owner, app, ownerDb, appDb, tenants, q, migrate, t, close, boundLinks };
 }
 
+type TestEnv = Awaited<ReturnType<typeof mkEnv>>;
+type TenantHandle = ReturnType<TestEnv["t"]>;
+
+async function withEnv<T>(run: (h: TestEnv) => Promise<T>, opts?: Parameters<typeof mkEnv>[0]): Promise<T> {
+  const h = await mkEnv(opts);
+  try {
+    return await run(h);
+  } finally {
+    await h.close();
+  }
+}
+
 async function assertClean(
   owner: PgPool,
   tid?: string,
@@ -236,7 +258,7 @@ async function assertClean(
   assert.deepEqual(bad, []);
 }
 
-describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
+describe("0030-migrate-projects-to-bots", () => {
   it("preserves project assets, conversation policies, participants and immutable records", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
@@ -363,7 +385,10 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
       await assert.rejects(h.migrate(), (e: Error) =>
         [t.tid, `group:${rRef}`, "sharing_postures"].every((s) => e.message.includes(s)),
       );
-      await t.assertSql(`SELECT id FROM public.projects WHERE tenant_id=$1 AND id='${pid}' => ${pid}`);
+      await t.assertSql(
+        `SELECT id FROM public.projects WHERE tenant_id=$1 AND id='${pid}' => ${pid}
+SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true`,
+      );
       await t.q("DELETE FROM public.sharing_postures WHERE tenant_id=$1 AND id=$2", [`group:${rRef}`]);
       await h.migrate();
 
@@ -443,40 +468,44 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
   });
 
   it("fences old writers and records a tenant-isolated lookup on cutover", async () => {
-    const h = await mkEnv({ tenants: 2 });
-    const fixtures = h.tenants.map((id, index) => ({ t: h.t(id), id: `p-${index}` }));
-    try {
-      await h.q(
-        "DROP TRIGGER projects_read_only ON public.projects; DROP FUNCTION public.qm_refuse_project_write(); DROP TABLE public.project_bot_map",
-      );
-      for (const { t, id } of fixtures) {
-        await t.tx(`INSERT INTO public.projects(id,json) VALUES ('${id}','${projJ(id, A, [A])}')`);
-      }
-      const migration = readFileSync(
-        new URL("../db/migrations/0030-migrate-projects-to-bots.sql", import.meta.url),
-        "utf8",
-      );
-      await withPgTransaction(await h.owner.pool(), (c) => c.query(migration));
-      for (const { t, id } of fixtures) {
-        await withTenant(t.tid, async () => {
-          assert.deepEqual(await h.app.q("SELECT project_id, bot_id, action FROM project_bot_map"), [
-            { project_id: id, bot_id: id, action: "create" },
-          ]);
-          for (const mutation of [
-            "INSERT INTO projects(id,json) VALUES ('late','{}')",
-            "UPDATE projects SET json='{}'",
-            "DELETE FROM projects",
-            "TRUNCATE projects",
-          ]) {
-            await assert.rejects(h.app.q(mutation), { code: "55000" });
-          }
-        });
-        await h.migrate(t.tid);
-        await t.assertSql("SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 0");
-      }
-    } finally {
-      await h.close();
-    }
+    await withEnv(
+      async (h) => {
+        const fixtures = h.tenants.map((id, index) => ({ t: h.t(id), id: `p-${index}` }));
+        for (const { t, id } of fixtures) {
+          await t.tx(`INSERT INTO public.projects(id,json) VALUES ('${id}','${projJ(id, A, [A])}')`);
+        }
+        await migrateDatabase(h.ownerDb);
+        await migrateDatabase(h.ownerDb);
+        for (const [index, { t, id }] of fixtures.entries()) {
+          await withTenant(t.tid, async () => {
+            assert.deepEqual(await h.app.q("SELECT project_id, bot_id, action FROM project_bot_map"), [
+              { project_id: id, bot_id: id, action: "create" },
+            ]);
+            await assert.rejects(
+              h.app.q(
+                "INSERT INTO project_bot_map(tenant_id,project_id,bot_id,action) VALUES ($1,'forged','forged','create')",
+                [fixtures[1 - index]!.t.tid],
+              ),
+              /row-level security/,
+            );
+            for (const mutation of [
+              "INSERT INTO projects(id,json) VALUES ('late','{}')",
+              "UPDATE projects SET json='{}'",
+              "DELETE FROM projects",
+              "TRUNCATE projects",
+            ]) {
+              await assert.rejects(h.app.q(mutation), { code: "55000" });
+            }
+          });
+          await t.assertSql("SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 0");
+        }
+        await assert.rejects(
+          h.q("INSERT INTO public.projects(tenant_id,id,json) VALUES ($1,'owner-late','{}')", [fixtures[0]!.t.tid]),
+          { code: "55000" },
+        );
+      },
+      { tenants: 2 },
+    );
   });
 
   it("merges only compatible bot audiences and keeps linked channels unpinned", async () => {
@@ -723,79 +752,81 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
   });
 
   it("preserves ownership and refuses migrations that need operator action", async () => {
-    const h = await mkEnv({ tenants: 7 });
-    const [tAdm, tNoAdm, tCap, tSb, tSw, tReg, tBadOw] = h.tenants.map((id) => h.t(id)) as [
-      ReturnType<typeof h.t>,
-      ReturnType<typeof h.t>,
-      ReturnType<typeof h.t>,
-      ReturnType<typeof h.t>,
-      ReturnType<typeof h.t>,
-      ReturnType<typeof h.t>,
-      ReturnType<typeof h.t>,
-    ];
-    const mustRefuse = async (t: ReturnType<typeof h.t>, proj: string, nProj: number) => {
+    const mustRefuse = async (h: TestEnv, t: TenantHandle, proj: string, nProj: number) => {
       await assert.rejects(
-        () => h.migrate(t.tid),
+        () => h.migrate(),
         (e: Error) => e.message.includes(t.tid) && e.message.includes(proj),
       );
       await t.assertSql(
-        `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => ${nProj}\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0`,
+        `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => ${nProj}\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true`,
       );
     };
-    try {
-      const [cU, s4a] = [foundingUserId(C), ps("p-4a")];
-      await tAdm.tx(`
-        ${userSql([["admin@acme.test"], [B], [C], ["off@acme.test", [], true]])}
-        INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','admin@acme.test','ad','admin@acme.test','internal',false),('acme','${B}','b','${B}','internal',false);
-        INSERT INTO public.admin_grants(principal_id,scope_id,role,granted_by,created_at) VALUES ('admin@acme.test','org:acme','org_admin','admin@acme.test',${PAST});
-        INSERT INTO public.personas(id,name,description,instructions,created_by,created_at,updated_at) VALUES ('bot-stray','bot-stray','','','${cU}',now(),now());
-        INSERT INTO public.persona_versions(persona_id,version,name,description,instructions,edited_by,edited_at) VALUES ('bot-stray',1,'bot-stray','','','${cU}',now());
-        INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES ('bot-stray','${personalScope(C)}','owner','${cU}',now(),false),('bot-stray','${s4a}','read','${cU}',now(),false);
-        INSERT INTO public.deactivated_principals(id,json) VALUES ('former@acme.test','{"principalId":"former@acme.test","source":"admin","at":${PAST}}');
-        INSERT INTO public.command_policies(id,json) VALUES ('${s4a}','{"scopeId":"${s4a}","policy":{"mode":"allowlist","rules":[]}}');
-        INSERT INTO public.soul_configs(id,json) VALUES ('${s4a}','{"scopeId":"${s4a}","content":"   ","version":1}');
-        INSERT INTO public.projects(id,json) VALUES ('p-4a','${projJ("p-4a", "former@acme.test", ["former@acme.test"])}'),('p-4a-off','${projJ("p-4a-off", "off@acme.test", ["off@acme.test"])}'),('p-4b-adm','${projJ("p-4b-adm", "former@acme.test", ["former@acme.test", B])}'),('p-eo-skip','${projJ("p-eo-skip", "", [])}');
-        INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-4ba','${ps("p-4b-adm")}','/h.md','h.md','text/plain',16,'inbound','former@acme.test','${ps("p-4b-adm")}',${PAST},${PAST});
-      `);
-      await tNoAdm.tx(`
-        ${userSql([["off-beta@acme.test", [], true]])}
-        INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('beta','erin-beta@acme.test','e','erin-beta@acme.test','internal',false),('beta','frank-beta@acme.test','f','frank-beta@acme.test','internal',false);
-        INSERT INTO public.projects(id,json) VALUES ('p-4b-na','${projJ("p-4b-na", "off-beta@acme.test", ["off-beta@acme.test", "erin-beta@acme.test", "frank-beta@acme.test"], { orgId: "beta" })}');
-        INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-4bn','${ps("p-4b-na")}','/b.md','b.md','text/plain',16,'inbound','erin-beta@acme.test','${ps("p-4b-na")}',${PAST},${PAST});
-      `);
-      await h.migrate(tAdm.tid);
-      await h.migrate(tNoAdm.tid);
-      const handover = createPersonaHandover({
-        store: createPostgresPersonaStore(h.appDb),
-        isActive: (p) => p !== "former@acme.test",
-        orgAdmins: async () =>
-          (await createPostgresAdminGrantStore(h.appDb).all(ambientTenant())).filter((g) => g.role === "org_admin"),
-        auditLog: createPostgresAuditLog(h.appDb),
-      });
-      await h.boundLinks(tAdm.tid, async () => {
-        assert.ok(
-          (await handover.adoptOrphans()).some((x) => x.persona.id === "p-4b-adm" && x.to === "admin@acme.test"),
-        );
-      });
-      await tAdm.assertSql(
-        `SELECT count(*) FROM public.personas WHERE tenant_id=$1 AND id IN ('p-4a','p-4a-off','p-eo-skip') => 0\nSELECT action FROM public.project_bot_map WHERE tenant_id=$1 AND project_id='p-4a' AND bot_id IS NULL => skip\nSELECT (count(*) >= 2)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.skipped_empty_orphaned' => 1`,
-      );
-      await tNoAdm.assertSql(
-        `SELECT persona_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND grantee_scope_id='${personalScope("erin-beta@acme.test")}' => p-4b-na:owner\nSELECT (count(*) >= 1)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.owner_handover_no_admin' => 1`,
-      );
 
+    await withEnv(
+      async (h) => {
+        const [tAdm, tNoAdm] = [h.t(h.tenants[0]!), h.t(h.tenants[1]!)];
+        const [cU, s4a] = [foundingUserId(C), ps("p-4a")];
+        await tAdm.tx(`
+          ${userSql([["admin@acme.test"], [B], [C], ["off@acme.test", [], true]])}
+          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','admin@acme.test','ad','admin@acme.test','internal',false),('acme','${B}','b','${B}','internal',false);
+          INSERT INTO public.admin_grants(principal_id,scope_id,role,granted_by,created_at) VALUES ('admin@acme.test','org:acme','org_admin','admin@acme.test',${PAST});
+          INSERT INTO public.personas(id,name,description,instructions,created_by,created_at,updated_at) VALUES ('bot-stray','bot-stray','','','${cU}',now(),now());
+          INSERT INTO public.persona_versions(persona_id,version,name,description,instructions,edited_by,edited_at) VALUES ('bot-stray',1,'bot-stray','','','${cU}',now());
+          INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES ('bot-stray','${personalScope(C)}','owner','${cU}',now(),false),('bot-stray','${s4a}','read','${cU}',now(),false);
+          INSERT INTO public.deactivated_principals(id,json) VALUES ('former@acme.test','{"principalId":"former@acme.test","source":"admin","at":${PAST}}');
+          INSERT INTO public.command_policies(id,json) VALUES ('${s4a}','{"scopeId":"${s4a}","policy":{"mode":"allowlist","rules":[]}}');
+          INSERT INTO public.soul_configs(id,json) VALUES ('${s4a}','{"scopeId":"${s4a}","content":"   ","version":1}');
+          INSERT INTO public.projects(id,json) VALUES ('p-4a','${projJ("p-4a", "former@acme.test", ["former@acme.test"])}'),('p-4a-off','${projJ("p-4a-off", "off@acme.test", ["off@acme.test"])}'),('p-4b-adm','${projJ("p-4b-adm", "former@acme.test", ["former@acme.test", B])}'),('p-eo-skip','${projJ("p-eo-skip", "", [])}');
+          INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-4ba','${ps("p-4b-adm")}','/h.md','h.md','text/plain',16,'inbound','former@acme.test','${ps("p-4b-adm")}',${PAST},${PAST});
+        `);
+        await tNoAdm.tx(`
+          ${userSql([["off-beta@acme.test", [], true]])}
+          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('beta','erin-beta@acme.test','e','erin-beta@acme.test','internal',false),('beta','frank-beta@acme.test','f','frank-beta@acme.test','internal',false);
+          INSERT INTO public.projects(id,json) VALUES ('p-4b-na','${projJ("p-4b-na", "off-beta@acme.test", ["off-beta@acme.test", "erin-beta@acme.test", "frank-beta@acme.test"], { orgId: "beta" })}');
+          INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-4bn','${ps("p-4b-na")}','/b.md','b.md','text/plain',16,'inbound','erin-beta@acme.test','${ps("p-4b-na")}',${PAST},${PAST});
+        `);
+        await h.migrate();
+        const handover = createPersonaHandover({
+          store: createPostgresPersonaStore(h.appDb),
+          isActive: (p) => p !== "former@acme.test",
+          orgAdmins: async () =>
+            (await createPostgresAdminGrantStore(h.appDb).all(ambientTenant())).filter((g) => g.role === "org_admin"),
+          auditLog: createPostgresAuditLog(h.appDb),
+        });
+        await h.boundLinks(tAdm.tid, async () => {
+          assert.ok(
+            (await handover.adoptOrphans()).some((x) => x.persona.id === "p-4b-adm" && x.to === "admin@acme.test"),
+          );
+        });
+        await tAdm.assertSql(
+          `SELECT count(*) FROM public.personas WHERE tenant_id=$1 AND id IN ('p-4a','p-4a-off','p-eo-skip') => 0\nSELECT action FROM public.project_bot_map WHERE tenant_id=$1 AND project_id='p-4a' AND bot_id IS NULL => skip\nSELECT (count(*) >= 2)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.skipped_empty_orphaned' => 1`,
+        );
+        await tNoAdm.assertSql(
+          `SELECT persona_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND grantee_scope_id='${personalScope("erin-beta@acme.test")}' => p-4b-na:owner\nSELECT (count(*) >= 1)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.owner_handover_no_admin' => 1`,
+        );
+        await assertClean(h.owner);
+      },
+      { tenants: 2 },
+    );
+
+    await withEnv(async (h) => {
+      const tCap = h.t(h.tenants[0]!);
       const [capSc, cap4a] = [ps("p-cap"), ps("p-4a-cap")];
       await tCap.tx(
         `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.deactivated_principals(id,json) VALUES ('gone@acme.test','{"principalId":"gone@acme.test","source":"admin","at":${PAST}}'); INSERT INTO public.projects(id,json) VALUES ('p-cap','${projJ("p-cap", A, [A])}'),('p-col','${projJ("p-col", A, [A])}'),('p-4a-cap','${projJ("p-4a-cap", "gone@acme.test", ["gone@acme.test"])}'); INSERT INTO public.spend_limit_configs(id,json) VALUES ('${cap4a}','{"scopeId":"${cap4a}","limit":{"dailyUsd":50}}');`,
       );
       for (const limit of [{ dailyUsd: 25 }, { monthlyUsd: 100 }]) {
         await tCap.kv("spend_limit_configs", capSc, { scopeId: capSc, limit });
-        await mustRefuse(tCap, "p-cap", 3);
+        await mustRefuse(h, tCap, "p-cap", 3);
       }
       await tCap.kv("spend_limit_configs", capSc, { scopeId: capSc, limit: {} });
-      await h.migrate(tCap.tid);
+      await h.migrate();
       await tCap.assertSql(`SELECT id FROM public.personas WHERE tenant_id=$1 => p-cap | p-col`);
+      await assertClean(h.owner, tCap.tid);
+    });
 
+    await withEnv(async (h) => {
+      const tSb = h.t(h.tenants[0]!);
       const sbSc = ps("p-unadopted");
       await tSb.tx(
         `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-unadopted','${projJ("p-unadopted", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${sbSc}','{"sandboxId":"e2b-live-99","lastActivityMs":${PAST}}');`,
@@ -804,7 +835,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
       const sbBefore = await tSb.hashes(sbSpec);
       for (const bad of [null, sb("sb-wrong-be", "render", sbSc, true), sb("sb-non-leg", "e2b", sbSc, false)]) {
         if (bad) await tSb.kv("sandbox_resources", bad.id as string, bad);
-        await mustRefuse(tSb, "p-unadopted", 1);
+        await mustRefuse(h, tSb, "p-unadopted", 1);
         assert.deepEqual(await tSb.hashes(sbSpec), sbBefore);
       }
       await tSb.q("DELETE FROM public.sandbox_resources WHERE tenant_id=$1");
@@ -812,12 +843,16 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
       await tSb.kv("sandbox_defaults", sbSc, { sandboxId: "sb-ok-e2b" });
       const sbFull = `${sbSpec}\nback | sandbox_resources | id='sb-ok-e2b' | json->>'backingScopeId'`;
       const sbAdopted = await tSb.hashes(sbFull);
-      await h.migrate(tSb.tid);
+      await h.migrate();
       await tSb.assertSql(
         "SELECT json->>'ownerScopeId' FROM public.sandbox_resources WHERE tenant_id=$1 AND id='sb-ok-e2b' => persona:p-unadopted\nSELECT json->>'sandboxId' FROM public.sandbox_defaults WHERE tenant_id=$1 AND id='persona:p-unadopted' => sb-ok-e2b",
       );
       assert.deepEqual(await tSb.hashes(sbFull), sbAdopted);
+      await assertClean(h.owner, tSb.tid, { tables: { e2b_sandbox_bodies: [sbSc] }, sbRes: ["sb-ok-e2b"] });
+    });
 
+    await withEnv(async (h) => {
+      const tSw = h.t(h.tenants[0]!);
       const swSc = ps("p-swarm");
       await tSw.tx(
         `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-swarm','${projJ("p-swarm", A, [A])}');`,
@@ -854,7 +889,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         swarm("sw-1", swSc, [child("w1", { state: "ready", control: "stopped" })], { messages: [qMsg] }),
       ]) {
         await tSw.kv("swarms", "sw-1", live);
-        await mustRefuse(tSw, "p-swarm", 1);
+        await mustRefuse(h, tSw, "p-swarm", 1);
       }
       await tSw.kv(
         "swarms",
@@ -865,9 +900,14 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         "UPDATE public.runs SET status='failed', finished_at=2 WHERE tenant_id=qm_bound_tenant() AND id='r1'",
       );
       const swBefore = await tSw.hashes("sw | swarms | id='sw-1'");
-      await h.migrate(tSw.tid);
+      await h.migrate();
       await tSw.assertSql("SELECT id FROM public.personas WHERE tenant_id=$1 => p-swarm");
       assert.deepEqual(await tSw.hashes("sw | swarms | id='sw-1'"), swBefore);
+      await assertClean(h.owner, tSw.tid, { tables: { swarms: ["sw-1"] } });
+    });
+
+    await withEnv(async (h) => {
+      const tReg = h.t(h.tenants[0]!);
       const regSc = ps("p-reg");
       await tReg.tx(
         `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-reg','${projJ("p-reg", A, [A])}');`,
@@ -895,7 +935,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
             },
           ],
         });
-        await mustRefuse(tReg, "p-reg", 1);
+        await mustRefuse(h, tReg, "p-reg", 1);
       }
       await tReg.kv("memory_registry", "org", {
         schema: 3,
@@ -915,26 +955,24 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           },
         ],
       });
-      await h.migrate(tReg.tid);
+      await h.migrate();
       await tReg.assertSql(
         "SELECT id FROM public.personas WHERE tenant_id=$1 => p-reg\nSELECT json->'bindings'->0->>'scope' FROM public.memory_registry WHERE tenant_id=$1 AND id='org' => persona:p-reg",
       );
+      await assertClean(h.owner, tReg.tid);
+    });
 
+    await withEnv(async (h) => {
+      const tBadOw = h.t(h.tenants[0]!);
       await tBadOw.tx(
         `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('p-eo-bad','${projJ("p-eo-bad", "   ", [A])}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-eob','${ps("p-eo-bad")}','/x.md','x.md','text/plain',16,'inbound','${A}','${ps("p-eo-bad")}',${PAST},${PAST});`,
       );
-      await mustRefuse(tBadOw, "p-eo-bad", 1);
-      await tBadOw.tx(
-        "DELETE FROM public.file_artifacts WHERE tenant_id=public.qm_bound_tenant(); DELETE FROM public.projects WHERE tenant_id=public.qm_bound_tenant();",
-      );
-
-      await assertClean(h.owner, undefined, {
-        tables: { e2b_sandbox_bodies: [sbSc], swarms: ["sw-1"] },
-        sbRes: ["sb-ok-e2b"],
-      });
-    } finally {
-      await h.close();
-    }
+      await mustRefuse(h, tBadOw, "p-eo-bad", 1);
+      await tBadOw.kv("projects", "p-eo-bad", JSON.parse(projJ("p-eo-bad", A, [A])));
+      await h.migrate();
+      await tBadOw.assertSql("SELECT id FROM public.personas WHERE tenant_id=$1 => p-eo-bad");
+      await assertClean(h.owner, tBadOw.tid);
+    });
   });
 
   it("keeps retired computers reachable until provider cleanup completes", async () => {
@@ -963,8 +1001,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
   });
 
   it("hands over only when no eligible admin remains", async () => {
-    const h = await mkEnv();
-    try {
+    await withEnv(async (h) => {
       const t = h.t(h.tenants[0]!);
       await t.tx(`${userSql([[A, [], true], [B], [C, ["UADMIN"]]])}
         INSERT INTO public.projects(id,json) VALUES ('orphan','${projJ("orphan", A, [A, B])}');
@@ -974,21 +1011,27 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
       `);
       await t.kv("deactivated_principals", C, { principalId: C, source: "directory-sync", at: PAST });
       await assert.rejects(h.migrate(), (e: Error) => [t.tid, "orphan", "admin"].every((s) => e.message.includes(s)));
-      await t.assertSql("SELECT id FROM public.projects WHERE tenant_id=$1 => orphan");
+      await t.assertSql(
+        "SELECT id FROM public.projects WHERE tenant_id=$1 => orphan\nSELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true",
+      );
       await t.kv("deactivated_principals", C, { principalId: C, source: "manual", at: PAST });
       await h.migrate();
       await t.assertSql(`SELECT instructions FROM public.persona_versions WHERE tenant_id=$1 AND persona_id='orphan' => Keep notes.
         SELECT container FROM public.channel_policy WHERE tenant_id=$1
-        SELECT container FROM public.channel_policy_history WHERE tenant_id=$1`);
-      await t.assertSql(
-        `SELECT role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='orphan' AND grantee_scope_id='${personalScope(B)}' => owner`,
-      );
-      for (const [id, expiresAt, role] of [
-        ["live", FUT, "write"],
-        ["expired", PAST, "owner"],
-        ["offboarded", FUT, "owner"],
-      ] as const) {
-        await t.tx(`INSERT INTO public.projects(id,json) VALUES ('${id}','${projJ(id, A, [A, B])}');
+        SELECT container FROM public.channel_policy_history WHERE tenant_id=$1
+        SELECT role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='orphan' AND grantee_scope_id='${personalScope(B)}' => owner`);
+      await assertClean(h.owner, t.tid);
+    });
+    for (const [id, expiresAt, role] of [
+      ["live", FUT, "write"],
+      ["expired", PAST, "owner"],
+      ["offboarded", FUT, "owner"],
+    ] as const) {
+      await withEnv(async (h) => {
+        const t = h.t(h.tenants[0]!);
+        await t.tx(`${userSql([[A, [], true], [B], [C, ["UADMIN"], id === "offboarded"]])}
+          INSERT INTO public.admin_grants(principal_id,scope_id,role,granted_by,created_at) VALUES ('UADMIN','org:acme','org_admin','${C}',${PAST});
+          INSERT INTO public.projects(id,json) VALUES ('${id}','${projJ(id, A, [A, B])}');
           INSERT INTO public.soul_configs(id,json) VALUES ('${ps(id)}','{"scopeId":"${ps(id)}","content":"Keep notes."}');`);
         await t.kv("external_members", C, {
           email: C,
@@ -999,15 +1042,12 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           updatedAt: PAST,
         });
         await t.kv("deactivated_principals", C, { principalId: C, source: "directory-sync", at: PAST });
-        if (id === "offboarded")
-          await t.q("UPDATE public.users SET offboarded_at=now() WHERE tenant_id=$1 AND primary_alias=$2", [C]);
         await h.migrate();
         await t.assertSql(
           `SELECT role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='${id}' AND grantee_scope_id='${personalScope(B)}' => ${role}`,
         );
-      }
-    } finally {
-      await h.close();
+        await assertClean(h.owner, t.tid);
+      });
     }
   });
 
@@ -1210,7 +1250,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           [t.tid, row, `${table}.${field}`].every((piece) => e.message.includes(piece)),
         );
         await t.assertSql(
-          `SELECT id FROM public.projects WHERE tenant_id=$1 => ${id}\nSELECT id FROM public.personas WHERE tenant_id=$1 =>`,
+          `SELECT id FROM public.projects WHERE tenant_id=$1 => ${id}\nSELECT id FROM public.personas WHERE tenant_id=$1 =>\nSELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true`,
         );
         if (table === "projects") await t.kv(table, row, project);
         else await t.q(`DELETE FROM public.${table} WHERE tenant_id=$1 AND id=$2`, [row]);
@@ -1224,58 +1264,84 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
   });
 
   it("isolates tenants, checks stale organizations and supports optional database tables", async () => {
-    const h = await mkEnv({ tenants: 2 });
-    const [tA, tB] = [h.t(h.tenants[0]!), h.t(h.tenants[1]!)];
-    try {
-      const sh = ps("shared-proj");
-      await tA.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('org-real','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", A, [A], { orgId: "org-real", name: "Tenant A" })}'),('p-stale-e','${projJ("p-stale-e", A, [A], { orgId: "org-stale" })}'),('p-stale-a','${projJ("p-stale-a", A, [A], { orgId: "org-stale" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/a.txt','channel:C_A','read','${A}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-st','${ps("p-stale-a")}','/k.txt','k.txt','text/plain',16,'inbound','${A}','${ps("p-stale-a")}',${PAST},${PAST});`,
-      );
-      await tB.tx(
-        `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('org-beta','bob-beta@acme.test','b','bob-beta@acme.test','internal',false); INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", "bob-beta@acme.test", ["bob-beta@acme.test"], { orgId: "org-beta", name: "Tenant B" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/b.txt','channel:C_B','read','bob-beta@acme.test');`,
-      );
-      const [a0, b0] = [
-        Number((await tA.col("SELECT v FROM public.acl_grants_version WHERE tenant_id=$1"))[0]),
-        Number((await tB.col("SELECT v FROM public.acl_grants_version WHERE tenant_id=$1"))[0]),
-      ];
-      await h.migrate(tA.tid);
-      await tA.assertSql(
-        `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 0\nSELECT id FROM public.personas WHERE tenant_id=$1 => p-stale-a | shared-proj\nSELECT (v > ${a0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1\nSELECT (count(*) >= 1)::int FROM public.audit_log WHERE tenant_id=$1 AND (action LIKE '%org_id_mismatch%' OR detail LIKE '%org_id_mismatch%') => 1`,
-      );
-      await tB.assertSql(
-        `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 1\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT (v = ${b0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1`,
-      );
-      await h.migrate();
-      await tB.assertSql(
-        `SELECT name FROM public.personas WHERE tenant_id=$1 AND id='shared-proj' => Tenant B\nSELECT (v > ${b0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1`,
-      );
-      await assertClean(h.owner);
-    } finally {
-      await h.close();
-    }
+    await withEnv(
+      async (h) => {
+        const [tA, tB, tIdle] = h.tenants.toSorted().map((id) => h.t(id)) as [TenantHandle, TenantHandle, TenantHandle];
+        const sh = ps("shared-proj");
+        await tA.tx(
+          `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('org-real','${A}','a','${A}','internal',false); INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", A, [A], { orgId: "org-real", name: "Tenant A" })}'),('p-stale-e','${projJ("p-stale-e", A, [A], { orgId: "org-stale" })}'),('p-stale-a','${projJ("p-stale-a", A, [A], { orgId: "org-stale" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/a.txt','channel:C_A','read','${A}'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-st','${ps("p-stale-a")}','/k.txt','k.txt','text/plain',16,'inbound','${A}','${ps("p-stale-a")}',${PAST},${PAST});`,
+        );
+        await tB.tx(
+          `INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('org-beta','bob-beta@acme.test','b','bob-beta@acme.test','internal',false); INSERT INTO public.projects(id,json) VALUES ('shared-proj','${projJ("shared-proj", "bob-beta@acme.test", ["bob-beta@acme.test"], { orgId: "org-beta", name: "Tenant B" })}'),('p-block','${projJ("p-block", "   ", ["bob-beta@acme.test"], { orgId: "org-beta" })}'); INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('${sh}','/b.txt','channel:C_B','read','bob-beta@acme.test'); INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES ('f-blk','${ps("p-block")}','/blk.txt','blk.txt','text/plain',16,'inbound','bob-beta@acme.test','${ps("p-block")}',${PAST},${PAST});`,
+        );
+        await tIdle.tx(
+          "INSERT INTO public.acl_grants(owner_scope_id,path,grantee_scope_id,permission,granted_by) VALUES ('channel:C_IDLE','/i.txt','channel:C_OTHER','read','idle@acme.test')",
+        );
+        const [a0, b0, e0] = await Promise.all(
+          [tA, tB, tIdle].map(async (x) =>
+            Number((await x.col("SELECT v FROM public.acl_grants_version WHERE tenant_id=$1"))[0]),
+          ),
+        );
+        await assert.rejects(h.migrate(), (e: Error) => e.message.includes(tB.tid) && e.message.includes("p-block"));
+        await tA.assertSql(
+          `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 3\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT (v = ${a0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1\nSELECT count(*) FROM public.audit_log WHERE tenant_id=$1 AND action LIKE 'project.migration.%' => 0\nSELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true`,
+        );
+        await tB.assertSql(
+          `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 2\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT (v = ${b0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1`,
+        );
+        await tB.tx(
+          "DELETE FROM public.file_artifacts WHERE tenant_id=public.qm_bound_tenant() AND id='f-blk'; DELETE FROM public.projects WHERE tenant_id=public.qm_bound_tenant() AND id='p-block';",
+        );
+        await h.migrate();
+        await tA.assertSql(
+          `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 0\nSELECT id||'='||name FROM public.personas WHERE tenant_id=$1 => p-stale-a=p-stale-a | shared-proj=Tenant A\nSELECT owner_scope_id||'#'||path||'#'||grantee_scope_id FROM public.acl_grants WHERE tenant_id=$1 => persona:shared-proj#/a.txt#channel:C_A\nSELECT (v > ${a0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1\nSELECT (count(*) >= 1)::int FROM public.audit_log WHERE tenant_id=$1 AND (action LIKE '%org_id_mismatch%' OR detail LIKE '%org_id_mismatch%') => 1`,
+        );
+        await tB.assertSql(
+          `SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 0\nSELECT id||'='||name FROM public.personas WHERE tenant_id=$1 => shared-proj=Tenant B\nSELECT owner_scope_id||'#'||path||'#'||grantee_scope_id FROM public.acl_grants WHERE tenant_id=$1 => persona:shared-proj#/b.txt#channel:C_B\nSELECT (v > ${b0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1`,
+        );
+        await tIdle.assertSql(
+          `SELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT (v = ${e0})::int FROM public.acl_grants_version WHERE tenant_id=$1 => 1`,
+        );
+        await withTenant(tA.tid, async () => {
+          assert.deepEqual(
+            await h.app.q("SELECT project_id, bot_id, action FROM project_bot_map ORDER BY project_id"),
+            [
+              { project_id: "p-stale-a", bot_id: "p-stale-a", action: "create" },
+              { project_id: "p-stale-e", bot_id: null, action: "skip" },
+              { project_id: "shared-proj", bot_id: "shared-proj", action: "create" },
+            ],
+          );
+        });
+        await withTenant(tB.tid, async () => {
+          assert.deepEqual(await h.app.q("SELECT project_id, bot_id, action FROM project_bot_map"), [
+            { project_id: "shared-proj", bot_id: "shared-proj", action: "create" },
+          ]);
+        });
+        await withTenant(tIdle.tid, async () => {
+          assert.deepEqual(await h.app.q("SELECT project_id FROM project_bot_map"), []);
+        });
+        await assertClean(h.owner);
+      },
+      { tenants: 3 },
+    );
 
-    const bare = await mkEnv({ bare: true, vector: false });
-    const bt = bare.t(bare.tenants[0]!);
-    try {
-      await bt.assertSql("SELECT to_regclass('public.memory_fact_vectors') IS NULL WHERE $1::uuid IS NOT NULL => true");
-      await bt.tx(
-        `INSERT INTO public.projects(id,json) VALUES ('p-min','${projJ("p-min", "solo@acme.test", ["solo@acme.test"], { name: "Minimal" })}');`,
-      );
-      await bare.migrate();
-      await bt.assertSql("SELECT name FROM public.personas WHERE tenant_id=$1 AND id='p-min' => Minimal");
-      await bt.tx(
-        `INSERT INTO public.projects(id,json) VALUES ('p-pin','${projJ("p-pin", "solo@acme.test", ["solo@acme.test"])}'); INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES ('s-pin','group','${ps("p-pin")}','web:solo@acme.test:p1',${PAST},true,'web'); INSERT INTO public.pinned_sessions(scope_id,session_id,pinned_by) VALUES ('${ps("p-pin")}','s-pin','solo@acme.test');`,
-      );
-      await bare.migrate();
-      await bt.assertSql(
-        "SELECT scope_id||':'||session_id FROM public.pinned_sessions WHERE tenant_id=$1 => persona:p-pin:s-pin",
-      );
-      await assertClean(bare.owner, bt.tid);
-      await bare.q("DROP TABLE public.projects");
-      await bare.migrate();
-    } finally {
-      await bare.close();
-    }
+    await withEnv(
+      async (bare) => {
+        const bt = bare.t(bare.tenants[0]!);
+        await bt.assertSql(
+          "SELECT to_regclass('public.memory_fact_vectors') IS NULL WHERE $1::uuid IS NOT NULL => true",
+        );
+        await bt.tx(
+          `INSERT INTO public.projects(id,json) VALUES ('p-min','${projJ("p-min", "solo@acme.test", ["solo@acme.test"], { name: "Minimal" })}'),('p-pin','${projJ("p-pin", "solo@acme.test", ["solo@acme.test"])}'); INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES ('s-pin','group','${ps("p-pin")}','web:solo@acme.test:p1',${PAST},true,'web'); INSERT INTO public.pinned_sessions(scope_id,session_id,pinned_by) VALUES ('${ps("p-pin")}','s-pin','solo@acme.test');`,
+        );
+        await bare.migrate();
+        await bt.assertSql(
+          "SELECT name FROM public.personas WHERE tenant_id=$1 AND id='p-min' => Minimal\nSELECT scope_id||':'||session_id FROM public.pinned_sessions WHERE tenant_id=$1 => persona:p-pin:s-pin",
+        );
+        await assertClean(bare.owner, bt.tid);
+      },
+      { bare: true, vector: false },
+    );
 
     if (await pgvectorAvailable(process.env.DATABASE_URL ?? "postgres://postgres@127.0.0.1:5432/postgres")) {
       const vec = await mkEnv({ bare: true, vector: true });

@@ -16,11 +16,9 @@ ALTER TABLE public.project_bot_map ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON public.project_bot_map
   USING (tenant_id = public.qm_bound_tenant()) WITH CHECK (tenant_id = public.qm_bound_tenant());
 
-CREATE OR REPLACE FUNCTION public.qm_migrate_projects_to_bots(p_tenant_id uuid DEFAULT NULL)
-RETURNS void
-LANGUAGE plpgsql
-SET search_path TO pg_catalog, pg_temp, public
-AS $migration$
+SET LOCAL search_path TO pg_catalog, pg_temp, public;
+
+DO $migration$
 DECLARE
   t_id uuid;
   target_project record;
@@ -44,8 +42,7 @@ DECLARE
   handover_admin boolean;
   previous_tenant text := current_setting('qm.tenant_id', true);
 BEGIN
-  IF to_regclass('public.projects') IS NULL THEN RETURN; END IF;
-  IF NOT EXISTS (SELECT FROM public.projects WHERE p_tenant_id IS NULL OR tenant_id = p_tenant_id) THEN
+  IF NOT EXISTS (SELECT FROM public.projects) THEN
     RETURN;
   END IF;
 
@@ -154,8 +151,7 @@ BEGIN
         coalesce(pg_temp._pm_home(p_tenant, d, old_scope, p_channel, web_home), 'persona:' || bot))) END
   $dest$;
 
-  FOR t_id IN SELECT DISTINCT tenant_id FROM public.projects
-    WHERE p_tenant_id IS NULL OR tenant_id = p_tenant_id ORDER BY tenant_id
+  FOR t_id IN SELECT DISTINCT tenant_id FROM public.projects ORDER BY tenant_id
   LOOP
     PERFORM set_config('qm.tenant_id', t_id::text, true);
     FOR target_project IN SELECT id FROM public.projects WHERE tenant_id = t_id ORDER BY id LOOP
@@ -1813,10 +1809,6 @@ BEGIN
   DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_project;
 END
 $migration$;
-
-REVOKE EXECUTE ON FUNCTION public.qm_migrate_projects_to_bots(uuid) FROM PUBLIC;
-
-SELECT public.qm_migrate_projects_to_bots();
 
 CREATE FUNCTION public.qm_refuse_project_write() RETURNS trigger LANGUAGE plpgsql AS $fence$
 BEGIN
