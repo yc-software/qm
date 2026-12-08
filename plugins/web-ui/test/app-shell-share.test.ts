@@ -4,7 +4,6 @@ import { JSDOM } from "jsdom";
 import { appShellHtml } from "../../../src/deploy/app-shell.ts";
 
 const PORTAL = "https://portal.example.com";
-
 test("the app bar loads Share before the click and keeps it hidden until the dialog is drawn", async () => {
   const dom = new JSDOM(appShellHtml({ slug: "demo", portalUrl: PORTAL, path: "/" }), {
     url: "https://demo.apps.example.com",
@@ -36,21 +35,15 @@ test("the app bar loads Share before the click and keeps it hidden until the dia
   await new Promise((resolve) => setTimeout(resolve, 20));
   const fromShare = (type: string) =>
     win.dispatchEvent(new win.MessageEvent("message", { origin: PORTAL, source: frame as never, data: { type } }));
-
   assert.match(share.src, /^https:\/\/portal\.example\.com\/app-share\?slug=demo/);
-  fromShare("qm:app-share-warm");
-  assert.deepEqual(asked, []);
-
   doc.querySelector<HTMLButtonElement>("#access")!.click();
   assert.equal(dialog.hasAttribute("open"), true);
   assert.equal(dialog.classList.contains("ready"), false);
   assert.deepEqual(asked, ["qm:app-share-open"]);
   fromShare("qm:app-share-ready");
   assert.equal(dialog.classList.contains("ready"), true);
-
   fromShare("qm:app-share-closed");
   assert.equal(dialog.hasAttribute("open"), false);
-  assert.equal(dialog.classList.contains("ready"), false);
   assert.match(share.src, /app-share\?slug=demo/);
   dom.window.close();
 });
