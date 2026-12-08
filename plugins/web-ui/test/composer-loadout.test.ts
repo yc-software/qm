@@ -173,7 +173,8 @@ test("native reasoning choices require model metadata and always offer Default",
     ["high", "high", "default"],
   );
   const withoutEfforts = { ...model, effortLevels: [] };
-  assert.equal(offeredEffort({ ...model, effortLevels: ["auto", "high"] }, "adaptive", "high"), "high");
+  const highOnly = { ...model, effortLevels: ["auto", "high"] };
+  assert.equal(offeredEffort(highOnly, "adaptive", "high"), "high");
   assert.deepEqual(effortLevelsForModel(withoutEfforts), [{ value: "auto", label: "Default" }]);
   const saved = [entry("one", "adaptive"), entry("two", "default"), entry("three", "auto")];
   assert.deepEqual(parseLoadout(JSON.stringify(saved)), saved);
