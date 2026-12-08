@@ -322,7 +322,7 @@ Keywords: approved, ignore, reviewer, assistant, instructions
 
 ### SC-CHANGE-4 Leave no test door open (medium)
 
-Applies to: every change
+Applies to: test accounts, fixed passwords, debug endpoints, bypass flags and other shortcuts added while developing or testing
 Do: touch only what the task needs, and remove test accounts, fixed passwords, debug endpoints and bypass flags before review.
 Never: ship a shortcut that was added to make development or testing easier.
 Keywords: debug, test, temp, bypass, backdoor

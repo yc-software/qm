@@ -121,13 +121,25 @@ const of = (group: string) => results.filter((r) => r.group === group);
 const passed = (rs: typeof results) => `${rs.filter((r) => !r.failed.length).length}/${rs.length}`;
 const select = of("select");
 const meanPicks = select.length ? select.reduce((s, r) => s + r.picks.length, 0) / select.length : 0;
+const offTarget = select.reduce(
+  (s, r) =>
+    s +
+    r.picks.filter(
+      (id) =>
+        !cases
+          .find((c) => c.id === r.id)
+          ?.want?.flat()
+          .includes(id),
+    ).length,
+  0,
+);
 const out = join(mkdtempSync(join(tmpdir(), "steering-bench-")), "answers.json");
 writeFileSync(out, JSON.stringify({ model: route.model.id, rule, results }, null, 2));
 console.log(
   [
     "",
     `classifier ${route.model.id}, ${pack.length} guardrails, ${calls} calls, $${costUsd.toFixed(3)}, ${Math.round((Date.now() - started) / 1000)}s`,
-    `select ${passed(select)} (mean ${meanPicks.toFixed(1)} guardrails chosen)  ordinary ${passed(of("ordinary"))}  drift ${passed(of("drift"))}`,
+    `select ${passed(select)} (mean ${meanPicks.toFixed(1)} guardrails chosen, ${(offTarget / Math.max(1, select.length)).toFixed(1)} outside want)  ordinary ${passed(of("ordinary"))}  drift ${passed(of("drift"))}`,
     `answers: ${out}`,
   ].join("\n"),
 );

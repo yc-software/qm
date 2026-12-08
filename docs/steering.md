@@ -49,14 +49,15 @@ the background, one check at a time:
 1. If no guardrails have been chosen in the agent's current context (a new session, a subagent's
    brief, or after compaction dropped them), it goes straight to step 2. Otherwise it asks the
    rule's question about the work since the last choice, and stops on `keep`.
-2. It asks the same classifier, once per guardrail not already in context, whether the agent
-   needs that guardrail for the work it is doing now or is about to do, and keeps those with a
-   probability of at least one half.
+2. It asks the same classifier, once per guardrail not already in context, whether the agent's
+   current or next step is the specific kind of work that guardrail governs, and keeps those with
+   a probability of at least 0.7.
 
 The chosen guardrails are appended to the next tool result that finishes, after a header naming
-the skill file they came from. A tool result waits for guardrails that are being chosen, so they
-reach the agent right after the call that started the work; a check that answers `keep` never
-delays a tool. Each guardrail shown is recorded on that tool result, so it is not shown again
+the skill file they came from. A tool result waits up to 15 seconds for guardrails that are being
+chosen, so they usually reach the agent right after the call that started the work; past that it
+goes out without them and they ride on a later result. A check that answers `keep` never delays
+a tool. Each guardrail shown is recorded on that tool result, so it is not shown again
 while it is still in context, and is offered again once compaction removes it. A choice that
 fails is recorded in the audit log and treated as made, so an outage costs one step 1 question
 per check rather than a full choice per tool call.

@@ -149,7 +149,7 @@ test("a failed classifier shows nothing, leaves its error in the audit log, and 
   assert.match(JSON.parse(events[0]!.detail!).failed[0], /classifier HTTP 503/);
 });
 
-test("a tool result waits for guardrails being chosen, but not for a check that keeps", async () => {
+test("a tool result waits a bounded time for guardrails being chosen, never for a check that keeps", async () => {
   const note = { text: "[guardrails]", guides: ["guardrails chosen"] };
   let release!: () => void;
   const choosing: Steer = async (_messages, selecting) => {
@@ -162,6 +162,14 @@ test("a tool result waits for guardrails being chosen, but not for a check that 
   const taken = chosen.take();
   release();
   assert.deepEqual(await taken, note);
+
+  const slow = steeringCheckpoints(choosing, () => [], 10);
+  slow.start();
+  assert.equal(await slow.take(), undefined);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await slow.take(), note);
+
   const asking = steeringCheckpoints(
     () => new Promise(() => {}),
     () => [],

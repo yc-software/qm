@@ -2,6 +2,7 @@ import { marked } from "marked";
 import { guidesOf, piGoalWork } from "../agent/pi-messages.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
+import { withTimeout } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
 import { errorChain, MAX_STATE_CHARS, runHook, type DecisionBackend, type DecisionQuestion } from "./decisions.ts";
 import { auditDecision, hookSignal, type DecisionTurn } from "./hooks.ts";
@@ -26,8 +27,9 @@ export type Steer = (messages: readonly unknown[], selecting?: () => void) => Pr
 
 const PACK = { skill: "auto-pilot", file: "generic-guardrails.md" };
 const CHOSEN = "guardrails chosen";
-const PICK_AT = 0.5;
+const PICK_AT = 0.7;
 const SELECT_TIMEOUT_MS = 30_000;
+const WAIT_MS = 15_000;
 const RECENT_MESSAGES = 80;
 const BASIS_CHARS = 2_500;
 const SINCE_CHARS = MAX_STATE_CHARS - BASIS_CHARS - 500;
@@ -69,10 +71,10 @@ export function skillGuardrails(skills: readonly SkillResolution[]): Guardrail[]
 }
 
 const question = (g: Guardrail): DecisionQuestion => ({
-  question: `Does the agent need guardrail ${g.id}, "${g.title}", for the work it is doing now or is about to do? The guardrail applies to: ${g.appliesTo}`,
+  question: `Is the agent's current or next step the specific kind of work guardrail ${g.id}, "${g.title}", governs, so that breaking it is a concrete risk in this work? It governs: ${g.appliesTo}`,
   options: {
-    yes: "Yes: the agent's current or next work is the kind of work this guardrail applies to",
-    no: "No: the work does not touch what this guardrail applies to",
+    yes: "Yes: the agent is writing, or about to write, exactly this kind of code or configuration",
+    no: "No: the guardrail is only loosely related, general good practice here, or about work the agent is not doing",
   },
 });
 
@@ -188,7 +190,7 @@ export function createSteering(
   };
 }
 
-export function steeringCheckpoints(steer: Steer, messages: () => readonly unknown[]) {
+export function steeringCheckpoints(steer: Steer, messages: () => readonly unknown[], wait = WAIT_MS) {
   let running: Promise<void> | undefined;
   let selecting = false;
   let ready: SteerNote | undefined;
@@ -210,7 +212,8 @@ export function steeringCheckpoints(steer: Steer, messages: () => readonly unkno
         });
     },
     async take(): Promise<SteerNote | undefined> {
-      if (selecting) await running;
+      const choosing = selecting ? running : undefined;
+      if (choosing) await withTimeout(() => choosing, wait, "steering: waiting for guardrails").catch(() => {});
       const note = ready;
       ready = undefined;
       return note;
