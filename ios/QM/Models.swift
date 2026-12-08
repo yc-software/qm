@@ -366,8 +366,14 @@ struct Run: Decodable {
   var attempt: Int? = nil
   var partialStartOffset: Int? = nil
   var reasoning: [RunReasoning]? = nil
+  var startedAt: Double? = nil
+  var finishedAt: Double? = nil
   var isFinished: Bool {
     status == "done" || status == "failed" || result != nil
+  }
+  var workDuration: Double? {
+    guard let startedAt, let finishedAt, finishedAt >= startedAt else { return nil }
+    return (finishedAt - startedAt) / 1000
   }
   var failure: String? {
     runFailure(
@@ -424,6 +430,7 @@ enum ChatNotice {
   case revision(action: String, speaker: String?, text: String)
   case subagent(SubagentMail)
   case stopped
+  case status(String)
 }
 
 struct ChatMessage: Identifiable {
@@ -720,7 +727,7 @@ struct StreamEvent: Decodable {
       status: status, partial: value.partial, result: value.result,
       replyComplete: value.replyComplete, input: value.input, activity: value.activity,
       attempt: value.attempt, partialStartOffset: value.partialStartOffset,
-      reasoning: value.reasoning)
+      reasoning: value.reasoning, startedAt: value.startedAt, finishedAt: value.finishedAt)
   }
 
   struct Value: Decodable {
@@ -736,6 +743,8 @@ struct StreamEvent: Decodable {
     let attempt: Int?
     let partialStartOffset: Int?
     let reasoning: [RunReasoning]?
+    let startedAt: Double?
+    let finishedAt: Double?
     let step: String?
     let index: Int?
   }
