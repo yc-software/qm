@@ -1769,8 +1769,7 @@ a.navrow {
 }
 
 .named-user-row > .speaker-label,
-.named-assistant-row > .speaker-label,
-.named-assistant-row > .assistant-body > .speaker-label {
+.named-assistant-row > .speaker-label {
   margin: 0 0 4px;
   min-height: 20px;
   gap: 6px;
@@ -1783,10 +1782,6 @@ a.navrow {
 .named-user-row > .speaker-label {
   max-width: 72%;
   margin-right: 12px;
-}
-.group-chat .named-assistant-row:has(> .assistant-body > .inline-steer:first-child) > .speaker-label,
-.group-chat .assistant-body > .speaker-label:is(:last-child, :has(+ :is(.inline-steer, .message-meta))) {
-  display: none;
 }
 .user-row.others-row {
   align-items: flex-start;
@@ -1821,17 +1816,10 @@ a.navrow {
   font-size: 10px;
   pointer-events: auto;
 }
-.group-chat .others-row:has(+ .continued-row) > .inbox-avatar {
+.group-chat .others-row:is(.stuck, :has(+ .continued-row)) > .inbox-avatar {
   display: none;
 }
-.group-chat .others-row.stuck > .inbox-avatar {
-  box-shadow: 0 0 0 8px var(--background);
-}
-.group-chat .others-row.stuck:not(.pin-expanded) > .inbox-avatar {
-  top: 8px;
-  bottom: auto;
-}
-.group-chat :is(.user-row, .assistant-row, .assistant-body) > .speaker-label {
+.group-chat :is(.user-row, .assistant-row) > .speaker-label {
   min-height: 0;
   margin-bottom: 2px;
   font-size: 11px;
@@ -1842,7 +1830,7 @@ a.navrow {
 .group-chat .others-row > .speaker-label {
   margin-left: calc(var(--face-gutter) + 12px);
 }
-.group-chat :is(.assistant-row, .assistant-body) > .speaker-label {
+.group-chat .assistant-row > .speaker-label {
   margin-top: 6px;
 }
 @media (min-width: 861px) and (hover: hover) {
@@ -1851,37 +1839,6 @@ a.navrow {
   }
   .group-chat .others-row:has(+ .continued-row) > .message-meta {
     margin-left: 0;
-  }
-  @container chat (min-width: 600px) {
-    .group-chat:not(.with-side-chats) > .user-row:not(.latest-prompt, :has(+ .continued-row)) {
-      align-self: flex-end;
-      width: fit-content;
-      max-width: min(72%, 620px);
-      padding-bottom: 10px;
-    }
-    .group-chat:not(.with-side-chats) > .others-row:not(.latest-prompt, :has(+ .continued-row)) {
-      align-self: flex-start;
-    }
-    .group-chat:not(.with-side-chats)
-      > .user-row:not(.latest-prompt, :has(+ .continued-row))
-      > :is(.user-bubble, .speaker-label) {
-      max-width: none;
-    }
-    .group-chat:not(.with-side-chats) > .user-row:not(.latest-prompt, :has(+ .continued-row)) > .message-meta {
-      bottom: 10px;
-      left: auto;
-      right: 100%;
-      padding-right: 8px;
-    }
-    .group-chat:not(.with-side-chats) > .others-row:not(.latest-prompt, :has(+ .continued-row)) > .message-meta {
-      left: 100%;
-      right: auto;
-      margin-left: 0;
-      padding-left: 8px;
-    }
-    .group-chat:not(.with-side-chats) > .others-row:not(.latest-prompt, :has(+ .continued-row)) > .inbox-avatar {
-      bottom: 10px;
-    }
   }
   .user-row:has(+ .continued-row) {
     align-self: flex-end;
@@ -1922,14 +1879,13 @@ a.navrow {
   }
 }
 .named-user-row > .speaker-label > .inbox-avatar,
-.named-assistant-row > .speaker-label > .brand-mark,
-.named-assistant-row > .assistant-body > .speaker-label > .brand-mark {
+.named-assistant-row > .speaker-label > .brand-mark {
   width: 20px;
   height: 20px;
   flex: 0 0 20px;
   font-size: 9px;
 }
-.group-chat :is(.user-row, .assistant-row, .assistant-body) > .speaker-label > :is(.inbox-avatar, .brand-mark) {
+.group-chat :is(.user-row, .assistant-row) > .speaker-label > :is(.inbox-avatar, .brand-mark) {
   width: 14px;
   height: 14px;
   flex-basis: 14px;
@@ -1965,16 +1921,6 @@ a.navrow {
   box-shadow:
     0 0 0 3px var(--background),
     var(--chat-surface-shadow);
-}
-.group-chat .named-assistant-row > .assistant-body > .inline-steer:first-child > .user-row:not(.latest-prompt) {
-  margin-top: 0;
-}
-.group-chat
-  .named-assistant-row
-  > .assistant-body
-  > .inline-steer:has(+ .speaker-label)
-  > .user-row:not(.latest-prompt) {
-  margin-bottom: 0;
 }
 .group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row {
   margin-top: 10px;

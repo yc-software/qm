@@ -125,7 +125,7 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
 export function membersChangedNoteTpl(note: Extract<HistorySystemNote, { note: "members_changed" }>): TemplateResult {
   const viewer = appState.me?.user;
   const mine = (person: { id: string }) => samePrincipal(person.id, viewer);
-  const left = note.action === "removed" && note.members.every((member) => member.id === note.by.id);
+  const left = note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id));
   const actor = mine(note.by) ? "You" : note.by.name;
   const named = note.members
     .toSorted((a, b) => Number(mine(b)) - Number(mine(a)))

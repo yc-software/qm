@@ -59,10 +59,15 @@ export function createParticipantMethods(
     memberIds: readonly string[],
   ): Promise<void> {
     if (!memberIds.length) return;
-    const viewOf = await h.memberViews([by, ...memberIds]);
-    const named = (id: string) => ({ id: canonicalPerson(id), name: viewOf(id).displayName });
-    await deps.sessions
-      .append({ sessionId: session.id }, membersChangedItem(action, named(by), memberIds.map(named)))
+    await h
+      .memberViews([by, ...memberIds])
+      .then((viewOf) => {
+        const named = (id: string) => ({ id: canonicalPerson(id), name: viewOf(id).displayName });
+        return deps.sessions.append(
+          { sessionId: session.id },
+          membersChangedItem(action, named(by), memberIds.map(named)),
+        );
+      })
       .catch(reportFailureAs("shared chat: roster line", undefined, session.id));
   }
 

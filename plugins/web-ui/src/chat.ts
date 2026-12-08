@@ -458,15 +458,6 @@ export function createChatSurface(
     return chatState.groupLayout && samePrincipal(speakerId, appState.me?.user);
   }
 
-  function assistantLabelTpl(
-    speaker: { name: string; icon: string | undefined },
-    message?: AgentMessage,
-  ): TemplateResult {
-    return html`<div class="speaker-label">
-      ${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}${message ? speakerTime(message) : nothing}
-    </div>`;
-  }
-
   function speakerMember(message: AgentMessage): { principalId: string; avatarUrl?: string } | undefined {
     const speakerId = (message as { speakerId?: string }).speakerId;
     if (!speakerId) return undefined;
@@ -2343,7 +2334,13 @@ export function createChatSurface(
             messageEntrySeqs(message).filter((seq) => !inlineSteers.has(seq)),
           )}
         >
-          ${labeled && !continuedSpeakerRows.has(message) ? assistantLabelTpl(speaker, msg) : nothing}
+          ${
+            labeled && !continuedSpeakerRows.has(message)
+              ? html`<div class="speaker-label">
+                  ${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}${speakerTime(msg)}
+                </div>`
+              : nothing
+          }
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
             ${workBelow ? nothing : workView} ${assistantContent(msg, isStreaming, showWork)}
@@ -3472,9 +3469,8 @@ export function createChatSurface(
     if (item.kind === "steer") {
       const steer = inlineSteers.get(item.item.seq);
       return html`<div class="inline-steer">
-          ${steer ? chatMessage(steer.message, steer.index, false, true) : nothing}
-        </div>
-        ${chatState.groupLayout ? assistantLabelTpl({ name: chatState.assistantSpeakerLabel, icon: undefined }) : nothing}`;
+        ${steer ? chatMessage(steer.message, steer.index, false, true) : nothing}
+      </div>`;
     }
     if (item.kind === "thinking") {
       const key = timelineKey(item);

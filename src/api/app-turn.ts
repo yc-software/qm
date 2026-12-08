@@ -40,6 +40,7 @@ import {
   isOwnWork,
   isPersonAuthored,
   isSessionTurn,
+  personSpokeTurn,
   spokenByPerson,
   withMessageId,
 } from "../core/turn-origin.ts";
@@ -820,7 +821,7 @@ export function createTurnMethods(
                 seq: run.turnUserSeq,
                 text: run.request.displayText ?? run.request.text ?? "",
                 createdAt: run.createdAt,
-                ...(spokenByPerson(run.request.origin) && !isSessionTurn(run.request)
+                ...(personSpokeTurn(run.request, run.request.conversation.kind)
                   ? { speakerId: run.request.actor.id }
                   : {}),
                 ...(run.request.actor.displayName?.trim() ? { speaker: run.request.actor.displayName.trim() } : {}),

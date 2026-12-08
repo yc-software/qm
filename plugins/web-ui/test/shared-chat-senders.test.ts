@@ -64,7 +64,6 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
       [false, null, null],
       [true, "Maya Chen", "MC"],
     ]);
-    assert.equal(document.querySelector(".inline-steer + .speaker-label")?.textContent?.trim(), "QM");
     assert.deepEqual(
       [...document.querySelectorAll(".members-note > span:last-child")].map((note) => note.textContent?.trim()),
       [

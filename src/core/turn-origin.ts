@@ -1,5 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { personalScope, type Destination, type ScopeId, type TurnOrigin, type TurnRequest } from "../types.ts";
+import {
+  personalScope,
+  type Conversation,
+  type Destination,
+  type ScopeId,
+  type TurnOrigin,
+  type TurnRequest,
+} from "../types.ts";
 export type { TurnOrigin } from "../types.ts";
 
 export function isPersonAuthored(kind: TurnOrigin["kind"]): boolean {
@@ -23,6 +30,15 @@ export function isOwnWork(turn: {
 export function withMessageId(origin: TurnOrigin, sessionTurn: boolean, fresh = false): TurnOrigin {
   if (origin.kind === "automation" || sessionTurn || (origin.id && !fresh)) return origin;
   return { ...origin, id: randomBytes(8).toString("hex") };
+}
+
+export function personSpokeTurn(
+  input: { origin: TurnOrigin } & Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">,
+  conversationKind: Conversation["kind"],
+): boolean {
+  const { origin } = input;
+  const heardLive = origin.kind === "ambient" && origin.live === true && conversationKind !== "dm";
+  return !isSessionTurn(input) && (origin.kind === "human" || heardLive);
 }
 
 export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">): boolean {

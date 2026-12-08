@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { foldPrincipalId } from "../../chassis/src/principal-id.ts";
 import { stillWorking, THINKING_STEP } from "../../chassis/src/still-working.ts";
 import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type CoreSession } from "./core-bridge.ts";
 import { activityItems } from "./items.ts";
@@ -92,8 +93,7 @@ export function slackRows(messages: readonly AgentMessage[]): AgentMessage[] {
 }
 
 export function samePrincipal(a: string | undefined, b: string | undefined): boolean {
-  const fold = (id: string) => (id.includes("@") ? id.toLowerCase() : id);
-  return Boolean(a && b) && fold(a!) === fold(b!);
+  return Boolean(a && b) && foldPrincipalId(a) === foldPrincipalId(b);
 }
 
 export function fromSomeoneElse(message: AgentMessage, viewer: string | undefined): boolean {
