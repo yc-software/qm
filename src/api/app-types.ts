@@ -571,6 +571,12 @@ export interface App {
     principalId: string,
     input: { scopeId?: ScopeId; name: string; mimetype?: string; data: AsyncIterable<Uint8Array> },
   ): Promise<FileListItem | null>;
+  editFileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    input: { replacesSha256: string; data: AsyncIterable<Uint8Array> },
+  ): Promise<FileListItem | "not_found" | "forbidden" | "conflict">;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,

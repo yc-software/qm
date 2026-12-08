@@ -47,6 +47,45 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
   }
 });
 
+test("an editable text file saves the edited text and shows it; other files offer no edit", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    globalThis.fetch = async (input) =>
+      new Response(String(input).includes("latin1") ? new Uint8Array([0xe9]) : "old,1");
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const saved: string[][] = [];
+    const save = async (text: string, previous: string) => void saved.push([text, previous]);
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    openFileViewer([
+      { name: "plan.csv", href: "/api/files/plan/content", save },
+      { name: "latin1.csv", href: "/api/files/latin1/content", save },
+      { name: "fixed.csv", href: "/api/files/fixed/content" },
+    ]);
+    const dialog = document.querySelector("dialog")!;
+    const button = (label: string) =>
+      [...dialog.querySelectorAll("button")].find((b) => b.ariaLabel === label || b.textContent!.trim() === label);
+    await until(() => Boolean(button("Edit")));
+    button("Edit")!.click();
+    await until(() => Boolean(dialog.querySelector("textarea")));
+    assert.equal(button("Save")!.disabled, true);
+    const area = dialog.querySelector("textarea")!;
+    area.value = "new,2";
+    area.dispatchEvent(new dom.window.Event("input"));
+    button("Save")!.click();
+    await until(() => dialog.querySelector("td")?.textContent === "new");
+    assert.deepEqual(saved, [["new,2", "old,1"]]);
+    for (const name of ["latin1.csv", "fixed.csv"]) {
+      button("Next")!.click();
+      await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
+      assert.equal(button("Edit"), undefined);
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("HTML files render in a sandboxed frame instead of showing their source", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {

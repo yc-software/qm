@@ -81,6 +81,10 @@ export function createPostgresFileArtifactStore(
       params.push(opts.createdInScope);
       filters.push(`created_in_scope = $${params.length}::text`);
     }
+    if (opts?.ownerScope != null) {
+      params.push(opts.ownerScope);
+      filters.push(`owner_scope_id = $${params.length}::text`);
+    }
     if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.nameQuery != null) {
       params.push(likeContains(opts.nameQuery));
@@ -224,6 +228,16 @@ export function createPostgresFileArtifactStore(
         "UPDATE file_artifacts SET owner_scope_id = $3, updated_at = $4 WHERE tenant_id = $1 AND id = $2",
         [tenant.id, id, ownerScopeId, Date.now()],
       );
+    },
+
+    async replaceContent(tenant, id, data, opts) {
+      const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes: opts.maxBytes });
+      const rows = await forTenant(tenant).q(
+        `UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
+          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND sha256 = $7 RETURNING *`,
+        [tenant.id, id, blobKey, sha256, sizeBytes, Date.now(), opts.replacesSha256],
+      );
+      return rows[0] ? rowToArtifact(rows[0]) : null;
     },
 
     async delete(id) {

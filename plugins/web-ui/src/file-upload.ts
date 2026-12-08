@@ -1,5 +1,6 @@
 import { swallow } from "../../chassis/src/errors";
 import { webFetch, withBase } from "./core-bridge";
+import type { FileItem } from "./file-list";
 import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
 
 export interface FileUpload {
@@ -10,31 +11,38 @@ export interface FileUpload {
   state: "waiting" | "sending";
 }
 
-async function fileSha256(file: File): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+async function sha256Hex(data: Blob): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await data.arrayBuffer());
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function uploadFile(file: File, scope: string | null): Promise<void> {
-  const q = new URLSearchParams();
-  if (scope) q.set("scope", scope);
-  q.set("sha", await fileSha256(file));
-  q.set("name", file.name || "file");
-  const r = await webFetch(withBase(`/api/files/upload?${q.toString()}`), {
-    method: "POST",
-    headers: { "content-type": file.type || "application/octet-stream" },
-    body: file,
+async function sendFile(method: "POST" | "PUT", path: string, q: URLSearchParams, type: string, body: Blob) {
+  q.set("sha", await sha256Hex(body));
+  const r = await webFetch(withBase(`${path}?${q.toString()}`), {
+    method,
+    headers: { "content-type": type || "application/octet-stream" },
+    body,
   });
-  if (r.ok) return;
   const text = await r.text();
-  let message = `Upload failed (${r.status})`;
+  let parsed: { file?: FileItem; message?: string; error?: string } = {};
   try {
-    const parsed = JSON.parse(text) as { message?: string; error?: string };
-    message = parsed.message ?? parsed.error ?? message;
+    parsed = JSON.parse(text) as typeof parsed;
   } catch {
-    if (text.trim()) message = text.trim();
+    parsed = { message: text.trim() };
   }
-  throw new Error(message);
+  if (r.ok && parsed.file) return parsed.file;
+  throw new Error(parsed.message || parsed.error || `Couldn't send this file (${r.status}).`);
+}
+
+export function uploadFile(file: File, scope: string | null): Promise<FileItem> {
+  const q = new URLSearchParams({ name: file.name || "file" });
+  if (scope) q.set("scope", scope);
+  return sendFile("POST", "/api/files/upload", q, file.type, file);
+}
+
+export async function saveFileText(file: FileItem, text: string, previous: string): Promise<FileItem> {
+  const q = new URLSearchParams({ replaces: await sha256Hex(new Blob([previous])) });
+  return sendFile("PUT", `/api/files/${encodeURIComponent(file.id)}/content`, q, file.mimetype, new Blob([text]));
 }
 
 export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; troubles: string[] }> {

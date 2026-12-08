@@ -1,4 +1,4 @@
-import { finished, PassThrough } from "node:stream";
+import { finished, PassThrough, type Readable } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
 import { verifySurfaceAccessOrReject } from "./context.ts";
 import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
@@ -157,35 +157,57 @@ async function getBlob(ctx: BaseCtx): Promise<void> {
   return;
 }
 
-async function uploadFile(ctx: ApiCtx): Promise<void> {
-  const { res, app, deps, url } = ctx;
+async function withStagedFile(ctx: ApiCtx, use: (data: Readable) => Promise<void>): Promise<void> {
+  const { res, deps } = ctx;
   const staged = await stageBrowserUpload(ctx);
   if (!staged) return;
-  const { blobId } = staged;
-  const principalId = ctx.actor!.p;
-  const { name, mimetype } = browserUploadFields(ctx);
-  const scopeId = (url.searchParams.get("scope") || undefined) as ScopeId | undefined;
-  const opened = await deps.blobTransfer.open(blobId);
+  const opened = await deps.blobTransfer.open(staged.blobId);
   if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
   try {
-    const file = await app.uploadFileForViewer(tenantOf(ctx), principalId, {
-      ...(scopeId ? { scopeId } : {}),
-      name,
-      mimetype,
-      data: opened.stream,
-    });
-    if (!file) {
-      opened.stream.destroy();
-      return sendJson(res, 403, { error: "forbidden", message: "you can only upload to your own contexts" });
-    }
-    return sendJson(res, 200, { file });
+    await use(opened.stream);
   } catch (e) {
     if (e instanceof ByteSourceTooLargeError)
       return sendJson(res, 413, { error: "payload_too_large", message: e.message });
     throw e;
   } finally {
-    await deps.blobTransfer.delete(blobId);
+    opened.stream.destroy();
+    await deps.blobTransfer.delete(staged.blobId);
   }
+}
+
+function uploadFile(ctx: ApiCtx): Promise<void> {
+  const { res, app, url } = ctx;
+  const { name, mimetype } = browserUploadFields(ctx);
+  const scopeId = (url.searchParams.get("scope") || undefined) as ScopeId | undefined;
+  return withStagedFile(ctx, async (data) => {
+    const file = await app.uploadFileForViewer(tenantOf(ctx), ctx.actor!.p, {
+      ...(scopeId ? { scopeId } : {}),
+      name,
+      mimetype,
+      data,
+    });
+    if (!file) return sendJson(res, 403, { error: "forbidden", message: "you can only upload to your own contexts" });
+    return sendJson(res, 200, { file });
+  });
+}
+
+const EDIT_REFUSALS = {
+  not_found: [404, "no file with that ID that you can open"],
+  forbidden: [403, "only people who manage this file's home can edit it"],
+  conflict: [409, "this file changed after you opened it; reopen it to edit the latest version"],
+} as const;
+
+function editFile(ctx: ApiCtx): Promise<void> {
+  const { res, app, url, params } = ctx;
+  return withStagedFile(ctx, async (data) => {
+    const file = await app.editFileForViewer(tenantOf(ctx), params.id!, ctx.actor!.p, {
+      replacesSha256: url.searchParams.get("replaces") ?? "",
+      data,
+    });
+    if (typeof file !== "string") return sendJson(res, 200, { file });
+    const [status, message] = EDIT_REFUSALS[file];
+    return sendJson(res, status, { error: file, message });
+  });
 }
 
 export const browserUploadRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -206,6 +228,15 @@ export const browserUploadRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     streamBody: true,
     handle: uploadFile,
+  },
+  {
+    method: "PUT",
+    path: "/v1/files/:id/content",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    streamBody: true,
+    handle: editFile,
   },
 ];
 

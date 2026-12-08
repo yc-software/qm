@@ -58,6 +58,10 @@ async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
   drawPeeks();
 }
 
+export function forgetFilePeek(id: string): void {
+  peeks.delete(id);
+}
+
 export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], redraw: () => void): void {
   onPeek = redraw;
   peekFiles = new Map(files.map((file) => [file.id, file]));

@@ -209,6 +209,22 @@ const { vite, dom, close } = await browserEnv({
         effective: { modelId: "alpha" },
         scopeOverride: null,
       });
+    if (path.startsWith("/api/files?"))
+      return json({
+        owned: path.includes("p-bo")
+          ? [
+              {
+                id: "f1",
+                name: "plan.md",
+                mimetype: "text/markdown",
+                sizeBytes: 9,
+                direction: "in",
+                createdAt: 5,
+                openable: true,
+              },
+            ]
+          : [],
+      });
     return json({});
   },
 });
@@ -672,6 +688,36 @@ test("the only owner's row renders a static Owner label with no role menu, until
     roleOptions(again.main, "personal:tester").some((o) => o.getAttribute("aria-disabled") === "true"),
     false,
   );
+});
+
+test("a bot's Files tab lists the files it holds, and only an editor can add to them", async () => {
+  const { main } = await mountPage();
+  const filesOf = async (name: string) => {
+    openBot(main, name);
+    await settle();
+    calls = [];
+    [...main.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((tab) => tab.textContent!.trim() === "Files")!
+      .click();
+    await settle();
+    return {
+      asked: calls[0]?.path,
+      names: [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent),
+      canAdd: Boolean(main.querySelector(".bot-files-add")),
+      composer: Boolean(main.querySelector(".bot-compose")),
+    };
+  };
+  assert.deepEqual(await filesOf("Bo"), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-bo",
+    names: ["plan.md"],
+    canAdd: true,
+    composer: false,
+  });
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  const reader = await filesOf("Cy");
+  assert.deepEqual([reader.names, reader.canAdd], [[], false]);
+  assert.match(main.querySelector(".bot-files")!.textContent!, /Cy has no files yet/);
 });
 
 test("a reader sees their role, the owners to ask, and no controls", async () => {

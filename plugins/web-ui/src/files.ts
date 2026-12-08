@@ -418,13 +418,15 @@ function addFiles(
   void runUploads();
 }
 
-function pickFiles(): void {
+export function chooseFiles(add: (files: File[]) => void): void {
   const input = document.createElement("input");
   input.type = "file";
   input.multiple = true;
-  input.onchange = () => addFiles(Array.from(input.files ?? []));
+  input.onchange = () => add(Array.from(input.files ?? []));
   input.click();
 }
+
+const pickFiles = (): void => chooseFiles(addFiles);
 
 function onFileDrag(e: DragEvent): void {
   if (!carriesFiles(e.dataTransfer)) return;
@@ -464,13 +466,14 @@ function rowsFromPage(r: { owned?: FileItem[]; shared?: FileItem[] }): FileRow[]
   ];
 }
 
-async function fetchFilePage(
+export async function fetchFilePage(
   cursor?: string,
-  scope = filesScope,
+  within: { scope?: string | null; owner?: string } = { scope: filesScope },
 ): Promise<{ rows: FileRow[]; nextCursor: string | null }> {
   const q = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (cursor) q.set("cursor", cursor);
-  if (scope) q.set("scope", scope);
+  if (within.scope) q.set("scope", within.scope);
+  if (within.owner) q.set("owner", within.owner);
   const r = await api<{ owned?: FileItem[]; shared?: FileItem[]; nextCursor?: string }>(`/api/files?${q.toString()}`);
   return { rows: rowsFromPage(r), nextCursor: r.nextCursor ?? null };
 }
@@ -488,7 +491,7 @@ async function loadMoreFiles(): Promise<void> {
   filesLoadingMore = true;
   drawFiles();
   try {
-    const page = await fetchFilePage(filesNextCursor, scope);
+    const page = await fetchFilePage(filesNextCursor, { scope });
     if (requestSeq !== filesRequestSeq) return;
     mergeRows(page.rows);
     filesNextCursor = page.nextCursor;
@@ -518,7 +521,7 @@ async function loadAllFiles(): Promise<void> {
   drawFiles();
   try {
     while (filesNextCursor && requestSeq === filesRequestSeq) {
-      const page = await fetchFilePage(filesNextCursor, scope);
+      const page = await fetchFilePage(filesNextCursor, { scope });
       if (requestSeq !== filesRequestSeq) return;
       mergeRows(page.rows);
       filesNextCursor = page.nextCursor;

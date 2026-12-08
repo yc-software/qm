@@ -76,6 +76,8 @@ function coversTailWindow(items: readonly Item[], tailTurns: number): boolean {
 
 const GOAL_CANCEL_WAIT_MS = 30_000;
 
+const holdsItsFiles = (scope: ScopeId): boolean => parseScopeId(scope).kind === "persona";
+
 const MAX_LISTED_CHILDREN = 500;
 
 export function createSessionMethods(
@@ -92,6 +94,7 @@ export function createSessionMethods(
   | "unpinConversationItem"
   | "listFilesForViewer"
   | "uploadFileForViewer"
+  | "editFileForViewer"
   | "fileForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
@@ -818,9 +821,10 @@ export function createSessionMethods(
     },
 
     async uploadFileForViewer(tenant, principalId, input) {
-      const ownerScopeId = scopeId("personal", principalId);
-      const createdInScope = input.scopeId ?? ownerScopeId;
+      const personal = scopeId("personal", principalId);
+      const createdInScope = input.scopeId ?? personal;
       if (!(await canUseContext(principalId, createdInScope))) return null;
+      const ownerScopeId = holdsItsFiles(createdInScope) ? createdInScope : personal;
       const name = safeAttachmentName(input.name);
       const mimetype = (input.mimetype ?? mimeFromName(name)).split(";")[0]!.trim().toLowerCase() || mimeFromName(name);
       const id = fileArtifactId(`upload:${principalId}:${createdInScope}:${Date.now()}:${randomUUID()}`, "in", 0);
@@ -854,6 +858,26 @@ export function createSessionMethods(
         scopeLabel: createdInScope,
       });
       return toFileItem(artifact);
+    },
+
+    async editFileForViewer(tenant, id, principalId, input) {
+      const art = await fileArtifactForViewer(tenant, id, principalId, false);
+      if (!art) return "not_found";
+      if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
+      if (art.sha256 !== input.replacesSha256) return "conflict";
+      const edited = await deps.files.replaceContent(tenant, id, input.data, {
+        replacesSha256: input.replacesSha256,
+        maxBytes: MAX_ATTACHMENT_BYTES,
+      });
+      if (!edited) return "conflict";
+      deps.auditLog?.record(tenant, {
+        at: Date.now(),
+        principalId,
+        action: "file.edit",
+        resource: edited.path,
+        scopeLabel: edited.ownerScopeId,
+      });
+      return toFileItem(edited);
     },
 
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {
@@ -1837,7 +1861,7 @@ export function createSessionMethods(
         return;
       }
       if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
-      if (type === "file" && parseScopeId(toScope).kind !== "persona")
+      if (type === "file" && !holdsItsFiles(toScope))
         throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
       if (type === "skill") await deps.skills.move(id, toScope);
       else {
