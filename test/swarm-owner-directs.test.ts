@@ -132,8 +132,9 @@ test("work another participant left in a person's swarm before this check never 
       woken: swarm.messages.find((message) => message.id === ids.woken)!.notifications[worker.id]!.state,
       runs: await runsWith(f, "bob's"),
       handed: queued.map((message) => message.text),
+      read: (await f.service.read(await f.workerCaller(worker.id), {})).map((message) => message.text),
     },
-    { woken: "failed", runs: [], handed: ["alice's work"] },
+    { woken: "failed", runs: [], handed: ["alice's work"], read: ["alice's work"] },
   );
   const forged = await f.runs.enqueue({
     sessionId: worker.threadRef,

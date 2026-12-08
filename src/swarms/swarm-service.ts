@@ -934,7 +934,12 @@ export function createSwarmService(deps: {
       const deadline = Date.now() + waitMs;
       const pick = (current: Swarm) =>
         current.messages
-          .filter((message) => message.seq > after && (!options.replyTo || message.replyTo === options.replyTo))
+          .filter(
+            (message) =>
+              message.seq > after &&
+              (!options.replyTo || message.replyTo === options.replyTo) &&
+              (auth.memberId === current.id || ownerDirected(current, message.actorId)),
+          )
           .slice(0, 32);
       for (;;) {
         assertCallerMayDirect(caller, auth, swarm);

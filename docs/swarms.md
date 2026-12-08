@@ -158,7 +158,7 @@ Workers in a swarm a person started run as that person, so only that person's ow
 turns, and the swarm's own workers, may `send` or `spawn` into it, goals included.
 Another participant's turn in the same session can still inspect and read the swarm
 but cannot hand its workers work. Delivery and run binding refuse any message
-another person wrote into such a swarm, and worker mailboxes skip it. A swarm a
+another person wrote into such a swarm, and workers' mailboxes and reads skip it. A swarm a
 Slack bot started keeps its own rules, described below.
 
 Notification state is persisted as `pending`, `mailbox`, `queued` with a durable
