@@ -153,7 +153,7 @@ export const ACK_EMOJI_PROMPT = [
   "- Choose only from the provided candidate list.",
   "- The work is still in flight — never a completion-flavored emoji (check, done, tada).",
   "- When nothing topical or fun fits, prefer a neutral acknowledgment (eyes, mag, hourglass_flowing_sand).",
-  "Reply with just the emoji's exact name from the list, without colons.",
+  "Reply with only the emoji's exact name from the list: no colons, quotes or other words.",
 ].join("\n");
 
 export const CRON_EDIT_SUMMARY_MODEL_ID = "claude-sonnet-5-5";
