@@ -104,7 +104,6 @@ interface GateResult {
 interface Wiring {
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
   signingKeys: string[] | undefined;
   capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
@@ -215,7 +214,8 @@ async function gate(
   boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
-  const { deps, secret, signingKeys, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const { deps, signingKeys, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const secret = deps.signingSecret;
   const isPublicRoute = routeAuth === "public";
   const browser = !isPublicRoute && usesBrowserSession(req, route);
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
@@ -611,7 +611,6 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   const wiring: Wiring = {
     app,
     deps: { ...deps, control: createControlService(app, deps.scheduler) },
-    secret: deps.signingSecret,
     signingKeys,
     capabilityKeys: deps.capabilitySecret
       ? verificationKeys(deps.capabilitySecret, deps.capabilitySecretPrevious)
@@ -729,7 +728,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     const routeAuth = matched?.route.auth;
     const acceptsSourceAuth = !matched || routeAuth === "source" || routeAuth === "either";
     if (
-      wiring.secret &&
+      wiring.deps.signingSecret &&
       !capabilityToken(req, false) &&
       routeAuth !== "public" &&
       acceptsSourceAuth &&

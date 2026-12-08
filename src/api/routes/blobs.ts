@@ -86,7 +86,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
 async function putBlob(ctx: BaseCtx): Promise<void> {
   const { req, res } = ctx;
   const declaredSha = headerValue(req, "x-content-sha256") ?? "";
-  if (ctx.secret && !headerValue(req, CAPABILITY_HEADER) && !SHA256_HEX.test(declaredSha)) {
+  if (ctx.deps.signingSecret && !headerValue(req, CAPABILITY_HEADER) && !SHA256_HEX.test(declaredSha)) {
     req.resume();
     return sendJson(res, 400, { error: "bad_request", message: "x-content-sha256 (hex sha-256) required" });
   }
