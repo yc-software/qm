@@ -14,18 +14,19 @@ export function botsTool(kit: ToolKit): ToolDefinition & ToolApprovalDeclaration
         "Discover and talk to other bots. " +
         "list: list bots you can ask (id, name, description) and any unanswered bot questions waiting in this chat. " +
         "ask: send a question to an askable bot's pinned chat; same-owner or shared-access bots wake directly, while cross-owner bots notify their owner to draft and approve a reply. " +
-        "reply: answer an incoming bot question by askId; cross-owner replies pause for human approval showing the full text, recipient audience, and sources read.",
+        "reply: answer an incoming bot question by askId; cross-owner replies pause for human approval showing the full text, recipient audience, and sources read. " +
+        "decline: dismiss a pending bot question by askId without replying.",
       parameters: Type.Object({
-        action: Type.Union([Type.Literal("list"), Type.Literal("ask"), Type.Literal("reply")]),
+        action: Type.Union([Type.Literal("list"), Type.Literal("ask"), Type.Literal("reply"), Type.Literal("decline")]),
         bot: Type.Optional(Type.String({ description: "ask: target bot name or id from bots list." })),
         question: Type.Optional(Type.String({ description: "ask: the question to send." })),
-        askId: Type.Optional(Type.String({ description: "reply: the askId of the pending bot question." })),
+        askId: Type.Optional(Type.String({ description: "reply/decline: the askId of the pending bot question." })),
         text: Type.Optional(Type.String({ description: "reply: the complete answer to send back." })),
       }),
       async execute(callId, params) {
         const exchange = ref.current?.botExchange;
         const p = params as {
-          action: "list" | "ask" | "reply";
+          action: "list" | "ask" | "reply" | "decline";
           bot?: string;
           question?: string;
           askId?: string;
@@ -76,6 +77,15 @@ export function botsTool(kit: ToolKit): ToolDefinition & ToolApprovalDeclaration
           return recordResult(
             callId,
             { tool: "bots", action: "ask", ...(res.ok ? { askId: res.askId } : { error: res.message }) },
+            text(res.ok ? res.message : `[error] ${res.message}`),
+            !res.ok,
+          );
+        }
+        if (p.action === "decline") {
+          const res = await exchange.decline(p.askId ?? "");
+          return recordResult(
+            callId,
+            { tool: "bots", action: "decline", ...(res.ok ? { askId: res.askId } : { error: res.message }) },
             text(res.ok ? res.message : `[error] ${res.message}`),
             !res.ok,
           );

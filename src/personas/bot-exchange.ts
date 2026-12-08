@@ -21,7 +21,7 @@ import { snippet } from "../util/text.ts";
 import type { PersonaService } from "./persona-service.ts";
 import type { PersonaSummary } from "./persona-store.ts";
 
-const SOURCE_TOOL_NAMES = new Set(["files", "memory", "history", "skills", "sessions", "subagents", "execute", "code"]);
+const META_TOOL_NAMES = new Set(["bots", "finish_silently", "tool_search", "withdraw_approval"]);
 
 interface BotApprovalSpec {
   reason: string;
@@ -47,6 +47,7 @@ export interface TurnBotExchange {
   ask(bot: string, question: string): Promise<BotExchangeResult>;
   prepareReply(askId: string, text: string): Promise<BotApprovalSpec | null>;
   reply(askId: string, text: string, opts: { approved: boolean }): Promise<BotExchangeResult>;
+  decline(askId: string): Promise<BotExchangeResult>;
 }
 
 export interface BotExchangeBinding {
@@ -69,28 +70,34 @@ export interface BotExchangeBinding {
 
 export interface BotExchangeDeps {
   mailbox: SessionMailbox;
-  sessions: Pick<SessionStore, "get" | "participantsOf" | "getItems" | "latestPinnedSessionId">;
+  sessions: Pick<SessionStore, "get" | "participantsOf" | "getItems" | "pinnedSessionIds">;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
   personas: Pick<PersonaService, "askableFor" | "canAsk" | "role" | "activeOwners">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   advisoryLock: AdvisoryLock;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
-  roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
+  roomAudience: (
+    capability: CapabilityClaims,
+  ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   currentScopeMembers: (scope: ScopeId) => Promise<Principal[] | undefined>;
+  membershipControlsScope?: (scope: ScopeId) => Promise<boolean>;
   classifyPrincipal: (id: string) => { type?: string };
 }
 
-function audienceLabel(ask: Pick<BotAskMeta, "callerLabel" | "callerAudienceIds">): string {
+function audienceLabel(
+  ask: Pick<BotAskMeta, "callerLabel" | "callerActorId" | "callerActorName" | "callerScopeId" | "callerAudienceIds">,
+): string {
   const count = ask.callerAudienceIds.length;
-  return `${ask.callerLabel} (${count} ${count === 1 ? "person" : "people"})`;
+  const asker = ask.callerActorName?.trim() || ask.callerActorId;
+  return `${ask.callerLabel} · asked by ${asker} · ${ask.callerScopeId} (${count} ${count === 1 ? "person" : "people"})`;
 }
 
 function renderBotAsk(ask: BotAskMeta): string {
   return [
     `<bot_ask askId="${xmlAttrEscape(ask.askId)}" from="${xmlAttrEscape(ask.callerLabel)}" audience="${xmlAttrEscape(audienceLabel(ask))}" crossOwner="${ask.crossOwner ? "true" : "false"}">`,
     `  <question>${xmlEscape(ask.question)}</question>`,
-    "  <instructions>Look up only what is needed with your tools and answer with bots reply using this askId.</instructions>",
+    "  <instructions>Look up only what is needed with your tools and answer with bots reply using this askId, or use bots decline to dismiss it.</instructions>",
     "</bot_ask>",
   ].join("\n");
 }
@@ -107,8 +114,8 @@ function renderBotReply(reply: BotReplyMeta, text: string): string {
 function sourceItemDetail(body: Record<string, unknown>): string {
   if (typeof body.path === "string") return body.path;
   if (typeof body.name === "string") return body.name;
-  if (typeof body.query === "string") return snippet(body.query, 40);
-  if (typeof body.q === "string") return snippet(body.q, 40);
+  if (typeof body.query === "string") return body.query;
+  if (typeof body.q === "string") return body.q;
   if (typeof body.tool === "string") return body.tool;
   return "";
 }
@@ -122,8 +129,7 @@ function summarizeSourceItem(item: Item): string | null {
   if (item.kind !== "ToolCall" || !item.tool || item.body.blocked) return null;
   const tool = item.tool;
   const mcpServer = typeof item.body.mcpServer === "string" ? item.body.mcpServer : "";
-  const isMcp = Boolean(mcpServer) || tool === "mcp_call";
-  if (!isMcp && !SOURCE_TOOL_NAMES.has(tool)) return null;
+  if (!mcpServer && META_TOOL_NAMES.has(tool)) return null;
   const action = typeof item.body.action === "string" ? item.body.action : "";
   const detail = sourceItemDetail(item.body);
   const head = sourceItemHead(tool, mcpServer, action);
@@ -154,39 +160,58 @@ export function createBotExchange(deps: BotExchangeDeps) {
   return {
     forTurn(binding: BotExchangeBinding): TurnBotExchange {
       const actorId = binding.request.actor.id;
-      const callerTitle = binding.session.title?.trim() || binding.request.actor.displayName?.trim() || actorId;
+      const actorName = binding.request.actor.displayName?.trim() || actorId;
+      const callerTitle = binding.session.title?.trim() || actorName;
 
       const resolveLiveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
 
       async function visiblePendingAsks(): Promise<BotAskMeta[]> {
         const rows = await deps.mailbox.unansweredBotAsks(binding.session.id);
         const visible: BotAskMeta[] = [];
-        const checked = new Map<string, boolean>();
+        const roles = new Map<string, Awaited<ReturnType<BotExchangeDeps["personas"]["role"]>>>();
         for (const row of rows) {
           const ask = row.botAsk;
           if (!ask) continue;
-          let allowed = checked.get(ask.targetPersonaId);
-          if (allowed === undefined) {
-            allowed = (await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId)) !== null;
-            checked.set(ask.targetPersonaId, allowed);
+          let held = roles.get(ask.targetPersonaId);
+          if (held === undefined) {
+            held = await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId);
+            roles.set(ask.targetPersonaId, held);
           }
-          if (allowed) visible.push(ask);
+          if (ask.crossOwner ? held === "owner" : held !== null) visible.push(ask);
         }
         return visible;
+      }
+
+      function verifyAudienceIds(ids: readonly string[], allowedAudienceIds: readonly string[]): string | null {
+        if (!ids.length) return "Reply blocked: the asking conversation has no verified audience.";
+        for (const id of ids) {
+          if (deps.classifyPrincipal(id).type !== "internal")
+            return "Reply blocked: an external guest is in the asking conversation.";
+          if (!allowedAudienceIds.some((allowed) => samePerson(allowed, id)))
+            return "Reply blocked: the asking conversation's audience grew since the question was sent.";
+        }
+        return null;
       }
 
       async function validateReply(
         askId: string,
         rawText: string,
       ): Promise<
-        | { ok: true; askMsg: SessionMessage; ask: BotAskMeta; callerSession: Session; replyText: string }
+        | {
+            ok: true;
+            askMsg: SessionMessage;
+            ask: BotAskMeta;
+            callerSession: Session;
+            replyText: string;
+            effectiveCrossOwner: boolean;
+            effectivePublicRoom: boolean;
+          }
         | { ok: false; message: string }
       > {
         const cleanId = askId.trim();
         const replyText = rawText.trim();
         if (!cleanId) return { ok: false, message: "reply requires askId." };
         if (!replyText) return { ok: false, message: "reply requires non-empty text." };
-
         if (hasSecretMismatch(replyText))
           return {
             ok: false,
@@ -200,8 +225,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
         if (ask.answeredAt) return { ok: false, message: "That bot question was already answered." };
         const role = await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId);
         if (!role) return { ok: false, message: "You do not have access to answer for that bot." };
-        if (ask.crossOwner && binding.request.botActor)
-          return { ok: false, message: "A cross-owner bot reply must be approved by a person." };
         const stillAskable = await deps.personas.canAsk(
           binding.tenant,
           ask.callerActorId,
@@ -219,32 +242,52 @@ export function createBotExchange(deps: BotExchangeDeps) {
             ok: false,
             message: "Reply blocked: the asking conversation is no longer an eligible internal chat.",
           };
-        const participants = await deps.sessions.participantsOf(callerSession.id);
+        const [participants, targetParticipants, callerUseRole] = await Promise.all([
+          deps.sessions.participantsOf(callerSession.id),
+          deps.sessions.participantsOf(binding.session.id),
+          deps.personas.role(ask.callerActorId, ask.targetPersonaId, ask.callerScopeId),
+        ]);
         const liveIds = [...participants];
+        let effectivePublicRoom = ask.callerPublicRoom === true;
         if (isSharedScope(callerSession.scopeId)) {
-          const members = await deps.currentScopeMembers(callerSession.scopeId);
+          const [members, controlled] = await Promise.all([
+            deps.currentScopeMembers(callerSession.scopeId),
+            deps.membershipControlsScope ? deps.membershipControlsScope(callerSession.scopeId) : Promise.resolve(true),
+          ]);
           if (!members?.length || members.some((member) => member.type !== "internal"))
             return {
               ok: false,
               message: "Reply blocked: the asking conversation is no longer confirmed internal-only.",
             };
+          if (!controlled) effectivePublicRoom = true;
           for (const member of members) liveIds.push(member.id);
         }
-        if (!liveIds.length)
-          return { ok: false, message: "Reply blocked: the asking conversation has no verified audience." };
-        for (const id of liveIds) {
-          if (deps.classifyPrincipal(id).type !== "internal")
-            return {
-              ok: false,
-              message: "Reply blocked: an external guest is in the asking conversation.",
-            };
-          if (!ask.callerAudienceIds.some((allowed) => samePerson(allowed, id)))
-            return {
-              ok: false,
-              message: "Reply blocked: the asking conversation's audience grew since the question was sent.",
-            };
+        const audienceErr = verifyAudienceIds(liveIds, ask.callerAudienceIds);
+        if (audienceErr) return { ok: false, message: audienceErr };
+        const stillShared =
+          !ask.crossOwner &&
+          !effectivePublicRoom &&
+          callerUseRole !== null &&
+          hasAllPeople(targetParticipants, liveIds);
+        const effectiveCrossOwner = !stillShared;
+        if (effectiveCrossOwner && role !== "owner")
+          return { ok: false, message: "Only a bot owner can answer a cross-owner bot question." };
+        if (effectiveCrossOwner && binding.request.botActor)
+          return { ok: false, message: "A cross-owner bot reply must be approved by a person." };
+        return { ok: true, askMsg, ask, callerSession, replyText, effectiveCrossOwner, effectivePublicRoom };
+      }
+
+      async function resolveTargetPinnedSession(personaId: string, owners: readonly string[]): Promise<Session | null> {
+        const pinnedIds = await deps.sessions.pinnedSessionIds(binding.tenant, scopeId("persona", personaId));
+        for (const id of pinnedIds) {
+          const session = await deps.sessions.get(id);
+          if (!session || session.threadRef.startsWith("swarm:")) continue;
+          if (!owners.length) return session;
+          const participants = await deps.sessions.participantsOf(session.id);
+          if (owners.some((ownerId) => participants.some((participant) => samePerson(participant, ownerId))))
+            return session;
         }
-        return { ok: true, askMsg, ask, callerSession, replyText };
+        return null;
       }
 
       return {
@@ -268,15 +311,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
         async pendingNote() {
           const asks = await visiblePendingAsks();
           if (!asks.length) return "";
-          const list = asks.map((ask) => `${ask.askId} from ${ask.callerLabel}`).join("; ");
-          return `Pending bot question(s) in this chat: ${list}. Call bots list to read and bots reply to answer.`;
+          const ids = asks.map((ask) => ask.askId).join(", ");
+          return `Pending bot question(s) in this chat (${asks.length}: ${ids}). Call bots list to read and bots reply or bots decline to handle them.`;
         },
 
         async ask(bot, rawQuestion) {
           const targetQuery = bot.trim();
           const question = rawQuestion.trim();
           if (!targetQuery || !question) return { ok: false, message: "ask requires both bot and question." };
-
           const audience = await resolveLiveAudience();
           if (!audience) return { ok: false, message: "Only internal conversations can ask other bots." };
           const messageDepth = (binding.request.sessionMessageDepth ?? 0) + 1;
@@ -287,20 +329,22 @@ export function createBotExchange(deps: BotExchangeDeps) {
             };
           const askable = await deps.personas.askableFor(binding.tenant, actorId, binding.scopeId);
           const lower = targetQuery.toLowerCase();
-          const target =
-            askable.find((entry) => entry.id === targetQuery) ??
-            askable.find((entry) => entry.name.toLowerCase() === lower);
+          const byId = askable.find((entry) => entry.id === targetQuery);
+          const byName = byId ? [] : askable.filter((entry) => entry.name.toLowerCase() === lower);
+          if (!byId && byName.length > 1)
+            return {
+              ok: false,
+              message: `Multiple askable bots are named "${targetQuery}". Call bots ask with one of their IDs from bots list: ${byName.map((entry) => entry.id).join(", ")}.`,
+            };
+          const target = byId ?? byName[0];
           if (!target)
             return {
               ok: false,
               message: `No askable bot matched "${targetQuery}". Call bots list to see bots you can ask.`,
             };
-          const pinnedSessionId = await deps.sessions.latestPinnedSessionId(
-            binding.tenant,
-            scopeId("persona", target.id),
-          );
-          const targetSession = pinnedSessionId ? await deps.sessions.get(pinnedSessionId) : null;
-          if (!targetSession || targetSession.threadRef.startsWith("swarm:"))
+          const owners = await deps.personas.activeOwners(binding.tenant, target.id);
+          const targetSession = await resolveTargetPinnedSession(target.id, owners);
+          if (!targetSession)
             return {
               ok: false,
               message: `${target.name} doesn't have a pinned chat yet. Ask one of its owners to open and pin a chat on its bot page first.`,
@@ -314,6 +358,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
           const callerAudienceIds = [...new Set(audience.members.map((member) => foldPrincipalId(member.id)))].sort();
           const sharedAccess =
             callerUseRole !== null &&
+            !audience.publicRoom &&
             !binding.request.readOnly &&
             !binding.request.memoryNotebookOnly &&
             hasAllPeople(
@@ -328,8 +373,10 @@ export function createBotExchange(deps: BotExchangeDeps) {
             callerScopeId: binding.scopeId,
             callerLabel: callerTitle,
             callerActorId: actorId,
+            callerActorName: actorName,
             callerAudienceIds,
             ...(!audience.inOwnPrivate ? { callerSharedChat: true } : {}),
+            ...(audience.publicRoom ? { callerPublicRoom: true } : {}),
             targetPersonaId: target.id,
             targetPersonaName: target.name,
             crossOwner: !sharedAccess,
@@ -372,20 +419,28 @@ export function createBotExchange(deps: BotExchangeDeps) {
             peerDepth: messageDepth,
             botAsk,
           });
-          if (deps.deliveries) {
-            const owners = await deps.personas.activeOwners(binding.tenant, target.id);
-            const askerName = binding.request.actor.displayName?.trim() || actorId;
-            const note = `${askerName} asked ${target.name} (from ${callerTitle}): "${snippet(question, 180)}"\nOpen ${target.name}'s pinned chat in QM to draft and approve a reply (askId: ${askId}).`;
-            for (const ownerId of owners) {
-              await deps.deliveries
-                .enqueue({
-                  idempotencyKey: `bot-ask-notify:${askId}:${ownerId}`,
-                  destination: principalDestination(ownerId, actorId),
-                  text: note,
-                })
-                .catch(swallowAs("bot-exchange: notify owner", undefined));
-            }
+          let notified = 0;
+          if (deps.deliveries && owners.length) {
+            const note = `${actorName} asked ${target.name} (from ${callerTitle}): "${snippet(question, 180)}"\nOpen ${target.name}'s pinned chat in QM to draft and approve a reply (askId: ${askId}).`;
+            const results = await Promise.all(
+              owners.map((ownerId) =>
+                deps
+                  .deliveries!.enqueue({
+                    idempotencyKey: `bot-ask-notify:${askId}:${ownerId}`,
+                    destination: principalDestination(ownerId, actorId),
+                    text: note,
+                  })
+                  .then(() => true, swallowAs("bot-exchange: notify owner", false)),
+              ),
+            );
+            notified = results.filter(Boolean).length;
           }
+          if (deps.deliveries && owners.length && notified === 0)
+            return {
+              ok: true,
+              askId,
+              message: `Saved your question in ${target.name}'s pinned chat (askId: ${askId}), but notifying its owner failed. Ask an owner to open ${target.name}'s pinned chat to answer.`,
+            };
           return {
             ok: true,
             askId,
@@ -395,20 +450,24 @@ export function createBotExchange(deps: BotExchangeDeps) {
 
         async prepareReply(askId, rawText) {
           const checked = await validateReply(askId, rawText);
-          if (!checked.ok || !checked.ask.crossOwner) return null;
+          if (!checked.ok || !checked.effectiveCrossOwner) return null;
           const items = await deps.sessions.getItems(
             binding.session.id,
             binding.request.runId ? { turnId: binding.request.runId } : undefined,
           );
           const sources = sourcesReadInTurn(items);
           const toBase = audienceLabel(checked.ask);
-          const toLine = checked.ask.callerSharedChat
-            ? `${toBase} · Shared-chat members can invite others later.`
-            : toBase;
-          const sourcesLine = sources.length ? sources.join(", ") : "None (answered from conversation context)";
+          const qualifiers: string[] = [];
+          if (checked.effectivePublicRoom) qualifiers.push("Public channel — anyone in the org can read.");
+          else if (checked.ask.callerSharedChat) qualifiers.push("Shared-chat members can invite others later.");
+          const toLine = qualifiers.length ? `${toBase} · ${qualifiers.join(" ")}` : toBase;
+          const sourcesLine = sources.length
+            ? sources.join(", ")
+            : "None in this turn (answered from chat history or instructions)";
+          const verifiedAsker = checked.ask.callerActorName?.trim() || checked.ask.callerActorId;
           return {
             reason: "Cross-owner bot reply requires owner approval before delivery",
-            purpose: `Send ${checked.ask.targetPersonaName}'s reply to ${toBase}`,
+            purpose: `Send ${checked.ask.targetPersonaName}'s reply to ${verifiedAsker} (${checked.ask.callerScopeId})`,
             summary: "bots reply",
             summaryDetail: `To: ${toLine}\nSources read: ${sourcesLine}`,
             untruncatedCommand: true,
@@ -416,22 +475,25 @@ export function createBotExchange(deps: BotExchangeDeps) {
         },
 
         async reply(askId, rawText, opts) {
-          const checked = await validateReply(askId, rawText);
-          if (!checked.ok) return checked;
-          if (checked.ask.crossOwner && !opts.approved)
-            return { ok: false, message: "Cross-owner bot replies require explicit human approval." };
-          return deps.advisoryLock.withLock(`bot-ask:${checked.ask.askId}`, async (): Promise<BotExchangeResult> => {
-            const fresh = await deps.mailbox.get(checked.ask.askId);
-            if (!fresh || fresh.recipientId !== binding.session.id || !fresh.botAsk || fresh.botAsk.answeredAt)
-              return { ok: false, message: "That bot question was already answered." };
-            const approver = checked.ask.crossOwner ? binding.request.actor.displayName?.trim() || actorId : undefined;
+          const cleanId = askId.trim();
+          if (!cleanId) return { ok: false, message: "reply requires askId." };
+          return deps.advisoryLock.withLock(`bot-ask:${cleanId}`, async (): Promise<BotExchangeResult> => {
+            const checked = await validateReply(cleanId, rawText);
+            if (!checked.ok) return checked;
+            if (checked.effectiveCrossOwner && !opts.approved)
+              return { ok: false, message: "Cross-owner bot replies require explicit human approval." };
+            const replyId = `reply-${checked.ask.askId}`;
+            if (await deps.mailbox.get(replyId)) {
+              await deps.mailbox.markBotAskAnswered(binding.session.id, checked.ask.askId);
+              return { ok: false, message: "A reply for that bot question was already queued for delivery." };
+            }
+            const approver = checked.effectiveCrossOwner ? actorName : undefined;
             const botReply: BotReplyMeta = {
               askId: checked.ask.askId,
               fromPersonaId: checked.ask.targetPersonaId,
               fromPersonaName: checked.ask.targetPersonaName,
               ...(approver ? { approvedBy: approver } : {}),
             };
-            const replyId = `reply-${checked.ask.askId}`;
             const replyXml = renderBotReply(botReply, checked.replyText);
             const nextDepth = Math.min(SESSION_MESSAGE_DEPTH_CAP, (checked.askMsg.peerDepth ?? 0) + 1);
             const outcome = await wakeBotSession(
@@ -440,10 +502,20 @@ export function createBotExchange(deps: BotExchangeDeps) {
               checked.callerSession,
               {
                 actor: checked.askMsg.actor,
+                ...(checked.askMsg.botActor || binding.request.botActor ? { botActor: true } : {}),
                 runId: binding.request.runId,
                 peerDepth: nextDepth,
               },
               { id: replyId, text: replyXml, botReply },
+              (prepared) => {
+                if (prepared.surfaceOrigin?.audience === "external")
+                  return "Reply blocked: the asking conversation became external.";
+                const preparedIds = [
+                  ...prepared.conversation.audience.map((person) => person.id),
+                  ...(prepared.conversation.publishMembers ?? []).map((person) => person.id),
+                ];
+                return verifyAudienceIds(preparedIds, checked.ask.callerAudienceIds);
+              },
             ).catch((error: unknown) => ({ failed: errMessage(error) }));
             if (typeof outcome === "object")
               return { ok: false, message: `Could not deliver reply to ${checked.ask.callerLabel}: ${outcome.failed}` };
@@ -453,6 +525,28 @@ export function createBotExchange(deps: BotExchangeDeps) {
               askId: checked.ask.askId,
               message: `Delivered reply to ${checked.ask.callerLabel} (askId: ${checked.ask.askId}).`,
             };
+          });
+        },
+
+        async decline(askId) {
+          const cleanId = askId.trim();
+          if (!cleanId) return { ok: false, message: "decline requires askId." };
+          return deps.advisoryLock.withLock(`bot-ask:${cleanId}`, async (): Promise<BotExchangeResult> => {
+            const askMsg = await deps.mailbox.get(cleanId);
+            const ask = askMsg?.botAsk;
+            if (!askMsg || askMsg.recipientId !== binding.session.id || !ask)
+              return { ok: false, message: `No bot question matches askId "${cleanId}" in this chat.` };
+            if (ask.answeredAt) return { ok: false, message: "That bot question was already closed." };
+            const role = await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId);
+            if (ask.crossOwner ? role !== "owner" : !role)
+              return {
+                ok: false,
+                message: ask.crossOwner
+                  ? "Only a bot owner can decline a cross-owner bot question."
+                  : "You do not have access to decline questions for that bot.",
+              };
+            await deps.mailbox.markBotAskAnswered(binding.session.id, ask.askId);
+            return { ok: true, askId: ask.askId, message: `Declined bot question ${ask.askId}.` };
           });
         },
       };

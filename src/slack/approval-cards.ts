@@ -110,7 +110,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     : [{ requestId: "", command: "unknown command", reason: "requires approval" }];
   const describe = (p: (typeof items)[number]): string => {
     if (p.kind === "input") return "My security screen flagged part of this message. Allow it?";
-    if (p.purpose) return `Approval needed: ${clip(p.purpose, 400)}`;
+    if (p.purpose) return `Approval needed: ${escapeSlackText(clip(p.purpose, 400))}`;
     const view = toolCallView(p);
     if (view) return `Approval needed: ${toolTitle(view)}`;
     return `Approval needed before I can run ${inlineCode(p.command)}.`;
@@ -124,11 +124,14 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     if (p.kind === "input") heading = ":lock: *My security screen flagged part of this message. Allow it?*";
     const lines = [heading];
     if (p.summary && !view) lines.push(clip(p.summary, 400));
-    if (p.purpose) lines.push(`*Why:* ${clip(p.purpose, 400)}`);
+    if (p.purpose) lines.push(`*Why:* ${escapeSlackText(clip(p.purpose, 400))}`);
     if (p.summaryDetail) lines.push(escapeSlackText(p.summaryDetail));
     const argOverflow =
       view !== null && Object.values(view.args).some((value) => argText(value).length > ARG_VALUE_MAX);
-    const shownArgs = view !== null && !argOverflow && viewArgs.join("\n").length <= INLINE_COMMAND_MAX;
+    const inlineArgsLen = viewArgs.join("\n").length;
+    const headerLen = lines.join("\n").length;
+    const shownArgs =
+      view !== null && !argOverflow && inlineArgsLen <= INLINE_COMMAND_MAX && headerLen + inlineArgsLen <= 2_500;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
     const longCommand = p.kind !== "input" && !shownArgs && (argOverflow || p.command.length > INLINE_COMMAND_MAX);
     const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];

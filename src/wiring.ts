@@ -2178,8 +2178,10 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
-    canReceiveBotAsk: async (actorId, personaId, contextScope) =>
-      (await personas.role(actorId, personaId, contextScope)) !== null,
+    canReceiveBotAsk: async (actorId, personaId, contextScope, crossOwner) => {
+      const held = await personas.role(actorId, personaId, contextScope);
+      return crossOwner ? held === "owner" : held !== null;
+    },
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
@@ -2232,6 +2234,7 @@ export function buildApp(
     prepareRequest: prepareSessionRequest,
     roomAudience: (capability) => app.roomAudience(capability),
     currentScopeMembers: (scope) => app.currentScopeMembers(scope),
+    membershipControlsScope: (scope) => app.membershipControlsScope(scope),
     classifyPrincipal: (id) => identity.classify(id),
   });
   const uiState = artifactMap<PersistedUiState>("web_ui_state");

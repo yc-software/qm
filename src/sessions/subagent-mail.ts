@@ -343,9 +343,12 @@ async function wakeDirectedMail(
   source: ParentSource & { peerDepth: number; personaId?: string; botMessage?: boolean },
   mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
   kind: "peer" | "bot_ask" | "bot_reply",
+  verifyPrepared?: (prepared: OrchestratorInput) => string | null,
 ): Promise<"woken" | "busy" | "settled"> {
   const wake = messageWake(mail.id, kind);
   const turn = await parentTurn(deps, sender, recipient, source, mail.text, wake.displayText);
+  const rejected = verifyPrepared?.(turn.prepared);
+  if (rejected) throw new Error(rejected);
   const marked: ParentMail = {
     ...mail,
     wake: true,
@@ -372,6 +375,7 @@ export async function wakeBotSession(
   recipient: Session,
   source: ParentSource & { peerDepth: number; personaId?: string },
   mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
+  verifyPrepared?: (prepared: OrchestratorInput) => string | null,
 ): Promise<"woken" | "busy" | "settled"> {
   return wakeDirectedMail(
     deps,
@@ -380,6 +384,7 @@ export async function wakeBotSession(
     { ...source, botMessage: true },
     mail,
     mail.botAsk ? "bot_ask" : "bot_reply",
+    verifyPrepared,
   );
 }
 

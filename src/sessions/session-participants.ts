@@ -89,7 +89,7 @@ export function createSessionParticipants(
   | "pinSession"
   | "unpinSession"
   | "listPinnedSessions"
-  | "latestPinnedSessionId"
+  | "pinnedSessionIds"
   | "listParticipants"
   | "distinctParticipants"
   | "participantsOf"
@@ -353,15 +353,14 @@ export function createSessionParticipants(
       return byScope;
     },
 
-    async latestPinnedSessionId(tenant, scope): Promise<string | null> {
+    async pinnedSessionIds(tenant, scope): Promise<string[]> {
       const rows = await forTenant(tenant).q(
         `SELECT session_id FROM pinned_sessions
           WHERE tenant_id = $1 AND scope_id = $2
-          ORDER BY pinned_at DESC, session_id DESC
-          LIMIT 1`,
+          ORDER BY pinned_at DESC, session_id DESC`,
         [tenant.id, canonicalScopeId(scope)],
       );
-      return (rows[0]?.session_id as string | undefined) ?? null;
+      return rows.map((row) => row.session_id as string);
     },
 
     async listParticipants(): Promise<Participant[]> {

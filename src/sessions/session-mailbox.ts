@@ -11,8 +11,10 @@ export interface BotAskMeta {
   callerScopeId: ScopeId;
   callerLabel: string;
   callerActorId: string;
+  callerActorName?: string;
   callerAudienceIds: string[];
   callerSharedChat?: boolean;
+  callerPublicRoom?: boolean;
   targetPersonaId: string;
   targetPersonaName: string;
   crossOwner: boolean;

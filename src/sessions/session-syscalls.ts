@@ -239,12 +239,14 @@ function uniqueInternalPrincipals(principals: readonly Principal[]): Principal[]
 }
 
 export async function resolveInternalRoomAudience(
-  roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>,
+  roomAudience: (
+    capability: CapabilityClaims,
+  ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>,
   binding: {
     capability: CapabilityClaims;
     request: Pick<OrchestratorInput, "actor" | "conversation" | "surfaceOrigin">;
   },
-): Promise<{ members: Principal[]; inOwnPrivate: boolean } | null> {
+): Promise<{ members: Principal[]; inOwnPrivate: boolean; publicRoom: boolean } | null> {
   if (binding.request.surfaceOrigin?.audience === "external") return null;
   const live = await roomAudience(binding.capability);
   if (!live.internalRoom) return null;
@@ -262,6 +264,7 @@ export async function resolveInternalRoomAudience(
       members.length === 1 &&
       samePerson(members[0]!.id, binding.request.actor.id) &&
       selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
+    publicRoom: live.publicRoom === true,
   };
 }
 const READ_DEFAULT_LIMIT = 30;
@@ -444,8 +447,15 @@ export interface SessionSyscallDeps {
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
-  roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
-  canReceiveBotAsk?: (actorId: string, personaId: string, contextScope: ScopeId) => Promise<boolean>;
+  roomAudience: (
+    capability: CapabilityClaims,
+  ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  canReceiveBotAsk?: (
+    actorId: string,
+    personaId: string,
+    contextScope: ScopeId,
+    crossOwner: boolean,
+  ) => Promise<boolean>;
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
@@ -1009,7 +1019,12 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   if (
                     message.botAsk &&
                     (!deps.canReceiveBotAsk ||
-                      !(await deps.canReceiveBotAsk(caller.actor.id, message.botAsk.targetPersonaId, binding.scopeId)))
+                      !(await deps.canReceiveBotAsk(
+                        caller.actor.id,
+                        message.botAsk.targetPersonaId,
+                        binding.scopeId,
+                        message.botAsk.crossOwner,
+                      )))
                   )
                     continue;
                   visible.push(message);
