@@ -1,6 +1,7 @@
 import { atLeast } from "../../personas/persona-schema.ts";
 import { isSideChatAnchor } from "../../sessions/side-chat.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import {
   turnAuthority,
@@ -261,6 +262,21 @@ function transcriptWindow(
   };
 }
 
+async function webSession(
+  ctx: ApiCtx,
+  principalId: string,
+  session: Session,
+  decisions?: Map<string, Promise<boolean>>,
+): Promise<Session> {
+  if (
+    ctx.tenant &&
+    !ctx.actor?.imp &&
+    (await canContinueLinkedOnWeb(ctx.tenant, ctx.deps, principalId, session, decisions))
+  )
+    return { ...session, canContinue: true };
+  return session;
+}
+
 async function getSession(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const id = ctx.params.id!;
@@ -275,7 +291,7 @@ async function getSession(ctx: ApiCtx): Promise<void> {
   }
   const found = await app.getSessionForViewer(id, { actorId: viewer }, Object.keys(window).length ? window : undefined);
   if (!found) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, found);
+  return sendJson(res, 200, { ...found, session: await webSession(ctx, viewer, found.session) });
 }
 
 const AGENT_TRANSCRIPT_KINDS: ReadonlySet<ItemKind> = new Set<ItemKind>([
@@ -479,7 +495,7 @@ async function patchSession(ctx: ApiCtx): Promise<void> {
   const patch = parsed.patch;
   const session = await app.updateSession(id, { actorId: principalId }, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, { session });
+  return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
 }
 
 async function listAgentConversations(ctx: ApiCtx): Promise<void> {
@@ -564,9 +580,15 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
   });
+  const decisions = new Map<string, Promise<boolean>>();
+  const decorate = (sessions: Session[]) =>
+    Promise.all(sessions.map((session) => webSession(ctx, principalId, session, decisions)));
+  const [sessions, pinned] = ctx.deps.linkedWebContinuation
+    ? await Promise.all([decorate(page.sessions), page.pinned && decorate(page.pinned)])
+    : [page.sessions, page.pinned];
   return sendJson(res, 200, {
-    sessions: page.sessions,
-    ...(page.pinned ? { pinned: page.pinned } : {}),
+    sessions,
+    ...(pinned ? { pinned } : {}),
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
   });
@@ -616,7 +638,7 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 400, { error: "bad_request", message: "principalId and id or threadRef required" });
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
   if (!session) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, { session });
+  return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
 }
 
 async function searchResources(ctx: ApiCtx): Promise<void> {

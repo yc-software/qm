@@ -1452,6 +1452,13 @@ for (const enabled of [false, true]) {
       const row = await fetch(`${base}/api/sessions/row?id=${source.id}`, { headers: { cookie } });
       assert.equal(row.status, 200);
       assert.equal(((await row.json()) as { session: { canContinue: boolean } }).session.canContinue, enabled);
+      const detail = await fetch(`${base}/api/sessions/${source.id}`, { headers: { cookie } });
+      assert.equal(detail.status, 200);
+      assert.equal(((await detail.json()) as { session: { canContinue: boolean } }).session.canContinue, enabled);
+      const list = await fetch(`${base}/api/sessions`, { headers: { cookie } });
+      assert.equal(list.status, 200);
+      const { sessions } = (await list.json()) as { sessions: { id: string; canContinue: boolean }[] };
+      assert.equal(sessions.find((session) => session.id === source.id)?.canContinue, enabled);
       const text = "!preamble Continue here";
       const response = await fetch(`${base}/api/turn`, {
         method: "POST",

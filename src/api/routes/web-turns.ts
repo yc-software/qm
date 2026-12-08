@@ -233,7 +233,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       !usesBrowserSession(ctx.req, { browser: true }) ||
       !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? "")) ||
       !session ||
-      !(await canContinueLinkedOnWeb(ctx.deps, user, session)) ||
+      !(await canContinueLinkedOnWeb(tenantOf(ctx), ctx.deps, user, session)) ||
       !(await ctx.deps.sessions.getForParticipant(session.id, user))
     )
       return sendJson(ctx.res, 403, { error: "forbidden", message: "This linked conversation is read-only here." });

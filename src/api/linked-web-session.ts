@@ -1,8 +1,10 @@
 import type { AppDeps } from "./app-types.ts";
 import { GENERIC_CHAT, parseGenericChatAccount, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { scopeId, type Session } from "../types.ts";
 
 export async function canContinueLinkedOnWeb(
+  tenant: Tenant,
   deps: Pick<AppDeps, "linkedWebContinuation" | "sessions" | "identity">,
   principalId: string,
   session: Pick<Session, "threadRef" | "scopeId" | "type" | "surface">,
@@ -18,7 +20,11 @@ export async function canContinueLinkedOnWeb(
   const key = `linked-web:${account.id}`;
   const existing = decisions?.get(key);
   if (existing) return existing;
-  const decision = deps.sessions.tenantLookup.isServingExternalOrg(deps.linkedWebContinuation.issuer, account.id);
+  const decision = deps.sessions.tenantLookup.isServingExternalOrg(
+    tenant,
+    deps.linkedWebContinuation.issuer,
+    account.id,
+  );
   decisions?.set(key, decision);
   return decision;
 }
