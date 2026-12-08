@@ -6,7 +6,7 @@ To run and test, see [`README.md`](./README.md).
 
 ## Working on the code
 
-Two habits that keep task-focused changes from scarring the rest of the repo:
+Habits that keep task-focused changes from scarring the rest of the repo:
 
 - **Know which deployments your change reaches.** QM has no single production: package,
   platform-hosted, source-built and multi-tenant deployments all take their code from
