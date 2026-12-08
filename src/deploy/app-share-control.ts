@@ -41,7 +41,6 @@ export const SHARE_JS = String.raw`
   };
   const shareUrl = portal + "/app-share?slug=" + encodeURIComponent(slug);
   let shareWanted = false;
-  let shareReveal = 0;
   const warmShare = () => {
     if (share.getAttribute("src")) return;
     share.src = shareUrl + "&name=" + encodeURIComponent(document.getElementById("name").textContent || "");
@@ -51,14 +50,12 @@ export const SHARE_JS = String.raw`
   };
   const shareShown = () => {
     shareWanted = false;
-    clearTimeout(shareReveal);
     shareDialog.classList.add("ready");
     share.focus();
   };
   const closeShare = () => shareDialog.close();
   shareDialog.addEventListener("close", () => {
     shareWanted = false;
-    clearTimeout(shareReveal);
     shareDialog.classList.remove("ready");
   });
   accessBtn.addEventListener("click", () => {
@@ -66,11 +63,9 @@ export const SHARE_JS = String.raw`
     shareWanted = true;
     shareDialog.showModal();
     shareDialog.focus();
-    shareReveal = setTimeout(() => shareDialog.classList.add("ready"), 8000);
     askShare();
   });
   share.addEventListener("load", () => {
     share.contentWindow.postMessage({ type: "qm:theme-request" }, portalOrigin);
-    askShare();
   });
 `;
