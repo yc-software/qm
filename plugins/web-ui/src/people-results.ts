@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { Plus, X } from "lucide";
-import { api } from "./core-bridge.ts";
+import { Building2, Hash, Plus, Users, X, type IconNode } from "lucide";
+import { api, isSharedScopeId } from "./core-bridge.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
 import { tip } from "./tooltip.ts";
@@ -11,6 +11,62 @@ export interface DirectoryMatch {
   displayName: string;
   type: string;
   avatarUrl?: string;
+  detail?: string;
+}
+
+export interface TeamMatch {
+  id: string;
+  scopeId: string;
+  name: string;
+  memberCount: number;
+}
+
+export function createTeamDirectory(opts: { memberOnly?: boolean } = {}) {
+  const path = opts.memberOnly ? "/api/directory/teams?member=1" : "/api/directory/teams";
+  let pending: Promise<TeamMatch[]> | null = null;
+  const load = (): Promise<TeamMatch[]> => {
+    if (!pending)
+      pending = api<{ teams?: TeamMatch[] }>(path)
+        .then((response) => response.teams ?? [])
+        .catch((err) => {
+          pending = null;
+          throw err;
+        });
+    return pending;
+  };
+  return {
+    load,
+    async match(query: string): Promise<TeamMatch[]> {
+      const term = query.trim().toLowerCase();
+      const teams = await load();
+      if (!term) return teams;
+      return teams.filter((team) => team.name.toLowerCase().includes(term) || team.id.toLowerCase().includes(term));
+    },
+  };
+}
+
+export function teamToMatch(team: TeamMatch): DirectoryMatch {
+  return {
+    principalId: team.scopeId,
+    scopeId: team.scopeId,
+    displayName: team.name,
+    type: "team",
+    detail: team.memberCount === 1 ? "Team · 1 member" : `Team · ${team.memberCount} members`,
+  };
+}
+
+export function sharedScopeGlyph(scopeId: string | null | undefined): IconNode {
+  return scopeId?.startsWith("group:") ? Users : Hash;
+}
+
+export function scopeAvatarTpl(scopeId: string, label: string, avatarUrl?: string): TemplateResult {
+  if (scopeId.startsWith("org:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Building2, 16)}</span>`;
+  if (scopeId.startsWith("team:"))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(Users, 16)}</span>`;
+  if (isSharedScopeId(scopeId))
+    return html`<span class="project-member-avatar" aria-hidden="true">${icon(sharedScopeGlyph(scopeId), 15)}</span>`;
+  return avatarTpl({ key: scopeId, name: label, avatarUrl });
 }
 
 export function peopleResults(
@@ -23,8 +79,10 @@ export function peopleResults(
     ${matches.map(
       (person) =>
         html` <button class="project-member-result" type="button" ?disabled=${busy} @click=${() => select(person)}>
-          ${avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })}
-          <span class="project-member-name" dir="auto">${person.displayName}</span>${icon(Plus, 15)}
+          ${scopeAvatarTpl(person.scopeId, person.displayName, person.avatarUrl)}
+          <span class="project-member-name" dir="auto"
+            >${person.displayName}${person.detail ? html` <small class="project-member-meta">${person.detail}</small>` : nothing}</span
+          >${icon(Plus, 15)}
         </button>`,
     )}
   </div>`;

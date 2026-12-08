@@ -641,7 +641,7 @@ class ModelConnect extends LitElement {
       </div>`;
     if (!this.status)
       return html`<div class="mc-list" aria-busy="true">
-        ${[0, 1, 2].map(() => html`<div class="mc-skeleton"><span></span><span></span></div>`)}
+        ${[0, 1, 2].map(() => html`<div class="mc-skeleton"><span class="bone"></span><span class="bone"></span><span class="bone"></span></div>`)}
       </div>`;
     return html`<div class="mc-list ${this.working ? "busy" : ""}" role="radiogroup" aria-labelledby="mc-title">
       ${this.status.required ? nothing : this.source("company")} ${PROVIDERS.map((p) => this.source(p.id))}

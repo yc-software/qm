@@ -38,6 +38,7 @@
   /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
      as the rhythm between message blocks. */
   --meta-lane: 24px;
+  --meta-gap: 2px;
   --ultrafast-accent: #7540bd;
   --brand-accent: #4f46e5;
   --dev-accent: #8a5a00;
@@ -791,6 +792,47 @@ a.navrow {
 }
 .user-menu-popover .session-menu-option {
   padding-left: 6px;
+}
+
+.skeleton-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skeleton :is(.dense-row, tr) {
+  pointer-events: none;
+}
+.bone {
+  display: inline-block;
+  max-width: 100%;
+  height: 0.75em;
+  border-radius: 4px;
+  vertical-align: middle;
+  background:
+    linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--foreground) 7%, transparent) 50%, transparent 70%)
+      0 0 / 250% 100% no-repeat,
+    color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: bone-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes bone-shimmer {
+  from {
+    background-position:
+      100% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -150% 0,
+      0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bone {
+    animation: none;
+  }
 }
 
 .settings-layout {
@@ -1611,7 +1653,7 @@ a.navrow {
      as the rhythm between blocks, so reserving it costs almost no height — and because the
      footer paints inside its own row, it can never overlay the block below (most visibly a
      collapsed 'Worked for Ns' header). Revealing the footer still changes no layout. */
-  padding-bottom: var(--meta-lane);
+  padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
 }
 .message-row[tabindex="-1"]:focus {
   outline: none;
@@ -1669,7 +1711,8 @@ a.navrow {
 
 .message-stack .user-row.stuck > .message-meta {
   position: static;
-  margin-bottom: calc(-1 * var(--meta-lane));
+  margin-top: var(--meta-gap);
+  margin-bottom: calc(-1 * (var(--meta-lane) + var(--meta-gap)));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4398,7 +4441,7 @@ summary.stopped-head:focus-visible {
 }
 @media (hover: none) {
   .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
-    padding-bottom: var(--meta-lane);
+    padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
   }
 }
 @media (max-width: 860px) {

@@ -756,6 +756,10 @@ button.bot-head-description:focus-visible svg {
   font-size: var(--font-12);
   color: var(--muted-foreground);
 }
+.new-bot-form .new-bot-hint:empty,
+.new-bot-form .form-error:empty {
+  display: none;
+}
 
 .bot-manage-topbar {
   display: flex;
@@ -1360,8 +1364,176 @@ textarea.bot-inline-instructions:focus {
     transform: translateX(8px) scale(0.6);
   }
 }
+.new-bot-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.new-bot-section-label {
+  font-size: var(--font-13);
+  font-weight: 600;
+  color: var(--foreground);
+}
+.new-bot-access-list {
+  margin: 0;
+}
+.new-bot-access-search {
+  margin: 0;
+}
+.resource-form.new-bot-form
+  .new-bot-access-search
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+.resource-form.new-bot-form
+  .new-bot-channel-input
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]) {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 0;
+  box-shadow: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-13);
+}
+.resource-form.new-bot-form
+  .new-bot-access-search
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):focus,
+.resource-form.new-bot-form
+  .new-bot-channel-input
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):focus {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+.new-bot-quick-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.new-bot-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-12-5);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+}
+.new-bot-quick-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 5%, var(--background));
+  border-color: color-mix(in srgb, var(--foreground) 24%, transparent);
+}
+.new-bot-quick-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.new-bot-slack-select {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  align-self: flex-start;
+}
+.resource-form.new-bot-form .new-bot-slack-select .menu-popover,
+.resource-form.new-bot-form .permission-control .menu-popover {
+  width: max-content;
+  min-width: 100%;
+  max-width: min(360px, calc(100vw - 32px));
+}
+.new-bot-slack-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+}
+.new-bot-channel-input {
+  margin: 0;
+  background: var(--background);
+}
+.resource-form.new-bot-form label.new-bot-slack-private {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-13);
+  font-weight: 400;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.resource-form.new-bot-form label.new-bot-slack-private input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border-radius: 3px;
+  accent-color: var(--foreground);
+}
+.new-bot-channel-picked {
+  padding: 4px 2px;
+}
+.project-member-meta {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.bot-exposure-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, var(--background));
+}
+.bot-exposure-confirm-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.bot-exposure-confirm-glyph {
+  flex: none;
+  display: inline-flex;
+  margin-top: 2px;
+  color: var(--warning);
+}
+.bot-exposure-confirm-body p {
+  margin: 0;
+  font-size: var(--font-13);
+  line-height: 1.45;
+  color: var(--foreground);
+}
+.bot-exposure-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (max-width: 860px) {
+  .new-bot-slack-select {
+    align-self: stretch;
+  }
+}
+@media (hover: none) {
+  .new-bot-channel-picked .persona-item-remove {
+    opacity: 1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .route-bot {
     animation: none;
+  }
+  .new-bot-quick-chip {
+    transition: none;
   }
 }

@@ -51,6 +51,7 @@ interface CtxOpts {
   provision?: () => Promise<SandboxHandle>;
   runId?: string;
   splitEnv?: Record<string, string>;
+  reviewGate?: boolean;
 }
 
 function fileSandbox(files: Array<{ path: string; data: Uint8Array }>): Sandbox {
@@ -83,6 +84,7 @@ function ctx(deploy: DeployService, opts: CtxOpts = {}) {
     deploy,
     acl: {} as never,
     createdBy: "U1",
+    ...(opts.reviewGate ? { reviewGate: true } : {}),
     ...(opts.runId ? { runId: opts.runId } : {}),
     ...(opts.splitEnv
       ? { actingSlackUserId: "U1", layerAuth: { credentialPaths: [], splitEnvTemplates: [opts.splitEnv] } }
@@ -696,4 +698,23 @@ test("publish drops git metadata on the per-file fallback path too", async () =>
     (await s.deployStore.treeOf(d.id, 1))?.map((f) => f.path),
     ["server.js"],
   );
+});
+
+test("with the review gate on, publish ships a directory only once the computer reports it reviewed", async () => {
+  const s = svc();
+  let reviewed = false;
+  const sandbox = {
+    ...fileSandbox(appFile()),
+    run: async () =>
+      reviewed
+        ? { stdout: "", stderr: "", code: 0, timedOut: false }
+        : { stdout: "", stderr: "", code: 1, timedOut: false },
+  } as unknown as Sandbox;
+  const tc = ctx(s.deploy, { sandbox, reviewGate: true });
+  const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
+
+  await assert.rejects(publish(), (error: Error) => error.message.includes("has no recorded review"));
+  assert.equal(await s.deployStore.getByName("gated-app"), null);
+  reviewed = true;
+  assert.equal((await publish()).version, 1);
 });

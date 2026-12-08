@@ -383,6 +383,7 @@ test("removing a connection, a saved login or a persona needs a person's authori
     assert.equal(await send("POST", grant, { botActor: true }), "403 authority_required");
     assert.equal(await send("DELETE", persona, { personAuthority: false }), "403 authority_required");
     assert.equal(await send("PUT", `${persona}/access`, { personAuthority: false }), "403 authority_required");
+    assert.equal(await send("POST", "/v1/personas", { personAuthority: false }), "403 authority_required");
     assert.equal(JSON.stringify(await srv.built.app.personas!.detail("U1", value.id)).includes("org:acme"), false);
     assert.equal(await send("PUT", `${persona}/access`), "200 2");
     assert.equal(await send("DELETE", persona), "202 approval_required");

@@ -388,6 +388,25 @@ test("an attendee shared into the meeting reads the whole note and keeps their o
   assert.equal(stop.status, 404);
 });
 
+test("the write-up's follow-ups are listed apart from it, for the person who recorded it", async () => {
+  const stopped = runs.get(`${thread}:stop`)!;
+  const followUp = {
+    id: "send-deck",
+    title: "Send Dana the churn deck",
+    prompt: "Let's send Dana the deck.",
+    icon: "📊",
+  };
+  stopped.status = "done";
+  stopped.result = { status: "ok", reply: `Summary\n\n\`\`\`followups\n${JSON.stringify([followUp])}\n\`\`\`` };
+  const dana = { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl };
+  const read = async (who: Record<string, string>) =>
+    (await (await fetch(`${base}/api/meetings/${id}`, { headers: who })).json()) as Record<string, unknown>;
+  assert.deepEqual(await read(headers).then((n) => [n.writeup, n.followUps]), ["Summary", [followUp]]);
+  assert.deepEqual(await read(dana).then((n) => [n.writeup, n.followUps]), ["Summary", []]);
+  stopped.result = { status: "ok", reply: "Summary\n```followups\nnot json\n```" };
+  assert.deepEqual(await read(headers).then((n) => [n.writeup, n.followUps]), [stopped.result.reply, []]);
+});
+
 test("the Mac app can name the calendar event under way when it detects a meeting", async (t) => {
   const realFetch = globalThis.fetch;
   const now = Date.now();

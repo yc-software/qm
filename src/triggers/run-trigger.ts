@@ -50,6 +50,7 @@ export interface TriggerSpec extends Pick<
   | "fastMode"
   | "attachments"
   | "infrequentCron"
+  | "modelAccount"
   | "memoryNotebookOnly"
   | "botActor"
   | "approval"
@@ -334,6 +335,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.personaId ? { personaId: spec.personaId } : {}),
       ...(spec.botActor ? { botActor: true } : {}),
       ...(spec.infrequentCron ? { infrequentCron: true } : {}),
+      ...(spec.modelAccount ? { modelAccount: spec.modelAccount } : {}),
       ...(spec.runtime ? { model: spec.runtime.modelId } : {}),
       ...turnModelOptions({
         automated: true,
