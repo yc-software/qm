@@ -6,10 +6,9 @@ never blocks, approves or changes a tool call, and any failure adds nothing.
 
 ## Turning it on
 
-Steering runs only for people with the `steering` feature flag on (Settings → Feature flags), and
-only when an org admin has saved a decision rule at the `steer` hook (Settings → Decision rules,
-or the `decisions` admin resource). The flag is for rollout and is deleted by 2026-12-21, after
-which the rule alone turns steering on. The rule asks whether the work has changed
+Steering runs only for people with the `auto_pilot` feature flag on (Settings → Feature flags),
+and only when an org admin has saved a decision rule at the `steer` hook (Settings → Decision rules,
+or the `decisions` admin resource). The rule asks whether the work has changed
 since guardrails were last chosen; its `keep` option means no, its `select` option means yes,
 and `onError` must name the `keep` option.
 
