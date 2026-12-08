@@ -31,7 +31,7 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
     `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
     ...record.tier.reasons.map((reason) => `- ${reason}`),
     mergeable(record)
-      ? `It may merge without a human: merge only with gh pr merge --match-head-commit ${record.id}.`
+      ? `It may merge without a human: merge through the credential broker with sha ${record.id}.`
       : "It may not merge without a human.",
   ];
   return [head, ...lines, next, ...(tier ?? [])].join("\n");
