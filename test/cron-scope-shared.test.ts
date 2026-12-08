@@ -307,6 +307,38 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
     assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-priv" }), false);
     assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-vis" }), true);
     assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-priv" }), false);
+    assert.equal(
+      await destinationVisible(
+        {
+          ...visDeps,
+          sessions: {
+            getByThread: async (t: string) =>
+              t === "web:U-carol:g-vis"
+                ? { id: "sg", scopeId: scopeId("group", "partner-chat:1:group:8") }
+                : { id: "sgh", scopeId: scopeId("group", "G-priv") },
+          } as unknown as TriggerDeps["sessions"],
+        },
+        "U-carol",
+        { type: "web", target: "web:U-carol:g-vis" },
+      ),
+      true,
+    );
+    assert.equal(
+      await destinationVisible({ ...visDeps, sessions: undefined }, "U-carol", {
+        type: "web",
+        target: "web:U-carol:g-vis",
+        audienceScopeId: scopeId("group", "partner-chat:1:group:8"),
+      }),
+      true,
+    );
+    assert.equal(
+      await destinationVisible({ ...visDeps, sessions: undefined }, "U-carol", {
+        type: "web",
+        target: "web:U-carol:g-hid",
+        audienceScopeId: scopeId("group", "G-priv"),
+      }),
+      false,
+    );
   });
 });
 

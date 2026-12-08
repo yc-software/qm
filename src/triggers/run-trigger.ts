@@ -216,6 +216,8 @@ async function webScopeVisible(
   if (parsed.kind === "channel")
     return !deps.directory || isVisible(deps.directory, actorId, { kind: "channel", channelId: parsed.ref });
   if (parsed.kind === "group") {
+    if (!isWebThread(parsed.ref))
+      return !deps.directory || isVisible(deps.directory, actorId, { kind: "group", groupId: parsed.ref });
     if (deps.currentScopeMembers) {
       const members = await deps.currentScopeMembers(scope);
       if (members !== undefined) return members.some((member) => samePerson(member.id, actorId));
@@ -242,10 +244,12 @@ async function webDestinationVisible(
     return webScopeVisible(deps, actorId, session.scopeId, parseScopeId(session.scopeId), session.id);
   }
   if (audience?.kind === "personal") return personalWeb();
-  if (audience?.kind === "group")
-    return (
-      destination.target === audience.ref && webScopeVisible(deps, actorId, destination.audienceScopeId!, audience)
-    );
+  if (audience?.kind === "group") {
+    const match = isWebThread(audience.ref)
+      ? destination.target === audience.ref
+      : ownsWebThread(destination.target, actorId);
+    return match && webScopeVisible(deps, actorId, destination.audienceScopeId!, audience);
+  }
   if (audience?.kind === "channel")
     return (
       ownsWebThread(destination.target, actorId) &&

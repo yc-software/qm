@@ -73,8 +73,8 @@ BEGIN
   ) ON COMMIT DROP;
   CREATE INDEX _pm_identity_alias ON _pm_identity (alias);
   CREATE TEMP TABLE _pm_dm_pairs (org_id text NOT NULL, p_key text, s_key text) ON COMMIT DROP;
-  CREATE INDEX _pm_dm_pairs_org_s ON _pm_dm_pairs (org_id, s_key) WHERE s_key IS NOT NULL;
-  CREATE INDEX _pm_dm_pairs_org_p ON _pm_dm_pairs (org_id, p_key) WHERE p_key IS NOT NULL;
+  CREATE INDEX _pm_dm_pairs_s_org ON _pm_dm_pairs (s_key, org_id) WHERE s_key IS NOT NULL;
+  CREATE INDEX _pm_dm_pairs_p_org ON _pm_dm_pairs (p_key, org_id) WHERE p_key IS NOT NULL;
   CREATE TEMP TABLE _pm_channel_member (project_id text NOT NULL, key_val text NOT NULL, user_id uuid) ON COMMIT DROP;
   CREATE INDEX _pm_channel_member_key ON _pm_channel_member (project_id, key_val);
   CREATE INDEX _pm_channel_member_uid ON _pm_channel_member (project_id, user_id) WHERE user_id IS NOT NULL;
@@ -190,14 +190,24 @@ BEGIN
           AND pg_temp._pm_fold(tm.principal_id) = ANY(p_keys)
       )
       WHEN 'channel' THEN
-        CASE WHEN p_strict OR EXISTS (
-          SELECT FROM public.directory_channels dc
-          WHERE dc.tenant_id = p_tenant AND (p_org IS NULL OR dc.org_id = p_org)
-            AND dc.channel_id = substr(p_scope, 9) AND dc.is_private = true
-        ) THEN EXISTS (
-          SELECT FROM public.directory_channel_members dcm
-          WHERE dcm.tenant_id = p_tenant AND (p_org IS NULL OR dcm.org_id = p_org)
-            AND dcm.channel_id = substr(p_scope, 9) AND pg_temp._pm_fold(dcm.principal_id) = ANY(p_keys)
+        CASE WHEN p_strict OR (
+          CASE WHEN p_org IS NOT NULL THEN EXISTS (
+            SELECT FROM public.directory_channels dc
+            WHERE dc.tenant_id = p_tenant AND dc.org_id = p_org AND dc.channel_id = substr(p_scope, 9) AND dc.is_private = true
+          ) ELSE EXISTS (
+            SELECT FROM public.directory_channels dc
+            WHERE dc.tenant_id = p_tenant AND dc.channel_id = substr(p_scope, 9) AND dc.is_private = true
+          ) END
+        ) THEN (
+          CASE WHEN p_org IS NOT NULL THEN EXISTS (
+            SELECT FROM public.directory_channel_members dcm
+            WHERE dcm.tenant_id = p_tenant AND dcm.org_id = p_org AND dcm.channel_id = substr(p_scope, 9)
+              AND pg_temp._pm_fold(dcm.principal_id) = ANY(p_keys)
+          ) ELSE EXISTS (
+            SELECT FROM public.directory_channel_members dcm
+            WHERE dcm.tenant_id = p_tenant AND dcm.channel_id = substr(p_scope, 9)
+              AND pg_temp._pm_fold(dcm.principal_id) = ANY(p_keys)
+          ) END
         ) ELSE true END
       WHEN 'group' THEN
         CASE WHEN starts_with(substr(p_scope, 7), 'web:') THEN EXISTS (
@@ -205,14 +215,24 @@ BEGIN
           JOIN public.participants pt ON pt.tenant_id = p_tenant AND pt.session_id = s.id
           WHERE s.tenant_id = p_tenant AND s.scope_id = p_scope
             AND pg_temp._pm_fold(pt.principal_id) = ANY(p_keys)
-        ) WHEN p_strict OR EXISTS (
-          SELECT FROM public.directory_group_members dgm
-          WHERE dgm.tenant_id = p_tenant AND (p_org IS NULL OR dgm.org_id = p_org)
-            AND dgm.group_id = substr(p_scope, 7)
-        ) THEN EXISTS (
-          SELECT FROM public.directory_group_members dgm
-          WHERE dgm.tenant_id = p_tenant AND (p_org IS NULL OR dgm.org_id = p_org)
-            AND dgm.group_id = substr(p_scope, 7) AND pg_temp._pm_fold(dgm.principal_id) = ANY(p_keys)
+        ) WHEN p_strict OR (
+          CASE WHEN p_org IS NOT NULL THEN EXISTS (
+            SELECT FROM public.directory_group_members dgm
+            WHERE dgm.tenant_id = p_tenant AND dgm.org_id = p_org AND dgm.group_id = substr(p_scope, 7)
+          ) ELSE EXISTS (
+            SELECT FROM public.directory_group_members dgm
+            WHERE dgm.tenant_id = p_tenant AND dgm.group_id = substr(p_scope, 7)
+          ) END
+        ) THEN (
+          CASE WHEN p_org IS NOT NULL THEN EXISTS (
+            SELECT FROM public.directory_group_members dgm
+            WHERE dgm.tenant_id = p_tenant AND dgm.org_id = p_org AND dgm.group_id = substr(p_scope, 7)
+              AND pg_temp._pm_fold(dgm.principal_id) = ANY(p_keys)
+          ) ELSE EXISTS (
+            SELECT FROM public.directory_group_members dgm
+            WHERE dgm.tenant_id = p_tenant AND dgm.group_id = substr(p_scope, 7)
+              AND pg_temp._pm_fold(dgm.principal_id) = ANY(p_keys)
+          ) END
         ) ELSE true END
       ELSE false
     END
@@ -793,23 +813,28 @@ BEGIN
       FROM active_plan a
       WHERE a.is_loop_bound AND NOT starts_with(coalesce(btrim(a.new_owner), ''), 'system:')
     ),
-    actor_eval AS (
+    checks_keys AS MATERIALIZED (
       SELECT
         c.kind, c.id, c.project_id, c.check_project_id,
         pg_temp._pm_fold(c.raw_actor) AS actor_key,
+        pg_temp._pm_actor_keys(c.raw_actor, c.check_org_id) AS keys
+      FROM checks c
+    ),
+    actor_eval AS (
+      SELECT
+        c.kind, c.id, c.project_id, c.check_project_id, c.actor_key,
         EXISTS (
-          SELECT FROM _pm_identity i WHERE i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys)
+          SELECT FROM _pm_identity i WHERE i.alias_id = ANY(c.keys) OR i.alias = ANY(c.keys)
         ) AS has_identity,
         EXISTS (
-          SELECT FROM _pm_identity i WHERE (i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys)) AND NOT i.active
+          SELECT FROM _pm_identity i WHERE (i.alias_id = ANY(c.keys) OR i.alias = ANY(c.keys)) AND NOT i.active
         ) AS has_inactive_identity,
         EXISTS (
-          SELECT FROM _pm_inactive inact WHERE inact.tenant_id = t_id AND inact.alias = ANY(ak.keys)
+          SELECT FROM _pm_inactive inact WHERE inact.tenant_id = t_id AND inact.alias = ANY(c.keys)
         ) AS in_inactive_table,
-        pg_temp._pm_in_project(c.check_project_id, ak.keys) AS in_project_members,
-        pg_temp._pm_in_channel(c.check_project_id, ak.keys) AS in_channel_members
-      FROM checks c
-      CROSS JOIN LATERAL (SELECT pg_temp._pm_actor_keys(c.raw_actor, c.check_org_id) AS keys) ak
+        pg_temp._pm_in_project(c.check_project_id, c.keys) AS in_project_members,
+        pg_temp._pm_in_channel(c.check_project_id, c.keys) AS in_channel_members
+      FROM checks_keys c
     ),
     violations AS (
       SELECT DISTINCT project_id, kind, id
@@ -828,7 +853,7 @@ BEGIN
       RAISE EXCEPTION 'Disable, archive, or transfer active project automations with revoked or removed human owners or creators before migrating (tenant/project/type/id): %', blocked_automations;
     END IF;
 
-    WITH home_eval AS (
+    WITH home_keys AS MATERIALIZED (
       SELECT
         tp.own_pid AS project_id,
         rtrim(tp.tbl, 's') AS kind,
@@ -846,23 +871,27 @@ BEGIN
         p_tgt.channel_has_roster AS tgt_channel_has_roster,
         p_tgt.channel_is_private AS tgt_channel_is_private,
         (p_tgt.project ? 'channelMemberIds') AS tgt_has_chan_ids,
-        ak.keys AS actor_keys,
-        pg_temp._pm_in_project(CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END, ak.keys) AS in_target_project,
-        pg_temp._pm_in_channel(CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END, ak.keys) AS in_target_channel,
-        EXISTS (
-          SELECT FROM _pm_web_roster wr
-          JOIN _pm_identity i ON i.alias = wr.alias AND i.active
-          WHERE wr.project_id = CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END
-            AND 'group:' || wr.root_ref = tp.new_scope
-            AND (i.alias_id = ANY(ak.keys) OR i.alias = ANY(ak.keys) OR i.user_id::text = ANY(ak.keys))
-        ) AS in_target_web
+        pg_temp._pm_actor_keys(tp.new_owner, COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId')) AS actor_keys
       FROM _pm_trig_plan tp
       JOIN _pm_project p_own ON p_own.id = tp.own_pid
       LEFT JOIN _pm_project p_tgt ON p_tgt.id = CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END
-      CROSS JOIN LATERAL (
-        SELECT pg_temp._pm_actor_keys(tp.new_owner, COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId')) AS keys
-      ) ak
       WHERE tp.own_pid IS NOT NULL AND tp.is_active
+    ),
+    home_eval AS (
+      SELECT
+        hk.*,
+        pg_temp._pm_in_project(hk.target_pid, hk.actor_keys) AS in_target_project,
+        pg_temp._pm_in_channel(hk.target_pid, hk.actor_keys) AS in_target_channel,
+        (
+          hk.scope_kind = 'group' AND EXISTS (
+            SELECT FROM _pm_web_roster wr
+            JOIN _pm_identity i ON i.alias = wr.alias AND i.active
+            WHERE wr.project_id = hk.target_pid
+              AND wr.root_ref = hk.scope_ref
+              AND (i.alias_id = ANY(hk.actor_keys) OR i.alias = ANY(hk.actor_keys) OR i.user_id::text = ANY(hk.actor_keys))
+          )
+        ) AS in_target_web
+      FROM home_keys hk
     ),
     home_violations AS (
       SELECT DISTINCT h.project_id, h.kind, h.id
