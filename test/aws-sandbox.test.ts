@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { withTenant } from "../src/tenants/context.ts";
 import { createAwsSandbox } from "../src/sandbox/aws-sandbox.ts";
-import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
+import { supportsBlobStaging, supportsProcessSessions, type ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { sleep } from "../src/util/async.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { installFakeMicrovm, type FakeMicrovm } from "./support/fake-microvm.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
+import { describeTwoTenants } from "./support/two-tenants.ts";
 
 function makeSandbox(fake: FakeMicrovm, opts: Record<string, unknown> = {}) {
   return createAwsSandbox({
@@ -367,4 +369,13 @@ test("a computer's chosen image is the microVM image, without the default image'
     [true, undefined],
     [false, "3"],
   ]);
+});
+
+describeTwoTenants("aws tenant separation", (db) => {
+  test("tenants with the same scope and scratch key get separate microVMs", async () => {
+    const sb = makeSandbox(installFakeMicrovm(), { store: db.maps.map("aws_sandbox_bodies") });
+    const open = (t: string, o?: ProvisionOptions) => withTenant(t, () => sb.provision(personalScope("U"), o));
+    const handles = await Promise.all(db.tenants.flatMap((t) => [open(t), open(t, { scratch: { key: "shared" } })]));
+    assert.equal(new Set(handles.map((h) => h.id)).size, 4);
+  });
 });
