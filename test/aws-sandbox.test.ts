@@ -44,6 +44,13 @@ test("first provision launches a body (cold) and run() execs over the daemon", a
   assert.equal(r.stdout.trim(), "hello");
 });
 
+test("with an egress proxy, provisioned commands route through it", async () => {
+  const sb = makeSandbox(installFakeMicrovm(), { egressProxyUrl: "https://proxy.example.com" });
+  assert.equal(sb.profile.egressEnforcement, "domain");
+  const h = await sb.provision(scopeId("personal", "U-egress"), { egressToken: "tok", env: { HTTPS_PROXY: "evil" } });
+  assert.equal(h.env?.HTTPS_PROXY, "https://x:tok@proxy.example.com");
+});
+
 test("an already-aborted command neither resumes the body nor executes", async () => {
   const fake = installFakeMicrovm();
   const sb = makeSandbox(fake);

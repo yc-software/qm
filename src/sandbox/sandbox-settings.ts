@@ -31,6 +31,7 @@ interface AwsSandboxEnv {
   executionRoleArn?: string;
   ingressConnectorArns?: string[];
   egressConnectorArns?: string[];
+  egressProxyUrl?: string;
   s3Bucket?: string;
   s3Prefix?: string;
   agentPort?: number;
@@ -62,6 +63,7 @@ function awsSandboxEnv(env: NodeJS.ProcessEnv): AwsSandboxEnv {
     ...(env.AWS_SANDBOX_EXEC_ROLE_ARN ? { executionRoleArn: env.AWS_SANDBOX_EXEC_ROLE_ARN } : {}),
     ...(ingress ? { ingressConnectorArns: ingress } : {}),
     ...(egress ? { egressConnectorArns: egress } : {}),
+    ...egressProxyFor(env, "aws"),
     ...(env.AWS_SANDBOX_S3_BUCKET ? { s3Bucket: env.AWS_SANDBOX_S3_BUCKET } : {}),
     ...(env.AWS_SANDBOX_S3_PREFIX ? { s3Prefix: env.AWS_SANDBOX_S3_PREFIX } : {}),
     ...optNum(env, "AWS_SANDBOX_AGENT_PORT", "agentPort"),
@@ -523,13 +525,22 @@ function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACK
 
 function warnUnprotectedSandboxes(env: NodeJS.ProcessEnv): void {
   if (
-    ["sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(
+    ["aws", "sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(
       env.SANDBOX_BACKEND ?? "",
     ) &&
     !egressProxyFor(env, env.SANDBOX_BACKEND ?? "").egressProxyUrl
   ) {
     console.warn(
       `[config] SANDBOX_BACKEND=${env.SANDBOX_BACKEND} has no egress proxy — sandboxes run with NO egress enforcement (fail-open); set EGRESS_PROXY_URL to the public egress proxy and keep ${env.SANDBOX_BACKEND} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it.`,
+    );
+  }
+  if (
+    env.SANDBOX_BACKEND === "aws" &&
+    egressProxyFor(env, "aws").egressProxyUrl &&
+    !env.AWS_SANDBOX_EGRESS_CONNECTORS
+  ) {
+    console.warn(
+      "[config] SANDBOX_BACKEND=aws uses the egress proxy but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs get AWS's open INTERNET_EGRESS connector and can bypass the proxy (fail-open); set it to an egress connector that only reaches the proxy.",
     );
   }
   if (env.E2B_API_KEY && !env.E2B_SNAPSHOT_S3_BUCKET) {
