@@ -452,11 +452,17 @@ async function wakeParentForMail(
             );
             if (!turn) return "settled";
             if (message.botReply) {
-              const rejected = deps.verifyBotReply
-                ? await deps
-                    .verifyBotReply(parent, message.botReply, turn.prepared)
-                    .catch(swallowAs("sessions: verify bot reply", "verification failed"))
-                : "bot reply verifier unavailable";
+              if (!deps.verifyBotReply) {
+                await deps.mailbox.acknowledge(parent.id, [message.id]);
+                return "settled";
+              }
+              let rejected: string | null;
+              try {
+                rejected = await deps.verifyBotReply(parent, message.botReply, turn.prepared);
+              } catch (error) {
+                swallowAs("sessions: verify bot reply", undefined)(error);
+                return "busy";
+              }
               if (rejected) {
                 await deps.mailbox.acknowledge(parent.id, [message.id]);
                 return "settled";

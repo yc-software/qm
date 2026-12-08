@@ -128,9 +128,16 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     if (p.summaryDetail) lines.push(escapeSlackText(clip(p.summaryDetail, 400)));
     const argOverflow =
       view !== null && Object.values(view.args).some((value) => argText(value).length > ARG_VALUE_MAX);
-    const shownArgs = view !== null && !argOverflow && viewArgs.join("\n").length <= INLINE_COMMAND_MAX;
+    const viewArgsText = viewArgs.join("\n");
+    const metadataLen = lines.join("\n").length + clip(p.reason, 200).length + 40;
+    const shownArgs =
+      view !== null &&
+      !argOverflow &&
+      viewArgsText.length <= INLINE_COMMAND_MAX &&
+      metadataLen + viewArgsText.length <= 2900;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
-    const longCommand = p.kind !== "input" && !shownArgs && (argOverflow || p.command.length > INLINE_COMMAND_MAX);
+    const longCommand =
+      p.kind !== "input" && !shownArgs && (argOverflow || view !== null || p.command.length > INLINE_COMMAND_MAX);
     const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];
     const shown = sections.length <= COMMAND_SECTIONS_MAX;
     const commandHeading = view ? "*Arguments:*" : "*Command:*";

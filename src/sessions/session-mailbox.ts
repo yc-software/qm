@@ -45,7 +45,6 @@ export interface SessionMessage {
   resultOf?: string;
   delegatingRunId?: string;
   peerDepth?: number;
-  botAskPending?: string;
   botAsk?: BotAskMeta;
   botReply?: BotReplyMeta;
 }
@@ -53,11 +52,7 @@ export interface SessionMessage {
 export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
   return {
     async send(message: SessionMessage): Promise<void> {
-      const stored =
-        message.botAsk && !message.botAsk.answeredAt
-          ? { ...message, botAskPending: message.recipientId }
-          : message;
-      await backing.putIfAbsent(message.id, stored);
+      await backing.putIfAbsent(message.id, message);
     },
     async get(id: string): Promise<SessionMessage | null> {
       return backing.get(id);
@@ -68,7 +63,6 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       await backing.merge(id, {
         consumed: true,
         wake: undefined,
-        botAskPending: undefined,
         botAsk: { ...row.botAsk, answeredAt: Date.now() },
       });
       return true;
@@ -79,7 +73,6 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       await backing.merge(id, {
         consumed: true,
         wake: undefined,
-        botAskPending: undefined,
         ...(row.botAsk && !row.botAsk.answeredAt ? { botAsk: { ...row.botAsk, answeredAt: Date.now() } } : {}),
       });
     },
@@ -89,7 +82,7 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
     },
     async unansweredBotAsks(recipientId: string): Promise<Array<Omit<SessionMessage, "text">>> {
       const rows = await backing.select({
-        where: { field: "botAskPending", anyOfFold: [recipientId] },
+        where: { field: "recipientId", anyOfFold: [recipientId] },
         omit: ["text"],
       });
       return rows
