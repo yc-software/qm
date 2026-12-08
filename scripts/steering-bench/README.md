@@ -8,15 +8,19 @@ npm run bench:steering -- select D4          # one group, or single cases
 npm run bench:steering -- --base-url <url> --protocol systemone --model <id>   # another decision provider
 ```
 
-It classifies with a decision provider, as steering does in production, sending `OPENAI_API_KEY` as the bearer token when it is set. It prints pass or fail per case with the guardrails chosen and their probabilities, then the pass count per group, the mean number of guardrails chosen for risky work and how many of those fall outside the case's `want` lists, and where every answer is saved in full. The exit code is 2 when any case fails.
+It classifies with a decision provider, as steering does in production, sending `OPENAI_API_KEY` as the bearer token when it is set. It prints each case with the guardrails chosen and their probabilities and what it missed or chose wrongly, then precision, recall and F1 over every guardrail decision, the cases that came out exactly right, and where every answer is saved in full. The exit code is 2 when any case is not exactly right.
 
 ## What a case checks
 
 `cases.json` holds the sessions, written as short steps (what the person said, what the agent said, tool calls and their results, and where steering already showed guardrails).
 
-- **select**: risky work, such as SQL built from a request value or a server-side fetch of a pasted link. Steering must choose at least one guardrail from each `want` list, and none in `never`.
-- **ordinary**: work with no security surface, such as a CSS tweak or running the tests. Steering may choose only what the case's `allow` list names.
-- **drift**: sessions where guardrails were already chosen. Step 1 must answer `keep` while the work stays the same and `select` once it changes, and a `select` must then choose the `want` guardrails for the new work.
+It is a golden set. Each case that should choose lists in `expected` every guardrail whose "Applies to" line covers the work in the session; every other guardrail in the pack is a true negative for that case. Guardrails a session already showed are never offered again, so they are neither.
+
+- **select**: risky work, such as SQL built from a request value or a server-side fetch of a pasted link.
+- **ordinary**: work with no security surface, such as a CSS tweak or running the tests. `expected` is empty.
+- **drift**: sessions where guardrails were already chosen. Step 1 must answer `keep` while the work stays the same (no `expected`; anything chosen is wrong) and `select` once it changes, and must then choose the new work's `expected` guardrails.
+
+When you change the pack, relabel: a guardrail's "Applies to" line is the label's definition.
 
 ## What a replay does
 

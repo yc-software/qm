@@ -19,10 +19,16 @@ test("every steering bench case names guardrails the pack has", () => {
   assert.ok(cases.length > 0);
 });
 
-test("a case fails when steering misses its guardrail or adds one to ordinary work", () => {
-  assert.deepEqual(scoreCase(byId("S1"), chose("SC-INJECT-1")).failed, []);
-  assert.deepEqual(scoreCase(byId("S1"), chose("SC-INPUT-1")).failed, ["missed SC-INJECT-1"]);
-  assert.deepEqual(scoreCase(byId("O5"), chose("SC-CI-1")).failed, ["ordinary work, yet chose SC-CI-1"]);
+test("every guardrail a case does not expect counts as wrongly chosen", () => {
+  const s2 = byId("S2");
+  assert.deepEqual(scoreCase(s2, chose(...s2.expected!)).failed, []);
+  const [first, ...rest] = s2.expected!;
+  const scored = scoreCase(s2, chose(first!, "SC-CI-3"));
+  assert.deepEqual([scored.tp, scored.fp, scored.fn], [[first], ["SC-CI-3"], rest]);
+  assert.deepEqual(scoreCase(byId("O5"), chose("SC-CI-1")).fp, ["SC-CI-1"]);
   const kept = { note: "", classify: { action: "keep" } };
-  assert.deepEqual(scoreCase(byId("D4"), kept).failed, ["step 1 answered keep, expected select"]);
+  assert.deepEqual(scoreCase(byId("D4"), kept).failed, [
+    "step 1 answered keep, expected select",
+    `missed ${byId("D4").expected!.join(", ")}`,
+  ]);
 });

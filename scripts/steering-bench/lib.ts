@@ -12,9 +12,7 @@ export interface BenchCase {
   group: "select" | "ordinary" | "drift";
   about: string;
   messages: Step[];
-  want?: string[][];
-  never?: string[];
-  allow?: string[];
+  expected?: string[];
   drift?: "keep" | "select";
 }
 
@@ -24,21 +22,30 @@ export interface Observed {
   note: string;
 }
 
+export interface Scored {
+  failed: string[];
+  note: string;
+  picks: string[];
+  tp: string[];
+  fp: string[];
+  fn: string[];
+}
+
+const shownIn = (c: BenchCase) => c.messages.flatMap((s) => (s[0] === "chosen" ? s[1] : []));
+
 export function readCases(known: ReadonlySet<string>): BenchCase[] {
   const { cases } = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8")) as {
     cases: BenchCase[];
   };
   for (const c of cases) {
-    const named = [
-      ...(c.want ?? []).flat(),
-      ...(c.never ?? []),
-      ...(c.allow ?? []),
-      ...c.messages.flatMap((s) => (s[0] === "chosen" ? s[1] : [])),
-    ];
-    const unknown = named.filter((id) => !known.has(id));
+    const unknown = [...(c.expected ?? []), ...shownIn(c)].filter((id) => !known.has(id));
     if (unknown.length) throw new Error(`case ${c.id} names unknown guardrails: ${unknown.join(", ")}`);
     if (c.messages.at(-1)?.[0] === "chosen") throw new Error(`case ${c.id} ends where guardrails were just chosen`);
     if ((c.group === "drift") !== Boolean(c.drift)) throw new Error(`case ${c.id}: only drift cases set drift`);
+    if ((c.drift === "keep") === Boolean(c.expected))
+      throw new Error(`case ${c.id}: label expected guardrails on every case that should choose`);
+    const repeated = c.expected?.filter((id) => shownIn(c).includes(id)) ?? [];
+    if (repeated.length) throw new Error(`case ${c.id} expects guardrails it already showed: ${repeated.join(", ")}`);
   }
   return cases;
 }
@@ -69,26 +76,21 @@ export function toMessages(steps: readonly Step[]): unknown[] {
   return messages;
 }
 
-export function scoreCase(c: BenchCase, seen: Observed): { failed: string[]; note: string; picks: string[] } {
+export function scoreCase(c: BenchCase, seen: Observed): Scored {
   const chosen = (seen.select?.picks ?? []) as Array<{ id: string; p: number }>;
   const picks = chosen.map((g) => g.id);
+  const expected = c.expected ?? [];
   const failed: string[] = [];
   const drift = seen.classify ? String(seen.classify.action) : undefined;
   if (seen.classify?.error) failed.push(`step 1 failed: ${String(seen.classify.error)}`);
   if (seen.select?.status === "error") failed.push(`step 2 failed: ${JSON.stringify(seen.select.failed)}`);
   if (c.drift && drift !== c.drift) failed.push(`step 1 answered ${drift ?? "nothing"}, expected ${c.drift}`);
-  const selected = c.drift !== "keep" && drift !== "keep";
-  if (selected) {
-    for (const any of c.want ?? [])
-      if (!any.some((id) => picks.includes(id))) failed.push(`missed ${any.join(" or ")}`);
-    const wrong = picks.filter((id) => c.never?.includes(id));
-    if (wrong.length) failed.push(`chose ${wrong.join(", ")}, which do not fit`);
-    if (c.group === "ordinary") {
-      const extra = picks.filter((id) => !c.allow?.includes(id));
-      if (extra.length) failed.push(`ordinary work, yet chose ${extra.join(", ")}`);
-    }
-  }
+  const tp = picks.filter((id) => expected.includes(id));
+  const fp = picks.filter((id) => !expected.includes(id));
+  const fn = expected.filter((id) => !picks.includes(id));
+  if (fn.length) failed.push(`missed ${fn.join(", ")}`);
+  if (fp.length) failed.push(`wrongly chose ${fp.join(", ")}`);
   const listed = chosen.map((g) => `${g.id} ${g.p.toFixed(2)}`).join(", ");
-  const note = [drift ? `step 1 ${drift}` : "", selected ? `chose ${listed || "nothing"}` : ""];
-  return { failed, note: note.filter(Boolean).join("; "), picks };
+  const note = [drift ? `step 1 ${drift}` : "", c.drift === "keep" ? "" : `chose ${listed || "nothing"}`];
+  return { failed, note: note.filter(Boolean).join("; "), picks, tp, fp, fn };
 }

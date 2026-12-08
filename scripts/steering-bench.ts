@@ -79,7 +79,8 @@ const results = await Promise.all(
       const observed = await observe(c.messages);
       return { id: c.id, group: c.group, ...scoreCase(c, observed), observed };
     } catch (e) {
-      return { id: c.id, group: c.group, failed: [errMessage(e)], note: "", picks: [] as string[] };
+      const none: string[] = [];
+      return { id: c.id, group: c.group, failed: [errMessage(e)], note: "", picks: none, tp: none, fp: none, fn: none };
     }
   }),
 );
@@ -90,27 +91,19 @@ for (const r of results) {
 
 const of = (group: string) => results.filter((r) => r.group === group);
 const passed = (rs: typeof results) => `${rs.filter((r) => !r.failed.length).length}/${rs.length}`;
-const select = of("select");
-const meanPicks = select.length ? select.reduce((s, r) => s + r.picks.length, 0) / select.length : 0;
-const offTarget = select.reduce(
-  (s, r) =>
-    s +
-    r.picks.filter(
-      (id) =>
-        !cases
-          .find((c) => c.id === r.id)
-          ?.want?.flat()
-          .includes(id),
-    ).length,
-  0,
-);
+const count = (key: "tp" | "fp" | "fn") => results.reduce((s, r) => s + r[key].length, 0);
+const [tp, fp, fn] = [count("tp"), count("fp"), count("fn")];
+const precision = tp / Math.max(1, tp + fp);
+const recall = tp / Math.max(1, tp + fn);
+const f1 = (2 * precision * recall) / Math.max(Number.EPSILON, precision + recall);
 const out = join(mkdtempSync(join(tmpdir(), "steering-bench-")), "answers.json");
 writeFileSync(out, JSON.stringify({ provider, rule, results }, null, 2));
 console.log(
   [
     "",
     `classifier ${opts.model} (${protocol} at ${opts["base-url"]}), ${pack.length} guardrails, ${calls} calls, ${Math.round((Date.now() - started) / 1000)}s`,
-    `select ${passed(select)} (mean ${meanPicks.toFixed(1)} guardrails chosen, ${(offTarget / Math.max(1, select.length)).toFixed(1)} outside want)  ordinary ${passed(of("ordinary"))}  drift ${passed(of("drift"))}`,
+    `precision ${precision.toFixed(2)}  recall ${recall.toFixed(2)}  F1 ${f1.toFixed(2)}  (${tp} right, ${fp} wrongly chosen, ${fn} missed)`,
+    `cases exactly right: select ${passed(of("select"))}  ordinary ${passed(of("ordinary"))}  drift ${passed(of("drift"))}`,
     `answers: ${out}`,
   ].join("\n"),
 );
