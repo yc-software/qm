@@ -8,6 +8,8 @@ import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.
 import { installFakeMicrovm, type FakeMicrovm } from "./support/fake-microvm.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
+import { buildApp } from "../src/wiring.ts";
+import { testConfig } from "./support/test-config.ts";
 
 function makeSandbox(fake: FakeMicrovm, opts: Record<string, unknown> = {}) {
   return createAwsSandbox({
@@ -49,6 +51,12 @@ test("with an egress proxy, provisioned commands route through it", async () => 
   assert.equal(sb.profile.egressEnforcement, "domain");
   const h = await sb.provision(scopeId("personal", "U-egress"), { egressToken: "tok", env: { HTTPS_PROXY: "evil" } });
   assert.equal(h.env?.HTTPS_PROXY, "https://x:tok@proxy.example.com");
+});
+
+test("an aws sandbox with an egress proxy but no egress connectors refuses to build", () => {
+  const config = testConfig({ sandboxBackend: "aws", databaseUrl: "postgres://unused/unused" });
+  config.awsSandbox = { ...config.awsSandbox, s3Bucket: "b", egressProxyUrl: "https://egress.test" };
+  assert.throws(() => buildApp(config), /AWS_SANDBOX_EGRESS_CONNECTORS is unset/);
 });
 
 test("an already-aborted command neither resumes the body nor executes", async () => {

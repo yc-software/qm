@@ -175,6 +175,7 @@ test("EGRESS_PROXY_URL forces every proxy-capable provider through the proxy unl
     proxied.agent37Sandbox,
     proxied.renderSandbox,
     proxied.managedAgentsSandbox,
+    proxied.awsSandbox,
   ])
     assert.equal(provider.egressProxyUrl, "https://egress.test");
   const exempted = loadConfig({
@@ -186,12 +187,6 @@ test("EGRESS_PROXY_URL forces every proxy-capable provider through the proxy unl
   assert.equal(exempted.managedAgentsSandbox.egressProxyUrl, undefined);
   assert.equal(exempted.modalSandbox.egressProxyUrl, "https://egress.test");
   assert.equal(loadConfig({}).e2bSandbox.egressProxyUrl, undefined);
-  const aws = { EGRESS_PROXY_URL: "https://egress.test", AWS_SANDBOX_S3_BUCKET: "b" };
-  assert.throws(() => loadConfig(aws), /AWS_SANDBOX_EGRESS_CONNECTORS is unset/);
-  assert.equal(
-    loadConfig({ ...aws, AWS_SANDBOX_EGRESS_CONNECTORS: "arn" }).awsSandbox.egressProxyUrl,
-    aws.EGRESS_PROXY_URL,
-  );
 });
 
 test("a retired per-provider egress proxy setting stops boot only when EGRESS_PROXY_URL would leave that provider unproxied", () => {
