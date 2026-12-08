@@ -1,5 +1,4 @@
 import { APNS_ENVIRONMENTS, type ApnsEnvironment } from "../../notifications/apns.ts";
-import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 import { isObj } from "./shared.ts";
@@ -12,8 +11,7 @@ const isEnvironment = (value: unknown): value is ApnsEnvironment =>
 
 async function registerDevice(ctx: ApiCtx): Promise<void> {
   const push = ctx.deps.apns;
-  if (!push || !ctx.actor || !(await webNotificationsOn(ctx.deps, ctx.actor.p)))
-    return sendJson(ctx.res, 404, { error: "not_found" });
+  if (!push || !ctx.actor) return sendJson(ctx.res, 404, { error: "not_found" });
   if (ctx.actor.imp)
     return sendJson(ctx.res, 403, {
       error: "forbidden",
