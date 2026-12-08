@@ -3,7 +3,7 @@ import { perTenant } from "../tenants/cache.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { personOrOwningBot } from "../auth/capability-token.ts";
 import { samePerson } from "../directory/person.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import {
@@ -28,6 +28,7 @@ import {
 import type { Sandbox, AgentComputerSpec, ProvisionOptions, ComputerStatus, EgressEnforcement } from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
+import { moveHome } from "./move-home.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import type { LoadSample } from "./load-probe.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
@@ -117,7 +118,8 @@ export interface SandboxResources {
   resolve(scopeId: ScopeId): Promise<SandboxResource | null>;
   get(id: string): Promise<SandboxResource>;
   getMany(ids: readonly string[]): Promise<SandboxResource[]>;
-  defaultBackend(): Promise<SandboxBackendName>;
+  defaultBackend(scopeId?: string): Promise<SandboxBackendName>;
+  migrate(id: string, backend: string): Promise<SandboxResource>;
 }
 
 export class SandboxAccessError extends Error {}
@@ -132,7 +134,7 @@ const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
 export async function preferredBackend(resources: SandboxResources, scopeId: ScopeId): Promise<SandboxBackendName> {
-  return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend());
+  return (await resources.resolve(scopeId))?.backend ?? (await resources.defaultBackend(scopeId));
 }
 
 export function botMayUseComputers(
@@ -207,6 +209,7 @@ export function createSandboxResources(opts: {
   defaults: DurableMap<SandboxDefault>;
   backends: Partial<Record<SandboxBackendName, Sandbox>>;
   defaultBackend: SandboxBackendName;
+  newComputerBackends?: readonly SandboxBackendName[];
   images?: SandboxImages;
   provisionOptions?: (scopeId: string) => Promise<ProvisionOptions>;
   beforeDefaultChange?: (scopeId: string) => Promise<void>;
@@ -319,8 +322,13 @@ export function createSandboxResources(opts: {
         canUseScope: async (actorId, scopeId) =>
           withSpeakerMembership(opts.canUseScope, { ...turn, verified: await turn.isCurrent() })(actorId, scopeId),
       }),
-    async defaultBackend() {
-      const { backend } = await tenantSandboxChoice({ backend: opts.defaultBackend, scopeBackends: {} });
+    async defaultBackend(scopeId) {
+      const spread = opts.newComputerBackends ?? [];
+      const preferred =
+        scopeId !== undefined && spread.length
+          ? spread[createHash("sha256").update(scopeId).digest().readUInt32BE(0) % spread.length]!
+          : opts.defaultBackend;
+      const { backend } = await tenantSandboxChoice({ backend: preferred, scopeBackends: {} });
       if (!opts.backends[backend])
         throw new Error(`sandbox backend unavailable: ${backend}; this deployment does not run it`);
       return backend;
@@ -369,6 +377,35 @@ export function createSandboxResources(opts: {
           await opts.beforeRetire?.(current);
           await destroy(current);
         }),
+      );
+    },
+    async migrate(id, to) {
+      await initialize();
+      const target = provider(to);
+      if (!target) throw new Error(`sandbox backend unavailable: ${to}`);
+      return use(
+        id,
+        async () => {
+          const record = await get(id);
+          if (record.backend === to) return record;
+          if (record.jobOnly) throw new Error("job computers are retired, not moved");
+          if (record.holders?.length) throw new Error("this computer is in use; move it once its turns end");
+          const source = provider(record.backend);
+          if (!source) throw new Error(`sandbox backend unavailable: ${record.backend}`);
+          if (record.image) throw new Error(`computers started from image ${record.image} are not moved`);
+          await moveHome(source, target, record.backingScopeId, {
+            ...(await opts.provisionOptions?.(record.ownerScopeId)),
+            ...(record.memoryGb && target.profile.sizesMemory ? { memoryGb: record.memoryGb } : {}),
+          });
+          const moved = await opts.records.update(id, (current) =>
+            current.holders?.length
+              ? current
+              : { ...current, backend: to as SandboxBackendName, spec: target.profile.spec },
+          );
+          if (moved?.backend !== to) throw new Error("a turn started on this computer during the move; move it again");
+          return moved;
+        },
+        "exclusive",
       );
     },
     async notePersonUse(id) {

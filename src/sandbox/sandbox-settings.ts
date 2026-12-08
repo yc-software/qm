@@ -8,6 +8,7 @@ import { trimTrailingSlashes } from "../util/text.ts";
 
 export interface SandboxSettings {
   sandboxBackend: SandboxBackendName;
+  newComputerBackends: SandboxBackendName[];
   legacySandboxScopeDefaults?: LegacySandboxScopeDefaults;
   awsSandbox: AwsSandboxEnv;
   localSandbox: LocalSandboxEnv;
@@ -492,7 +493,7 @@ export function enabledSandboxBackends(config: SandboxSettings): SandboxBackendN
     porter: Boolean(config.porterSandbox?.token),
     render: Boolean(config.renderSandbox?.apiKey && config.renderSandbox?.workspaceId && config.renderSandbox?.image),
   };
-  const enabled = new Set<SandboxBackendName>([config.sandboxBackend]);
+  const enabled = new Set<SandboxBackendName>([config.sandboxBackend, ...config.newComputerBackends]);
   for (const [name, on] of Object.entries(credentialed)) {
     if (on) enabled.add(name as SandboxBackendName);
   }
@@ -521,16 +522,15 @@ function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACK
   );
 }
 
-function warnUnprotectedSandboxes(env: NodeJS.ProcessEnv): void {
-  if (
-    ["sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(
-      env.SANDBOX_BACKEND ?? "",
-    ) &&
-    !egressProxyFor(env, env.SANDBOX_BACKEND ?? "").egressProxyUrl
-  ) {
-    console.warn(
-      `[config] SANDBOX_BACKEND=${env.SANDBOX_BACKEND} has no egress proxy — sandboxes run with NO egress enforcement (fail-open); set EGRESS_PROXY_URL to the public egress proxy and keep ${env.SANDBOX_BACKEND} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it.`,
-    );
+function warnUnprotectedSandboxes(env: NodeJS.ProcessEnv, backends: readonly SandboxBackendName[]): void {
+  for (const backend of new Set(backends)) {
+    if (
+      ["sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(backend) &&
+      !egressProxyFor(env, backend).egressProxyUrl
+    )
+      console.warn(
+        `[config] SANDBOX_BACKEND=${backend} has no egress proxy — sandboxes run with NO egress enforcement (fail-open); set EGRESS_PROXY_URL to the public egress proxy and keep ${backend} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it.`,
+      );
   }
   if (env.E2B_API_KEY && !env.E2B_SNAPSHOT_S3_BUCKET) {
     console.warn(
@@ -552,17 +552,25 @@ function warnUnprotectedSandboxes(env: NodeJS.ProcessEnv): void {
       "[config] do-managed-agents sandbox backend enabled without DO_AGENTS_SNAPSHOT_S3_BUCKET — pause preserves the microVM, but a destroyed session takes the home with it; set DO_AGENTS_SNAPSHOT_S3_BUCKET so a replacement session can hydrate from a portable snapshot.",
     );
   }
-  if (env.SANDBOX_BACKEND === "sprites" && !env.SPRITES_SNAPSHOT_S3_BUCKET) {
+  if (backends.includes("sprites") && !env.SPRITES_SNAPSHOT_S3_BUCKET) {
     console.warn(
       "[config] SANDBOX_BACKEND=sprites without SPRITES_SNAPSHOT_S3_BUCKET — retiring a computer deletes its sprite and every checkpoint irreversibly with no exported home; set SPRITES_SNAPSHOT_S3_BUCKET to export the home to S3 before a sprite is destroyed and to rehydrate a replacement.",
     );
   }
 }
 
+function sandboxBackendsEnvStrict(value: string | undefined): SandboxBackendName[] {
+  const names = csvList(value);
+  return names ? names.map((name) => sandboxBackendEnvStrict(name)) : [sandboxBackendEnvStrict(undefined)];
+}
+
 export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
   checkRetiredEgressProxyKeys(env);
-  warnUnprotectedSandboxes(env);
-  if (env.SANDBOX_BACKEND === "porter" && !porterLocatorPresent(env)) {
+  const newComputerBackends = sandboxBackendsEnvStrict(env.SANDBOX_BACKEND);
+  const sandboxBackend = newComputerBackends[0]!;
+  const uses = (backend: SandboxBackendName): boolean => newComputerBackends.includes(backend);
+  warnUnprotectedSandboxes(env, newComputerBackends);
+  if (uses("porter") && !porterLocatorPresent(env)) {
     throw new Error(
       "SANDBOX_BACKEND=porter requires PORTER_DEPLOY_PROJECT_ID and PORTER_DEPLOY_CLUSTER_ID (or PORTER_SANDBOX_BASE_URL, or PORTER_CLUSTER_ID) to locate the Porter sandbox API.",
     );
@@ -572,13 +580,12 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
       "SANDBOX_BACKEND must be set explicitly in production — use sprites, smolmachines, e2b, modal, porter, agent37, superserve, do-managed-agents, render, aws, or local.",
     );
   }
-  const sandboxBackend = sandboxBackendEnvStrict(env.SANDBOX_BACKEND);
-  if (sandboxBackend === "render" && !env.RENDER_WORKSPACE_ID?.trim())
+  if (uses("render") && !env.RENDER_WORKSPACE_ID?.trim())
     throw new Error("Render providers require RENDER_WORKSPACE_ID");
-  if (sandboxBackend === "render" && !env.RENDER_SANDBOX_IMAGE?.trim())
+  if (uses("render") && !env.RENDER_SANDBOX_IMAGE?.trim())
     throw new Error("SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE");
   const renderSandboxEnabled =
-    sandboxBackend === "render" ||
+    uses("render") ||
     Boolean(env.RENDER_API_KEY?.trim() && env.RENDER_WORKSPACE_ID?.trim() && env.RENDER_SANDBOX_IMAGE?.trim());
   if (renderSandboxEnabled) {
     if ((numEnvStrict("SANDBOX_TIMEOUT_SEC", env.SANDBOX_TIMEOUT_SEC) ?? 600) + 60 >= RENDER_SANDBOX_TTL_SEC)
@@ -598,13 +605,14 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
       legacySandboxScopeDefaults[parsed] = sandboxBackendEnvStrict(value, "SANDBOX_SCOPE_BACKENDS." + kind);
     }
   }
-  if (sandboxBackend === "superserve" && !env.SUPERSERVE_TEMPLATE?.trim()) {
+  if (uses("superserve") && !env.SUPERSERVE_TEMPLATE?.trim()) {
     throw new Error(
       "SANDBOX_BACKEND=superserve requires SUPERSERVE_TEMPLATE, the ready qm-agent-<release> template that carries the agent toolchain.",
     );
   }
   return {
     sandboxBackend,
+    newComputerBackends,
     legacySandboxScopeDefaults,
     awsSandbox: awsSandboxEnv(env),
     localSandbox: localSandboxEnv(env),

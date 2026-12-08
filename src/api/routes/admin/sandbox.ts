@@ -37,8 +37,29 @@ export async function manageSandboxResources(ctx: ApiCtx): Promise<void> {
       });
       return sendJson(ctx.res, 200, { defaultSandboxId: input.sandboxId });
     }
+    if (input.action === "migrate") {
+      if (typeof input.sandboxId !== "string" || typeof input.backend !== "string")
+        throw new Error("migrate requires sandboxId and backend");
+      const record = await resources.access(actor.id, input.sandboxId);
+      if (record.ownerScopeId !== scopeId) throw new Error("sandbox belongs to another scope");
+      const { sandboxId, backend } = input;
+      const outcome = (status: string, detail: string) =>
+        audit(ctx, {
+          principalId: actor.id,
+          action: "sandbox.migrate",
+          resource: sandboxId,
+          scopeLabel: scopeId,
+          status,
+          detail,
+        });
+      void resources.migrate(sandboxId, backend).then(
+        () => outcome("ok", `${record.backend} -> ${backend}`),
+        (error: unknown) => outcome("failed", `${record.backend} -> ${backend}: ${errMessage(error)}`),
+      );
+      return sendJson(ctx.res, 202, { migrating: sandboxId, from: record.backend, to: backend });
+    }
     if (input.action !== "create" || typeof input.backend !== "string")
-      throw new Error("choose create with backend, or default with sandboxId");
+      throw new Error("choose create with backend, default with sandboxId, or migrate with sandboxId and backend");
     const record = await resources.create(
       actor.id,
       scopeId,

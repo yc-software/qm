@@ -1252,6 +1252,7 @@ export function buildApp(
     },
     backends: sandboxBackends,
     defaultBackend: config.sandboxBackend,
+    newComputerBackends: config.newComputerBackends,
     lock: advisoryLock,
     beforeRetire: async (record) => {
       if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))

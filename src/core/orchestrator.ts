@@ -1531,7 +1531,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       turnContextBlocks["Sandboxes"] = turnSandboxResources
         ? renderSandboxProviders(
             providerProfiles.map((profile) => profile.name),
-            await turnSandboxResources.defaultBackend(),
+            await turnSandboxResources.defaultBackend(resolution.writableScopeId),
             true,
             providerProfiles.filter((profile) => profile.egressEnforcement === "domain").map((profile) => profile.name),
           )

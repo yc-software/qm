@@ -1032,6 +1032,13 @@ test("The Render sandbox backend needs a tagged, digest-pinned RENDER_SANDBOX_IM
     RENDER_WORKSPACE_ID: "tea-test",
   };
   assert.throws(() => loadConfig(env), /SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE/);
+  assert.throws(
+    () => loadConfig({ ...env, SANDBOX_BACKEND: "local, render" }),
+    /SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE/,
+  );
+  const spread = loadConfig({ ...env, SANDBOX_BACKEND: "local, render", RENDER_SANDBOX_IMAGE: RENDER_IMAGE });
+  assert.equal(spread.sandboxBackend, "local");
+  assert.deepEqual(spread.newComputerBackends, ["local", "render"]);
   assert.equal(loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE }).renderSandbox.image, RENDER_IMAGE);
   assert.throws(
     () => loadConfig({ ...env, RENDER_SANDBOX_IMAGE: RENDER_IMAGE.replace(/:[0-9a-f]{40}@/, "@") }),

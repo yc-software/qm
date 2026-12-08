@@ -383,7 +383,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
       const created = await resources.create(
         actor.id,
         scope,
-        await resources.defaultBackend(),
+        await resources.defaultBackend(scope),
         undefined,
         undefined,
         undefined,

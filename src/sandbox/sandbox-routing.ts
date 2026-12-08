@@ -173,7 +173,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
     async provision(scope: ScopeId, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const resource = await resourceFor(scope, provOpts?.sandboxId);
-      const backend = resource?.backend ?? (provOpts?.scratch ? await resources.defaultBackend() : defaultBackend);
+      const backend = resource?.backend ?? (provOpts?.scratch ? await resources.defaultBackend(scope) : defaultBackend);
       const sandbox = backendFor(backend);
       const provision = async (target: ScopeId, options = provOpts) => {
         try {

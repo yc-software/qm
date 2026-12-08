@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defaultSandboxLoadLine, sandboxLoadLine } from "../src/core/orchestrator/prompt-blocks.ts";
 import type { LoadSample } from "../src/sandbox/load-probe.ts";
 import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
@@ -1374,4 +1377,74 @@ test("the recorded load sample takes mem and disk totals from the created size, 
   await sized.options.records.update(resized.resourceId!, (current) => ({ ...current, memoryGb: 8 }));
   await sized.router.run(resized, "true");
   assert.equal((await sized.resources.load(resized.resourceId!))?.memTotalMb, 8192);
+});
+
+function diskBackend(name: "sprites" | "modal", blobs: Map<string, Buffer>) {
+  const homes = new Map<string, string>();
+  const backend: Sandbox = {
+    profile: { backend: name, writablePersistence: "resident_disk", processSessions: false },
+    async provision(id) {
+      if (!homes.has(id)) homes.set(id, mkdtempSync(join(tmpdir(), `${name}-`)));
+      return { id, rootDir: join(homes.get(id)!, "workspace"), homeDir: homes.get(id)! };
+    },
+    async run(_handle, command) {
+      const r = spawnSync("bash", ["-c", command], { encoding: "utf8" });
+      return { stdout: r.stdout, stderr: r.stderr, code: r.status ?? 1, timedOut: false };
+    },
+    async stageOut(handle, rel) {
+      const id = randomUUID();
+      blobs.set(id, readFileSync(join(handle.rootDir, rel)));
+      return id;
+    },
+    async stageIn(handle, rel, blobId) {
+      writeFileSync(join(handle.rootDir, rel), blobs.get(blobId)!);
+    },
+    importFiles: async () => {},
+    readFile: async () => null,
+    writeFile: async () => {},
+    readFileBytes: async () => null,
+    writeFileBytes: async () => {},
+    listDir: async () => [],
+    removeDir: async () => {},
+    teardown: async () => {},
+  };
+  return { backend, homes };
+}
+
+test("new computers spread across the listed backends, stable per scope", async () => {
+  const { options } = fixture();
+  const local = options.backends.local;
+  const resources = createSandboxResources({
+    ...options,
+    backends: { local, modal: local, e2b: local },
+    newComputerBackends: ["modal", "e2b"],
+  });
+  const picks = await Promise.all(Array.from({ length: 40 }, (_, i) => resources.defaultBackend(`personal:u${i}`)));
+  assert.deepEqual(new Set(picks), new Set(["modal", "e2b"]));
+  assert.equal(await resources.defaultBackend("personal:u7"), picks[7]);
+  assert.equal(await resources.defaultBackend(), "local");
+});
+
+test("migrate moves a computer's home to another backend, keeps the source, and refuses while in use", async () => {
+  const { options } = fixture();
+  const blobs = new Map<string, Buffer>();
+  const sprites = diskBackend("sprites", blobs);
+  const modal = diskBackend("modal", blobs);
+  const resources = createSandboxResources({
+    ...options,
+    backends: { sprites: sprites.backend, modal: modal.backend },
+  });
+  const computer = await resources.create("alice", "personal:alice", "sprites");
+  const source = sprites.homes.get(computer.backingScopeId)!;
+  mkdirSync(join(source, "workspace/notes"), { recursive: true });
+  writeFileSync(join(source, "workspace/notes/plan.md"), "keep me");
+  writeFileSync(join(source, ".bashrc"), "export X=1");
+  assert.equal((await resources.migrate(computer.id, "modal")).backend, "modal");
+  const target = modal.homes.get(computer.backingScopeId)!;
+  assert.equal(readFileSync(join(target, "workspace/notes/plan.md"), "utf8"), "keep me");
+  assert.equal(readFileSync(join(target, ".bashrc"), "utf8"), "export X=1");
+  assert.equal(readFileSync(join(source, "workspace/notes/plan.md"), "utf8"), "keep me");
+  assert.equal(existsSync(join(target, ".qm-move.tgz")) || existsSync(join(source, ".qm-move.tgz")), false);
+  await options.records.update(computer.id, (current) => ({ ...current, backend: "sprites", holders: ["run-1"] }));
+  await assert.rejects(resources.migrate(computer.id, "modal"), /in use/);
 });

@@ -67,7 +67,7 @@ export const CORE_SECRET_SPECS: readonly RuntimeSecretSpec[] = [
 ];
 
 function sandboxBackendSelected(env: NodeJS.ProcessEnv, backend: string): boolean {
-  return env.SANDBOX_BACKEND?.trim() === backend;
+  return (env.SANDBOX_BACKEND ?? "").split(",").some((name) => name.trim() === backend);
 }
 
 const GATE_PREDICATES: Readonly<Record<SecretGate, (env: NodeJS.ProcessEnv) => boolean>> = {
