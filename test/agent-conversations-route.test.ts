@@ -18,6 +18,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import type { Item } from "../src/sessions/items.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 import { signOffs } from "./support/signed-off-action.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { projectGroupRef } from "../src/projects/project-store.ts";
 
 const asU1 = { actorId: "U1" };
@@ -83,9 +84,9 @@ describe("agent conversations self-API", async () => {
   it("web conversations go unread on an agent reply until read; other threads never do", async () => {
     const unread = async (id: string) => (await built.app.listSessions(asU1)).find((s) => s.id === id)?.unread === true;
     assert.equal(await unread(mineId), true);
-    await built.app.updateSession(mineId, asU1, { readAt: Date.now() });
+    await built.app.updateSession(mineId, asU1, { readAt: Date.now() }, testTenant);
     assert.equal(await unread(mineId), false);
-    await built.app.updateSession(mineId, asU1, { readAt: 0 });
+    await built.app.updateSession(mineId, asU1, { readAt: 0 }, testTenant);
     assert.equal(await unread(mineId), true);
     const slackId = (await built.app.turn(dm("U1", "from slack", "dm:D1")))!.sessionId!;
     assert.equal(await unread(slackId), false);

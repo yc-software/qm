@@ -323,7 +323,7 @@ async function stopMeeting(ctx: ApiCtx): Promise<void> {
   if (!endedAt) return sendJson(ctx.res, 400, { error: "bad_request", message: "endedAt is required." });
   if (isObj(ctx.body) && ctx.body.discard === true) {
     await ctx.deps.sessions!.endMeeting(tenantOf(ctx), opened.meeting.id, endedAt);
-    await ctx.app.updateSession(opened.meeting.sessionId, { actorId: opened.user }, { archived: true });
+    await ctx.app.updateSession(opened.meeting.sessionId, { actorId: opened.user }, { archived: true }, tenantOf(ctx));
     return sendJson(ctx.res, 202, {});
   }
   const refused = await endMeeting(ctx, opened, endedAt);

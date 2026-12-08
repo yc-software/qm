@@ -97,8 +97,31 @@
 .app-row:hover .pin-btn,
 .app-row:focus-within .pin-btn,
 .app-card .pin-btn.pinned,
-.app-row .pin-btn.pinned {
+.app-row .pin-btn.pinned,
+.bot-chat-item:hover .pin-btn,
+.bot-chat-item:focus-within .pin-btn,
+.bot-chat-item .pin-btn.pinned,
+.context-session-item:hover .pin-btn,
+.context-session-item:focus-within .pin-btn,
+.context-session-item .pin-btn.pinned {
   visibility: visible;
+}
+.pin-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+.bot-chat-item .pin-btn.pinned,
+.context-session-item .pin-btn.pinned {
+  color: var(--foreground);
+}
+.context-session-item > .pin-btn {
+  margin-right: 8px;
+}
+@media (hover: none) {
+  .bot-chat-item .pin-btn,
+  .context-session-item .pin-btn {
+    visibility: visible;
+  }
 }
 .file-card.app-card {
   position: relative;

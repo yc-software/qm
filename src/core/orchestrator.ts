@@ -1886,6 +1886,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           );
 
         const turnSessionSyscalls = sessionSyscalls?.forTurn({
+          tenant,
           session,
           scopeId: scopeId as ScopeId,
           orgScopeId: resolution.orgScopeId,

@@ -2,7 +2,7 @@ import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import type { Session, SessionType, ScopeId } from "../types.ts";
+import { personalScope, type Session, type SessionType, type ScopeId } from "../types.ts";
 import type {
   NewSessionPin,
   SessionPin,
@@ -61,6 +61,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   const db = createPgPool(connectionString);
   const { pool, q } = db;
+  const participants = createSessionParticipants(q, db.forTenant);
 
   return {
     tenantLookup: tenantLookup(db),
@@ -210,8 +211,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const rows = await q(
         principalId === undefined
           ? `SELECT s.* FROM sessions s WHERE ${forks} AND ${asked} ORDER BY s.created_at`
-          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`),
-        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId],
+          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`, undefined, "$3"),
+        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId, personalScope(principalId)],
       );
       return rows.map(principalId === undefined ? rowToSession : rowToParticipantSession);
     },
@@ -350,14 +351,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       );
     },
 
-    async unshareChat(tenant, sessionIds, memberId) {
-      await db
-        .forTenant(tenant)
-        .q(
-          "DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND principal_id = ANY($3::text[])",
-          [tenant.id, [...sessionIds], rosterIds(memberId)],
-        );
-    },
+    unshareChat: (tenant, sessionIds, memberId) => participants.removeParticipants(sessionIds, [memberId], tenant),
 
     async deleteSession(sessionId): Promise<void> {
       await withPgTransaction(await pool(), async (client) => {
@@ -412,8 +406,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
       if (!ids.length) return [];
       const rows = await q(
-        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS) + " ORDER BY s.created_at, s.id",
-        [rosterIds(principalId), ids],
+        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
+        [rosterIds(principalId), ids, personalScope(principalId)],
       );
       return rows.map(rowToParticipantSession);
     },
@@ -531,7 +525,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q, db.forTenant),
+    ...participants,
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
     ...createSessionMeetings(db),

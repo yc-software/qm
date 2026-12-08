@@ -6407,6 +6407,33 @@ a.file-card:hover {
   flex-direction: column;
   gap: 8px;
 }
+.context-session-item {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  transition: background 0.12s ease;
+}
+.context-session-item:hover {
+  background: var(--secondary);
+}
+.context-session-item > .context-session-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding-right: 6px;
+}
+.context-session-item > .context-session-row:hover {
+  background: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-session-item {
+    transition: none;
+  }
+}
 .context-session-row {
   display: flex;
   align-items: center;

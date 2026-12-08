@@ -483,6 +483,15 @@ button.bot-status:hover .bot-status-subject {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.bot-head-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.bot-head-chat {
+  padding: 5px 12px;
+}
 .bot-head-manage {
   flex: none;
   display: inline-flex;
@@ -581,6 +590,20 @@ button.bot-head-description:focus-visible svg {
 .bot-feed {
   margin-top: 24px;
   padding-bottom: 20px;
+}
+.bot-chat-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.bot-chat-item > .bot-chat-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+@media (max-width: 560px) {
+  .bot-head-top {
+    flex-wrap: wrap;
+  }
 }
 .bot-chat-row .list-row-title {
   flex: 1 1 auto;
