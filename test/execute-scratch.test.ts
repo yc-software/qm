@@ -426,7 +426,12 @@ test("rerouted scratch execute masks selected credentials and inherited proxy cr
 
 test("scratch credentials are selected per command and masked before returning", async () => {
   const environments: Array<Record<string, string> | undefined> = [];
+  const audits: unknown[] = [];
   const { ctx } = routingCtx({
+    auditLog: {
+      record: (_t: unknown, e: { resource: string; detail?: string }) =>
+        audits.push([e.resource, JSON.parse(e.detail!)]),
+    } as unknown as ToolContextDeps["auditLog"],
     provisionScratch: async () => ({ ...scratchHandle, env: { AGENT_API_TOKEN: "scope-capability" } }),
     commandCredentials: [
       { handle: "selected", env: [{ key: "TOKEN", value: "selected-secret" }] },
@@ -443,6 +448,7 @@ test("scratch credentials are selected per command and masked before returning",
   assert.equal(result.stdout, "<redacted:credential> <redacted:credential>");
   assert.equal(environments[0]?.TOKEN, "selected-secret");
   assert.equal(environments[0]?.OTHER_TOKEN, undefined);
+  assert.deepEqual(audits, [["selected (command)", { sandboxId: "scratch-box", scratch: true }]]);
   await ctx.execute("env", { scratch: true });
   assert.equal(environments[1]?.TOKEN, undefined);
 });
