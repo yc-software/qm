@@ -16,7 +16,7 @@ export type TenantKey =
 export interface TenantLookup {
   tenantFor(key: TenantKey, value: string | undefined): Promise<string | undefined>;
   externalOrgTenant(issuer: string, org: string): Promise<string | undefined>;
-  boundExternalOrg(tenant: Tenant, issuer: string): Promise<string | undefined>;
+  boundExternalOrg(tenant: Tenant | undefined, issuer: string): Promise<string | undefined>;
   gmailTenants(email: string): Promise<string[]>;
   slackTenants(): Promise<string[]>;
   exists(tenant: string): Promise<boolean>;
@@ -34,7 +34,8 @@ export function tenantLookup(pg: Pick<PgPool, "q" | "forTenant">): TenantLookup 
     externalOrgTenant: (issuer, org) =>
       tenantFrom("SELECT qm_tenant_for_external_org($1, $2)::text AS tenant", [issuer, org]),
     async boundExternalOrg(tenant, issuer) {
-      const org = (await pg.forTenant(tenant).q("SELECT qm_bound_external_org($1) AS org", [issuer]))[0]?.org;
+      const db = tenant ? pg.forTenant(tenant) : pg;
+      const org = (await db.q("SELECT qm_bound_external_org($1) AS org", [issuer]))[0]?.org;
       return typeof org === "string" ? org : undefined;
     },
     async gmailTenants(email) {

@@ -2443,7 +2443,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true) {
+  if (s.canContinue === true && !(s.surface === "partner-chat" && appState.me?.impersonatedBy)) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,

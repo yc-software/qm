@@ -868,11 +868,13 @@ struct ChatView: View {
           NativeDictationDiscardButton(model: dictation)
             .transition(.opacity)
         } else {
-          AttachmentPicker(
-            uploading: model.uploading, error: $model.error, onSelect: model.addAttachments
-          )
-          .disabled(model.sending)
-          .transition(.opacity)
+          if model.conversation.canAttachFiles {
+            AttachmentPicker(
+              uploading: model.uploading, error: $model.error, onSelect: model.addAttachments
+            )
+            .disabled(model.sending)
+            .transition(.opacity)
+          }
           if !dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact {
             modelSelector.transition(.opacity)
           }
@@ -951,7 +953,7 @@ struct ChatView: View {
     return ComposerField(
       text: $model.draft, focused: $composerFocused, placeholder: placeholder,
       maxLines: verticalSizeClass == .compact ? 1 : dynamicTypeSize.isAccessibilitySize ? 3 : 8,
-      onPasteImages: model.addAttachments
+      onPasteImages: model.conversation.canAttachFiles ? model.addAttachments : nil
     )
     .overlay(alignment: .topLeading) {
       if model.draft.isEmpty {

@@ -8,7 +8,7 @@ struct ComposerField: UIViewRepresentable {
   @Binding var focused: Bool
   let placeholder: String
   let maxLines: Int
-  let onPasteImages: ([AttachmentSource]) -> Void
+  let onPasteImages: (([AttachmentSource]) -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -58,14 +58,15 @@ struct ComposerField: UIViewRepresentable {
 }
 
 final class PastingTextView: UITextView {
-  var onPasteImages: ([AttachmentSource]) -> Void = { _ in }
+  var onPasteImages: (([AttachmentSource]) -> Void)?
 
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    action == #selector(paste(_:)) && UIPasteboard.general.hasImages
+    action == #selector(paste(_:)) && onPasteImages != nil && UIPasteboard.general.hasImages
       || super.canPerformAction(action, withSender: sender)
   }
 
   override func paste(_ sender: Any?) {
+    guard let onPasteImages else { return super.paste(sender) }
     let images = AttachmentSource.pastedImages(UIPasteboard.general)
     guard !images.isEmpty else { return super.paste(sender) }
     onPasteImages(images)

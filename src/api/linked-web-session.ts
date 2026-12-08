@@ -1,6 +1,5 @@
 import type { AppDeps } from "./app-types.ts";
 import { GENERIC_CHAT, parseGenericChatAccount, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
-import { ambientTenant } from "../tenants/context.ts";
 import { scopeId, type Session } from "../types.ts";
 
 export async function canContinueLinkedOnWeb(
@@ -19,10 +18,9 @@ export async function canContinueLinkedOnWeb(
   const key = `linked-web:${account.id}`;
   const existing = decisions?.get(key);
   if (existing) return existing;
-  const tenant = ambientTenant().id;
   const decision = deps.sessions.tenantLookup
-    .externalOrgTenant(deps.linkedWebContinuation.issuer, account.id)
-    .then((owner) => owner === tenant);
+    .boundExternalOrg(undefined, deps.linkedWebContinuation.issuer)
+    .then((org) => org === account.id);
   decisions?.set(key, decision);
   return decision;
 }
