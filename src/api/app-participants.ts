@@ -109,7 +109,6 @@ export function createParticipantMethods(
           return { status: "confirm_audience" as const, gains };
         const added = gains.map((gain) => gain.principalId);
         await deps.sharedChats.share(tenant, session, added);
-        await recordMembers(session, "added", principalId, added);
         for (const gain of gains)
           h.recordAudit({
             at: Date.now(),
@@ -119,6 +118,7 @@ export function createParticipantMethods(
             scopeLabel: session.scopeId,
             detail: session.id,
           });
+        await recordMembers(session, "added", principalId, added);
         return null;
       });
       if (outcome) return outcome;
@@ -138,12 +138,12 @@ export function createParticipantMethods(
       )
         return { status: "forbidden" };
       await deps.sharedChats.rosterLock(session.threadRef, async () => {
+        const member = (await deps.sessions.participantsOf(session.id)).find((id) => samePerson(id, memberId));
         await deps.sessions.unshareChat(
           tenant,
           (await deps.sharedChats.chatTree(session)).map((inScope) => inScope.id),
           memberId,
         );
-        await recordMembers(session, "removed", principalId, [memberId]);
         h.recordAudit({
           at: Date.now(),
           principalId,
@@ -152,6 +152,7 @@ export function createParticipantMethods(
           scopeLabel: session.scopeId,
           detail: session.id,
         });
+        if (member) await recordMembers(session, "removed", leaving ? member : principalId, [member]);
       });
       await announce(session, [memberId]);
       return current(session.id, principalId);

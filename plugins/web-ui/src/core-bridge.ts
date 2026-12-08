@@ -2549,8 +2549,6 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       flushWork("", e.createdAt);
       out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
     } else if (membersChangedNote(e)) {
-      spillHeldPosts();
-      flushWork("", e.createdAt);
       out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
     } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
       applyMessageEdit(out, e);

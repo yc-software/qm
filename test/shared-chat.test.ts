@@ -115,6 +115,7 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   const people = { by: { id: "owner", name: "owner" }, members: [{ id: "member", name: "member" }] };
   assert.deepEqual(
     (await built.sessions.getItems(session.id)).flatMap((item) => (item.kind === "Wake" ? [item.body] : [])),

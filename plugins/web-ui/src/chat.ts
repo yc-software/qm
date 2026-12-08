@@ -422,9 +422,9 @@ export function createChatSurface(
     let someoneElse = false;
     for (const m of messages) {
       const { role, speaker, speakerId } = m as { role?: string; speaker?: string; speakerId?: string };
-      if (role !== "user") continue;
+      if (role !== "user" || (viewerId && speakerId === viewerId)) continue;
       if (typeof speaker === "string" && speaker.trim()) names.add(speaker.trim());
-      if (speakerId && viewerId && speakerId !== viewerId) someoneElse = true;
+      if (speakerId && viewerId) someoneElse = true;
     }
     const viewer = appState.me?.displayName?.trim().toLowerCase();
     chatState.labelSpeakers =
@@ -2215,7 +2215,7 @@ export function createChatSurface(
         });
       return html`
         <article
-          class="message-row user-row ${chatState.labelSpeakers ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
+          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >

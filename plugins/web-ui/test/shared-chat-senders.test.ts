@@ -42,8 +42,9 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
       said(8, tess, "Go"),
       item("ToolCall", { seq: 9, createdAt: 1009, tool: "execute", callId: "9", body: { command: "echo one" } }),
       item("ToolResult", { seq: 10, createdAt: 1010, tool: "execute", callId: "9", text: "one", body: { code: 0 } }),
-      said(11, maya, "Wait", "SteeringMessage"),
-      item("AgentMessage", { seq: 12, createdAt: 1012, text: "Done." }),
+      roster(11, "removed", tess, [daniel]),
+      said(12, maya, "Wait", "SteeringMessage"),
+      item("AgentMessage", { seq: 13, createdAt: 1013, text: "Done." }),
     ],
   });
   try {
@@ -65,8 +66,14 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
     assert.equal(document.querySelector(".inline-steer + .speaker-label")?.textContent?.trim(), "QM");
     assert.deepEqual(
       [...document.querySelectorAll(".members-note > span:last-child")].map((note) => note.textContent?.trim()),
-      ["You added Maya Chen and Daniel Okafor", "Daniel Okafor left", "Maya Chen added you and Daniel Okafor"],
+      [
+        "You added Maya Chen and Daniel Okafor",
+        "Daniel Okafor left",
+        "Maya Chen added you and Daniel Okafor",
+        "You removed Daniel Okafor",
+      ],
     );
+    assert.equal(document.querySelectorAll(".message-stack > .assistant-row").length, 3);
 
     const conversation = h.visibleConversation();
     const agent = conversation.state.agent!;
