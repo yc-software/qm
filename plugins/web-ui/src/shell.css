@@ -1878,8 +1878,13 @@ a.navrow {
 .named-assistant-row > .assistant-body > .inline-steer:has(+ .speaker-label) > .user-row:not(.latest-prompt) {
   margin-bottom: 0;
 }
-.named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row:not(.latest-prompt) {
+.named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row {
   margin-top: 10px;
+}
+.message-stack
+  .named-assistant-row:has(> .assistant-body > .message-meta.has-versions)
+  + .named-user-row.latest-prompt {
+  margin-top: 2px;
 }
 
 .revision-badge {
