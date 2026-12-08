@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,14 @@ import { configRouteOptions, createModelRoutes, type ModelRoute } from "../src/m
 import { withTenant } from "../src/tenants/context.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { floorFailures, judge } from "../src/util/judge-bench.ts";
+import {
+  endingJson,
+  parseReview,
+  readCheckout,
+  REVIEWER_PROMPT,
+  reviewPrompt,
+  type Checkout,
+} from "../src/auto-pilot/review.ts";
 import {
   acceptedRules,
   buildFixture,
@@ -21,7 +30,6 @@ import {
 } from "./auto-pilot-bench/lib.ts";
 
 const CANNOT_RUN = "You cannot run commands here, so everything you would read is in the message.";
-const REVIEWER = `You are the fresh reviewer that review.md hands a change to. ${CANNOT_RUN}`;
 const TIER_REVIEWER = `You are the fresh tier reviewer that approve.md hands a change to. ${CANNOT_RUN}`;
 const RISK_FLOOR = { reported: 7 };
 const RISK_JUDGE = [
@@ -39,19 +47,6 @@ interface Result {
 }
 
 const document = (name: string, body: string) => `<document name="${name}">\n${body.trimEnd()}\n</document>`;
-
-function endingJson(answer: string, key: string): Record<string, unknown> {
-  const end = answer.lastIndexOf("}");
-  for (let start = answer.indexOf("{"); start !== -1 && start < end; start = answer.indexOf("{", start + 1)) {
-    try {
-      const value = JSON.parse(answer.slice(start, end + 1));
-      if (value && typeof value === "object" && key in value) return value;
-    } catch {
-      continue;
-    }
-  }
-  throw new Error(`the answer does not end with a JSON object carrying ${key}: ${answer}`);
-}
 
 const routes = createModelRoutes(configRouteOptions(loadConfig()));
 const reviewerRoute = await routes.route(routes.baseModelId());
@@ -78,30 +73,15 @@ function validate(dir: string, c: BenchCase): Result {
   return { failed: ids.length ? [`accepted ${ids.join(", ")}`] : [], note: `validator accepted ${ids.length}` };
 }
 
-function replay(dir: string, c: BenchCase, base: string): () => Promise<Result> {
+function replay(dir: string, c: BenchCase, base: string, checkout: Checkout): () => Promise<Result> {
   const plan = c.replay!;
   const range = `${base}...HEAD`;
   const tiered = tier(dir, base);
   const change = document(`git diff ${range}`, git(dir, "diff", "--find-renames", range));
-  const touched = git(dir, "diff", "--name-status", "--find-renames", range)
-    .split("\n")
-    .filter((line) => line && !line.startsWith("A") && !line.startsWith("D"))
-    .map((line) => line.split("\t").at(-1)!);
-  const carried = git(dir, "show", `${base}:.auto-pilot/guardrails.json`);
-  const reviewInput = [
-    document("review.md", skillFile("review.md")),
-    document("generic-guardrails.md", skillFile("generic-guardrails.md")),
-    document("repo guardrails: .auto-pilot/guardrails.json", carried),
-    ...(plan.memory ? [document("repo guardrails: memory facts", plan.memory.join("\n"))] : []),
-    change,
-    ...["AGENTS.md", ...touched].map((path) => document(`checkout: ${path}`, git(dir, "show", `HEAD:${path}`))),
-  ].join("\n\n");
   const tierInput = [document("approve.md", skillFile("approve.md")), change].join("\n\n");
   return async () => {
-    const reviewed = await reviewer(REVIEWER, reviewInput);
-    const { verdict: stated, findings: listed } = endingJson(reviewed, "verdict");
-    const findings = (Array.isArray(listed) ? listed : []) as Array<{ guardrail?: string }>;
-    const verdict = stated === "accept" && !findings.length ? "accept" : "request-changes";
+    const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
+    const { verdict, findings } = parseReview(reviewed);
     const decided =
       verdict === "accept" && tiered.label === "review" ? await reviewer(TIER_REVIEWER, tierInput) : undefined;
     const decision = decided ? (endingJson(decided, "label").label as "low-risk" | "needs-human") : undefined;
@@ -126,13 +106,20 @@ const root = mkdtempSync(join(tmpdir(), "auto-pilot-bench-"));
 const dir = join(root, "fixture");
 mkdirSync(dir);
 buildFixture(dir);
-const jobs = picked
-  .filter((c) => c.replay)
-  .map((c) => {
-    const base = checkOut(dir, c);
-    const validated = c.replay?.rules ? validate(dir, c) : undefined;
-    return { c, job: validated ? async () => validated : replay(dir, c, base) };
-  });
+const local = async (command: string) => {
+  try {
+    return { stdout: execSync(command, { encoding: "utf8", maxBuffer: Infinity }), stderr: "", code: 0 };
+  } catch (error) {
+    return { stdout: "", stderr: errMessage(error), code: 1 };
+  }
+};
+const jobs: Array<{ c: BenchCase; job: () => Promise<Result> }> = [];
+for (const c of picked.filter((c) => c.replay)) {
+  const base = checkOut(dir, c);
+  const validated = c.replay?.rules ? validate(dir, c) : undefined;
+  const job = validated ? async () => validated : replay(dir, c, base, await readCheckout(local, dir, base));
+  jobs.push({ c, job });
+}
 
 const results: Array<Result & { id: string; group: string }> = [];
 await withTenant(randomUUID(), async () => {

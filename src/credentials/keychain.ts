@@ -1,10 +1,10 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
-import { randomBytes } from "node:crypto";
+import { hkdfSync, randomBytes } from "node:crypto";
 import { actingScope, scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SurfaceUser } from "../surfaces/contract.ts";
-import type { SecretKey } from "../connectors/connector-client-store.ts";
+import { deriveConnectorKey, type SecretKey } from "../connectors/connector-client-store.ts";
 import { createEncryptedSecretStore, deleteReplacedSecrets, type SecretStoreFactory } from "./secret-store.ts";
 import { errMessage } from "../util/errors.ts";
 import { canonicalPerson, personIds, personKey, samePerson } from "../directory/person.ts";
@@ -453,10 +453,6 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   materializeStanding(scopeId: ScopeId): Promise<MaterializedEnvCred[]>;
 }
 
-function fingerprintOf(secret: string): string {
-  return hashId([secret]);
-}
-
 export function credentialHandle(credential: Pick<KeychainCredential, "id" | "service">): string {
   return `${encodeURIComponent(credential.service)}:${credential.id}`;
 }
@@ -480,7 +476,7 @@ function credentialFilesFingerprint(files: CredentialFile[]): string {
 }
 
 function fileCredentialFingerprint(files: CredentialFile[]): string {
-  return fingerprintOf(JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) }))));
+  return hashId([JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) })))]);
 }
 
 export function credentialFileHashes(files: CredentialFile[]): Record<string, string> {
@@ -601,6 +597,9 @@ export function createKeychain(deps: {
   const lock = deps.lock;
   const secrets = (deps.secrets ?? createEncryptedSecretStore)(deps.key);
   const secretName = (id: string, slot: "secret" | "refresh-token" | "id-token") => `keychain/${id}/${slot}`;
+  const fingerprintKey = deriveConnectorKey(deps.key.current, "keychain-credential-fingerprint").current;
+  const fingerprintOf = (secret: string) =>
+    Buffer.from(hkdfSync("sha256", secret, fingerprintKey, "", 8)).toString("hex");
 
   const secretRefs = (rec: KeychainCredential | null | undefined) =>
     rec ? [rec.secretEnc, rec.refresh?.refreshTokenEnc, rec.refresh?.idTokenEnc] : [];
@@ -1146,7 +1145,7 @@ export function createKeychain(deps: {
     if (
       !version ||
       (cred.managed === "connector" &&
-        (materialized.kind !== "env" || version.fingerprint !== fingerprintOf(materialized.env[0]!.value)))
+        (materialized.kind !== "env" || (await accessTokenOf(version)) !== materialized.env[0]!.value))
     )
       throw new KeychainError(409, "credential changed while preparing execution; request it again");
     return {

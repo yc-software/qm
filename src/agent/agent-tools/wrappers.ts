@@ -85,6 +85,7 @@ const RESOURCE_TOOL_NAMES = new Set([
   "goal",
   "cron",
   "admin",
+  "auto_pilot",
   "bots",
 ]);
 const TOOL_APPROVAL_EXEMPT = new Set(["finish_silently", "tool_search", "mcp_call", "withdraw_approval"]);

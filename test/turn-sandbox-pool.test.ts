@@ -122,7 +122,7 @@ function fixture(
     memoryScopeId: OWN,
     transferId: "t",
     turnSessionKey: "s",
-    connectorEnv: {},
+    connectorEnv: over.reviewGate ? { AGENT_API_TOKEN: "turn", AUTO_PILOT_REVIEW_TOKEN: "review" } : {},
     egressTokenForPolicy: async () => undefined,
     openResourceAccess: true,
     visibleSkillsForTurn: async () => [],
@@ -388,9 +388,10 @@ test("with the review gate on, every computer a turn opens gets the gate, and on
     opened.map((handle) => handle.id),
   );
   assert.deepEqual(
-    f.provisions.map((opts) => opts?.env?.GIT_CONFIG_VALUE_0),
-    opened.map(() => "~/.auto-pilot/hooks"),
+    f.provisions.map((opts) => [opts?.env?.GIT_CONFIG_VALUE_0, opts?.env?.AUTO_PILOT_REVIEW_TOKEN]),
+    opened.map(() => ["~/.auto-pilot/hooks", "review"]),
   );
+  assert.equal(f.provisions.at(-1)?.env?.AGENT_API_TOKEN, undefined);
 
   const off = fixture();
   await off.turn.provision();

@@ -1,3 +1,4 @@
+import type { ReviewStore } from "../auto-pilot/review.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -912,6 +913,7 @@ interface AppGitPrincipals {
 }
 
 export interface AppDeps {
+  autoPilotReviews?: ReviewStore;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
