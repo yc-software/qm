@@ -793,17 +793,14 @@ test("only a conversation where several people can speak names the sender of eac
   assert.match(environmentOf(room.reply), /This message is from @Ada\./);
 });
 
-test("inventories ride a byte-stable system prompt; a warm turn's environment carries only the message id and the clock", async () => {
+test("inventories ride a byte-stable system prompt; a warm turn's environment carries only the clock", async () => {
   const { app } = freshApp();
   const first = await app.turn(dm("!sysprompt", { timezone: "America/Los_Angeles" }));
   const second = await app.turn(dm("!sysprompt", { timezone: "America/Los_Angeles" }));
   const [system1, environment1] = (first.reply ?? "").split("<environment>");
   const [system2, environment2] = (second.reply ?? "").split("<environment>");
   assert.equal(system2, system1);
-  assert.match(
-    environment2!,
-    /^\nQM message id: [0-9a-f]{16}\.\n\nLocal time: \S+ \d\d:\d\d P[SD]T \(America\/Los_Angeles\)\n<\/environment>$/,
-  );
+  assert.match(environment2!, /^\nLocal time: \S+ \d\d:\d\d P[SD]T \(America\/Los_Angeles\)\n<\/environment>$/);
   assert.doesNotMatch(environment1!, /## /);
 });
 

@@ -1,17 +1,9 @@
 import { orgId as configOrgId } from "../config.ts";
 import { Readable } from "node:stream";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { personalScope, scopeId as makeScopeId } from "../types.ts";
-import {
-  credentialHandle,
-  type DecryptedServiceCredential,
-  type Keychain,
-  type ServiceCredentialReader,
-  KeychainError,
-  isValidCredentialSlug,
-} from "../credentials/keychain.ts";
-import { personalCredentialId, personalGitBasicCredential, personalGitRemote } from "../credentials/personal-git.ts";
-import { samePerson } from "../directory/person.ts";
+import { scopeId as makeScopeId } from "../types.ts";
+import { type DecryptedServiceCredential, isValidCredentialSlug } from "../credentials/keychain.ts";
+import { brokerCredentialReader, personalCredentialId } from "../credentials/personal-git.ts";
 import {
   admitBrokerDailyCall,
   brokerAuditError,
@@ -131,37 +123,6 @@ function sendDenied(
   sendJson(ctx.res, status, { error: code, message });
 }
 
-function personalGitCredentials(keychain: Keychain, actorId: string): ServiceCredentialReader {
-  return {
-    async getServiceCredentialSecret(_orgScopeId, handle) {
-      const id = personalCredentialId(handle);
-      const credential = id ? await keychain.getCredential(id) : null;
-      const remote =
-        credential && samePerson(credential.ownerId, actorId) && credentialHandle(credential) === handle
-          ? personalGitRemote(credential)
-          : undefined;
-      if (!credential || !remote) return null;
-      const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
-      const secret =
-        materialized.kind === "env"
-          ? materialized.env.find((entry) => entry.key === credential.envKey)?.value
-          : undefined;
-      if (!secret) return null;
-      return {
-        slug: handle,
-        name: credential.service,
-        secret: personalGitBasicCredential(remote, secret),
-        delivery: "broker",
-        host: remote.host,
-        injection: { scheme: "Basic " },
-        allowedMethods: ["GET", "POST"],
-        deployments: false,
-        enabled: true,
-      };
-    },
-  };
-}
-
 const GIT_POST_SUFFIXES = ["/git-upload-pack", "/git-receive-pack"] as const;
 
 function isGitSmartHttpRequest(method: string, pathname: string, search: string): boolean {
@@ -207,17 +168,9 @@ export async function brokerGitHttp(ctx: BaseCtx): Promise<void> {
   }
   const claims = ctx.capability;
   if (!claims) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  const reader = isValidCredentialSlug(slug)
-    ? ctx.deps.serviceCreds
-    : ctx.deps.keychain && personalGitCredentials(ctx.deps.keychain, claims.actorId);
+  const reader = brokerCredentialReader(slug, ctx.deps, claims.actorId, "git");
   if (!reader) return sendJson(ctx.res, 404, { error: "not_found" });
-  let grant: Awaited<ReturnType<typeof grantedCredential>>;
-  try {
-    grant = await grantedCredential(claims, slug, reader, makeScopeId("org", configOrgId()), appBorrows(ctx));
-  } catch (error) {
-    if (!(error instanceof KeychainError)) throw error;
-    return sendDenied(ctx, claims, error.status, "credential_unavailable", error.message, slug, "");
-  }
+  const grant = await grantedCredential(claims, slug, reader, makeScopeId("org", configOrgId()), appBorrows(ctx));
   if (!grant.rec) return sendDenied(ctx, claims, grant.status, grant.code, grant.message, slug, grant.host);
   const { rec, actor } = grant;
   if (!rec.host) return sendDenied(ctx, claims, 403, "host_not_allowed", "credential host is invalid", slug, rec.host);

@@ -152,7 +152,7 @@ test("cofounders signing in at once share one new workspace and every one of the
     await s.built.identity.refresh(true);
     const onChat = ["f0@acme.test", "f1@acme.test"];
     await s.built.app.upsertDirectory(onChat.map((id) => ({ principalId: id, displayName: id, type: "internal" })));
-    const deps = { ...s.built, publicWebUrl: "https://qm.example.test" };
+    const deps = { ...s.built, chatWebUrl: "https://qm.example.test" };
     const asker = s.built.identity.classify(onChat[1]!);
     const reply = await handleModelBudgetCap(deps, token, { kind: "dm" }, asker, false, undefined);
     assert.match(reply, /\/settings\/onboarding/, "a chat member linked to a trusted sign-in is the admin it is");

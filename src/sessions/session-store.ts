@@ -487,6 +487,7 @@ export interface SessionStore {
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
+  getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
@@ -589,7 +590,7 @@ export interface SessionStore {
 
   unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
 
-  claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
+  claimReplyNotifications(sessionId: string, minWorkMs: number): Promise<ReplyNotificationClaim[]>;
 }
 
 export interface ReplyNotificationClaim {

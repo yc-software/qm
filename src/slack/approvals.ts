@@ -81,7 +81,7 @@ export function createApprovals(deps: {
   flow: TurnFlow;
   directory: Directory;
   threads: ReturnType<typeof createThreadTracker>;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
 }): Approvals {
   const { core, flow, directory, threads } = deps;
 
@@ -156,7 +156,7 @@ export function createApprovals(deps: {
       unfurlLinks: false,
       persona,
       appPersonaId: deps.personaId,
-      webUiPublicUrl: deps.webUiPublicUrl,
+      chatWebUrl: deps.chatWebUrl,
     });
     for (const batch of batchPostMessageArgs(args)) {
       await client.chat.postMessage(batch);

@@ -141,7 +141,7 @@ export function createTurnHandler(deps: {
   markEvent?: () => void;
   botToken: string;
   trustedFileHost?: string;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
   ensureHeader?: (
     client: SurfaceHeaderClient,
     channel: string,
@@ -263,7 +263,7 @@ export function createTurnHandler(deps: {
       triggerTs: inc.ts,
       threadTs: replyThreadTs,
       reactable: () => allowedTs,
-      ...(deps.webUiPublicUrl ? { webUiPublicUrl: deps.webUiPublicUrl } : {}),
+      ...(deps.chatWebUrl ? { chatWebUrl: deps.chatWebUrl } : {}),
       appPersonaId: deps.personaId,
       ...(core.readSurfaceMessages ? { readSurfaceMessages: core.readSurfaceMessages.bind(core) } : {}),
       ...(deps.onEngaged ? { onEngaged: deps.onEngaged } : {}),

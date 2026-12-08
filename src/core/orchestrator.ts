@@ -172,7 +172,9 @@ import {
   type OverheardEntryPayload,
 } from "../agent/replay.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../util/errors.ts";
+import { mentionedPeople } from "../sessions/mention-text.ts";
 import { turnStartOnce } from "../decisions/hooks.ts";
+import { skillGuardrails } from "../decisions/steer.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { absoluteAppLinks } from "../util/markdown.ts";
 import {
@@ -1406,6 +1408,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         aclGrantedServiceCredSlugs,
         grantedServiceCredSlugs,
         orgWideAudience,
+        reviewGate,
       });
       const {
         connectorEnv,
@@ -2031,6 +2034,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
@@ -2517,6 +2521,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        const steer = await (reviewGate ? deps.steer : undefined)?.(
+          {
+            tenant,
+            actorId: actor.id,
+            scopeLabel: scopeId,
+            sessionId: session.id,
+            ...(input.runId ? { runId: input.runId } : {}),
+            cancel: turnAbort.signal,
+          },
+          async () => skillGuardrails(await visibleSkillsForTurn()),
+        ).catch(swallowAs("orchestrator: steering setup", undefined));
         const runAgentSegment = async (
           agentInput: string,
           extras: {
@@ -2616,6 +2631,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
+              const mentions =
+                session.surface === "web" && typeof body.speakerId === "string"
+                  ? mentionedPeople(entry.text ?? "", body.speakerId)
+                  : [];
+              if (mentions.length) body.mentions = mentions;
               const ownWords = !steered || !entry.author || samePerson(entry.author, actor.id);
               if (ownWords && actor.displayName?.trim() && typeof body.name !== "string")
                 body.name = actor.displayName.trim();
@@ -2838,6 +2858,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             saveGoal,
             ...(goalInbox ? { goalInbox } : {}),
             ...(checkReply ? { checkReply } : {}),
+            ...(steer ? { steer } : {}),
             onInterimReply: interimReplyDelivery({
               surfaceName,
               spineTurn: input.surfaceTools === true,

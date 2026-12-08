@@ -499,6 +499,16 @@ CREATE FUNCTION public.claim_fly_deploy_configs_tenants() RETURNS TABLE(tenant_i
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'fly_deploy_configs'::text FROM fly_deploy_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_held_pushes() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_held_pushes_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'held_pushes'::text FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_idempotency() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1908,6 +1918,9 @@ CREATE TABLE public.ack_emoji (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.ack_emoji ALTER COLUMN id SET (pg_attver=27235936);
+ALTER TABLE ONLY public.ack_emoji ALTER COLUMN json SET (pg_attver=27235936);
+ALTER TABLE ONLY public.ack_emoji ALTER COLUMN tenant_id SET (pg_attver=27235936);
 
 CREATE TABLE public.ack_emoji_picks (
     id bigint NOT NULL,
@@ -1925,6 +1938,20 @@ CREATE TABLE public.ack_emoji_picks (
     created_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN id SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN org_id SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN surface SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN channel SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN ts SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN outcome SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN picked SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN icon SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN message SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN candidates SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN model SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN latency_ms SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN created_at SET (pg_attver=27250784);
+ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN tenant_id SET (pg_attver=27250784);
 
 CREATE SEQUENCE public.ack_emoji_picks_id_seq
     START WITH 1
@@ -1943,6 +1970,12 @@ CREATE TABLE public.acl_grants (
     granted_by text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.acl_grants ALTER COLUMN owner_scope_id SET (pg_attver=27269912);
+ALTER TABLE ONLY public.acl_grants ALTER COLUMN path SET (pg_attver=27269912);
+ALTER TABLE ONLY public.acl_grants ALTER COLUMN grantee_scope_id SET (pg_attver=27269912);
+ALTER TABLE ONLY public.acl_grants ALTER COLUMN permission SET (pg_attver=27269912);
+ALTER TABLE ONLY public.acl_grants ALTER COLUMN granted_by SET (pg_attver=27269912);
+ALTER TABLE ONLY public.acl_grants ALTER COLUMN tenant_id SET (pg_attver=27269912);
 
 CREATE TABLE public.acl_grants_version (
     only_row boolean DEFAULT true NOT NULL,
@@ -1950,12 +1983,18 @@ CREATE TABLE public.acl_grants_version (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT acl_grants_version_only_row_check CHECK (only_row)
 );
+ALTER TABLE ONLY public.acl_grants_version ALTER COLUMN only_row SET (pg_attver=27281992);
+ALTER TABLE ONLY public.acl_grants_version ALTER COLUMN v SET (pg_attver=27281992);
+ALTER TABLE ONLY public.acl_grants_version ALTER COLUMN tenant_id SET (pg_attver=27281992);
 
 CREATE TABLE public.activity_seeds_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.activity_seeds_configs ALTER COLUMN id SET (pg_attver=27289752);
+ALTER TABLE ONLY public.activity_seeds_configs ALTER COLUMN json SET (pg_attver=27289752);
+ALTER TABLE ONLY public.activity_seeds_configs ALTER COLUMN tenant_id SET (pg_attver=27289752);
 
 CREATE TABLE public.admin_grants (
     principal_id text NOT NULL,
@@ -1965,6 +2004,12 @@ CREATE TABLE public.admin_grants (
     created_at bigint,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.admin_grants ALTER COLUMN principal_id SET (pg_attver=27300856);
+ALTER TABLE ONLY public.admin_grants ALTER COLUMN scope_id SET (pg_attver=27300856);
+ALTER TABLE ONLY public.admin_grants ALTER COLUMN role SET (pg_attver=27300856);
+ALTER TABLE ONLY public.admin_grants ALTER COLUMN granted_by SET (pg_attver=27300856);
+ALTER TABLE ONLY public.admin_grants ALTER COLUMN created_at SET (pg_attver=27300856);
+ALTER TABLE ONLY public.admin_grants ALTER COLUMN tenant_id SET (pg_attver=27300856);
 
 CREATE TABLE public.ambient_judgments (
     id bigint NOT NULL,
@@ -1983,6 +2028,21 @@ CREATE TABLE public.ambient_judgments (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     start_error text
 );
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN id SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN org_id SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN surface SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN container SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN decision SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN reason SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN asked_by SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN prompt SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN model SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN latency_ms SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN ts_from SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN ts_to SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN created_at SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN tenant_id SET (pg_attver=27312928);
+ALTER TABLE ONLY public.ambient_judgments ALTER COLUMN start_error SET (pg_attver=27312928);
 
 CREATE SEQUENCE public.ambient_judgments_id_seq
     START WITH 1
@@ -1998,12 +2058,18 @@ CREATE TABLE public.apns_devices (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.apns_devices ALTER COLUMN id SET (pg_attver=27331656);
+ALTER TABLE ONLY public.apns_devices ALTER COLUMN json SET (pg_attver=27331656);
+ALTER TABLE ONLY public.apns_devices ALTER COLUMN tenant_id SET (pg_attver=27331656);
 
 CREATE TABLE public.app_hosts (
     label text NOT NULL,
     tenant uuid NOT NULL,
     deployment_id text NOT NULL
 );
+ALTER TABLE ONLY public.app_hosts ALTER COLUMN label SET (pg_attver=27342784);
+ALTER TABLE ONLY public.app_hosts ALTER COLUMN tenant SET (pg_attver=27342784);
+ALTER TABLE ONLY public.app_hosts ALTER COLUMN deployment_id SET (pg_attver=27342784);
 
 CREATE TABLE public.app_page_views (
     id bigint NOT NULL,
@@ -2017,6 +2083,16 @@ CREATE TABLE public.app_page_views (
     user_agent text,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN id SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN deployment_id SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN version SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN viewer SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN auth_mode SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN at SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN path SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN ip SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN user_agent SET (pg_attver=27353824);
+ALTER TABLE ONLY public.app_page_views ALTER COLUMN tenant_id SET (pg_attver=27353824);
 
 CREATE SEQUENCE public.app_page_views_id_seq
     START WITH 1
@@ -2032,24 +2108,36 @@ CREATE TABLE public.app_pins (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.app_pins ALTER COLUMN id SET (pg_attver=27375544);
+ALTER TABLE ONLY public.app_pins ALTER COLUMN json SET (pg_attver=27375544);
+ALTER TABLE ONLY public.app_pins ALTER COLUMN tenant_id SET (pg_attver=27375544);
 
 CREATE TABLE public.approval_grant_modes (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.approval_grant_modes ALTER COLUMN id SET (pg_attver=27386696);
+ALTER TABLE ONLY public.approval_grant_modes ALTER COLUMN json SET (pg_attver=27386696);
+ALTER TABLE ONLY public.approval_grant_modes ALTER COLUMN tenant_id SET (pg_attver=27386696);
 
 CREATE TABLE public.approval_grants (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.approval_grants ALTER COLUMN id SET (pg_attver=27397848);
+ALTER TABLE ONLY public.approval_grants ALTER COLUMN json SET (pg_attver=27397848);
+ALTER TABLE ONLY public.approval_grants ALTER COLUMN tenant_id SET (pg_attver=27397848);
 
 CREATE TABLE public.approvals (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.approvals ALTER COLUMN id SET (pg_attver=27409760);
+ALTER TABLE ONLY public.approvals ALTER COLUMN json SET (pg_attver=27409760);
+ALTER TABLE ONLY public.approvals ALTER COLUMN tenant_id SET (pg_attver=27409760);
 
 CREATE TABLE public.audit_log (
     id bigint NOT NULL,
@@ -2064,6 +2152,17 @@ CREATE TABLE public.audit_log (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     impersonated_by text
 );
+ALTER TABLE ONLY public.audit_log ALTER COLUMN id SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN at SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN principal_id SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN action SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN resource SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN scope_label SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN status SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN detail SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN idempotency_key SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN tenant_id SET (pg_attver=27421264);
+ALTER TABLE ONLY public.audit_log ALTER COLUMN impersonated_by SET (pg_attver=27421264);
 
 CREATE SEQUENCE public.audit_log_id_seq
     START WITH 1
@@ -2082,30 +2181,48 @@ CREATE TABLE public.auth_broker_sessions (
     absolute_expires_at timestamp with time zone NOT NULL,
     idle_seconds integer NOT NULL
 );
+ALTER TABLE ONLY public.auth_broker_sessions ALTER COLUMN token_hash SET (pg_attver=27438720);
+ALTER TABLE ONLY public.auth_broker_sessions ALTER COLUMN email SET (pg_attver=27438720);
+ALTER TABLE ONLY public.auth_broker_sessions ALTER COLUMN authenticated_at SET (pg_attver=27438720);
+ALTER TABLE ONLY public.auth_broker_sessions ALTER COLUMN expires_at SET (pg_attver=27438720);
+ALTER TABLE ONLY public.auth_broker_sessions ALTER COLUMN absolute_expires_at SET (pg_attver=27438720);
+ALTER TABLE ONLY public.auth_broker_sessions ALTER COLUMN idle_seconds SET (pg_attver=27438720);
 
 CREATE TABLE public.auto_pilot_reviews (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.auto_pilot_reviews ALTER COLUMN id SET (pg_attver=27450600);
+ALTER TABLE ONLY public.auto_pilot_reviews ALTER COLUMN json SET (pg_attver=27450600);
+ALTER TABLE ONLY public.auto_pilot_reviews ALTER COLUMN tenant_id SET (pg_attver=27450600);
 
 CREATE TABLE public.aws_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.aws_deploy_bodies ALTER COLUMN id SET (pg_attver=27461728);
+ALTER TABLE ONLY public.aws_deploy_bodies ALTER COLUMN json SET (pg_attver=27461728);
+ALTER TABLE ONLY public.aws_deploy_bodies ALTER COLUMN tenant_id SET (pg_attver=27461728);
 
 CREATE TABLE public.aws_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.aws_sandbox_bodies ALTER COLUMN id SET (pg_attver=27472832);
+ALTER TABLE ONLY public.aws_sandbox_bodies ALTER COLUMN json SET (pg_attver=27472832);
+ALTER TABLE ONLY public.aws_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=27472832);
 
 CREATE TABLE public.base_model_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.base_model_configs ALTER COLUMN id SET (pg_attver=27483984);
+ALTER TABLE ONLY public.base_model_configs ALTER COLUMN json SET (pg_attver=27483984);
+ALTER TABLE ONLY public.base_model_configs ALTER COLUMN tenant_id SET (pg_attver=27483984);
 
 CREATE TABLE public.blobs (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
@@ -2119,24 +2236,40 @@ CREATE TABLE public.blobs (
     CONSTRAINT blobs_size_check CHECK ((size >= 0)),
     CONSTRAINT blobs_storage_key_check CHECK ((storage_key <> ''::text))
 );
+ALTER TABLE ONLY public.blobs ALTER COLUMN tenant_id SET (pg_attver=27495088);
+ALTER TABLE ONLY public.blobs ALTER COLUMN sha256 SET (pg_attver=27495088);
+ALTER TABLE ONLY public.blobs ALTER COLUMN size SET (pg_attver=27495088);
+ALTER TABLE ONLY public.blobs ALTER COLUMN mime SET (pg_attver=27495088);
+ALTER TABLE ONLY public.blobs ALTER COLUMN storage_key SET (pg_attver=27495088);
+ALTER TABLE ONLY public.blobs ALTER COLUMN created_at SET (pg_attver=27495088);
+ALTER TABLE ONLY public.blobs ALTER COLUMN expires_at SET (pg_attver=27495088);
 
 CREATE TABLE public.branding_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.branding_configs ALTER COLUMN id SET (pg_attver=27513424);
+ALTER TABLE ONLY public.branding_configs ALTER COLUMN json SET (pg_attver=27513424);
+ALTER TABLE ONLY public.branding_configs ALTER COLUMN tenant_id SET (pg_attver=27513424);
 
 CREATE TABLE public.browse_max_steps_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.browse_max_steps_configs ALTER COLUMN id SET (pg_attver=27524552);
+ALTER TABLE ONLY public.browse_max_steps_configs ALTER COLUMN json SET (pg_attver=27524552);
+ALTER TABLE ONLY public.browse_max_steps_configs ALTER COLUMN tenant_id SET (pg_attver=27524552);
 
 CREATE TABLE public.browser_sessions (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN id SET (pg_attver=27535672);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN json SET (pg_attver=27535672);
+ALTER TABLE ONLY public.browser_sessions ALTER COLUMN tenant_id SET (pg_attver=27535672);
 
 CREATE TABLE public.budget_spend (
     id bigint NOT NULL,
@@ -2145,6 +2278,11 @@ CREATE TABLE public.budget_spend (
     usd double precision NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.budget_spend ALTER COLUMN id SET (pg_attver=27546776);
+ALTER TABLE ONLY public.budget_spend ALTER COLUMN principal_id SET (pg_attver=27546776);
+ALTER TABLE ONLY public.budget_spend ALTER COLUMN at SET (pg_attver=27546776);
+ALTER TABLE ONLY public.budget_spend ALTER COLUMN usd SET (pg_attver=27546776);
+ALTER TABLE ONLY public.budget_spend ALTER COLUMN tenant_id SET (pg_attver=27546776);
 
 CREATE SEQUENCE public.budget_spend_id_seq
     START WITH 1
@@ -2169,12 +2307,27 @@ CREATE TABLE public.channel_files (
     account text DEFAULT ''::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.channel_files ALTER COLUMN org_id SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN container SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN ts SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN file_id SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN name SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN mimetype SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN created_at SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN title SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN size SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN surface SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN account SET (pg_attver=27563896);
+ALTER TABLE ONLY public.channel_files ALTER COLUMN tenant_id SET (pg_attver=27563896);
 
 CREATE TABLE public.channel_header_pin_flag (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.channel_header_pin_flag ALTER COLUMN id SET (pg_attver=27579232);
+ALTER TABLE ONLY public.channel_header_pin_flag ALTER COLUMN json SET (pg_attver=27579232);
+ALTER TABLE ONLY public.channel_header_pin_flag ALTER COLUMN tenant_id SET (pg_attver=27579232);
 
 CREATE TABLE public.channel_messages (
     org_id text NOT NULL,
@@ -2203,6 +2356,31 @@ CREATE TABLE public.channel_messages (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     ambient_claimed boolean DEFAULT true NOT NULL
 );
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN org_id SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN container SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN ts SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN sub SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN author_id SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN author_name SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN text SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN mentions SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN self SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN bot SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN mentions_self SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN edited_at SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN deleted SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN created_at SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN handled SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN tsv SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN deleted_at SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN broadcast SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN subtype SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN bot_id SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN raw SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN surface SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN account SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN tenant_id SET (pg_attver=27590768);
+ALTER TABLE ONLY public.channel_messages ALTER COLUMN ambient_claimed SET (pg_attver=27590768);
 
 CREATE TABLE public.channel_policy (
     org_id text NOT NULL,
@@ -2214,6 +2392,14 @@ CREATE TABLE public.channel_policy (
     ambient_enabled boolean,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN org_id SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN container SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN orders SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN bots SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN set_by SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN updated_at SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN ambient_enabled SET (pg_attver=27621128);
+ALTER TABLE ONLY public.channel_policy ALTER COLUMN tenant_id SET (pg_attver=27621128);
 
 CREATE TABLE public.channel_policy_history (
     id bigint NOT NULL,
@@ -2227,6 +2413,16 @@ CREATE TABLE public.channel_policy_history (
     ambient_enabled boolean,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN id SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN org_id SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN container SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN orders SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN set_by SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN session_id SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN created_at SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN bots SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN ambient_enabled SET (pg_attver=27635176);
+ALTER TABLE ONLY public.channel_policy_history ALTER COLUMN tenant_id SET (pg_attver=27635176);
 
 CREATE SEQUENCE public.channel_policy_history_id_seq
     START WITH 1
@@ -2251,36 +2447,63 @@ CREATE TABLE public.channel_state (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     source jsonb
 );
+ALTER TABLE ONLY public.channel_state ALTER COLUMN org_id SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN container SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN last_ts SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN oldest_ts SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN name SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN kind SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN members SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN updated_at SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN surface SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN account SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN tenant_id SET (pg_attver=27656144);
+ALTER TABLE ONLY public.channel_state ALTER COLUMN source SET (pg_attver=27656144);
 
 CREATE TABLE public.command_policies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.command_policies ALTER COLUMN id SET (pg_attver=27673248);
+ALTER TABLE ONLY public.command_policies ALTER COLUMN json SET (pg_attver=27673248);
+ALTER TABLE ONLY public.command_policies ALTER COLUMN tenant_id SET (pg_attver=27673248);
 
 CREATE TABLE public.composio_returns (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.composio_returns ALTER COLUMN id SET (pg_attver=27684352);
+ALTER TABLE ONLY public.composio_returns ALTER COLUMN json SET (pg_attver=27684352);
+ALTER TABLE ONLY public.composio_returns ALTER COLUMN tenant_id SET (pg_attver=27684352);
 
 CREATE TABLE public.connector_clients (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.connector_clients ALTER COLUMN id SET (pg_attver=27695856);
+ALTER TABLE ONLY public.connector_clients ALTER COLUMN json SET (pg_attver=27695856);
+ALTER TABLE ONLY public.connector_clients ALTER COLUMN tenant_id SET (pg_attver=27695856);
 
 CREATE TABLE public.consent_links (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.consent_links ALTER COLUMN id SET (pg_attver=27707816);
+ALTER TABLE ONLY public.consent_links ALTER COLUMN json SET (pg_attver=27707816);
+ALTER TABLE ONLY public.consent_links ALTER COLUMN tenant_id SET (pg_attver=27707816);
 
 CREATE TABLE public.context_requests (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.context_requests ALTER COLUMN id SET (pg_attver=27723160);
+ALTER TABLE ONLY public.context_requests ALTER COLUMN json SET (pg_attver=27723160);
+ALTER TABLE ONLY public.context_requests ALTER COLUMN tenant_id SET (pg_attver=27723160);
 
 CREATE TABLE public.credential_daily_calls (
     slug text NOT NULL,
@@ -2288,6 +2511,10 @@ CREATE TABLE public.credential_daily_calls (
     sent integer NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.credential_daily_calls ALTER COLUMN slug SET (pg_attver=27734912);
+ALTER TABLE ONLY public.credential_daily_calls ALTER COLUMN day SET (pg_attver=27734912);
+ALTER TABLE ONLY public.credential_daily_calls ALTER COLUMN sent SET (pg_attver=27734912);
+ALTER TABLE ONLY public.credential_daily_calls ALTER COLUMN tenant_id SET (pg_attver=27734912);
 
 CREATE TABLE public.credential_usage (
     id bigint NOT NULL,
@@ -2300,6 +2527,15 @@ CREATE TABLE public.credential_usage (
     principal_id text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN id SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN ts SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN slug SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN host SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN status SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN upstream_status SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN scope_label SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN principal_id SET (pg_attver=27746440);
+ALTER TABLE ONLY public.credential_usage ALTER COLUMN tenant_id SET (pg_attver=27746440);
 
 CREATE SEQUENCE public.credential_usage_id_seq
     START WITH 1
@@ -2323,24 +2559,44 @@ CREATE TABLE public.cron_fires (
     reply text,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN cron_id SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN fire_key SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN thread_ref SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN session_id SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN fired_at SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN scheduled_at SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN ended_at SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN status SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN note SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN reply SET (pg_attver=27763232);
+ALTER TABLE ONLY public.cron_fires ALTER COLUMN tenant_id SET (pg_attver=27763232);
 
 CREATE TABLE public.crons (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.crons ALTER COLUMN id SET (pg_attver=27781824);
+ALTER TABLE ONLY public.crons ALTER COLUMN json SET (pg_attver=27781824);
+ALTER TABLE ONLY public.crons ALTER COLUMN tenant_id SET (pg_attver=27781824);
 
 CREATE TABLE public.custom_model_providers (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.custom_model_providers ALTER COLUMN id SET (pg_attver=27793024);
+ALTER TABLE ONLY public.custom_model_providers ALTER COLUMN json SET (pg_attver=27793024);
+ALTER TABLE ONLY public.custom_model_providers ALTER COLUMN tenant_id SET (pg_attver=27793024);
 
 CREATE TABLE public.deactivated_principals (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deactivated_principals ALTER COLUMN id SET (pg_attver=27807944);
+ALTER TABLE ONLY public.deactivated_principals ALTER COLUMN json SET (pg_attver=27807944);
+ALTER TABLE ONLY public.deactivated_principals ALTER COLUMN tenant_id SET (pg_attver=27807944);
 
 CREATE TABLE public.decision_providers (
     provider_id text NOT NULL,
@@ -2351,6 +2607,13 @@ CREATE TABLE public.decision_providers (
     updated_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN provider_id SET (pg_attver=27819984);
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN protocol SET (pg_attver=27819984);
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN base_url SET (pg_attver=27819984);
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN credential SET (pg_attver=27819984);
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN updated_by SET (pg_attver=27819984);
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN updated_at SET (pg_attver=27819984);
+ALTER TABLE ONLY public.decision_providers ALTER COLUMN tenant_id SET (pg_attver=27819984);
 
 CREATE TABLE public.decision_rules (
     rule_id text NOT NULL,
@@ -2366,6 +2629,17 @@ CREATE TABLE public.decision_rules (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT decision_rules_mode_check CHECK ((mode = ANY (ARRAY['off'::text, 'observe'::text, 'enforce'::text])))
 );
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN rule_id SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN hook SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN question SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN options SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN provider_id SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN model SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN mode SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN on_error SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN updated_by SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN updated_at SET (pg_attver=27832352);
+ALTER TABLE ONLY public.decision_rules ALTER COLUMN tenant_id SET (pg_attver=27832352);
 
 CREATE TABLE public.deliveries (
     id text NOT NULL,
@@ -2388,6 +2662,25 @@ CREATE TABLE public.deliveries (
     message_ts text,
     seq bigint NOT NULL
 );
+ALTER TABLE ONLY public.deliveries ALTER COLUMN id SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN idempotency_key SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN destination SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN text SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN created_at SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN delivered_at SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN attachments SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN provenance SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN recipient_thread_ref SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN shadow SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN deliver_latency_ms SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN slack_api_ms SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN claim_expires_at SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN expired_at SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN source_cron_id SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN failed_reason SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN tenant_id SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN message_ts SET (pg_attver=27848824);
+ALTER TABLE ONLY public.deliveries ALTER COLUMN seq SET (pg_attver=27848824);
 
 ALTER TABLE public.deliveries ALTER COLUMN seq ADD GENERATED BY DEFAULT AS IDENTITY (
     SEQUENCE NAME public.deliveries_seq_seq
@@ -2403,41 +2696,61 @@ CREATE TABLE public.deploy_git_repos (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deploy_git_repos ALTER COLUMN id SET (pg_attver=27870560);
+ALTER TABLE ONLY public.deploy_git_repos ALTER COLUMN json SET (pg_attver=27870560);
+ALTER TABLE ONLY public.deploy_git_repos ALTER COLUMN tenant_id SET (pg_attver=27870560);
 
 CREATE TABLE public.deployment_access (
     id text NOT NULL,
     last_access_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deployment_access ALTER COLUMN id SET (pg_attver=27881712);
+ALTER TABLE ONLY public.deployment_access ALTER COLUMN last_access_at SET (pg_attver=27881712);
+ALTER TABLE ONLY public.deployment_access ALTER COLUMN tenant_id SET (pg_attver=27881712);
 
 CREATE TABLE public.deployment_drafts (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deployment_drafts ALTER COLUMN id SET (pg_attver=27892816);
+ALTER TABLE ONLY public.deployment_drafts ALTER COLUMN json SET (pg_attver=27892816);
+ALTER TABLE ONLY public.deployment_drafts ALTER COLUMN tenant_id SET (pg_attver=27892816);
 
 CREATE TABLE public.deployment_identity (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deployment_identity ALTER COLUMN id SET (pg_attver=27903952);
+ALTER TABLE ONLY public.deployment_identity ALTER COLUMN json SET (pg_attver=27903952);
+ALTER TABLE ONLY public.deployment_identity ALTER COLUMN tenant_id SET (pg_attver=27903952);
 
 CREATE TABLE public.deployment_layer (
     id text NOT NULL,
     json jsonb NOT NULL
 );
+ALTER TABLE ONLY public.deployment_layer ALTER COLUMN id SET (pg_attver=27915408);
+ALTER TABLE ONLY public.deployment_layer ALTER COLUMN json SET (pg_attver=27915408);
 
 CREATE TABLE public.deployment_thumbnails (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deployment_thumbnails ALTER COLUMN id SET (pg_attver=27925336);
+ALTER TABLE ONLY public.deployment_thumbnails ALTER COLUMN json SET (pg_attver=27925336);
+ALTER TABLE ONLY public.deployment_thumbnails ALTER COLUMN tenant_id SET (pg_attver=27925336);
 
 CREATE TABLE public.deployments (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.deployments ALTER COLUMN id SET (pg_attver=27936448);
+ALTER TABLE ONLY public.deployments ALTER COLUMN json SET (pg_attver=27936448);
+ALTER TABLE ONLY public.deployments ALTER COLUMN tenant_id SET (pg_attver=27936448);
 
 CREATE TABLE public.directory_channel_members (
     org_id text NOT NULL,
@@ -2445,6 +2758,10 @@ CREATE TABLE public.directory_channel_members (
     principal_id text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.directory_channel_members ALTER COLUMN org_id SET (pg_attver=27947568);
+ALTER TABLE ONLY public.directory_channel_members ALTER COLUMN channel_id SET (pg_attver=27947568);
+ALTER TABLE ONLY public.directory_channel_members ALTER COLUMN principal_id SET (pg_attver=27947568);
+ALTER TABLE ONLY public.directory_channel_members ALTER COLUMN tenant_id SET (pg_attver=27947568);
 
 CREATE TABLE public.directory_channels (
     org_id text NOT NULL,
@@ -2457,6 +2774,15 @@ CREATE TABLE public.directory_channels (
     observed_at bigint,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN org_id SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN channel_id SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN name SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN name_lc SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN is_private SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN is_external SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN roster_known SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN observed_at SET (pg_attver=27959000);
+ALTER TABLE ONLY public.directory_channels ALTER COLUMN tenant_id SET (pg_attver=27959000);
 
 CREATE TABLE public.directory_group_members (
     org_id text NOT NULL,
@@ -2464,6 +2790,10 @@ CREATE TABLE public.directory_group_members (
     principal_id text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.directory_group_members ALTER COLUMN org_id SET (pg_attver=27975936);
+ALTER TABLE ONLY public.directory_group_members ALTER COLUMN group_id SET (pg_attver=27975936);
+ALTER TABLE ONLY public.directory_group_members ALTER COLUMN principal_id SET (pg_attver=27975936);
+ALTER TABLE ONLY public.directory_group_members ALTER COLUMN tenant_id SET (pg_attver=27975936);
 
 CREATE TABLE public.directory_groups (
     org_id text NOT NULL,
@@ -2473,6 +2803,12 @@ CREATE TABLE public.directory_groups (
     surface text NOT NULL,
     observed_at bigint
 );
+ALTER TABLE ONLY public.directory_groups ALTER COLUMN org_id SET (pg_attver=27991120);
+ALTER TABLE ONLY public.directory_groups ALTER COLUMN group_id SET (pg_attver=27991120);
+ALTER TABLE ONLY public.directory_groups ALTER COLUMN roster_known SET (pg_attver=27991120);
+ALTER TABLE ONLY public.directory_groups ALTER COLUMN tenant_id SET (pg_attver=27991120);
+ALTER TABLE ONLY public.directory_groups ALTER COLUMN surface SET (pg_attver=27991120);
+ALTER TABLE ONLY public.directory_groups ALTER COLUMN observed_at SET (pg_attver=27991120);
 
 CREATE TABLE public.directory_members (
     org_id text NOT NULL,
@@ -2485,6 +2821,15 @@ CREATE TABLE public.directory_members (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     is_bot boolean
 );
+ALTER TABLE ONLY public.directory_members ALTER COLUMN org_id SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN principal_id SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN display_name SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN display_name_lc SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN type SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN slack_id SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN avatar_url SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN tenant_id SET (pg_attver=28005504);
+ALTER TABLE ONLY public.directory_members ALTER COLUMN is_bot SET (pg_attver=28005504);
 
 CREATE TABLE public.directory_meta (
     org_id text NOT NULL,
@@ -2493,6 +2838,11 @@ CREATE TABLE public.directory_meta (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     app_icon_url text
 );
+ALTER TABLE ONLY public.directory_meta ALTER COLUMN org_id SET (pg_attver=28022472);
+ALTER TABLE ONLY public.directory_meta ALTER COLUMN workspace_url SET (pg_attver=28022472);
+ALTER TABLE ONLY public.directory_meta ALTER COLUMN updated_at SET (pg_attver=28022472);
+ALTER TABLE ONLY public.directory_meta ALTER COLUMN tenant_id SET (pg_attver=28022472);
+ALTER TABLE ONLY public.directory_meta ALTER COLUMN app_icon_url SET (pg_attver=28022472);
 
 CREATE TABLE public.directory_sync (
     org_id text NOT NULL,
@@ -2505,24 +2855,42 @@ CREATE TABLE public.directory_sync (
     groups_synced_at bigint,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN org_id SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN members_hash SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN channels_hash SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN groups_hash SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN updated_at SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN members_synced_at SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN channels_synced_at SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN groups_synced_at SET (pg_attver=28034696);
+ALTER TABLE ONLY public.directory_sync ALTER COLUMN tenant_id SET (pg_attver=28034696);
 
 CREATE TABLE public.do_managed_agents_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies ALTER COLUMN id SET (pg_attver=28047744);
+ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies ALTER COLUMN json SET (pg_attver=28047744);
+ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=28047744);
 
 CREATE TABLE public.durable_map_versions (
     tbl text NOT NULL,
     v bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.durable_map_versions ALTER COLUMN tbl SET (pg_attver=28059240);
+ALTER TABLE ONLY public.durable_map_versions ALTER COLUMN v SET (pg_attver=28059240);
+ALTER TABLE ONLY public.durable_map_versions ALTER COLUMN tenant_id SET (pg_attver=28059240);
 
 CREATE TABLE public.e2b_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.e2b_sandbox_bodies ALTER COLUMN id SET (pg_attver=28070392);
+ALTER TABLE ONLY public.e2b_sandbox_bodies ALTER COLUMN json SET (pg_attver=28070392);
+ALTER TABLE ONLY public.e2b_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=28070392);
 
 CREATE TABLE public.egress_events (
     id bigint NOT NULL,
@@ -2538,6 +2906,18 @@ CREATE TABLE public.egress_events (
     principal_id text,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.egress_events ALTER COLUMN id SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN ts SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN source SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN host SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN allowed SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN scope_label SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN port SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN verdict SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN via SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN peer_ip SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN principal_id SET (pg_attver=28081560);
+ALTER TABLE ONLY public.egress_events ALTER COLUMN tenant_id SET (pg_attver=28081560);
 
 CREATE SEQUENCE public.egress_events_id_seq
     START WITH 1
@@ -2553,6 +2933,9 @@ CREATE TABLE public.egress_policies (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.egress_policies ALTER COLUMN id SET (pg_attver=28107056);
+ALTER TABLE ONLY public.egress_policies ALTER COLUMN json SET (pg_attver=28107056);
+ALTER TABLE ONLY public.egress_policies ALTER COLUMN tenant_id SET (pg_attver=28107056);
 
 CREATE TABLE public.environment_attachments (
     scope_id text NOT NULL,
@@ -2561,6 +2944,11 @@ CREATE TABLE public.environment_attachments (
     attached_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.environment_attachments ALTER COLUMN scope_id SET (pg_attver=28118528);
+ALTER TABLE ONLY public.environment_attachments ALTER COLUMN environment_id SET (pg_attver=28118528);
+ALTER TABLE ONLY public.environment_attachments ALTER COLUMN attached_by SET (pg_attver=28118528);
+ALTER TABLE ONLY public.environment_attachments ALTER COLUMN attached_at SET (pg_attver=28118528);
+ALTER TABLE ONLY public.environment_attachments ALTER COLUMN tenant_id SET (pg_attver=28118528);
 
 CREATE TABLE public.environments (
     id text NOT NULL,
@@ -2571,6 +2959,13 @@ CREATE TABLE public.environments (
     updated_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.environments ALTER COLUMN id SET (pg_attver=28130264);
+ALTER TABLE ONLY public.environments ALTER COLUMN org_id SET (pg_attver=28130264);
+ALTER TABLE ONLY public.environments ALTER COLUMN name SET (pg_attver=28130264);
+ALTER TABLE ONLY public.environments ALTER COLUMN owner_actor_id SET (pg_attver=28130264);
+ALTER TABLE ONLY public.environments ALTER COLUMN created_at SET (pg_attver=28130264);
+ALTER TABLE ONLY public.environments ALTER COLUMN updated_at SET (pg_attver=28130264);
+ALTER TABLE ONLY public.environments ALTER COLUMN tenant_id SET (pg_attver=28130264);
 
 CREATE TABLE public.error_events (
     id bigint NOT NULL,
@@ -2582,6 +2977,14 @@ CREATE TABLE public.error_events (
     session_id text,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.error_events ALTER COLUMN id SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN ts SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN scope_label SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN category SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN code SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN message SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN session_id SET (pg_attver=28143032);
+ALTER TABLE ONLY public.error_events ALTER COLUMN tenant_id SET (pg_attver=28143032);
 
 CREATE SEQUENCE public.error_events_id_seq
     START WITH 1
@@ -2597,24 +3000,36 @@ CREATE TABLE public.external_members (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.external_members ALTER COLUMN id SET (pg_attver=28160144);
+ALTER TABLE ONLY public.external_members ALTER COLUMN json SET (pg_attver=28160144);
+ALTER TABLE ONLY public.external_members ALTER COLUMN tenant_id SET (pg_attver=28160144);
 
 CREATE TABLE public.external_slack_participants_flag (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.external_slack_participants_flag ALTER COLUMN id SET (pg_attver=28171288);
+ALTER TABLE ONLY public.external_slack_participants_flag ALTER COLUMN json SET (pg_attver=28171288);
+ALTER TABLE ONLY public.external_slack_participants_flag ALTER COLUMN tenant_id SET (pg_attver=28171288);
 
 CREATE TABLE public.feature_flags (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.feature_flags ALTER COLUMN id SET (pg_attver=28183240);
+ALTER TABLE ONLY public.feature_flags ALTER COLUMN json SET (pg_attver=28183240);
+ALTER TABLE ONLY public.feature_flags ALTER COLUMN tenant_id SET (pg_attver=28183240);
 
 CREATE TABLE public.file_artifact_deletions (
     id text NOT NULL,
     deleted_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.file_artifact_deletions ALTER COLUMN id SET (pg_attver=28194768);
+ALTER TABLE ONLY public.file_artifact_deletions ALTER COLUMN deleted_at SET (pg_attver=28194768);
+ALTER TABLE ONLY public.file_artifact_deletions ALTER COLUMN tenant_id SET (pg_attver=28194768);
 
 CREATE TABLE public.file_artifacts (
     id text NOT NULL,
@@ -2635,6 +3050,23 @@ CREATE TABLE public.file_artifacts (
     source text DEFAULT 'live'::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN id SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN kind SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN owner_scope_id SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN path SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN name SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN mimetype SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN size_bytes SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN blob_key SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN sha256 SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN direction SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN created_by SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN created_in_scope SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN created_at SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN updated_at SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN enabled SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN source SET (pg_attver=28205896);
+ALTER TABLE ONLY public.file_artifacts ALTER COLUMN tenant_id SET (pg_attver=28205896);
 
 CREATE TABLE public.file_uploads (
     id text NOT NULL,
@@ -2646,34 +3078,64 @@ CREATE TABLE public.file_uploads (
     next_attempt_at bigint DEFAULT 0 NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN id SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN actor_id SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN state SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN size_bytes SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN expires_at SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN data SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN next_attempt_at SET (pg_attver=28224128);
+ALTER TABLE ONLY public.file_uploads ALTER COLUMN tenant_id SET (pg_attver=28224128);
 
 CREATE TABLE public.fly_deploy_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.fly_deploy_configs ALTER COLUMN id SET (pg_attver=28237592);
+ALTER TABLE ONLY public.fly_deploy_configs ALTER COLUMN json SET (pg_attver=28237592);
+ALTER TABLE ONLY public.fly_deploy_configs ALTER COLUMN tenant_id SET (pg_attver=28237592);
 
 CREATE TABLE public.fly_deploy_ports (
     id text NOT NULL,
     json jsonb NOT NULL
 );
+ALTER TABLE ONLY public.fly_deploy_ports ALTER COLUMN id SET (pg_attver=28248712);
+ALTER TABLE ONLY public.fly_deploy_ports ALTER COLUMN json SET (pg_attver=28248712);
 
 CREATE TABLE public.fly_peer_claims (
     id text NOT NULL,
     json jsonb NOT NULL
 );
+ALTER TABLE ONLY public.fly_peer_claims ALTER COLUMN id SET (pg_attver=28258616);
+ALTER TABLE ONLY public.fly_peer_claims ALTER COLUMN json SET (pg_attver=28258616);
+
+CREATE TABLE public.held_pushes (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+ALTER TABLE ONLY public.held_pushes ALTER COLUMN id SET (pg_attver=28269504);
+ALTER TABLE ONLY public.held_pushes ALTER COLUMN json SET (pg_attver=28269504);
+ALTER TABLE ONLY public.held_pushes ALTER COLUMN tenant_id SET (pg_attver=28269504);
 
 CREATE TABLE public.idempotency (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.idempotency ALTER COLUMN id SET (pg_attver=28280616);
+ALTER TABLE ONLY public.idempotency ALTER COLUMN json SET (pg_attver=28280616);
+ALTER TABLE ONLY public.idempotency ALTER COLUMN tenant_id SET (pg_attver=28280616);
 
 CREATE TABLE public.individual_model_auth_flag (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.individual_model_auth_flag ALTER COLUMN id SET (pg_attver=28291744);
+ALTER TABLE ONLY public.individual_model_auth_flag ALTER COLUMN json SET (pg_attver=28291744);
+ALTER TABLE ONLY public.individual_model_auth_flag ALTER COLUMN tenant_id SET (pg_attver=28291744);
 
 CREATE TABLE public.instance_heartbeats (
     instance_id text NOT NULL,
@@ -2682,12 +3144,20 @@ CREATE TABLE public.instance_heartbeats (
     beat_at timestamp with time zone NOT NULL,
     running boolean DEFAULT false NOT NULL
 );
+ALTER TABLE ONLY public.instance_heartbeats ALTER COLUMN instance_id SET (pg_attver=28303768);
+ALTER TABLE ONLY public.instance_heartbeats ALTER COLUMN build_sha SET (pg_attver=28303768);
+ALTER TABLE ONLY public.instance_heartbeats ALTER COLUMN started_at SET (pg_attver=28303768);
+ALTER TABLE ONLY public.instance_heartbeats ALTER COLUMN beat_at SET (pg_attver=28303768);
+ALTER TABLE ONLY public.instance_heartbeats ALTER COLUMN running SET (pg_attver=28303768);
 
 CREATE TABLE public.interactive_fast_mode_flag (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.interactive_fast_mode_flag ALTER COLUMN id SET (pg_attver=28319464);
+ALTER TABLE ONLY public.interactive_fast_mode_flag ALTER COLUMN json SET (pg_attver=28319464);
+ALTER TABLE ONLY public.interactive_fast_mode_flag ALTER COLUMN tenant_id SET (pg_attver=28319464);
 
 CREATE TABLE public.items (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
@@ -2743,24 +3213,57 @@ CREATE TABLE public.items (
     CONSTRAINT items_variant_kind CHECK (((variant IS NULL) OR (kind = 'AgentMessage'::public.item_kind))),
     CONSTRAINT items_wake_cause_kind CHECK (((wake_cause IS NOT NULL) = (kind = 'Wake'::public.item_kind)))
 );
+ALTER TABLE ONLY public.items ALTER COLUMN tenant_id SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN session_id SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN seq SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN turn_id SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN kind SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN author SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN call_id SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN elicit_id SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN wake_cause SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN error_code SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN text SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN tool SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN step SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN variant SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN is_error SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN hidden SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN external_id SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN through_seq SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN approved SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN blob_sha SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN search SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN body SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN created_at SET (pg_attver=28330920);
+ALTER TABLE ONLY public.items ALTER COLUMN target_seq SET (pg_attver=28330920);
 
 CREATE TABLE public.keychain_asks (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.keychain_asks ALTER COLUMN id SET (pg_attver=28409808);
+ALTER TABLE ONLY public.keychain_asks ALTER COLUMN json SET (pg_attver=28409808);
+ALTER TABLE ONLY public.keychain_asks ALTER COLUMN tenant_id SET (pg_attver=28409808);
 
 CREATE TABLE public.keychain_credentials (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.keychain_credentials ALTER COLUMN id SET (pg_attver=28421032);
+ALTER TABLE ONLY public.keychain_credentials ALTER COLUMN json SET (pg_attver=28421032);
+ALTER TABLE ONLY public.keychain_credentials ALTER COLUMN tenant_id SET (pg_attver=28421032);
 
 CREATE TABLE public.keychain_grants (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.keychain_grants ALTER COLUMN id SET (pg_attver=28436072);
+ALTER TABLE ONLY public.keychain_grants ALTER COLUMN json SET (pg_attver=28436072);
+ALTER TABLE ONLY public.keychain_grants ALTER COLUMN tenant_id SET (pg_attver=28436072);
 
 CREATE TABLE public.llm_prompt_envelopes (
     hash text NOT NULL,
@@ -2768,48 +3271,73 @@ CREATE TABLE public.llm_prompt_envelopes (
     created_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.llm_prompt_envelopes ALTER COLUMN hash SET (pg_attver=28448072);
+ALTER TABLE ONLY public.llm_prompt_envelopes ALTER COLUMN body SET (pg_attver=28448072);
+ALTER TABLE ONLY public.llm_prompt_envelopes ALTER COLUMN created_at SET (pg_attver=28448072);
+ALTER TABLE ONLY public.llm_prompt_envelopes ALTER COLUMN tenant_id SET (pg_attver=28448072);
 
 CREATE TABLE public.loop_ingress (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.loop_ingress ALTER COLUMN id SET (pg_attver=28459520);
+ALTER TABLE ONLY public.loop_ingress ALTER COLUMN json SET (pg_attver=28459520);
+ALTER TABLE ONLY public.loop_ingress ALTER COLUMN tenant_id SET (pg_attver=28459520);
 
 CREATE TABLE public.loop_ingress_deliveries (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.loop_ingress_deliveries ALTER COLUMN id SET (pg_attver=28471000);
+ALTER TABLE ONLY public.loop_ingress_deliveries ALTER COLUMN json SET (pg_attver=28471000);
+ALTER TABLE ONLY public.loop_ingress_deliveries ALTER COLUMN tenant_id SET (pg_attver=28471000);
 
 CREATE TABLE public.loop_items (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.loop_items ALTER COLUMN id SET (pg_attver=28482080);
+ALTER TABLE ONLY public.loop_items ALTER COLUMN json SET (pg_attver=28482080);
+ALTER TABLE ONLY public.loop_items ALTER COLUMN tenant_id SET (pg_attver=28482080);
 
 CREATE TABLE public.loop_outputs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.loop_outputs ALTER COLUMN id SET (pg_attver=28493208);
+ALTER TABLE ONLY public.loop_outputs ALTER COLUMN json SET (pg_attver=28493208);
+ALTER TABLE ONLY public.loop_outputs ALTER COLUMN tenant_id SET (pg_attver=28493208);
 
 CREATE TABLE public.loop_ship_grants (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.loop_ship_grants ALTER COLUMN id SET (pg_attver=28504312);
+ALTER TABLE ONLY public.loop_ship_grants ALTER COLUMN json SET (pg_attver=28504312);
+ALTER TABLE ONLY public.loop_ship_grants ALTER COLUMN tenant_id SET (pg_attver=28504312);
 
 CREATE TABLE public.loops (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.loops ALTER COLUMN id SET (pg_attver=28517416);
+ALTER TABLE ONLY public.loops ALTER COLUMN json SET (pg_attver=28517416);
+ALTER TABLE ONLY public.loops ALTER COLUMN tenant_id SET (pg_attver=28517416);
 
 CREATE TABLE public.mcp_servers (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.mcp_servers ALTER COLUMN id SET (pg_attver=28528912);
+ALTER TABLE ONLY public.mcp_servers ALTER COLUMN json SET (pg_attver=28528912);
+ALTER TABLE ONLY public.mcp_servers ALTER COLUMN tenant_id SET (pg_attver=28528912);
 
 CREATE TABLE public.meetings (
     id uuid NOT NULL,
@@ -2828,6 +3356,21 @@ CREATE TABLE public.meetings (
     check_in_slot integer DEFAULT 0 NOT NULL,
     shared_at bigint
 );
+ALTER TABLE ONLY public.meetings ALTER COLUMN id SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN session_id SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN owner SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN app SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN timezone SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN started_at SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN last_seen_at SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN ended_at SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN calendar SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN start_run_id SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN stop_run_id SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN notes SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN tenant_id SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN check_in_slot SET (pg_attver=28539992);
+ALTER TABLE ONLY public.meetings ALTER COLUMN shared_at SET (pg_attver=28539992);
 
 CREATE TABLE public.memory_facts (
     id bigint NOT NULL,
@@ -2844,6 +3387,19 @@ CREATE TABLE public.memory_facts (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     session_id text
 );
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN id SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN scope_id SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN text SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN sensitivity SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN sources SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN source_unknown SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN author SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN created_at SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN updated_at SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN deleted_at SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN text_hash SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN tenant_id SET (pg_attver=28557288);
+ALTER TABLE ONLY public.memory_facts ALTER COLUMN session_id SET (pg_attver=28557288);
 
 CREATE SEQUENCE public.memory_facts_id_seq
     START WITH 1
@@ -2859,48 +3415,72 @@ CREATE TABLE public.memory_registry (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.memory_registry ALTER COLUMN id SET (pg_attver=28576056);
+ALTER TABLE ONLY public.memory_registry ALTER COLUMN json SET (pg_attver=28576056);
+ALTER TABLE ONLY public.memory_registry ALTER COLUMN tenant_id SET (pg_attver=28576056);
 
 CREATE TABLE public.memory_tidy_profiles (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.memory_tidy_profiles ALTER COLUMN id SET (pg_attver=28587184);
+ALTER TABLE ONLY public.memory_tidy_profiles ALTER COLUMN json SET (pg_attver=28587184);
+ALTER TABLE ONLY public.memory_tidy_profiles ALTER COLUMN tenant_id SET (pg_attver=28587184);
 
 CREATE TABLE public.modal_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.modal_sandbox_bodies ALTER COLUMN id SET (pg_attver=28598384);
+ALTER TABLE ONLY public.modal_sandbox_bodies ALTER COLUMN json SET (pg_attver=28598384);
+ALTER TABLE ONLY public.modal_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=28598384);
 
 CREATE TABLE public.model_credentials (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.model_credentials ALTER COLUMN id SET (pg_attver=28609488);
+ALTER TABLE ONLY public.model_credentials ALTER COLUMN json SET (pg_attver=28609488);
+ALTER TABLE ONLY public.model_credentials ALTER COLUMN tenant_id SET (pg_attver=28609488);
 
 CREATE TABLE public.model_registry (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.model_registry ALTER COLUMN id SET (pg_attver=28620592);
+ALTER TABLE ONLY public.model_registry ALTER COLUMN json SET (pg_attver=28620592);
+ALTER TABLE ONLY public.model_registry ALTER COLUMN tenant_id SET (pg_attver=28620592);
 
 CREATE TABLE public.monitors (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.monitors ALTER COLUMN id SET (pg_attver=28632096);
+ALTER TABLE ONLY public.monitors ALTER COLUMN json SET (pg_attver=28632096);
+ALTER TABLE ONLY public.monitors ALTER COLUMN tenant_id SET (pg_attver=28632096);
 
 CREATE TABLE public.oauth_flows (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.oauth_flows ALTER COLUMN id SET (pg_attver=28643944);
+ALTER TABLE ONLY public.oauth_flows ALTER COLUMN json SET (pg_attver=28643944);
+ALTER TABLE ONLY public.oauth_flows ALTER COLUMN tenant_id SET (pg_attver=28643944);
 
 CREATE TABLE public.org_ambient_flag (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.org_ambient_flag ALTER COLUMN id SET (pg_attver=28656240);
+ALTER TABLE ONLY public.org_ambient_flag ALTER COLUMN json SET (pg_attver=28656240);
+ALTER TABLE ONLY public.org_ambient_flag ALTER COLUMN tenant_id SET (pg_attver=28656240);
 
 CREATE TABLE public.participants (
     session_id text NOT NULL,
@@ -2913,6 +3493,15 @@ CREATE TABLE public.participants (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     notified_at bigint
 );
+ALTER TABLE ONLY public.participants ALTER COLUMN session_id SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN principal_id SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN title SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN archived SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN pinned SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN color SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN read_at SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN tenant_id SET (pg_attver=28667344);
+ALTER TABLE ONLY public.participants ALTER COLUMN notified_at SET (pg_attver=28667344);
 
 CREATE TABLE public.persona_access (
     persona_id text NOT NULL,
@@ -2926,6 +3515,13 @@ CREATE TABLE public.persona_access (
     CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text]))),
     CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text, 'ask'::text])))
 );
+ALTER TABLE ONLY public.persona_access ALTER COLUMN persona_id SET (pg_attver=28681712);
+ALTER TABLE ONLY public.persona_access ALTER COLUMN grantee_scope_id SET (pg_attver=28681712);
+ALTER TABLE ONLY public.persona_access ALTER COLUMN role SET (pg_attver=28681712);
+ALTER TABLE ONLY public.persona_access ALTER COLUMN granted_by SET (pg_attver=28681712);
+ALTER TABLE ONLY public.persona_access ALTER COLUMN granted_at SET (pg_attver=28681712);
+ALTER TABLE ONLY public.persona_access ALTER COLUMN tenant_id SET (pg_attver=28681712);
+ALTER TABLE ONLY public.persona_access ALTER COLUMN pinned SET (pg_attver=28681712);
 
 CREATE TABLE public.persona_versions (
     persona_id text NOT NULL,
@@ -2940,6 +3536,16 @@ CREATE TABLE public.persona_versions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT persona_versions_version_check CHECK ((version > 0))
 );
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN persona_id SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN version SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN name SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN description SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN instructions SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN icon SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN restored_from SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN edited_by SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN edited_at SET (pg_attver=28700168);
+ALTER TABLE ONLY public.persona_versions ALTER COLUMN tenant_id SET (pg_attver=28700168);
 
 CREATE TABLE public.personas (
     id text NOT NULL,
@@ -2953,6 +3559,15 @@ CREATE TABLE public.personas (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT personas_name_check CHECK ((btrim(name) <> ''::text))
 );
+ALTER TABLE ONLY public.personas ALTER COLUMN id SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN name SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN description SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN instructions SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN icon SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN created_by SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN created_at SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN updated_at SET (pg_attver=28720512);
+ALTER TABLE ONLY public.personas ALTER COLUMN tenant_id SET (pg_attver=28720512);
 
 CREATE TABLE public.pinned_sessions (
     scope_id text NOT NULL,
@@ -2962,12 +3577,20 @@ CREATE TABLE public.pinned_sessions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT pinned_sessions_scope_id_check CHECK (((split_part(scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'channel'::text, 'team'::text, 'org'::text, 'group'::text, 'persona'::text])) AND (POSITION((':'::text) IN (scope_id)) > 0) AND (substr(scope_id, (POSITION((':'::text) IN (scope_id)) + 1)) <> ''::text)))
 );
+ALTER TABLE ONLY public.pinned_sessions ALTER COLUMN scope_id SET (pg_attver=28738008);
+ALTER TABLE ONLY public.pinned_sessions ALTER COLUMN session_id SET (pg_attver=28738008);
+ALTER TABLE ONLY public.pinned_sessions ALTER COLUMN pinned_by SET (pg_attver=28738008);
+ALTER TABLE ONLY public.pinned_sessions ALTER COLUMN pinned_at SET (pg_attver=28738008);
+ALTER TABLE ONLY public.pinned_sessions ALTER COLUMN tenant_id SET (pg_attver=28738008);
 
 CREATE TABLE public.porter_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.porter_deploy_bodies ALTER COLUMN id SET (pg_attver=28752848);
+ALTER TABLE ONLY public.porter_deploy_bodies ALTER COLUMN json SET (pg_attver=28752848);
+ALTER TABLE ONLY public.porter_deploy_bodies ALTER COLUMN tenant_id SET (pg_attver=28752848);
 
 CREATE TABLE public.process_sessions (
     process_id text NOT NULL,
@@ -2985,65 +3608,108 @@ CREATE TABLE public.process_sessions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_actor text
 );
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN process_id SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN scope_id SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN kind SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN command SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN started_at SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN expires_at SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN status SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN session_ref SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN run_id SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN sandbox_id SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN purpose SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN credential_files SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN tenant_id SET (pg_attver=28767648);
+ALTER TABLE ONLY public.process_sessions ALTER COLUMN bot_actor SET (pg_attver=28767648);
 
 CREATE TABLE public.projects (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.projects ALTER COLUMN id SET (pg_attver=28782200);
+ALTER TABLE ONLY public.projects ALTER COLUMN json SET (pg_attver=28782200);
+ALTER TABLE ONLY public.projects ALTER COLUMN tenant_id SET (pg_attver=28782200);
 
 CREATE TABLE public.prompt_snapshots (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.prompt_snapshots ALTER COLUMN id SET (pg_attver=28793304);
+ALTER TABLE ONLY public.prompt_snapshots ALTER COLUMN json SET (pg_attver=28793304);
+ALTER TABLE ONLY public.prompt_snapshots ALTER COLUMN tenant_id SET (pg_attver=28793304);
 
 CREATE TABLE public.qm_settings (
     key text NOT NULL,
     value jsonb NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.qm_settings ALTER COLUMN key SET (pg_attver=28805224);
+ALTER TABLE ONLY public.qm_settings ALTER COLUMN value SET (pg_attver=28805224);
+ALTER TABLE ONLY public.qm_settings ALTER COLUMN updated_at SET (pg_attver=28805224);
 
 CREATE TABLE public.render_app_storage (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.render_app_storage ALTER COLUMN id SET (pg_attver=28816096);
+ALTER TABLE ONLY public.render_app_storage ALTER COLUMN json SET (pg_attver=28816096);
+ALTER TABLE ONLY public.render_app_storage ALTER COLUMN tenant_id SET (pg_attver=28816096);
 
 CREATE TABLE public.render_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.render_deploy_bodies ALTER COLUMN id SET (pg_attver=28828136);
+ALTER TABLE ONLY public.render_deploy_bodies ALTER COLUMN json SET (pg_attver=28828136);
+ALTER TABLE ONLY public.render_deploy_bodies ALTER COLUMN tenant_id SET (pg_attver=28828136);
 
 CREATE TABLE public.render_deploy_credentials (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.render_deploy_credentials ALTER COLUMN id SET (pg_attver=28839464);
+ALTER TABLE ONLY public.render_deploy_credentials ALTER COLUMN json SET (pg_attver=28839464);
+ALTER TABLE ONLY public.render_deploy_credentials ALTER COLUMN tenant_id SET (pg_attver=28839464);
 
 CREATE TABLE public.render_sandbox_bases (
     id text NOT NULL,
     json jsonb NOT NULL
 );
+ALTER TABLE ONLY public.render_sandbox_bases ALTER COLUMN id SET (pg_attver=28850592);
+ALTER TABLE ONLY public.render_sandbox_bases ALTER COLUMN json SET (pg_attver=28850592);
 
 CREATE TABLE public.render_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.render_sandbox_bodies ALTER COLUMN id SET (pg_attver=28860592);
+ALTER TABLE ONLY public.render_sandbox_bodies ALTER COLUMN json SET (pg_attver=28860592);
+ALTER TABLE ONLY public.render_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=28860592);
 
 CREATE TABLE public.render_sandbox_cleanup (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.render_sandbox_cleanup ALTER COLUMN id SET (pg_attver=28872616);
+ALTER TABLE ONLY public.render_sandbox_cleanup ALTER COLUMN json SET (pg_attver=28872616);
+ALTER TABLE ONLY public.render_sandbox_cleanup ALTER COLUMN tenant_id SET (pg_attver=28872616);
 
 CREATE TABLE public.render_scratch_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.render_scratch_bodies ALTER COLUMN id SET (pg_attver=28883856);
+ALTER TABLE ONLY public.render_scratch_bodies ALTER COLUMN json SET (pg_attver=28883856);
+ALTER TABLE ONLY public.render_scratch_bodies ALTER COLUMN tenant_id SET (pg_attver=28883856);
 
 CREATE TABLE public.run_activity (
     id bigint NOT NULL,
@@ -3055,6 +3721,14 @@ CREATE TABLE public.run_activity (
     created_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.run_activity ALTER COLUMN id SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN run_id SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN seq SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN parent_seq SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN type SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN payload SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN created_at SET (pg_attver=28898696);
+ALTER TABLE ONLY public.run_activity ALTER COLUMN tenant_id SET (pg_attver=28898696);
 
 CREATE SEQUENCE public.run_activity_id_seq
     START WITH 1
@@ -3077,6 +3751,16 @@ CREATE TABLE public.run_signals (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     replay_outcome jsonb
 );
+ALTER TABLE ONLY public.run_signals ALTER COLUMN id SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN run_id SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN kind SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN text SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN payload SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN created_at SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN consumed_at SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN dedupe_key SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN tenant_id SET (pg_attver=28918984);
+ALTER TABLE ONLY public.run_signals ALTER COLUMN replay_outcome SET (pg_attver=28918984);
 
 CREATE SEQUENCE public.run_signals_id_seq
     START WITH 1
@@ -3115,6 +3799,32 @@ CREATE TABLE public.runs (
     handbacks integer DEFAULT 0 NOT NULL,
     bot_limited boolean DEFAULT false NOT NULL
 );
+ALTER TABLE ONLY public.runs ALTER COLUMN id SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN session_id SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN status SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN request SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN result SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN idempotency_key SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN attempts SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN max_attempts SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN lease_token SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN lease_expires_at SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN worker_id SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN created_at SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN started_at SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN finished_at SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN delivery_state SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN error_attempts SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN seq SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN turn_user_seq SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN retry_after SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN returned_at SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN last_stop SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN claim_priority SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN preemptions SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN tenant_id SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN handbacks SET (pg_attver=28936040);
+ALTER TABLE ONLY public.runs ALTER COLUMN bot_limited SET (pg_attver=28936040);
 
 CREATE SEQUENCE public.runs_seq_seq
     START WITH 1
@@ -3130,42 +3840,63 @@ CREATE TABLE public.sandbox_defaults (
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sandbox_defaults ALTER COLUMN id SET (pg_attver=28964168);
+ALTER TABLE ONLY public.sandbox_defaults ALTER COLUMN json SET (pg_attver=28964168);
+ALTER TABLE ONLY public.sandbox_defaults ALTER COLUMN tenant_id SET (pg_attver=28964168);
 
 CREATE TABLE public.sandbox_loads (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sandbox_loads ALTER COLUMN id SET (pg_attver=28975880);
+ALTER TABLE ONLY public.sandbox_loads ALTER COLUMN json SET (pg_attver=28975880);
+ALTER TABLE ONLY public.sandbox_loads ALTER COLUMN tenant_id SET (pg_attver=28975880);
 
 CREATE TABLE public.sandbox_resource_rollout (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sandbox_resource_rollout ALTER COLUMN id SET (pg_attver=28987056);
+ALTER TABLE ONLY public.sandbox_resource_rollout ALTER COLUMN json SET (pg_attver=28987056);
+ALTER TABLE ONLY public.sandbox_resource_rollout ALTER COLUMN tenant_id SET (pg_attver=28987056);
 
 CREATE TABLE public.sandbox_resources (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sandbox_resources ALTER COLUMN id SET (pg_attver=28998160);
+ALTER TABLE ONLY public.sandbox_resources ALTER COLUMN json SET (pg_attver=28998160);
+ALTER TABLE ONLY public.sandbox_resources ALTER COLUMN tenant_id SET (pg_attver=28998160);
 
 CREATE TABLE public.sandbox_routing (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sandbox_routing ALTER COLUMN id SET (pg_attver=29009288);
+ALTER TABLE ONLY public.sandbox_routing ALTER COLUMN json SET (pg_attver=29009288);
+ALTER TABLE ONLY public.sandbox_routing ALTER COLUMN tenant_id SET (pg_attver=29009288);
 
 CREATE TABLE public.secret_drops (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.secret_drops ALTER COLUMN id SET (pg_attver=29020840);
+ALTER TABLE ONLY public.secret_drops ALTER COLUMN json SET (pg_attver=29020840);
+ALTER TABLE ONLY public.secret_drops ALTER COLUMN tenant_id SET (pg_attver=29020840);
 
 CREATE TABLE public.security_postures (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.security_postures ALTER COLUMN id SET (pg_attver=29031944);
+ALTER TABLE ONLY public.security_postures ALTER COLUMN json SET (pg_attver=29031944);
+ALTER TABLE ONLY public.security_postures ALTER COLUMN tenant_id SET (pg_attver=29031944);
 
 CREATE TABLE public.session_goals (
     session_id text NOT NULL,
@@ -3185,6 +3916,21 @@ CREATE TABLE public.session_goals (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT session_goals_status_check CHECK ((status = ANY (ARRAY['active'::text, 'paused'::text, 'complete'::text, 'cancelled'::text])))
 );
+ALTER TABLE ONLY public.session_goals ALTER COLUMN session_id SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN objective SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN status SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN floor SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN token_cap SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN tokens_used SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN active_ms SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN active_since SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN completion_note SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN cancel_note SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN governor SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN pause_reason SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN created_at SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN updated_at SET (pg_attver=29043112);
+ALTER TABLE ONLY public.session_goals ALTER COLUMN tenant_id SET (pg_attver=29043112);
 
 CREATE TABLE public.session_llm_requests (
     id text NOT NULL,
@@ -3205,12 +3951,32 @@ CREATE TABLE public.session_llm_requests (
     prompt_hash text,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN id SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN session_id SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN turn_seq SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN step SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN model SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN scope_label SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN truncated SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN created_at SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN ttft_ms SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN duration_ms SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN step_gap_ms SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN tool_wall_json SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN usage_json SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN transport_json SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN gap_phases_json SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN prompt_hash SET (pg_attver=29061008);
+ALTER TABLE ONLY public.session_llm_requests ALTER COLUMN tenant_id SET (pg_attver=29061008);
 
 CREATE TABLE public.session_mailbox (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.session_mailbox ALTER COLUMN id SET (pg_attver=29077992);
+ALTER TABLE ONLY public.session_mailbox ALTER COLUMN json SET (pg_attver=29077992);
+ALTER TABLE ONLY public.session_mailbox ALTER COLUMN tenant_id SET (pg_attver=29077992);
 
 CREATE TABLE public.session_pins (
     id text NOT NULL,
@@ -3221,12 +3987,22 @@ CREATE TABLE public.session_pins (
     created_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.session_pins ALTER COLUMN id SET (pg_attver=29089096);
+ALTER TABLE ONLY public.session_pins ALTER COLUMN session_id SET (pg_attver=29089096);
+ALTER TABLE ONLY public.session_pins ALTER COLUMN text SET (pg_attver=29089096);
+ALTER TABLE ONLY public.session_pins ALTER COLUMN entry_seq SET (pg_attver=29089096);
+ALTER TABLE ONLY public.session_pins ALTER COLUMN added_by SET (pg_attver=29089096);
+ALTER TABLE ONLY public.session_pins ALTER COLUMN created_at SET (pg_attver=29089096);
+ALTER TABLE ONLY public.session_pins ALTER COLUMN tenant_id SET (pg_attver=29089096);
 
 CREATE TABLE public.session_shares (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.session_shares ALTER COLUMN id SET (pg_attver=29101456);
+ALTER TABLE ONLY public.session_shares ALTER COLUMN json SET (pg_attver=29101456);
+ALTER TABLE ONLY public.session_shares ALTER COLUMN tenant_id SET (pg_attver=29101456);
 
 CREATE TABLE public.session_spend_days (
     day bigint NOT NULL,
@@ -3234,6 +4010,10 @@ CREATE TABLE public.session_spend_days (
     updated_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.session_spend_days ALTER COLUMN day SET (pg_attver=29116352);
+ALTER TABLE ONLY public.session_spend_days ALTER COLUMN rows SET (pg_attver=29116352);
+ALTER TABLE ONLY public.session_spend_days ALTER COLUMN updated_at SET (pg_attver=29116352);
+ALTER TABLE ONLY public.session_spend_days ALTER COLUMN tenant_id SET (pg_attver=29116352);
 
 CREATE TABLE public.session_spend_dirty (
     day bigint,
@@ -3242,6 +4022,10 @@ CREATE TABLE public.session_spend_dirty (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT session_spend_dirty_check CHECK ((num_nonnulls(day, session_id) = 1))
 );
+ALTER TABLE ONLY public.session_spend_dirty ALTER COLUMN day SET (pg_attver=29128680);
+ALTER TABLE ONLY public.session_spend_dirty ALTER COLUMN session_id SET (pg_attver=29128680);
+ALTER TABLE ONLY public.session_spend_dirty ALTER COLUMN writer SET (pg_attver=29128680);
+ALTER TABLE ONLY public.session_spend_dirty ALTER COLUMN tenant_id SET (pg_attver=29128680);
 
 CREATE TABLE public.sessions (
     id text NOT NULL,
@@ -3277,124 +4061,212 @@ CREATE TABLE public.sessions (
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
+ALTER TABLE ONLY public.sessions ALTER COLUMN id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN type SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN scope_id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN thread_ref SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN created_at SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN title SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN channel_name SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN surface SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN last_activity SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN messages SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN turns SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN forked_from_session_id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN forked_from_title SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN fork_boundary_seq SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN origin SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN origin_id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN parent_session_id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN spawn_meta SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN first_user_preview SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN last_user_preview SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN client_tools SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN last_user_activity SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN side_chat SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN slack_binding SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN runtime SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN persona_id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN tenant_id SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN bot_work SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN ephemeral SET (pg_attver=29146768);
+ALTER TABLE ONLY public.sessions ALTER COLUMN fire_and_forget SET (pg_attver=29146768);
 
 CREATE TABLE public.sharing_postures (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sharing_postures ALTER COLUMN id SET (pg_attver=29171008);
+ALTER TABLE ONLY public.sharing_postures ALTER COLUMN json SET (pg_attver=29171008);
+ALTER TABLE ONLY public.sharing_postures ALTER COLUMN tenant_id SET (pg_attver=29171008);
 
 CREATE TABLE public.skill_bundles (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.skill_bundles ALTER COLUMN id SET (pg_attver=29182184);
+ALTER TABLE ONLY public.skill_bundles ALTER COLUMN json SET (pg_attver=29182184);
+ALTER TABLE ONLY public.skill_bundles ALTER COLUMN tenant_id SET (pg_attver=29182184);
 
 CREATE TABLE public.skill_packs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.skill_packs ALTER COLUMN id SET (pg_attver=29193272);
+ALTER TABLE ONLY public.skill_packs ALTER COLUMN json SET (pg_attver=29193272);
+ALTER TABLE ONLY public.skill_packs ALTER COLUMN tenant_id SET (pg_attver=29193272);
 
 CREATE TABLE public.skills (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.skills ALTER COLUMN id SET (pg_attver=29204400);
+ALTER TABLE ONLY public.skills ALTER COLUMN json SET (pg_attver=29204400);
+ALTER TABLE ONLY public.skills ALTER COLUMN tenant_id SET (pg_attver=29204400);
 
 CREATE TABLE public.slack_accounts (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.slack_accounts ALTER COLUMN id SET (pg_attver=29219184);
+ALTER TABLE ONLY public.slack_accounts ALTER COLUMN json SET (pg_attver=29219184);
+ALTER TABLE ONLY public.slack_accounts ALTER COLUMN tenant_id SET (pg_attver=29219184);
 
 CREATE TABLE public.slack_emoji_catalog (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.slack_emoji_catalog ALTER COLUMN id SET (pg_attver=29230320);
+ALTER TABLE ONLY public.slack_emoji_catalog ALTER COLUMN json SET (pg_attver=29230320);
+ALTER TABLE ONLY public.slack_emoji_catalog ALTER COLUMN tenant_id SET (pg_attver=29230320);
 
 CREATE TABLE public.slack_installation (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.slack_installation ALTER COLUMN id SET (pg_attver=29241824);
+ALTER TABLE ONLY public.slack_installation ALTER COLUMN json SET (pg_attver=29241824);
+ALTER TABLE ONLY public.slack_installation ALTER COLUMN tenant_id SET (pg_attver=29241824);
 
 CREATE TABLE public.slack_session_status (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.slack_session_status ALTER COLUMN id SET (pg_attver=29252952);
+ALTER TABLE ONLY public.slack_session_status ALTER COLUMN json SET (pg_attver=29252952);
+ALTER TABLE ONLY public.slack_session_status ALTER COLUMN tenant_id SET (pg_attver=29252952);
 
 CREATE TABLE public.slack_staged_envelopes (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.slack_staged_envelopes ALTER COLUMN id SET (pg_attver=29264456);
+ALTER TABLE ONLY public.slack_staged_envelopes ALTER COLUMN json SET (pg_attver=29264456);
+ALTER TABLE ONLY public.slack_staged_envelopes ALTER COLUMN tenant_id SET (pg_attver=29264456);
 
 CREATE TABLE public.slack_task_acknowledgements (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.slack_task_acknowledgements ALTER COLUMN id SET (pg_attver=29276424);
+ALTER TABLE ONLY public.slack_task_acknowledgements ALTER COLUMN json SET (pg_attver=29276424);
+ALTER TABLE ONLY public.slack_task_acknowledgements ALTER COLUMN tenant_id SET (pg_attver=29276424);
 
 CREATE TABLE public.smolmachines_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.smolmachines_sandbox_bodies ALTER COLUMN id SET (pg_attver=29288296);
+ALTER TABLE ONLY public.smolmachines_sandbox_bodies ALTER COLUMN json SET (pg_attver=29288296);
+ALTER TABLE ONLY public.smolmachines_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=29288296);
 
 CREATE TABLE public.soul_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.soul_configs ALTER COLUMN id SET (pg_attver=29299400);
+ALTER TABLE ONLY public.soul_configs ALTER COLUMN json SET (pg_attver=29299400);
+ALTER TABLE ONLY public.soul_configs ALTER COLUMN tenant_id SET (pg_attver=29299400);
 
 CREATE TABLE public.soul_history (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.soul_history ALTER COLUMN id SET (pg_attver=29314352);
+ALTER TABLE ONLY public.soul_history ALTER COLUMN json SET (pg_attver=29314352);
+ALTER TABLE ONLY public.soul_history ALTER COLUMN tenant_id SET (pg_attver=29314352);
 
 CREATE TABLE public.source_auth_replay (
     event_id text NOT NULL,
     expires_at timestamp with time zone NOT NULL
 );
+ALTER TABLE ONLY public.source_auth_replay ALTER COLUMN event_id SET (pg_attver=29325864);
+ALTER TABLE ONLY public.source_auth_replay ALTER COLUMN expires_at SET (pg_attver=29325864);
 
 CREATE TABLE public.spend_limit_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.spend_limit_configs ALTER COLUMN id SET (pg_attver=29335808);
+ALTER TABLE ONLY public.spend_limit_configs ALTER COLUMN json SET (pg_attver=29335808);
+ALTER TABLE ONLY public.spend_limit_configs ALTER COLUMN tenant_id SET (pg_attver=29335808);
 
 CREATE TABLE public.sprites_initialization (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.sprites_initialization ALTER COLUMN id SET (pg_attver=29346936);
+ALTER TABLE ONLY public.sprites_initialization ALTER COLUMN json SET (pg_attver=29346936);
+ALTER TABLE ONLY public.sprites_initialization ALTER COLUMN tenant_id SET (pg_attver=29346936);
 
 CREATE TABLE public.suggested_activity_profiles (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.suggested_activity_profiles ALTER COLUMN id SET (pg_attver=29359000);
+ALTER TABLE ONLY public.suggested_activity_profiles ALTER COLUMN json SET (pg_attver=29359000);
+ALTER TABLE ONLY public.suggested_activity_profiles ALTER COLUMN tenant_id SET (pg_attver=29359000);
 
 CREATE TABLE public.superserve_config_epochs (
     id text NOT NULL,
     json jsonb NOT NULL
 );
+ALTER TABLE ONLY public.superserve_config_epochs ALTER COLUMN id SET (pg_attver=29370768);
+ALTER TABLE ONLY public.superserve_config_epochs ALTER COLUMN json SET (pg_attver=29370768);
 
 CREATE TABLE public.superserve_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.superserve_sandbox_bodies ALTER COLUMN id SET (pg_attver=29380744);
+ALTER TABLE ONLY public.superserve_sandbox_bodies ALTER COLUMN json SET (pg_attver=29380744);
+ALTER TABLE ONLY public.superserve_sandbox_bodies ALTER COLUMN tenant_id SET (pg_attver=29380744);
 
 CREATE TABLE public.swarms (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.swarms ALTER COLUMN id SET (pg_attver=29391824);
+ALTER TABLE ONLY public.swarms ALTER COLUMN json SET (pg_attver=29391824);
+ALTER TABLE ONLY public.swarms ALTER COLUMN tenant_id SET (pg_attver=29391824);
 
 CREATE TABLE public.team_members (
     team_id text NOT NULL,
@@ -3405,12 +4277,21 @@ CREATE TABLE public.team_members (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT team_members_role_check CHECK ((role = ANY (ARRAY['member'::text, 'admin'::text])))
 );
+ALTER TABLE ONLY public.team_members ALTER COLUMN team_id SET (pg_attver=29402952);
+ALTER TABLE ONLY public.team_members ALTER COLUMN principal_id SET (pg_attver=29402952);
+ALTER TABLE ONLY public.team_members ALTER COLUMN role SET (pg_attver=29402952);
+ALTER TABLE ONLY public.team_members ALTER COLUMN added_by SET (pg_attver=29402952);
+ALTER TABLE ONLY public.team_members ALTER COLUMN added_at SET (pg_attver=29402952);
+ALTER TABLE ONLY public.team_members ALTER COLUMN tenant_id SET (pg_attver=29402952);
 
 CREATE TABLE public.team_rooms (
     team_id text NOT NULL,
     scope_id text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.team_rooms ALTER COLUMN team_id SET (pg_attver=29420680);
+ALTER TABLE ONLY public.team_rooms ALTER COLUMN scope_id SET (pg_attver=29420680);
+ALTER TABLE ONLY public.team_rooms ALTER COLUMN tenant_id SET (pg_attver=29420680);
 
 CREATE TABLE public.teams (
     team_id text NOT NULL,
@@ -3420,6 +4301,12 @@ CREATE TABLE public.teams (
     created_at bigint NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.teams ALTER COLUMN team_id SET (pg_attver=29433536);
+ALTER TABLE ONLY public.teams ALTER COLUMN name SET (pg_attver=29433536);
+ALTER TABLE ONLY public.teams ALTER COLUMN isolated_in_open SET (pg_attver=29433536);
+ALTER TABLE ONLY public.teams ALTER COLUMN created_by SET (pg_attver=29433536);
+ALTER TABLE ONLY public.teams ALTER COLUMN created_at SET (pg_attver=29433536);
+ALTER TABLE ONLY public.teams ALTER COLUMN tenant_id SET (pg_attver=29433536);
 
 CREATE TABLE public.tenant_external_orgs (
     issuer text NOT NULL,
@@ -3428,6 +4315,11 @@ CREATE TABLE public.tenant_external_orgs (
     provisioned_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+ALTER TABLE ONLY public.tenant_external_orgs ALTER COLUMN issuer SET (pg_attver=29446696);
+ALTER TABLE ONLY public.tenant_external_orgs ALTER COLUMN org_id SET (pg_attver=29446696);
+ALTER TABLE ONLY public.tenant_external_orgs ALTER COLUMN tenant SET (pg_attver=29446696);
+ALTER TABLE ONLY public.tenant_external_orgs ALTER COLUMN provisioned_at SET (pg_attver=29446696);
+ALTER TABLE ONLY public.tenant_external_orgs ALTER COLUMN created_at SET (pg_attver=29446696);
 
 CREATE TABLE public.tenants (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -3435,12 +4327,18 @@ CREATE TABLE public.tenants (
     settings jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT tenants_settings_check CHECK ((jsonb_typeof(settings) = 'object'::text))
 );
+ALTER TABLE ONLY public.tenants ALTER COLUMN id SET (pg_attver=29458176);
+ALTER TABLE ONLY public.tenants ALTER COLUMN created_at SET (pg_attver=29458176);
+ALTER TABLE ONLY public.tenants ALTER COLUMN settings SET (pg_attver=29458176);
 
 CREATE TABLE public.todo_profiles (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.todo_profiles ALTER COLUMN id SET (pg_attver=29473376);
+ALTER TABLE ONLY public.todo_profiles ALTER COLUMN json SET (pg_attver=29473376);
+ALTER TABLE ONLY public.todo_profiles ALTER COLUMN tenant_id SET (pg_attver=29473376);
 
 CREATE TABLE public.user_links (
     alias_id text NOT NULL,
@@ -3451,6 +4349,12 @@ CREATE TABLE public.user_links (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text))
 );
+ALTER TABLE ONLY public.user_links ALTER COLUMN alias_id SET (pg_attver=29484480);
+ALTER TABLE ONLY public.user_links ALTER COLUMN user_id SET (pg_attver=29484480);
+ALTER TABLE ONLY public.user_links ALTER COLUMN evidence SET (pg_attver=29484480);
+ALTER TABLE ONLY public.user_links ALTER COLUMN linked_by SET (pg_attver=29484480);
+ALTER TABLE ONLY public.user_links ALTER COLUMN created_at SET (pg_attver=29484480);
+ALTER TABLE ONLY public.user_links ALTER COLUMN tenant_id SET (pg_attver=29484480);
 
 CREATE TABLE public.users (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -3468,36 +4372,60 @@ CREATE TABLE public.users (
     CONSTRAINT users_kind_check CHECK ((kind = ANY (ARRAY['person'::text, 'app'::text]))),
     CONSTRAINT users_source_check CHECK ((source = ANY (ARRAY['turn'::text, 'invite'::text, 'admin'::text])))
 );
+ALTER TABLE ONLY public.users ALTER COLUMN id SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN primary_alias SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN kind SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN first_seen_at SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN source SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN offboarded_at SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN offboarded_by SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN tenant_id SET (pg_attver=29498560);
+ALTER TABLE ONLY public.users ALTER COLUMN display_name SET (pg_attver=29498560);
 
 CREATE TABLE public.web_activity (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.web_activity ALTER COLUMN id SET (pg_attver=29531632);
+ALTER TABLE ONLY public.web_activity ALTER COLUMN json SET (pg_attver=29531632);
+ALTER TABLE ONLY public.web_activity ALTER COLUMN tenant_id SET (pg_attver=29531632);
 
 CREATE TABLE public.web_ui_state (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.web_ui_state ALTER COLUMN id SET (pg_attver=29543160);
+ALTER TABLE ONLY public.web_ui_state ALTER COLUMN json SET (pg_attver=29543160);
+ALTER TABLE ONLY public.web_ui_state ALTER COLUMN tenant_id SET (pg_attver=29543160);
 
 CREATE TABLE public.webhook_history (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.webhook_history ALTER COLUMN id SET (pg_attver=29554264);
+ALTER TABLE ONLY public.webhook_history ALTER COLUMN json SET (pg_attver=29554264);
+ALTER TABLE ONLY public.webhook_history ALTER COLUMN tenant_id SET (pg_attver=29554264);
 
 CREATE TABLE public.webhooks (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.webhooks ALTER COLUMN id SET (pg_attver=29565416);
+ALTER TABLE ONLY public.webhooks ALTER COLUMN json SET (pg_attver=29565416);
+ALTER TABLE ONLY public.webhooks ALTER COLUMN tenant_id SET (pg_attver=29565416);
 
 CREATE TABLE public.webui_model_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
+ALTER TABLE ONLY public.webui_model_configs ALTER COLUMN id SET (pg_attver=29576528);
+ALTER TABLE ONLY public.webui_model_configs ALTER COLUMN json SET (pg_attver=29576528);
+ALTER TABLE ONLY public.webui_model_configs ALTER COLUMN tenant_id SET (pg_attver=29576528);
 
 ALTER TABLE ONLY public.ack_emoji_picks ALTER COLUMN id SET DEFAULT nextval('public.ack_emoji_picks_id_seq'::regclass);
 
@@ -3758,6 +4686,9 @@ ALTER TABLE ONLY public.fly_deploy_ports
 
 ALTER TABLE ONLY public.fly_peer_claims
     ADD CONSTRAINT fly_peer_claims_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_pkey PRIMARY KEY (tenant_id, id);
@@ -4253,6 +5184,8 @@ CREATE INDEX items_by_turn ON public.items USING btree (tenant_id, turn_id, seq)
 
 CREATE INDEX items_human_prompt ON public.items USING btree (tenant_id, session_id, seq DESC) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind])) AND (hidden IS DISTINCT FROM true) AND (NOT (body @> '{"overheard": true}'::jsonb)) AND (((body ->> 'speakerId'::text) IS NOT NULL) OR (body @> '{"slackReplyReceipt": true}'::jsonb) OR ((kind = 'SteeringMessage'::public.item_kind) AND (author IS NOT NULL))));
 
+CREATE INDEX items_mentions ON public.items USING btree (tenant_id, session_id, created_at) WHERE (body ? 'mentions'::text);
+
 CREATE INDEX items_message_search ON public.items USING gin (tenant_id, search) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind])) AND (variant IS DISTINCT FROM 'files_delivered'::text) AND (text IS NOT NULL));
 
 CREATE UNIQUE INDEX items_one_call_per_kind ON public.items USING btree (tenant_id, session_id, kind, md5(call_id)) WHERE (call_id IS NOT NULL);
@@ -4666,6 +5599,9 @@ ALTER TABLE ONLY public.file_uploads
 
 ALTER TABLE ONLY public.fly_deploy_configs
     ADD CONSTRAINT fly_deploy_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5123,6 +6059,8 @@ ALTER TABLE public.file_uploads ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.fly_deploy_configs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.held_pushes ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.idempotency ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.individual_model_auth_flag ENABLE ROW LEVEL SECURITY;
@@ -5425,6 +6363,8 @@ CREATE POLICY tenant_isolation ON public.file_uploads USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.fly_deploy_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.held_pushes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.idempotency USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.individual_model_auth_flag USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5653,4 +6593,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-persona-access-ask-role', 'bb315d1c12819fbcd5d200623dc2dd7e2813883a9a5d7f0ab81b1194b8599e69');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-held-pushes', '2aa7645feeff8ced8c7f582610bedffe4947454f6b18c88b1811ee5818bf830c');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0031-items-mentions-index', '41ffab6bbe491ca5d492374fffec64ae476edf4919337e94a2c734211ee415ba');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-persona-access-ask-role', 'bb315d1c12819fbcd5d200623dc2dd7e2813883a9a5d7f0ab81b1194b8599e69');

@@ -1247,6 +1247,13 @@ export function rowLead(s: CoreSession, ind: RowIndicators, source = true): Temp
       >${icon(MessageCircleQuestion, 14)}</span
     >`;
   if (ind.working) return workingMark();
+  if (showsUnread(s) && s.mentions)
+    return html`<span
+      class="nav-badge mention-count"
+      role="img"
+      aria-label=${`${s.mentions} unread ${s.mentions === 1 ? "mention" : "mentions"}`}
+      >${s.mentions}</span
+    >`;
   if (showsUnread(s)) return html`<span class="unread-dot" role="img" aria-label="Unread"></span>`;
   if (s.fireAndForget) return fireAndForgetMark();
   if (!source) return nothing;
@@ -1872,6 +1879,7 @@ function applyResolvedSession(updated: CoreSession): void {
           pinned: Boolean(updated.pinned),
           color: updated.color ?? null,
           unread: Boolean(updated.unread),
+          mentions: updated.mentions ?? 0,
         }
       : s,
   );
