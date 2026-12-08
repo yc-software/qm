@@ -20,7 +20,6 @@ const AUD_ROUTES = new Map<string, string>([
   ["POST /v1/connectors/oauth/consent/mint", OAUTH_CONSENT_AUD],
   ["POST /v1/credentials/broker", CREDENTIAL_BROKER_AUD],
   ["GET /v1/auto-pilot/reviews/abc", AUTO_PILOT_REVIEW_AUD],
-  ["GET /v1/auto-pilot/reviews/abc/merge", AUTO_PILOT_REVIEW_AUD],
 ]);
 test("every pinned dedicated-audience route actually resolves in the table", () => {
   for (const key of AUD_ROUTES.keys()) {

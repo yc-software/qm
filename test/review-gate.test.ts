@@ -14,19 +14,17 @@ import { shq } from "../src/util/shell.ts";
 async function core() {
   const reviewed = new Map<string, string | null>();
   const rejected = new Set<string>();
-  const mergeable = new Set<string>();
   const asked: string[] = [];
   const server = createServer((req, res) => {
-    const [id = "", merge] = req.url!.split("/").slice(4);
+    const id = req.url!.split("/").at(-1)!;
     asked.push(`${req.headers["x-agent-capability"]} ${id}`);
-    const known = [reviewed.has(id) && 200, rejected.has(id) && 409].find(Boolean) || 404;
-    const status = merge ? (mergeable.has(id) && 200) || 409 : known;
+    const status = [reviewed.has(id) && 200, rejected.has(id) && 409].find(Boolean) || 404;
     const from = reviewed.get(id);
-    res.writeHead(status, from === undefined || merge ? {} : { "X-Auto-Pilot-From": from ?? "whole-tree" }).end();
+    res.writeHead(status, from === undefined ? {} : { "X-Auto-Pilot-From": from ?? "whole-tree" }).end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   server.unref();
-  return { reviewed, rejected, mergeable, asked, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  return { reviewed, rejected, asked, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
 function computer(home = join(mkdtempSync(join(tmpdir(), "gate-")), "home"), url = "http://127.0.0.1:9") {
@@ -40,7 +38,7 @@ function computer(home = join(mkdtempSync(join(tmpdir(), "gate-")), "home"), url
       return new Promise((resolve) =>
         execFile(
           "sh",
-          ["-c", `exec </dev/null; ${exports.join("")}cd ${shq(h.rootDir)}; bash -c ${shq(command)}`],
+          ["-c", `${exports.join("")}cd ${shq(h.rootDir)}; ${command}`],
           { env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: join(home, "gitconfig") } },
           (error, stdout, stderr) =>
             resolve({ stdout, stderr, code: error ? Number(error.code ?? 1) : 0, timedOut: false }),
@@ -117,30 +115,6 @@ test("a repository's own hooks still run on an armed computer", async () => {
   c.qm.reviewed.set((await c.sh("git -C work rev-parse HEAD")).stdout.trim(), null);
   assert.equal((await c.sh("cd work && git push -q origin main")).code, 0);
   assert.ok((await c.sh("cat pushed")).stdout.includes("refs/heads/main"));
-});
-
-test("gh merges only a commit QM cleared to merge without a human, with the host's head guard, and never through gh api", async () => {
-  const qm = await core();
-  const c = computer(undefined, qm.url);
-  await c.sh(`mkdir -p fake && printf '#!/bin/sh\\necho "real gh $*"\\n' >fake/gh && chmod +x fake/gh`);
-  await installReviewGate(c.sandbox, c.handle);
-  const run = (command: string) => c.sh(`PATH="$HOME/.auto-pilot/bin:$PWD/fake:$PATH"; ${command}`);
-  const refused = async (command: string, why: string) => {
-    const r = await run(command);
-    assert.ok(r.code !== 0 && r.stderr.includes(why), `${command}: ${r.stderr}`);
-  };
-  assert.equal((await run("gh api repos/o/r/pulls/5")).stdout, "real gh api repos/o/r/pulls/5\n");
-  await refused("gh pr merge 5 --squash", "--match-head-commit <reviewed commit>");
-  await refused("gh pr merge 5 --admin --match-head-commit abc", "--admin");
-  await refused("gh pr merge 5 --match-head-commit abc", "commit abc may not merge without a human");
-  await refused("gh api -X PUT repos/o/r/pulls/5/merge -f sha=abc", "never through gh api");
-  await refused("gh api graphql -f query='mutation { mergePullRequest }'", "never through gh api");
-  assert.equal((await run("gh api graphql -f query='{ viewer }'")).code, 0);
-  qm.mergeable.add("abc");
-  assert.equal(
-    (await run("gh pr merge 5 --match-head-commit=abc")).stdout,
-    "real gh pr merge 5 --match-head-commit=abc\n",
-  );
 });
 
 test("a computer that cannot take the gate fails its install", async () => {
