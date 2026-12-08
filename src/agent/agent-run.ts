@@ -1257,7 +1257,9 @@ export function createAgent(opts?: AgentOptions): Agent {
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
       const emoji = reply.content.find((block) => block.type === "text")?.text.trim();
-      return emoji && candidates.includes(emoji) ? emoji : undefined;
+      if (!emoji) return undefined;
+      if (!candidates.includes(emoji)) throw new Error(`ack emoji reply is not a candidate: ${JSON.stringify(emoji)}`);
+      return emoji;
     },
 
     async generateTitle(transcript: string): Promise<string | undefined> {
