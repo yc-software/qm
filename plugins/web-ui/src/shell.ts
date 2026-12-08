@@ -1,10 +1,11 @@
 import { loadMessageTranscript, messageLinkSeq } from "./message-link.ts";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "./browser-errors";
+import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
 import { clearTranscriptCache } from "./transcript-cache";
 import { captureConnectionReturn } from "./connection-return";
-import { renderModelConnectGate } from "./model-connect";
+import "./model-connect";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
   Box,
@@ -15,7 +16,6 @@ import {
   Files,
   Folder,
   Ghost,
-  Inbox as InboxGlyph,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -73,9 +73,7 @@ import {
 } from "./deep-link";
 import {
   adoptRemoteSplit,
-  beginPaneKindDrag,
   drawCanvas,
-  endPaneDrag,
   exitSplitIfActive,
   focusedPaneConversation,
   fetchRemoteSplit,
@@ -124,8 +122,7 @@ import {
   routePersonasHistory,
 } from "./personas";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
-import { openFileById, openFileLink, renderFiles } from "./files";
-import { setScopedSession } from "./session-scope";
+import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
@@ -142,14 +139,7 @@ import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
-import {
-  inboxOpenCount,
-  refreshInbox,
-  renderInbox,
-  resetActiveInboxItem,
-  resetInboxState,
-  routeInboxHistory,
-} from "./inbox";
+import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -164,7 +154,7 @@ import {
 } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
-export { appState, can, type Me, type View } from "./shell-state";
+export { appState, can, type View } from "./shell-state";
 
 let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
@@ -237,7 +227,13 @@ setSigninRequiredHandler((detail) => {
 onExitCanvas(() => exitSplitIfActive());
 
 export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
-export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
+const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
+
+function viewUrlItem(): string | null {
+  if (appState.currentView === "app") return pinnedAppTarget();
+  if (appState.currentView === "files") return linkedFileShown();
+  return null;
+}
 
 export function syncUrlFromState(sessionOverride?: string | null, historyMode: "push" | "replace" = "replace"): void {
   if (navigationInFlight()) return;
@@ -245,13 +241,7 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
-  let next = deepLinkPath(
-    UI_BASE,
-    appState.currentView,
-    sessionId,
-    contextsState.selected,
-    appState.currentView === "app" ? pinnedAppTarget() : null,
-  );
+  let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -341,7 +331,6 @@ function resetSidebarWidth(): void {
 
 const ICON = {
   newChat: Plus,
-  inbox: InboxGlyph,
   chats: MessageSquare,
   contexts: Folder,
   files: Files,
@@ -401,7 +390,7 @@ export async function signOut(): Promise<void> {
   location.href = redirectTo;
 }
 
-export async function exitImpersonation(): Promise<void> {
+async function exitImpersonation(): Promise<void> {
   try {
     await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } });
   } catch {
@@ -555,7 +544,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
   `);
 }
 
-export type AuthGate =
+type AuthGate =
   { kind: "portal" } | { kind: "unreachable" } | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
@@ -701,25 +690,7 @@ function getStartedRow(): TemplateResult | typeof nothing {
   </div>`;
 }
 
-function inboxNavRow(): TemplateResult {
-  const count = inboxOpenCount();
-  return html`<a
-    class="navrow ${appState.currentView === "inbox" ? "active" : ""}"
-    href=${deepLinkPath(UI_BASE, "inbox", null)}
-    data-view="inbox"
-    draggable="true"
-    @dragstart=${(e: DragEvent) => {
-      e.dataTransfer?.setData("application/x-webui-inbox", "all");
-      if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
-      beginPaneKindDrag("inboxView", "all");
-    }}
-    @dragend=${() => endPaneDrag()}
-  >
-    ${icon(ICON.inbox, 17)}<span>Inbox</span>${count > 0 ? html`<span class="nav-badge" aria-label=${`${count} waiting on you`}>${count > 99 ? "99+" : count}</span>` : nothing}
-  </a>`;
-}
-
-export function renderSidebarFooter(): void {
+function renderSidebarFooter(): void {
   if (!footerEl) return;
   render(
     html`
@@ -784,7 +755,7 @@ export function renderSidebarTop(): void {
         @dragleave=${pinDrop.dragleave}
         @drop=${pinDrop.drop}
       >
-        ${getStartedRow()} ${can("inbox") ? inboxNavRow() : nothing}
+        ${getStartedRow()}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
           collapsed: !sidebarOpen,
@@ -937,7 +908,6 @@ function onNavClick(e: Event): void {
   if (pinRow?.dataset.pin) {
     if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
     e.preventDefault();
-    setScopedSession(null);
     openPinnedApp(pinRow.dataset.pin);
     switchView("app");
     closeSidebarOnNarrowView();
@@ -948,7 +918,6 @@ function onNavClick(e: Event): void {
   if (!isView(view)) return;
   if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
   e.preventDefault();
-  setScopedSession(null);
   switchView(view);
   closeSidebarOnNarrowView();
 }
@@ -1121,7 +1090,7 @@ function refreshActiveView(v: View): void {
   }
 }
 
-export function showMainEmpty(text: string): void {
+function showMainEmpty(text: string): void {
   exitSplitIfActive();
   mainConversation().state.host = null;
   if (appState.mainEl)
@@ -1262,6 +1231,7 @@ function updateSidebarToggleLabels(): void {
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
   if (!appState.mainEl) return;
+  hideTooltip();
   replaceChildrenPreservingFocus(appState.mainEl, host);
 }
 
@@ -1356,6 +1326,7 @@ export async function boot(): Promise<void> {
     view: wanted,
     session: wantedSession,
     item: wantedItem,
+    file: wantedFile,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1363,6 +1334,7 @@ export async function boot(): Promise<void> {
       .catch((e: unknown) => {
         reportHandledError("web-ui: app-share", e);
         renderAuthGate({ kind: "unreachable" });
+        showAppShare();
       });
     return;
   }
@@ -1420,7 +1392,10 @@ export async function boot(): Promise<void> {
   clearPortalAttempt();
   if (appState.me.individualModelAuth && !appState.me.modelAuthConnected) {
     shellMounted = false;
-    renderModelConnectGate();
+    render(
+      gateShell(html`<qm-model-connect gate @model-connect-ready=${retryBoot}></qm-model-connect>`),
+      appEl as HTMLElement,
+    );
     return;
   }
   const sessions = refreshSessions({ showLoading: true });
@@ -1437,11 +1412,10 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId, seq) => void openSessionAtMessage(sessionId, seq, undefined, "push"),
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();
-  void refreshInbox({ silent: true });
   const connectedProvider = params.get("status") === "connected" ? params.get("connector") : null;
   if (connectedProvider) markConnectorConnected(connectedProvider);
   const viewIntent = isView(wanted) && canView(wanted) && wanted !== "chats";
@@ -1492,8 +1466,7 @@ export async function boot(): Promise<void> {
         params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
-    const linkedFile = fileLinkTarget(location.href, location.origin, UI_BASE);
-    if (linkedFile) openFileById(linkedFile);
+    if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
   }

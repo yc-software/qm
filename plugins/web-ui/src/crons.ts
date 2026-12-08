@@ -10,7 +10,6 @@ import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
 import { startNewChat } from "./sessions";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
@@ -43,7 +42,7 @@ export interface CronView {
   nextFireAt?: number;
   lastFireNote?: { text: string; at: number; by?: string } | null;
   scopeName?: string;
-  permission?: "read" | "manage";
+  permission?: "read" | "manage" | "retire";
   sharedFrom?: string;
   sharedBy?: string;
   forkedAt?: number;
@@ -203,8 +202,7 @@ function cronStatusLabel(c: CronView): "enabled" | "disabled" | "archived" {
 
 export async function renderCronsPage(): Promise<void> {
   if (appState.currentView !== "crons") return;
-  if (scopedSession.active) cronsScope = scopedSession.active.scopeId;
-  else if (contextsState.selected) {
+  if (contextsState.selected) {
     cronsScope = contextsState.selected;
     contextsState.selected = null;
   } else cronsScope = null;
@@ -280,11 +278,8 @@ function drawCronsPage(): void {
   if (cronsNotice) empty = cronsNotice;
   else if (cronsLoading && cronList.length === 0 && visibleCronList.length === 0) empty = "Loading crons…";
   else if (cronsScope) empty = "No crons in this context.";
-  const scoped = Boolean(scopedSession.active);
-  cronsPageHost.classList.toggle("scoped-view", scoped);
   render(
-    html`${scopedViewTopbar("crons", drawCronsPage)}
-    ${listPageTpl({
+    html`${listPageTpl({
       title: "Crons",
       search: {
         value: cronsSearch,
@@ -371,13 +366,31 @@ function cronPageRow(c: CronView, mine: boolean): TemplateResult {
           <span class="cron-meta-line" ${tip(cronRunSummaryTitle(c))}>${cronRunSummary(c)}</span>
         </span>
       </a>
-      ${canManageCron(c, mine) ? cronRowActions(c) : nothing}
+      ${canManageCron(c, mine) || c.permission === "retire" ? cronRowActions(c) : nothing}
     </div>
   `;
 }
 
+function disableCronButton(c: CronView): TemplateResult {
+  return html`
+    <button
+      class="icon-btn subtle compact"
+      type="button"
+      ${tip("Disable")}
+      aria-label="Disable cron"
+      @click=${() => void setCronEnabled(c.id, false)}
+    >
+      ${icon(Pause, 14)}
+    </button>
+  `;
+}
+
 function cronRowActions(c: CronView): TemplateResult {
-  let stateAction = html`
+  if (c.permission === "retire")
+    return html`<div class="cron-row-actions" aria-label="Cron actions">
+      ${c.enabled && !c.archived ? disableCronButton(c) : nothing}
+    </div>`;
+  let stateAction: TemplateResult = html`
     <button
       class="icon-btn subtle compact"
       type="button"
@@ -401,17 +414,7 @@ function cronRowActions(c: CronView): TemplateResult {
       </button>
     `;
   } else if (c.enabled) {
-    stateAction = html`
-      <button
-        class="icon-btn subtle compact"
-        type="button"
-        ${tip("Disable")}
-        aria-label="Disable cron"
-        @click=${() => void setCronEnabled(c.id, false)}
-      >
-        ${icon(Pause, 14)}
-      </button>
-    `;
+    stateAction = disableCronButton(c);
   }
   return html`
     <div class="cron-row-actions" aria-label="Cron actions">
@@ -485,7 +488,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
                 : nothing
             }
             ${mine ? shareButton({ type: "cron", id: c.id, title: cronTitle(c), owner: c.ownerScopeId }) : nothing}
-            ${manageable ? cronMenu(c) : nothing}
+            ${manageable || c.permission === "retire" ? cronMenu(c) : nothing}
           </div>
         </div>
         <div class="cron-summary">${cronSummaryLine(c)}</div>
@@ -505,7 +508,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
             : nothing
         }
         ${
-          manageable
+          manageable || c.permission === "retire"
             ? nothing
             : html`<div class="cron-banner">Shared from ${cronScopeLabel(c)}. You can view it, but not change it.</div>`
         }
@@ -634,6 +637,12 @@ function cronMenu(c: CronView): TemplateResult {
       ${icon(glyph, 16)}<span class="menu-option-copy"><span class="menu-option-label">${label}</span></span>
     </button>
   `;
+  const pause = c.enabled && !c.archived ? item(Pause, "Pause", () => void setCronEnabled(c.id, false)) : nothing;
+  const shelve = c.archived
+    ? item(RotateCcw, "Unarchive", () => void archiveCron(c.id, false))
+    : item(Archive, "Archive", () => void archiveCron(c.id, true));
+  const manage = html`${item(Sparkles, "Change with QM…", () => editCronWithAgent(c))}
+  ${item(Plus, "New cron", showNewCron)} ${shelve}`;
   return html`<div class="menu-control form-menu-control cron-more" data-align="right" data-drop="down">
     <button
       class="icon-btn menu-button"
@@ -646,13 +655,7 @@ function cronMenu(c: CronView): TemplateResult {
       ${icon(Ellipsis, 18)}
     </button>
     <div class="menu-popover" role="menu" hidden>
-      ${item(Sparkles, "Change with QM…", () => editCronWithAgent(c))} ${item(Plus, "New cron", showNewCron)}
-      ${
-        c.archived
-          ? item(RotateCcw, "Unarchive", () => void archiveCron(c.id, false))
-          : item(Archive, "Archive", () => void archiveCron(c.id, true))
-      }
-      ${item(Trash2, "Delete…", () => showCronDialog("delete", c), true)}
+      ${c.permission === "retire" ? pause : manage} ${item(Trash2, "Delete…", () => showCronDialog("delete", c), true)}
     </div>
   </div>`;
 }

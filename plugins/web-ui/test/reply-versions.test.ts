@@ -58,6 +58,24 @@ test("a superseded chain folds into one work row and its newest reply, with earl
   }
 });
 
+test("an edit of an earlier reply replaces its text in place, with the original behind the footer", async () => {
+  const edit = (seq: number, text: string) =>
+    item("Retraction", { seq, createdAt: at + seq * 1000, targetSeq: 1, body: { action: "edited", text } });
+  const { h, replies, texts } = await rendered([...transcript(), edit(10, "First, revised"), edit(11, "First, final")]);
+  try {
+    assert.deepEqual(replies(), ["First, final", "Second report", "Third report"]);
+    const toggle = document.querySelector<HTMLButtonElement>(
+      '.message-row[data-entry-seqs~="1"] .reply-versions-toggle',
+    )!;
+    toggle.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(texts(".reply-versions-list .thinking-body qm-markdown"), ["First report", "First, revised"]);
+    assert.equal(document.querySelectorAll(".reply-versions-toggle").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
 test("replies without a supersedes marker, or pointing at one that is not loaded, all stay in place", async () => {
   for (const items of [transcript(), transcript(undefined, 404)]) {
     const { h, replies } = await rendered(items);

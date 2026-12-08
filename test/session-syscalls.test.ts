@@ -2,7 +2,6 @@ import { takeSignals } from "./support/build-app.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  createSessionSyscalls,
   isSubagentThreadRef,
   sessionTreeRuns,
   stopSessionTree,
@@ -32,6 +31,7 @@ import {
   recordContext,
   freshSession,
   parentRun,
+  testSessionSyscalls,
 } from "./support/session-syscalls.ts";
 
 test("side chats cannot launch subagents until opened as a full session", async () => {
@@ -242,7 +242,7 @@ test("a message whose running turn ended before the steer landed is replayed as 
   const r = await rig();
   const target = await runningChild(r, r.room, "build");
   const steers: Array<[string, RunSignal]> = [];
-  const api = createSessionSyscalls({
+  const api = testSessionSyscalls({
     ...r,
     steerRun: async (run, signal) => {
       steers.push([run.id, signal]);
@@ -256,7 +256,7 @@ test("a message whose running turn ended before the steer landed is replayed as 
     steers.map(([runId, signal]) => [runId, signal.text, signal.request?.spawned, signal.request?.sessionSenderId]),
     [[target.run.id, "keep going", true, r.room.id]],
   );
-  const refusing = createSessionSyscalls({
+  const refusing = testSessionSyscalls({
     ...r,
     steerRun: async () => ({ sent: true, terminal: true, outcome: "refused" }),
     maxAttempts: 3,
@@ -285,7 +285,7 @@ test("a retried message with the same requestId steers the running turn once", a
 test("an interrupt or a read-only sender's message to a writable running turn starts a turn instead of steering", async () => {
   const r = await rig();
   const target = await runningChild(r, r.room, "build");
-  const readOnly = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const readOnly = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "slack", conversation, actor, readOnly: true },
@@ -307,7 +307,7 @@ test("a Slack bot can't reach a person's running subagent or interrupt a person'
   const target = await runningChild(r, r.room, "build");
   const bot: Principal = { id: "B1", type: "internal", displayName: "Release bot" };
   await r.sessions.addParticipant(target.session.id, bot.id);
-  const fromBot = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const fromBot = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { surface: "slack", conversation, actor: bot, botActor: true },
@@ -343,7 +343,7 @@ async function runningChild(r: Rig, parent: Session, task: string) {
   const session = await freshSession(r.sessions, opened.sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
     request: { ...run.request, runId: run.id },
@@ -359,7 +359,7 @@ test("an interrupt stops only its target's run; the target's own subagent keeps 
   const laneSession = await freshSession(r.sessions, opened.sessionId);
   const laneRun = (await r.runs.inFlightForThread(laneSession.threadRef))[0]!;
   const laneClaim = await r.runs.claimById(laneRun.id, "worker", 60_000);
-  const lane = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const lane = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: laneSession,
     scopeId: scope,
     request: { ...laneRun.request, runId: laneRun.id },
@@ -468,7 +468,7 @@ async function leadOf(r: Rig, p: Awaited<ReturnType<typeof parentRun>>) {
   const session = await freshSession(r.sessions, opened.sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
     request: { ...run.request, runId: run.id },
@@ -509,7 +509,7 @@ test("a user's Stop on the parent leaves its subagent working, and the subagent'
   const [woken] = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(woken!.request.delegatingRunId, p.run.id);
   const wokenClaim = await r.runs.claimById(woken!.id, "worker", 60_000);
-  const wokenApi = createSessionSyscalls(deps).forTurn({
+  const wokenApi = testSessionSyscalls(deps).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...woken!.request, runId: woken!.id },
@@ -537,7 +537,7 @@ async function delegatedLanes(r: Rig, tasks: string[], botActor = false) {
     const session = await freshSession(r.sessions, opened.sessionId);
     const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
     const claim = await r.runs.claimById(run.id, "worker", 60_000);
-    const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
       session,
       scopeId: scope,
       request: { ...run.request, runId: run.id },
@@ -694,7 +694,7 @@ async function claimedChild(r: Rig, sessionId: string) {
   const session = await freshSession(r.sessions, sessionId);
   const run = (await r.runs.inFlightForThread(session.threadRef))[0]!;
   const claimed = await r.runs.claimById(run.id, "worker", 60_000);
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session,
     scopeId: scope,
     request: { ...run.request, runId: run.id },
@@ -881,7 +881,7 @@ test("a user stop suppresses a lane's pending wake even when the stopped run is 
     const lane = await freshSession(r.sessions, opened.sessionId);
     const laneRun = (await r.runs.inFlightForThread(lane.threadRef))[0]!;
     await r.runs.claimById(laneRun.id, "worker", 60_000);
-    const laneApi = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+    const laneApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
       session: lane,
       scopeId: scope,
       request: { ...laneRun.request, runId: laneRun.id },
@@ -914,7 +914,7 @@ test("an undeliverable flagged message is settled without blocking the next one;
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   await r.runs.claimById(childRun.id, "worker", 60_000);
-  const childApi = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
     request: { ...childRun.request, runId: childRun.id },
@@ -971,7 +971,7 @@ test("a child's result is still mailed when its originating run is gone", async 
     sessionId: r.room.threadRef,
     request: { actor, conversation, surface: "slack", deliveryTarget: "D1", origin: { kind: "human" }, text: "go" },
   });
-  const api = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: r.room,
     scopeId: scope,
     request: { ...origin.request, runId: origin.id },
@@ -991,7 +991,7 @@ test("a child's result is still mailed when its originating run is gone", async 
 test("a failed enqueue after an interrupt says the run was stopped and the earlier message withdrawn", async () => {
   const roomy = await rig();
   const target = await runningChild(roomy, roomy.room, "watch");
-  const failing = createSessionSyscalls({
+  const failing = testSessionSyscalls({
     ...roomy,
     runs: {
       ...roomy.runs,
@@ -1043,7 +1043,7 @@ test("a read-only subagent's wake leaves mail without starting a parent turn", a
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   await r.runs.claimById(childRun.id, "worker", 60_000);
-  const childApi = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
     request: { ...childRun.request, runId: childRun.id },
@@ -1064,7 +1064,7 @@ test("the sweep wakes a top-level parent whose turn ended without waking it for 
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   await r.runs.claimById(childRun.id, "worker", 60_000);
-  const childApi = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
     request: { ...childRun.request, runId: childRun.id },
@@ -1099,7 +1099,7 @@ test("a wake that found its parent busy starts one parent turn when that turn en
   const child = await freshSession(r.sessions, opened.sessionId);
   const childRun = (await r.runs.inFlightForThread(child.threadRef))[0]!;
   await r.runs.claimById(childRun.id, "worker", 60_000);
-  const childApi = createSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
+  const childApi = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: child,
     scopeId: scope,
     request: { ...childRun.request, runId: childRun.id },

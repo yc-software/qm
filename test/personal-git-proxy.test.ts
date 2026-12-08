@@ -11,7 +11,9 @@ import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { brokerGitHttp } from "../src/api/git-http-broker.ts";
-import type { BaseCtx } from "../src/api/routes/route.ts";
+import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
+import { credentialRoutes } from "../src/api/routes/credentials.ts";
+import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
@@ -105,4 +107,65 @@ test("a personal GitHub handle reaches github.com through the git proxy for its 
       },
     },
   ]);
+});
+
+test("an armed turn reaches GitHub only through the broker, which calls the API with the person's own token", async () => {
+  const { built, github, execute } = await setup();
+  await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
+  const hosts = Buffer.from(`github.com:\n  oauth_token: gho_${"x".repeat(36)}\n`).toString("base64");
+  const env = await execute(github);
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.equal(claims.autoPilot, true);
+  const guarded = withoutGitHubTokens({
+    handle: "gh:1",
+    resolve: async () => ({ env: [], files: { files: [{ path: "h", contentBase64: hosts }] } as never }),
+  });
+  await assert.rejects(guarded.resolve!(), /auto-pilot keeps raw GitHub tokens off this computer, and gh:1 holds one/);
+  const ghLogin = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "gh",
+      target: ".config/gh/hosts.yml",
+      secret: "github.com:\n  oauth_token: opaque\n",
+    }),
+  );
+  await built.app.turn({
+    surface: "test",
+    actor,
+    conversation: { kind: "dm", threadRef: "dm:U1:git" },
+    text: `!execute ${JSON.stringify({ command: "echo git", credentials: [ghLogin] })}`,
+  } as TurnRequest);
+  const refused = (await built.errors.list(testTenant)).map((error) => error.message).join("\n");
+  assert.ok(refused.includes(`keeps raw GitHub tokens off this computer, and ${ghLogin} holds one`), refused);
+  const fetched: string[] = [];
+  const deps = {
+    ...testCore(),
+    keychain: built.keychain,
+    brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
+      fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
+      return { status: 200, text: async () => "{}" };
+    },
+  } as unknown as ServerDeps;
+  const broker = async (method: string, url: string, body?: string) => {
+    let status = 0;
+    const res = {
+      writeHead: (s: number) => (status = s),
+      getHeader: () => undefined,
+      setHeader: () => {},
+      end: () => {},
+    };
+    await credentialRoutes[0]!.handle({
+      res,
+      deps,
+      tenant: testTenant,
+      capability: claims,
+      body: { credential: github, method, url, ...(body ? { body } : {}) },
+    } as unknown as ApiCtx);
+    return status;
+  };
+  assert.equal(await broker("GET", "https://api.github.com/user"), 200);
+  const merge = "https://api.github.com/repos/acme/repo/pulls/1/merge";
+  assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
+  assert.deepEqual(fetched, ["GET https://api.github.com/user Bearer ghp-owner-token"]);
 });

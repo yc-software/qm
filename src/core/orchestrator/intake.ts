@@ -20,7 +20,7 @@ import {
   type materializeInbound,
 } from "../attachments.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
-import { senderNote } from "./prompt-blocks.ts";
+import { clientLine, senderNote } from "./prompt-blocks.ts";
 import { isScreenableTextAttachment } from "./turn-helpers.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
@@ -46,7 +46,7 @@ export function senderLine(
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
   const named = !!said.trim() && (turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId));
-  return senderNote(named ? speakerName(speaker, nameOf) : undefined, speaker.origin.id);
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined);
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {
@@ -189,7 +189,15 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
     let said =
       request?.sessionSenderId && request.text.trim()
         ? midTurnSessionMessage(request.text, request.sessionSenderId === session.parentSessionId)
-        : [speakerLine(speaker, text), text].filter(Boolean).join("\n");
+        : [
+            speakerLine(speaker, text),
+            request?.clientSurface
+              ? clientLine({ client: request.clientSurface, desktopName: request.desktopName })
+              : "",
+            text,
+          ]
+            .filter(Boolean)
+            .join("\n");
     const screened = [
       wordsToScreen(said, speaker, actor.id),
       ...(request?.inboundNotes ?? []),

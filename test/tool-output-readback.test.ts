@@ -34,7 +34,7 @@ test("reading a parked tool output copies the full text onto the computer for ex
   const { tc, written } = readBack({ text: full });
   const read = await tc.read("tool-output/toolu_1");
   assert.deepEqual(written, [["tool-output/toolu_1", full]]);
-  assert.match(String(read.content), /copied the full output \(\d+ chars\) to tool-output\/toolu_1 on the computer/);
+  assert.match(String(read.content), /output \(\d+ chars\) to \/workspace\/tool-output\/toolu_1 on the computer/);
   assert.ok(String(read.content).length < 300);
 });
 

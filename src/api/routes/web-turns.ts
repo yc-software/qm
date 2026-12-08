@@ -4,6 +4,7 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
+import { isSharedChat } from "../../sessions/shared-chat.ts";
 import type { TurnRequest } from "../../types.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
@@ -50,7 +51,9 @@ async function resolveWebConversation(
   const inbox = `web:${user}:inbox`;
   if (/^web:.+:inbox$/.test(threadRef) && threadRef !== inbox)
     return { error: "forbidden_thread", message: "this conversation can only be continued from its own context" };
-  const conversation = conversationForScope(threadRef, scope, channelName);
+  const conversation: WebConversation | null = (await ctx.app.entersSharedChat(threadRef))
+    ? { kind: "group", channelRef: threadRef, threadRef }
+    : conversationForScope(threadRef, scope, channelName);
   if (!conversation || (threadRef === inbox && conversation.kind !== "dm"))
     return {
       error: "forbidden_scope",
@@ -229,7 +232,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ephemeral ||
       !freshWebThread(threadRef, user) ||
       ctx.actor?.imp ||
-      (await ctx.deps.sessions.getByThread(threadRef).then((s) => s?.ephemeral || s?.sideChat)))
+      (await ctx.deps.sessions
+        .getByThread(threadRef)
+        .then((s) => s?.ephemeral || s?.sideChat || (s && isSharedChat(s)))))
   )
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
@@ -251,6 +256,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
+    ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(p.midTurn ? { midTurn: p.midTurn } : {}),
   } as TurnRequest);

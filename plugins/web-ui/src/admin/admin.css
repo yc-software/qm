@@ -576,13 +576,6 @@
 #app-view .empty {
   padding: 10px 0;
 }
-#app-view .loadingline {
-  color: var(--muted-foreground);
-  padding: 18px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--card);
-}
 #app-view .pager {
   display: flex;
   align-items: center;
@@ -939,6 +932,53 @@
   flex-wrap: wrap;
   margin-top: 5px;
 }
+/* OAuth apps: the AI access list's rounded card, rule-divided rows and logo tile. */
+#app-view .oauth-app-list {
+  overflow: hidden;
+}
+#app-view .oauth-app-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 14px 18px;
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
+}
+#app-view .oauth-app-row:first-child {
+  border-top: 0;
+}
+#app-view .oauth-app-row.is-editing {
+  background: color-mix(in srgb, var(--foreground) 3.5%, transparent);
+}
+#app-view .oauth-app-row > .connector-logo {
+  align-self: flex-start;
+}
+#app-view .oauth-app-row > .credential-main {
+  flex: 1;
+}
+#app-view .oauth-app-row .credential-title strong {
+  font-size: var(--font-14);
+  font-weight: 500;
+}
+#app-view .oauth-app-row .credential-main > .hint {
+  margin: 2px 0 0;
+  font-size: var(--font-12-5);
+}
+#app-view .oauth-app-row .credential-badges {
+  margin-top: 6px;
+}
+#app-view #view-connectors .badge {
+  display: inline-flex;
+  padding: 2px 8px;
+  font-size: var(--font-12-5);
+  font-weight: 500;
+  line-height: 1.4;
+}
+#app-view .oauth-app-row > .credential-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 #app-view .sc-form-head {
   display: flex;
   align-items: center;
@@ -1051,6 +1091,9 @@
   border-radius: 6px;
   cursor: pointer;
   font-size: var(--font-13);
+}
+#app-view .sc-picker-item + .sc-picker-item {
+  margin-top: 2px;
 }
 #app-view .sc-picker-item:hover {
   background: var(--secondary);
@@ -1369,6 +1412,14 @@
   }
   #app-view .credential-actions {
     justify-content: flex-start;
+  }
+  #app-view .oauth-app-row {
+    flex-wrap: wrap;
+    padding-inline: 14px;
+  }
+  #app-view .oauth-app-row > .credential-actions {
+    flex-basis: 100%;
+    padding-left: 42px;
   }
   #app-view .soul-diff {
     grid-template-columns: 1fr;

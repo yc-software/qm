@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cronIdOf, sessionCategory, sessionOrigin } from "../src/sessions/session-store.ts";
 import { parseSessionWakeRef } from "../src/api/routes/admin/origins.ts";
-import { scopeId } from "../src/types.ts";
+import { personalScope, scopeId } from "../src/types.ts";
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
 import { assertSpendRollupParity } from "./support/spend-rollup-parity.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 
 test("sessionOrigin classifies trigger threads by prefix", () => {
@@ -591,7 +592,8 @@ test(`removing a participant clears their view; re-adding starts fresh`, async (
   const scope = scopeId("personal", "U1");
   const s = await store.getOrCreateByThread("dm:D1", "dm", scope);
   await store.addParticipant(s.id, "U1");
-  await store.updateParticipantView(s.id, "U1", { title: "My name", archived: true, pinned: true, color: "#3b82f6" });
+  await store.updateParticipantView(s.id, "U1", { title: "My name", archived: true, color: "#3b82f6" });
+  await store.pinSession(testTenant, personalScope("U1"), s.id, "U1");
 
   await store.removeParticipant(s.id, "U1");
   assert.equal(
@@ -645,7 +647,8 @@ test(`updateParticipantView pin/color is per-participant and clears`, async () =
   assert.ok(!before.pinned);
   assert.equal(before.color ?? null, null);
 
-  await store.updateParticipantView(s.id, "U1", { pinned: true, color: "#ef4444" });
+  await store.updateParticipantView(s.id, "U1", { color: "#ef4444" });
+  await store.pinSession(testTenant, personalScope("U1"), s.id, "U1");
   const u1 = (await store.listByParticipant("U1")).find((x) => x.id === s.id)!;
   assert.equal(u1.pinned, true);
   assert.equal(u1.color, "#ef4444");
@@ -654,7 +657,8 @@ test(`updateParticipantView pin/color is per-participant and clears`, async () =
   assert.ok(!u2.pinned, "one participant's pin never pins the thread for another");
   assert.equal(u2.color ?? null, null, "one participant's color never colors it for another");
 
-  await store.updateParticipantView(s.id, "U1", { pinned: false, color: null });
+  await store.updateParticipantView(s.id, "U1", { color: null });
+  await store.unpinSession(testTenant, personalScope("U1"), s.id);
   const u1b = (await store.listByParticipant("U1")).find((x) => x.id === s.id)!;
   assert.ok(!u1b.pinned);
   assert.equal(u1b.color ?? null, null);
@@ -782,5 +786,13 @@ test("deleteSessionIfEmpty refuses after entries land, and a discarded session t
     store.append({ sessionId: empty.id }, { kind: "UserMessage" }),
     /foreign key/,
     "a late writer cannot append after the discard",
+  );
+});
+
+test("previews show id mentions by name", async () => {
+  const { userMessagePreview } = await import("../src/sessions/session-store.ts");
+  assert.equal(
+    userMessagePreview("hi <@carol@example.com|Carol Demo>, see <@U1> and <https://x.example|x>"),
+    "hi @Carol Demo, see @U1 and <https://x.example|x>",
   );
 });

@@ -10,6 +10,48 @@ export function badge(text: unknown, kind = "", title = "") {
 
 export const empty = (text: unknown) => html`<p class="empty">${text}</p>`;
 
+const SPREAD = [1, 0.7, 0.86, 0.6, 0.94, 0.76, 0.66, 0.9];
+
+const bone = (width: number) =>
+  html`<span class="bone" aria-hidden="true" style=${`width: ${Math.max(2, Math.round(width))}ch`}></span>`;
+
+const boneOf = (width: number, i: number) => bone(width * SPREAD[i % SPREAD.length]!);
+
+const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+export const skeleton = (label: string, body: unknown) =>
+  html`<span class="skeleton-label" role="status">${label}</span>
+    <div class="skeleton" aria-hidden="true">${body}</div>`;
+
+export const skeletonCard = () =>
+  card(
+    bone(14),
+    bone(48),
+    range(3).map((i) => html`<p>${boneOf(64, i)}</p>`),
+  );
+
+export const skeletonCards = (label: string, count = 2) => skeleton(label, range(count).map(skeletonCard));
+
+export const skeletonTable = (headers: unknown[], rows = 10, options: { wrapClass?: string } = {}) =>
+  table(
+    headers,
+    range(rows).map((r) => headers.map((_, c) => ({ node: boneOf(12, r + c * 3) }))),
+    "",
+    undefined,
+    options,
+  );
+
+export const skeletonList = (rows = 10) =>
+  html`<div class="dense-list">
+    ${range(rows).map(
+      (i) =>
+        html`<div class="dense-row">
+          <span class="dense-name">${boneOf(18, i)}</span><span class="dense-preview">${boneOf(44, i + 3)}</span
+          ><span class="dense-time">${boneOf(7, i + 5)}</span>
+        </div>`,
+    )}
+  </div>`;
+
 export const stacked = (primary: unknown, secondary: unknown) =>
   html`<div>
     <div class="primaryline">${primary}</div>

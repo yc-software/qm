@@ -62,7 +62,7 @@ an **event pump** (`arga.ts:startEventPump`) that polls the twin's `/admin/event
 delivers each recorded event — signed, per-channel FIFO — to the instance's receiver. The
 pump also papers over two twin fidelity gaps: it stamps the missing `channel_type` and
 synthesizes the `app_mention` twin of a bot-mentioning `message` event (real Slack sends
-both; the plugin only dispatches channel mentions from `app_mention`). The twin is a stand-in, not real Slack: QA a Slack-facing change on a pool app in a real development Slack workspace ("## Run locally") before merge.
+both; the plugin only dispatches channel mentions from `app_mention`). A twin run counts as Prod-like QA for a Slack-facing change; a change that depends on something the twin does not reproduce still needs a pool app in a real development Slack workspace ("## Run locally").
 
 Run locally (Free-tier keys cap the twin at 10 minutes — enough for `@smoke`):
 
@@ -219,6 +219,9 @@ required tests. Empty, unknown, and duplicate provider names are rejected.
 
 Each check creates an isolated sandbox, makes it the default only for its fresh
 test channel, and asks the agent to execute a nonce command on its explicit ID.
+The command first has git print a hooks path it is given through the review
+gate's `GIT_CONFIG_COUNT` variables, so a provider image whose git ignores them
+(older than 2.31) fails qualification before the gate would refuse to install there.
 The assertion requires a correlated tool call and result with exit code zero,
 no timeout, and exact stdout. Agent reply text cannot satisfy it. Cleanup clears
 the test channel default and retires its named test resources, including failed

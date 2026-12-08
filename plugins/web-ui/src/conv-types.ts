@@ -170,6 +170,7 @@ export interface ComposerSurface {
   fillSuggestedPrompt(prompt: string, agent: Agent): void;
   sendSuggestedPrompt(prompt: string, agent: Agent): Promise<void>;
   readyToSend(): boolean;
+  keyboardApproval(): (() => void) | null;
   sendText(text: string, agent: Agent): Promise<void>;
   resizeComposer(): void;
   currentModelOption(): ModelOption | undefined;

@@ -50,6 +50,7 @@ export interface TriggerSpec extends Pick<
   | "fastMode"
   | "attachments"
   | "infrequentCron"
+  | "modelAccount"
   | "memoryNotebookOnly"
   | "botActor"
   | "approval"
@@ -147,13 +148,9 @@ async function actorMayReadScope(
     return kind !== "group" && kind !== "channel" ? { ok: true } : { ok: false, note: MEMBERSHIP_SKIP_NOTE };
   if (kind === "group") {
     if (await isVisible(deps.directory, actorId, { kind: "group", groupId: ref })) return { ok: true };
-    if (snapshotGap) {
-      if (await participatesInScope(deps, actorId, scope)) return { ok: true };
-      return { ok: false, note: UNKNOWN_HOME_SKIP_NOTE };
-    }
     const known = await deps.directory.groupMembership?.(ref, actorId).catch(() => undefined);
     if (known === undefined && (await participatesInScope(deps, actorId, scope))) return { ok: true };
-    return { ok: false, note: MEMBERSHIP_SKIP_NOTE };
+    return { ok: false, note: snapshotGap && known === undefined ? UNKNOWN_HOME_SKIP_NOTE : MEMBERSHIP_SKIP_NOTE };
   }
   if (kind !== "channel") return { ok: true };
   const isPrivate = await deps.directory.channelPrivacy?.(ref);
@@ -338,6 +335,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.personaId ? { personaId: spec.personaId } : {}),
       ...(spec.botActor ? { botActor: true } : {}),
       ...(spec.infrequentCron ? { infrequentCron: true } : {}),
+      ...(spec.modelAccount ? { modelAccount: spec.modelAccount } : {}),
       ...(spec.runtime ? { model: spec.runtime.modelId } : {}),
       ...turnModelOptions({
         automated: true,

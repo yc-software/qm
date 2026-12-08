@@ -316,7 +316,9 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.equal(claims.actorId, "U_SPEAKER", "the link token is bound to the speaker, not the turn's actor");
 
     assert.equal((await getForm(dropId, "U_A", t)).status, 403, "the minting turn's actor cannot open it");
-    assert.equal((await getForm(dropId, "U_SPEAKER", t)).status, 200, "the speaker it was minted for can");
+    const speakerForm = await getForm(dropId, "U_SPEAKER", t);
+    assert.equal(speakerForm.status, 200, "the speaker it was minted for can");
+    assert.ok((await speakerForm.text()).includes("Requested by U_A"), "the form names who asked");
 
     const redeemRes = await redeem(dropId, { secret: "lin_from_speaker" }, "U_SPEAKER", t);
     assert.equal(redeemRes.status, 200);
@@ -343,6 +345,7 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     const csp = form.headers.get("content-security-policy") ?? "";
     assert.ok(csp.includes(`'sha256-${createHash("sha256").update(script).digest("base64")}'`), csp);
     assert.ok(csp.includes("frame-ancestors 'none'"), "the form can't be framed");
+    assert.equal(form.headers.get("cross-origin-opener-policy"), "same-origin");
     assert.match(html, /stripe/);
     assert.match(html, /charge the test card/);
     assert.match(html, /['"]\/drop\/['"]/);
@@ -367,6 +370,28 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
 
     assert.equal((await redeem(dropId, { secret: "sk_test_again" }, "U_A", t)).status, 404);
     assert.equal((await getForm(dropId, "U_A", t)).status, 404, "the form 404s once the drop is redeemed");
+  });
+
+  it("the form shows where the credential goes and what it replaces", async () => {
+    const cap = await capFor("U_A", scopeId("channel", "C1"));
+    const body = { service: "acme", purpose: "p", envKey: "ACME_KEY", host: "api.acme.example" };
+    const mint = async () =>
+      (await (await post("/v1/keychain/drops", body, cap)).json()) as { dropId: string; formPath: string };
+    const first = await mint();
+    const html = await (await getForm(first.dropId, "U_A", linkToken(first.formPath))).text();
+    for (const line of [
+      "It is only sent to <code>api.acme.example</code>.",
+      "Everyone in #drops can use it until you revoke it.",
+    ])
+      assert.ok(html.includes(line), line);
+    assert.ok(!html.includes("It replaces"), "nothing to replace yet");
+    assert.equal((await redeem(first.dropId, { secret: "k1" }, "U_A", linkToken(first.formPath))).status, 200);
+    const second = await mint();
+    const again = await (await getForm(second.dropId, "U_A", linkToken(second.formPath))).text();
+    assert.ok(
+      again.includes("It replaces your <code>acme</code> credential saved"),
+      "a second drop warns it overwrites",
+    );
   });
 
   it("DM mint → redeem saves the credential under the owner with NO grant (own scope)", async () => {

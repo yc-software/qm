@@ -164,6 +164,7 @@ export interface ChildIsolation {
 
 export interface SpawnMeta {
   surfaceOrigin?: TurnSurfaceOrigin;
+  personaId?: string;
   surfaceTools?: boolean;
   liveReplies?: boolean;
   gatewayContext?: GatewayContext;
@@ -203,6 +204,7 @@ export interface Session {
   pinned?: boolean;
   color?: string;
   unread?: boolean;
+  mentions?: number;
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
@@ -443,6 +445,7 @@ export interface ClientToolResult {
 
 export interface TurnRequest {
   desktopClientId?: string;
+  desktopName?: string;
   clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -471,6 +474,7 @@ export interface TurnRequest {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
+  modelAccount?: "company";
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;

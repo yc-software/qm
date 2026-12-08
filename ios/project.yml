@@ -57,6 +57,7 @@ targets:
       path: QM/Info.plist
       properties:
         UIBackgroundModes: [audio, voip]
+        CADisableMinimumFrameDurationOnPhone: true
         NSCameraUsageDescription: QM uses the camera when you take a photo to attach to a conversation.
         QMBaseURL: $(QM_BASE_URL)
         QMAPSEnvironment: $(APS_ENVIRONMENT)

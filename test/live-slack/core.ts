@@ -136,6 +136,10 @@ export class CoreClient {
     return this.request("GET", `/v1/admin/errors?scope=${encodeURIComponent(this.orgScope)}`);
   }
 
+  putScopeResource(resource: string, body: Record<string, unknown>): Promise<unknown> {
+    return this.request("PUT", `/v1/admin/scopes/${encodeURIComponent(this.orgScope)}/${resource}`, body);
+  }
+
   resolveDirectory(q: string): Promise<{ members: Array<{ principalId: string; displayName: string }> }> {
     return this.request("GET", `/v1/admin/directory?q=${encodeURIComponent(q)}`);
   }

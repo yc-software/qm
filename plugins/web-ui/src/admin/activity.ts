@@ -1,6 +1,17 @@
 import { html, render } from "lit";
 import { fieldSelect, relTime } from "../ui.ts";
-import { bareCard, empty, pageHeader, pager, stacked, table, type Header } from "./shared.ts";
+import {
+  bareCard,
+  empty,
+  pageHeader,
+  pager,
+  skeleton,
+  skeletonCard,
+  skeletonTable,
+  stacked,
+  table,
+  type Header,
+} from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 
 type Row = Record<string, any>;
@@ -41,9 +52,9 @@ export const when = (ts: number) =>
 export const plural = (n: number, one: string, many = one + "s") =>
   `${Number(n || 0).toLocaleString()} ${Number(n || 0) === 1 ? one : many}`;
 
-export async function load(page: AdminPage, path: string, header: Header) {
+export async function load(page: AdminPage, path: string, header: Header, placeholder: unknown = skeletonCard()) {
   const paint = (body: unknown) => render(html`${pageHeader(header)}${body}`, page.host);
-  paint(html`<div class="loadingline">Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…</div>`);
+  paint(skeleton(`Loading ${(VIEW_TITLE[page.view] || page.view).toLowerCase()}…`, placeholder));
   const r = await page.api("GET", path);
   if (!page.current()) return null;
   if (r.ok) return r.data ?? {};
@@ -54,6 +65,13 @@ export async function load(page: AdminPage, path: string, header: Header) {
 }
 
 const ERRORS_PAGE = 50;
+const scopeColumn = (all: boolean) => (all ? ["Scope"] : []);
+const HEADERS: Record<string, (all: boolean) => string[]> = {
+  errors: (all) => ["Category", "Code", "Message", ...scopeColumn(all), "Session", "Time"],
+  audit: (all) => ["Admin", "Action", "Resource", ...scopeColumn(all), "Time"],
+  egress: (all) => ["Host", "Status", "Source", ...scopeColumn(all), "Principal", "Detail", "Time"],
+};
+const errorsWrap = (all: boolean) => "errors-table " + (all ? "errors-all" : "errors-scoped");
 
 export async function mount(page: AdminPage) {
   const rows = await scopeRows(page);
@@ -65,7 +83,9 @@ export async function mount(page: AdminPage) {
     page.view === "errors"
       ? `/api/errors?${scope}&limit=${ERRORS_PAGE}&offset=${offset}`
       : `/api/${page.view}?${scope}`;
-  const data = await load(page, path, header);
+  const all = orgWide(page);
+  const wrapClass = page.view === "errors" ? errorsWrap(all) : undefined;
+  const data = await load(page, path, header, bareCard(skeletonTable(HEADERS[page.view]!(all), 12, { wrapClass })));
   if (!data) return;
   const [count, body] = ({ errors, audit, egress } as Record<string, typeof errors>)[page.view]!(page, data);
   render(html`${pageHeader({ ...header, count })}${body}`, page.host);
@@ -79,7 +99,7 @@ function errors(page: AdminPage, data: Row): [string, unknown] {
     page.go(page.href("errors", { scope: page.scope, page: n })),
   );
   const content = table(
-    ["Category", "Code", "Message", ...(all ? ["Scope"] : []), "Session", "Time"],
+    HEADERS.errors!(all),
     rows.map((e) => {
       const scope = /^(personal|channel|team|org|group):.+/.test(e.scopeLabel || "") ? e.scopeLabel : null;
       const text = e.message || "(no message)";
@@ -105,7 +125,7 @@ function errors(page: AdminPage, data: Row): [string, unknown] {
     }),
     all ? "No errors recorded." : "No errors recorded for this scope.",
     undefined,
-    { wrapClass: "errors-table " + (all ? "errors-all" : "errors-scoped") },
+    { wrapClass: errorsWrap(all) },
   );
   return [plural(total, "error"), html`${pages}${bareCard(content)}${pages}`];
 }
@@ -114,7 +134,7 @@ function audit(page: AdminPage, data: Row): [string, unknown] {
   const all = orgWide(page);
   const events: Row[] = data.events || [];
   const content = table(
-    ["Admin", "Action", "Resource", ...(all ? ["Scope"] : []), "Time"],
+    HEADERS.audit!(all),
     events.map((e) => [
       {
         node: html`<span title=${e.principalId}
@@ -171,7 +191,7 @@ function egress(page: AdminPage, data: Row): [string, unknown] {
     plural(sources.firewall ?? 0, "firewall request"),
   ].join(" · ");
   const content = table(
-    ["Host", "Status", "Source", ...(all ? ["Scope"] : []), "Principal", "Detail", "Time"],
+    HEADERS.egress!(all),
     rows.map((r) => [
       { text: r.host, cls: "mono" },
       { node: egressStatus(r) },

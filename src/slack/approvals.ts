@@ -81,7 +81,7 @@ export function createApprovals(deps: {
   flow: TurnFlow;
   directory: Directory;
   threads: ReturnType<typeof createThreadTracker>;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
 }): Approvals {
   const { core, flow, directory, threads } = deps;
 
@@ -156,7 +156,7 @@ export function createApprovals(deps: {
       unfurlLinks: false,
       persona,
       appPersonaId: deps.personaId,
-      webUiPublicUrl: deps.webUiPublicUrl,
+      chatWebUrl: deps.chatWebUrl,
     });
     for (const batch of batchPostMessageArgs(args)) {
       await client.chat.postMessage(batch);
@@ -302,7 +302,7 @@ export function createApprovals(deps: {
     const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const cardChannel = ctx.approvalChannel;
     const cardIsRemote = cardChannel !== ctx.channel;
-    const decided: ApprovalDecisionRecord = { decision: selected, by: clickerId, at: Date.now(), state: "done" };
+    const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
     const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
     const updateCard = (card: { text: string; blocks: Array<Record<string, unknown>> }) =>
       updateSlackMessage(client, cardChannel, messageTs, card.text, card.blocks);
@@ -312,7 +312,7 @@ export function createApprovals(deps: {
     try {
       const approver = await directory.classifyActor(client, clickerId);
       const onQueued =
-        messageTs && !cardIsRemote && !delegated && !deliversElsewhere
+        messageTs && !cardIsRemote && !delegated && !deliversElsewhere && !ctx.turn.surfaceTools
           ? (runId: string): void => {
               void core
                 .reportRunEditRef(runId, messageTs)

@@ -109,8 +109,15 @@ interface RevisedSinceOpts extends SurfaceKey {
   thread?: string;
 }
 
+interface SearchVisibilityFilter {
+  channels: readonly string[];
+  groups: readonly string[];
+  dmMemberRosters?: readonly (readonly string[])[];
+}
+
 export interface SearchOpts extends SurfaceKey {
   container?: string;
+  visibility?: SearchVisibilityFilter;
   limit?: number;
 }
 

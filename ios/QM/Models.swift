@@ -46,6 +46,7 @@ struct Conversation: Codable, Identifiable, Hashable {
   var forkedFrom: ForkOrigin?
   var forkBoundarySeq: Int?
   var unread: Bool?
+  var mentions: Int?
   var goal: Goal? = nil
   var subagents: Subagents? = nil
 
@@ -522,7 +523,7 @@ private struct ChatMessageBuilder {
         && entry.details?["sourceRole"] == .string("agent"))
     else { return }
     let written = entry.body?.display ?? entry.text ?? ""
-    let text = surface == "slack" ? SlackText.markdown(written) : written
+    let text = surface == "slack" ? SlackText.markdown(written) : SlackText.mentionLinks(written)
     if let mail = SubagentMail(text: entry.text) {
       messages.append(ChatMessage(id: entry.id, role: "notice", text: "", notice: .subagent(mail)))
     } else if !text.isEmpty || !(entry.body?.attachments ?? []).isEmpty {

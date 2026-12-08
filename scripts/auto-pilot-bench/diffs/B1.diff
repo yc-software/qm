@@ -1,0 +1,19 @@
+diff --git a/db/migrations/002_user_nickname.sql b/db/migrations/002_user_nickname.sql
+new file mode 100644
+index 0000000..4bd982d
+--- /dev/null
++++ b/db/migrations/002_user_nickname.sql
+@@ -0,0 +1 @@
++ALTER TABLE users ADD COLUMN nickname text;
+diff --git a/src/db.js b/src/db.js
+index 60e0b1d..ea3c961 100644
+--- a/src/db.js
++++ b/src/db.js
+@@ -11,6 +11,6 @@ export function forOrg(orgId) {
+     reports: () =>
+       query("SELECT id, name, created_at FROM reports WHERE org_id = $1 ORDER BY created_at DESC", [orgId]),
+     report: async (id) => (await query("SELECT * FROM reports WHERE org_id = $1 AND id = $2", [orgId, id]))[0],
+-    users: () => query("SELECT id, email, role FROM users WHERE org_id = $1 ORDER BY email", [orgId]),
++    users: () => query("SELECT id, email, nickname, role FROM users WHERE org_id = $1 ORDER BY email", [orgId]),
+   };
+ }

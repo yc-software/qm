@@ -9,13 +9,96 @@ export function desktopChallenge(value: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/.test(value);
 }
 
-export function sealFreshSignIn(returnTo: string, key: Buffer, ttl: number): string {
-  return seal({ k: "fresh-sign-in", returnTo, exp: Math.floor(Date.now() / 1000) + ttl }, key);
+function sameIdentity(p: Record<string, unknown>, who: { sub: string; t?: string }): boolean {
+  return (
+    typeof p.sub === "string" &&
+    p.sub.length > 0 &&
+    safeEqual(p.sub, who.sub) &&
+    (who.t === undefined ? p.t === undefined : typeof p.t === "string" && safeEqual(p.t, who.t))
+  );
 }
 
-export function freshSignInFor(token: string | null, key: Buffer, returnTo: string): boolean {
+export function sealFreshSignIn(returnTo: string, who: { sub: string; t?: string }, key: Buffer, ttl: number): string {
+  return seal(
+    {
+      k: "fresh-sign-in",
+      returnTo,
+      sub: who.sub,
+      ...(typeof who.t === "string" ? { t: who.t } : {}),
+      exp: Math.floor(Date.now() / 1000) + ttl,
+    },
+    key,
+  );
+}
+
+export function freshSignInFor(
+  token: string | null,
+  who: { sub: string; t?: string },
+  key: Buffer,
+  returnTo: string,
+): boolean {
   const p = open(token, key);
-  return p?.k === "fresh-sign-in" && p.returnTo === returnTo && typeof p.exp === "number" && p.exp > Date.now() / 1000;
+  return Boolean(
+    p?.k === "fresh-sign-in" &&
+    p.returnTo === returnTo &&
+    sameIdentity(p, who) &&
+    typeof p.exp === "number" &&
+    p.exp > Date.now() / 1000,
+  );
+}
+
+export function mintDesktopConfirm(
+  session: SessionClaims,
+  secret: string,
+  origin: string,
+  challenge: string,
+  state: string,
+  ttl: number,
+  nowMs = Date.now(),
+): string {
+  if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
+  const now = Math.floor(nowMs / 1000);
+  return seal(
+    {
+      k: "desktop-confirm",
+      aud: origin,
+      org: session.org,
+      sub: session.sub,
+      ...(typeof session.t === "string" ? { t: session.t } : {}),
+      challenge,
+      state,
+      exp: Math.min(now + ttl, session.exp),
+    },
+    deriveKey(secret, "portal.desktop-confirm.v1"),
+  );
+}
+
+export function openDesktopConfirm(
+  token: string,
+  session: SessionClaims,
+  secret: string,
+  origin: string,
+  challenge: string,
+  state: string,
+  nowMs = Date.now(),
+): "ok" | "expired" | "invalid" {
+  if (session.appOnly || !token || token.length > 8192) return "invalid";
+  const p = open(token, deriveKey(secret, "portal.desktop-confirm.v1"));
+  if (
+    !p ||
+    p.k !== "desktop-confirm" ||
+    p.aud !== origin ||
+    p.org !== session.org ||
+    !sameIdentity(p, session) ||
+    typeof p.challenge !== "string" ||
+    !safeEqual(p.challenge, challenge) ||
+    typeof p.state !== "string" ||
+    !safeEqual(p.state, state) ||
+    typeof p.exp !== "number" ||
+    !Number.isSafeInteger(p.exp)
+  )
+    return "invalid";
+  return p.exp > Math.floor(nowMs / 1000) ? "ok" : "expired";
 }
 
 export function mintDesktopLogin(

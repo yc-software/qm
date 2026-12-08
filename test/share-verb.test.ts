@@ -77,6 +77,9 @@ function fakeApp(state: FakeState): App {
     async getArtifactHome(type: ArtifactType, idOrName: string) {
       return state.artifacts[`${type}:${idOrName}`] ?? null;
     },
+    async channelName() {
+      return undefined;
+    },
     async roomAudience(claims: CapabilityClaims) {
       return { internalRoom: claims.internalAudience === true, members: claims.members ?? [] };
     },
