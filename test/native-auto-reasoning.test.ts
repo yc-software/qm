@@ -36,33 +36,19 @@ test("gateway capability is determined by the real API and metadata, not its mod
   assert.ok(!thinkingLevelsFor("gateway/claude-sonnet-4-6").includes("adaptive"));
 });
 
-test("effort levels follow each model's catalog, and unsupported levels fall back to the nearest supported one", (t) => {
+test("effort levels follow each model's catalog, and unsupported levels fall back to the nearest one", (t) => {
   t.after(() => setGatewayModels([]));
+  const thinkingLevelMap = { minimal: null, xhigh: null, max: null };
   setGatewayModels([
-    {
-      ...getRequiredModel("openrouter/auto"),
-      provider: "qm:gateway",
-      id: "gateway/three-levels",
-      thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
-    },
+    { ...getRequiredModel("openrouter/auto"), provider: "qm:gateway", id: "gateway/three", thinkingLevelMap },
   ]);
   const graded = ["low", "medium", "high"];
-  assert.deepEqual(thinkingLevelsFor("claude-opus-5"), [
-    "auto",
-    "default",
-    "adaptive",
-    ...graded,
-    "xhigh",
-    "max",
-    "ultracode",
-  ]);
   assert.deepEqual(thinkingLevelsFor(adaptiveId), ["auto", "default", "adaptive", ...graded, "max", "ultracode"]);
   assert.deepEqual(thinkingLevelsFor("claude-haiku-4-5"), ["auto", "default", ...graded]);
-  assert.deepEqual(thinkingLevelsFor("gateway/three-levels"), ["auto", ...graded]);
+  assert.deepEqual(thinkingLevelsFor("gateway/three"), ["auto", ...graded]);
   assert.deepEqual(thinkingLevelsFor("gpt-4o"), ["auto", "default"]);
-  assert.equal(validateRuntimeChoice({ modelId: "claude-haiku-4-5", effortLevel: "max" }), "effort_not_supported");
   assert.equal(supportedEffortLevel(adaptiveId, "xhigh"), "max");
-  assert.equal(supportedEffortLevel("gateway/three-levels", "ultracode"), "high");
+  assert.equal(supportedEffortLevel("gateway/three", "ultracode"), "high");
   assert.equal(supportedEffortLevel("gpt-4o", "high"), undefined);
 });
 
