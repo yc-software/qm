@@ -9,11 +9,19 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+export interface ChatCompletionUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
 export class ChatCompletionError extends Error {
   readonly status: number;
-  constructor(message: string, status = 400) {
+  readonly usage: ChatCompletionUsage | undefined;
+  constructor(message: string, status = 400, usage?: ChatCompletionUsage) {
     super(message);
     this.status = status;
+    this.usage = usage;
   }
 }
 
@@ -165,10 +173,16 @@ export async function completeChatRequest(
             return { ...payload, ...toolOptions(modelApi, choice, named, body.parallel_tool_calls, canForce) };
           },
   });
+  const usage = {
+    prompt_tokens: result.usage.input + result.usage.cacheRead + result.usage.cacheWrite,
+    completion_tokens: result.usage.output,
+    total_tokens: result.usage.totalTokens,
+  };
   if (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "length")
     throw new ChatCompletionError(
       `${routeLabel(route)} could not complete the ${purpose} request: ${result.errorMessage ?? result.stopReason}`,
       502,
+      usage,
     );
   const structured = schema
     ? result.content.find((part) => part.type === "toolCall" && part.name === "structured_result")
@@ -190,6 +204,7 @@ export async function completeChatRequest(
     throw new ChatCompletionError(
       `${routeLabel(route)} did not call ${wanted}; it called ${JSON.stringify(called)} and replied ${JSON.stringify(text)}`,
       502,
+      usage,
     );
   return {
     id: `${purpose}-${randomUUID()}`,
@@ -203,10 +218,6 @@ export async function completeChatRequest(
         finish_reason: toolCalls.length ? "tool_calls" : "stop",
       },
     ],
-    usage: {
-      prompt_tokens: result.usage.input + result.usage.cacheRead + result.usage.cacheWrite,
-      completion_tokens: result.usage.output,
-      total_tokens: result.usage.totalTokens,
-    },
+    usage,
   };
 }
