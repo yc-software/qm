@@ -382,6 +382,7 @@ export async function startSlackPlugin(
   const handler = createTurnHandler({
     accountId: ACCOUNT_LABEL,
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
+    siblings,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
     continuePrivate: (runId, task) =>
       continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.webUiPublicUrl),

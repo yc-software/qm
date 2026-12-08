@@ -67,6 +67,17 @@ test("a person without the flag gets no default app pins", async () => {
   assert.deepEqual([response.status, ((await response.json()) as { pins: unknown[] }).pins], [200, []]);
 });
 
+test("a person reorders their default pins and the order survives a reload", async () => {
+  await flag("gus", true);
+  const ids = async (response: Response) =>
+    ((await response.json()) as { pins: { id: string }[] }).pins.map((p) => p.id);
+  assert.deepEqual(await ids(await browser("gus", "GET", "/api/app-pins")), ["seed:todos", "seed:calendar"]);
+  assert.equal((await browser("gus", "PUT", "/api/app-pins", { order: "seed:calendar" })).status, 400);
+  const moved = await browser("gus", "PUT", "/api/app-pins", { order: ["seed:calendar"] });
+  assert.deepEqual(await ids(moved), ["seed:calendar", "seed:todos"]);
+  assert.deepEqual(await ids(await browser("gus", "GET", "/api/app-pins")), ["seed:calendar", "seed:todos"]);
+});
+
 test("the flag alone opens inbox and loops to a person", async () => {
   await flag("erin", true);
   assert.equal((await browser("erin", "GET", "/api/loops")).status, 200);

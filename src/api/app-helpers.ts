@@ -1208,6 +1208,31 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
+  async function canReadScopes(
+    tenant: Tenant,
+    principalId: string,
+    scopes: readonly ScopeId[],
+  ): Promise<Map<ScopeId, boolean>> {
+    const unique = [...new Set(scopes)];
+    if (unique.length === 0) return new Map();
+    const hasPersona = unique.some((scope) => parseScopeId(scope).kind === "persona");
+    const [rules, personasEnabled] = await Promise.all([
+      snapshotRules(tenant, principalId, unique),
+      hasPersona && deps.personas ? deps.personas.enabledFor(principalId) : Promise.resolve(false),
+    ]);
+    const orgScope = scopeId("org", orgIdOf());
+    return new Map(
+      await Promise.all(
+        unique.map(async (scope) => {
+          const { kind } = parseScopeId(scope);
+          if (kind === "org" && scope !== orgScope) return [scope, false] as const;
+          if (kind === "persona" && !personasEnabled) return [scope, false] as const;
+          return [scope, await rules.canReadScope(principalId, scope)] as const;
+        }),
+      ),
+    );
+  }
+
   async function appPermissions(
     tenant: Tenant,
     publishedApps: readonly AppAccess[],
@@ -1554,6 +1579,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     principalCanReadApp,
     principalGitPermission,
     belongsToScopes,
+    canReadScopes,
     appPermissions,
     refreshSurfaceDirectory,
     reconcileProjectMembers,

@@ -103,7 +103,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas",
-        summary: "{name,description?,instructions?,icon?} creates one you own; without an icon it picks an emoji",
+        summary:
+          "{name,description?,instructions?,icon?,access?,slack?} creates one you own with optional initial access grants and Slack channel create/pin",
       },
       {
         method: "POST",
@@ -445,6 +446,22 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/conversations/:id",
         summary: `${CONVERSATION_UPDATE} 404 for a conversation not on their list`,
       },
+      {
+        method: "GET",
+        path: "/v1/scope-pins?scope=<scopeId>",
+        summary:
+          "list viewer-accessible chats pinned to any scope (personal:, persona:, group:, team:, channel:, org:)",
+      },
+      {
+        method: "PUT",
+        path: "/v1/scope-pins/:id",
+        summary: "pin an accessible top-level chat to a writable scope — body { scopeId }",
+      },
+      {
+        method: "DELETE",
+        path: "/v1/scope-pins/:id?scope=<scopeId>",
+        summary: "unpin a chat from a writable scope",
+      },
     ],
   },
   {
@@ -593,6 +610,12 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/app-pins",
         summary:
           "the asking person's pinned sidebar apps (web) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
+      },
+      {
+        method: "PUT",
+        path: "/v1/app-pins",
+        summary:
+          "reorder the asking person's sidebar pins — {order:[pinId, …]} puts those pins first in that order; returns {limit, pins}",
       },
       {
         method: "PUT|DELETE",

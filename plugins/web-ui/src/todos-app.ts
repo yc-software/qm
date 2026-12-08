@@ -1,5 +1,7 @@
 import { api } from "./core-bridge";
 import { sendInStartedChat, startPrivateChat } from "./new-chat";
+import { onPinsChange, pinsState } from "./app-pins";
+import { reportHandledError } from "./browser-errors";
 
 interface Todo {
   id: string;
@@ -13,15 +15,26 @@ type TodosMessage = { type?: unknown; id?: unknown; status?: unknown } | null;
 type Failed = (message: string) => (cause: unknown) => void;
 
 let todos: Todo[] = [];
+let precomputed = false;
+
+function fetchTodos(): Promise<{ todos: Todo[]; pending: boolean }> {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return api(`/api/todos?timezone=${encodeURIComponent(timezone)}`);
+}
 
 async function sendTodos(frame: HTMLIFrameElement): Promise<void> {
   const { src } = frame;
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const result = await api<{ todos: Todo[]; pending: boolean }>(`/api/todos?timezone=${encodeURIComponent(timezone)}`);
+  const result = await fetchTodos();
   if (!frame.isConnected || frame.src !== src) return;
   todos = result.todos;
   frame.contentWindow?.postMessage({ type: "qm:todos", ...result }, new URL(src).origin);
 }
+
+onPinsChange(() => {
+  if (precomputed || !pinsState.pins.some((pin) => pin.seed === "todos")) return;
+  precomputed = true;
+  fetchTodos().catch((cause) => reportHandledError("todos_precompute", cause));
+});
 
 async function closeTodo(frame: HTMLIFrameElement, id: string, status: unknown, failed: Failed): Promise<void> {
   await api(`/api/todos/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) }).catch(

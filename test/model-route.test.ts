@@ -15,6 +15,7 @@ import { runtimeConfigBody } from "../src/api/runtime-config.ts";
 import { testConfigStore } from "./support/test-database.ts";
 import { orgScope } from "../src/config.ts";
 import { personalScope } from "../src/types.ts";
+import { withModelRequestContext } from "../src/model/request-context.ts";
 
 const GATEWAY = {
   url: "https://gateway.example/v1",
@@ -321,6 +322,30 @@ test("helper calls run on the org's utility model and titles on Sonnet, not the 
         calls.map((call) => call.model),
         ["gpt-5.6-luna", "claude-sonnet-5-5"],
       );
+    },
+  );
+});
+
+test("helper calls in a person's turn run on that person's account while the shared gateway is out of budget", async () => {
+  const agent = createAgent({
+    routes: createModelRoutes({ defaultModelId: "gpt-6-astra", modelGateway: GATEWAY }),
+  });
+  await withFetch(
+    (url) => (url.includes("gateway.example") ? budgetRejection() : errorReply(400, "invalid_request_error", "stop")),
+    async (calls) => {
+      await withModelRequestContext({ personalKeys: { anthropic: "sk-personal" } }, async () => {
+        await agent.oneShot!("system", "remember this").catch(() => undefined);
+        await agent.generateTitle!("a transcript").catch(() => undefined);
+      });
+      await withModelRequestContext({ personalKeys: { "openai-codex": CHATGPT_LOGIN } }, () =>
+        agent.judge!("system", "verdict?").catch(() => undefined),
+      );
+      assert.deepEqual(calls.slice(0, 2), [
+        { host: "api.anthropic.com", model: "claude-haiku-5-5" },
+        { host: "api.anthropic.com", model: "claude-sonnet-5-5" },
+      ]);
+      assert.ok(calls.slice(2).length > 0);
+      assert.ok(calls.slice(2).every((call) => call.host === "chatgpt.com"));
     },
   );
 });

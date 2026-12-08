@@ -10,7 +10,13 @@ import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decis
 import { createDecisionBackend } from "./decisions/providers.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
-import { availableRuntimeError, requestedRuntimeError, type RuntimeDeps } from "./api/runtime-config.ts";
+import {
+  availableRuntimeError,
+  personalRuntimeAccess,
+  requestedRuntimeError,
+  type RuntimeDeps,
+} from "./api/runtime-config.ts";
+import { currentModelRequestContext } from "./model/request-context.ts";
 import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
@@ -2131,6 +2137,13 @@ export function buildApp(
     modelCredentials,
     modelCredentialFetch: overrides.modelCredentialFetch,
     refreshModels,
+    userModelCredentials,
+  };
+  const personalAuthorization = async () => {
+    const { actorId, personalKeys } = currentModelRequestContext();
+    return personalKeys && actorId
+      ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
+      : undefined;
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
@@ -2151,6 +2164,9 @@ export function buildApp(
       list: (viewer) => app.listSessions(viewer),
       canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
+      listPins: (tenant, scope, viewer, opts) => app.listScopePins(tenant, scope, viewer, opts),
+      pin: (tenant, scope, sessionId, viewer) => app.pinScopeSession(tenant, scope, sessionId, viewer),
+      unpin: (tenant, scope, sessionId, viewer) => app.unpinScopeSession(tenant, scope, sessionId, viewer),
     },
     async validateRuntime(input, scope) {
       const requested = {
@@ -2170,7 +2186,13 @@ export function buildApp(
         );
         return;
       }
-      const error = await requestedRuntimeError({ deps: runtimeDeps }, scope, requested, "subagent");
+      const error = await requestedRuntimeError(
+        { deps: runtimeDeps },
+        scope,
+        requested,
+        "subagent",
+        input.model ? await personalAuthorization() : undefined,
+      );
       if (error) throw new Error(error);
     },
     async defaultModel(scope) {
@@ -2832,11 +2854,21 @@ export function buildApp(
     crons,
     scheduler: { notifyChanged: (id) => scheduler.notifyChanged(id) },
   });
+  const managedCronServices = () => [memoryTidy, suggestedActivities, todos];
   const scheduler = createScheduler({
     admittedWork,
-    skipFire: async (cron) =>
-      (await memoryTidy.skipFire(cron)) ?? (await suggestedActivities.skipFire(cron)) ?? todos.skipFire(cron),
+    skipFire: async (cron) => {
+      for (const service of managedCronServices()) {
+        const reason = await service.skipFire(cron);
+        if (reason) return reason;
+      }
+      return undefined;
+    },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
+    managedByQm: async (cron) => {
+      for (const service of managedCronServices()) if (await service.manages(cron)) return true;
+      return false;
+    },
     runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime, "cron"),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),
@@ -2869,8 +2901,8 @@ export function buildApp(
   const todos = createTodoService({ store: artifactMap<TodoProfile>("todo_profiles"), sessions, crons, scheduler });
   cronChanged.notify = (id) => scheduler.notifyChanged(id);
   orchestratorDeps.control = createControlService(app, scheduler);
-  orchestratorDeps.validateScheduledRuntime = (scope, choice, purpose) =>
-    availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose);
+  orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose) =>
+    availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose, await personalAuthorization());
   orchestratorDeps.runtime = createRuntimeService(runtimeDeps, app);
   const monitorPoller =
     processes && supportsProcessSessions(sandbox)

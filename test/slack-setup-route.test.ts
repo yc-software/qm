@@ -49,6 +49,7 @@ async function fixture(t: test.TestContext, withToken = true) {
     managedSlack,
     portalUrl: "https://agent.example",
     slackEnvironmentState: "none",
+    slackEnvTenant: tenant.id,
     admin: {
       listGrants: async () => [{ principalId: "admin", role: "org_admin", scopeId: "org:test" }],
       resolveActor: (id: string) => ({ id, type: "internal" }),
