@@ -32,7 +32,7 @@ export interface AutoPilotTurn {
   signal?: AbortSignal;
 }
 
-type ReviewRequest = { dir: string; base: string; sandboxId?: string } | { publishDir: string; sandboxId?: string };
+type ReviewRequest = { dir: string; base?: string; sandboxId?: string } | { publishDir: string; sandboxId?: string };
 
 export interface ReviewOutcome {
   record: ReviewRecord;
@@ -48,18 +48,12 @@ export interface AutoPilot {
 const MEMORY_PAGE = 50;
 
 export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
-  async function judge(
-    id: string,
-    kind: ReviewRecord["kind"],
-    source: ReviewSource,
-    extra: Pick<ReviewRecord, "repo" | "base">,
-  ) {
+  async function judge(id: string, subject: ReviewRecord["subject"], source: ReviewSource) {
     const asked = await turn.ask(REVIEWER_PROMPT, reviewPrompt(source), turn.signal);
     if (!asked) throw new Error("no model is available to review with");
     const record: ReviewRecord = {
       id,
-      kind,
-      ...extra,
+      subject,
       ...parseReview(asked.answer),
       model: asked.model,
       by: turn.actorId,
@@ -86,11 +80,11 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
             name: `app published from ${request.publishDir}`,
             body: `Every file below ships as it is: ${files.map((f) => f.path).join(", ")}`,
           },
-          files: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
+          material: files.map((f) => ({ name: `app: ${f.path}`, body: Buffer.from(f.data).toString("utf8") })),
           carried: [],
           facts: [],
         };
-        return { record: await judge(contentId(files), "content", source, {}) };
+        return { record: await judge(contentId(files), { kind: "content" }, source) };
       }
       const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base);
       const memory = await guardrailFacts(checkout.repo).then(
@@ -99,9 +93,8 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
       );
       const record = await judge(
         checkout.sha,
-        "commit",
+        { kind: "commit", repo: checkout.repo, base: checkout.base, from: checkout.from },
         { ...checkout.source, facts: memory.facts },
-        { repo: checkout.repo, base: checkout.base },
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };

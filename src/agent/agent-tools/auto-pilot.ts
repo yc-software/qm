@@ -21,7 +21,7 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
     return `- ${findingText(f)}\n  fix: ${f.fix}${reason === undefined ? "" : `\n  waived: ${reason}`}`;
   });
   const against = repoGuardrails === undefined ? "" : ` against the generic and ${repoGuardrails} repo guardrails`;
-  const head = `[review ${record.verdict}] ${record.kind} ${record.id}, reviewed by ${record.model}${against}.`;
+  const head = `[review ${record.verdict}] ${record.subject.kind} ${record.id}, reviewed by ${record.model}${against}.`;
   const open = record.findings.filter((f) => !waived.has(findingText(f))).length;
   const next =
     record.verdict === "accept" || (record.findings.length && !open)
@@ -38,10 +38,12 @@ export function autoPilotTools(kit: ToolKit) {
     name: "auto_pilot_review",
     label: "auto_pilot review",
     description:
-      "QM's core reviews a change against the generic and repo guardrails with a fresh model and records the verdict the push and publish gates read. For a checkout, commit first and give dir and base (the freshly fetched branch it merges into); HEAD is reviewed. For an app, give publish_dir.",
+      "QM's core reviews a change against the generic and repo guardrails with a fresh model and records the verdict the push and publish gates read. For a checkout, commit first and give dir and base (the freshly fetched branch it merges into); HEAD is reviewed from where it left base. Omit base only when there is nothing to merge into, as in a new repository: the whole tree is reviewed. For an app, give publish_dir.",
     parameters: Type.Object({
       dir: Type.Optional(Type.String({ description: "The checkout." })),
-      base: Type.Optional(Type.String({ description: "The ref the change merges into, e.g. origin/main." })),
+      base: Type.Optional(
+        Type.String({ description: "The ref the change merges into, e.g. origin/main; omit for a new repository." }),
+      ),
       publish_dir: Type.Optional(Type.String({ description: "The directory an app publish will ship." })),
       sandbox_id,
     }),
@@ -49,13 +51,17 @@ export function autoPilotTools(kit: ToolKit) {
       const autoPilot = ref.current?.autoPilot;
       await recordCall(callId, { tool: "auto_pilot", action: "review", ...params });
       const where = params.sandbox_id ? { sandboxId: params.sandbox_id } : {};
-      const checkout = params.dir && params.base ? { dir: params.dir, base: params.base, ...where } : undefined;
+      const checkout = params.dir
+        ? { dir: params.dir, ...(params.base ? { base: params.base } : {}), ...where }
+        : undefined;
       const request = params.publish_dir ? { publishDir: params.publish_dir, ...where } : checkout;
       if (!autoPilot || !request)
         return recordResult(
           callId,
           { tool: "auto_pilot", action: "review", ok: false },
-          text(autoPilot ? "[error] give dir and base, or publish_dir" : "[error] auto-pilot is not on for this turn"),
+          text(
+            autoPilot ? "[error] give dir (with base), or publish_dir" : "[error] auto-pilot is not on for this turn",
+          ),
           true,
         );
       try {

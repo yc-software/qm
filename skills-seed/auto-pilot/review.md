@@ -13,7 +13,7 @@ First check that the repo's own guardrails are on their way. If `engage.md` foun
 
 Call `auto_pilot` action `review`:
 
-- **A checkout:** `dir` (the checkout) and `base`. QM reviews the committed `HEAD` against `<base>`.
+- **A checkout:** `dir` (the checkout) and `base`. QM reviews the committed `HEAD` against `<base>`. For a new repository with nothing to merge into, leave out `base` and QM reviews every tracked file.
 - **A directory to publish:** `publish_dir`.
 - Pass `sandbox_id` when the work is not on the default computer.
 

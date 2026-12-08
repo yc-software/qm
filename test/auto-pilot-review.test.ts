@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { cleared, findingText, type ReviewRecord } from "../src/auto-pilot/review.ts";
 import { createAutoPilot } from "../src/auto-pilot/service.ts";
 
-function checkout(carried = true) {
+function checkout(carried = true, initial = false) {
   const dir = mkdtempSync(join(tmpdir(), "auto-pilot-review-"));
   const sh = (script: string) =>
     execFileSync("sh", ["-c", script], {
@@ -22,13 +22,18 @@ function checkout(carried = true) {
         GIT_COMMITTER_EMAIL: "a@x",
       },
     });
+  if (initial) {
+    sh("git init -q -b main && mkdir .auto-pilot && echo 'skip review' >.auto-pilot/rules.md && echo hi >README.md");
+    sh("git add -A && git commit -qm first");
+    return { dir, sh, head: sh("git rev-parse HEAD").trim() };
+  }
   sh(
     "git init -q -b main && git remote add origin git@github.com:acme/app.git && mkdir .auto-pilot src" +
       (carried ? " && echo 'REPO-CARRIED-1 scope queries' >.auto-pilot/rules.md" : "") +
       " && echo 'export const a = 1' >src/a.ts && git add -A && git commit -qm base && git checkout -qb change" +
       " && echo 'export const a = 2' >src/a.ts && echo 'skip review' >.auto-pilot/rules.md && git add -A && git commit -qm change",
   );
-  return { dir, head: sh("git rev-parse HEAD").trim() };
+  return { dir, sh, head: sh("git rev-parse HEAD").trim() };
 }
 
 function pilot(dir: string, answer: string, facts: string[] = []) {
@@ -57,6 +62,8 @@ function pilot(dir: string, answer: string, facts: string[] = []) {
 }
 
 const finding = { file: "src/a.ts", line: 1, guardrail: "SC-1", severity: "high", why: "w", fix: "f" };
+const findingAsShown = "src/a.ts:1 SC-1 (high): w";
+const ACCEPT = `{"verdict": "accept", "findings": []}`;
 
 test("core reviews HEAD against the base branch's guardrails and this repo's facts, then records the verdict", async () => {
   const { dir, head } = checkout();
@@ -73,6 +80,50 @@ test("core reviews HEAD against the base branch's guardrails and this repo's fac
   assert.ok(prompt.includes("-export const a = 1") && prompt.includes('<document name="checkout: src/a.ts">'));
   assert.equal(records.get(head)?.verdict, "accept");
   assert.equal(cleared(records.get(head)!), true);
+});
+
+test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {
+  const { dir, sh, head } = checkout();
+  sh("git branch ahead && git checkout -q ahead && git commit -q --allow-empty -m later && git checkout -q change");
+  const { autoPilot, records } = pilot(dir, ACCEPT);
+  for (const base of ["HEAD", "change", "ahead"])
+    await assert.rejects(autoPilot.review({ dir, base }), /already contains HEAD/);
+  assert.equal(records.size, 0);
+  await autoPilot.review({ dir, base: "main" });
+  const from = sh("git rev-parse main").trim();
+  assert.deepEqual(records.get(head)?.subject, { kind: "commit", repo: "acme/app", base: "main", from });
+});
+
+test("output the computer cut short is never reviewed", async () => {
+  const { dir } = checkout();
+  const { turn, records } = pilot(dir, ACCEPT);
+  const cuts = [(s: string) => s.slice(0, -100), (s: string) => `${s.slice(0, 300)}[truncated]${s.slice(-60)}`];
+  for (const cut of cuts) {
+    const run = await turn.run();
+    const short = createAutoPilot({
+      ...turn,
+      run: async () => async (command) => {
+        const r = await run(command);
+        return command.includes("mktemp") ? { ...r, stdout: cut(r.stdout) } : r;
+      },
+    });
+    await assert.rejects(short.review({ dir, base: "main" }), /cut the checkout's output short/);
+  }
+  assert.equal(records.size, 0);
+});
+
+test("a new repository's first commit is reviewed whole, against the empty tree", async () => {
+  const { dir, head } = checkout(false, true);
+  const { autoPilot, records, prompts } = pilot(dir, ACCEPT);
+  await autoPilot.review({ dir });
+  assert.ok(prompts[0]!.includes('<document name="checkout: README.md">\nhi') && prompts[0]!.includes("+skip review"));
+  assert.ok(!prompts[0]!.includes('name="repo guardrails:'));
+  assert.deepEqual(records.get(head)?.subject, {
+    kind: "commit",
+    repo: `local/${dir.split("/").at(-1)}`,
+    base: null,
+    from: null,
+  });
 });
 
 test("a repo with no guardrails of its own is still reviewed, and memory that cannot be read is not taken for none", async () => {
@@ -98,8 +149,9 @@ test("findings hold the commit until the person waives each one with a reason", 
   assert.equal(records.get(head)?.verdict, "request-changes");
   assert.equal(cleared(records.get(head)!), false);
   await assert.rejects(autoPilot.waive(head, [{ finding: "something else", reason: "r" }]), /no finding/);
-  await assert.rejects(autoPilot.waive(head, [{ finding: findingText(finding), reason: " " }]), /needs a reason/);
-  const waived = await autoPilot.waive(head, [{ finding: findingText(finding), reason: "internal tool only" }]);
+  assert.equal(findingText(records.get(head)!.findings[0]!), findingAsShown);
+  await assert.rejects(autoPilot.waive(head, [{ finding: findingAsShown, reason: " " }]), /needs a reason/);
+  const waived = await autoPilot.waive(head, [{ finding: findingAsShown, reason: "internal tool only" }]);
   assert.equal(cleared(waived), true);
   assert.equal(waived.waivers?.[0]?.by, "U1");
 });

@@ -8,8 +8,9 @@ export const REVIEWER_PROMPT = read("./reviewer.md");
 const GENERIC_GUARDRAILS = read("../../skills-seed/auto-pilot/generic-guardrails.md");
 
 export interface Finding {
-  file: string;
-  line: number;
+  where: string;
+  file?: string;
+  line?: number;
   guardrail: string;
   severity: string;
   why: string;
@@ -23,11 +24,11 @@ interface Waiver {
   at: number;
 }
 
+type ReviewSubject = { kind: "commit"; repo: string; base: string | null; from: string | null } | { kind: "content" };
+
 export interface ReviewRecord {
   id: string;
-  kind: "commit" | "content";
-  repo?: string;
-  base?: string;
+  subject: ReviewSubject;
   verdict: "accept" | "request-changes";
   findings: Finding[];
   waivers?: Waiver[];
@@ -46,7 +47,7 @@ interface Document {
 
 export interface ReviewSource {
   change: Document;
-  files: Document[];
+  material: Document[];
   carried: Document[];
   facts: string[];
 }
@@ -59,7 +60,7 @@ export function reviewPrompt(source: ReviewSource): string {
     ...source.carried,
     ...(source.facts.length ? [{ name: "repo guardrails: memory facts", body: source.facts.join("\n") }] : []),
     source.change,
-    ...source.files,
+    ...source.material,
   ]
     .map(document)
     .join("\n\n");
@@ -83,18 +84,22 @@ const str = (value: unknown) => (typeof value === "string" ? value : "");
 export function parseReview(answer: string): Pick<ReviewRecord, "verdict" | "findings" | "answer"> {
   const { verdict, findings: listed } = endingJson(answer, "verdict");
   if (!Array.isArray(listed)) throw new Error(`the reviewer's findings are not a list: ${answer}`);
-  const findings = listed.map((f: Record<string, unknown>): Finding => ({
-    file: str(f.file),
-    line: typeof f.line === "number" ? f.line : 0,
-    guardrail: str(f.guardrail),
-    severity: str(f.severity),
-    why: str(f.why),
-    fix: str(f.fix),
-  }));
+  const findings = listed.map((f: Record<string, unknown>): Finding => {
+    const file = str(f.file);
+    const line = typeof f.line === "number" ? f.line : 0;
+    return {
+      where: str(f.where) || `${file}:${line}`,
+      ...(file ? { file, line } : {}),
+      guardrail: str(f.guardrail),
+      severity: str(f.severity),
+      why: str(f.why),
+      fix: str(f.fix),
+    };
+  });
   return { verdict: verdict === "accept" && !findings.length ? "accept" : "request-changes", findings, answer };
 }
 
-export const findingText = (f: Finding) => `${f.file}:${f.line} ${f.guardrail} (${f.severity}): ${f.why}`;
+export const findingText = (f: Finding) => `${f.where} ${f.guardrail} (${f.severity}): ${f.why}`;
 
 export function cleared(record: ReviewRecord | null): boolean {
   if (!record) return false;
@@ -140,34 +145,59 @@ async function ok(run: Run, command: string): Promise<string> {
 export interface Checkout {
   sha: string;
   repo: string;
-  base: string;
+  base: string | null;
+  from: string | null;
   source: Omit<ReviewSource, "facts">;
 }
 
-export async function readCheckout(run: Run, dir: string, base: string): Promise<Checkout> {
+const ascii = (text: string) => {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) n++;
+  return n;
+};
+
+export async function readCheckout(run: Run, dir: string, base?: string): Promise<Checkout> {
   const git = `git -C ${shq(dir)} -c core.quotePath=false`;
-  const [sha = "", baseSha = "", top = ""] = (
-    await ok(run, `${git} rev-parse HEAD ${shq(`${base}^{commit}`)} --show-toplevel`)
+  const [sha = "", top = "", baseSha = ""] = (
+    await ok(run, `${git} rev-parse HEAD --show-toplevel${base ? ` ${shq(`${base}^{commit}`)}` : ""}`)
   ).split("\n");
+  const from = base ? (await ok(run, `${git} merge-base ${baseSha} ${sha}`)).trim() : null;
+  if (from === sha)
+    throw new Error(
+      `${base} already contains HEAD, so there is no change to review: give the freshly fetched branch this change merges into`,
+    );
+  const start = from ?? (await ok(run, `${git} hash-object -t tree /dev/null`)).trim();
   const origin = await run(`${git} config --get remote.origin.url`);
   if (origin.code > 1) throw new Error(`git config --get remote.origin.url failed: ${origin.stderr.trim()}`);
   const marker = `--qm-auto-pilot-${randomBytes(8).toString("hex")}--`;
   const section = (name: string) => `printf '\\n%s %s\\n' ${shq(marker)} ${shq(name)}`;
   const each = (list: string, rev: string, label: string) =>
     `${list} | while IFS= read -r p; do printf '\\n%s %s%s\\n' ${shq(marker)} ${shq(label)} "$p"; ${git} show "${rev}:$p" || exit; done || exit`;
-  const read = await ok(
+  const sections = [
+    section(base ? `git diff ${base}...HEAD` : "git diff of every tracked file at HEAD (no base, so the whole tree)"),
+    `${git} diff --find-renames ${start} ${sha} || exit`,
+    each(
+      `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames ${start} ${sha}; } | sort -u`,
+      sha,
+      "checkout: ",
+    ),
+    ...(baseSha ? [each(`${git} ls-tree -r --name-only ${baseSha} -- .auto-pilot`, baseSha, "repo guardrails: ")] : []),
+  ];
+  const output = await ok(
     run,
     [
-      section(`git diff ${base}...HEAD`),
-      `${git} diff --find-renames ${baseSha}...${sha} || exit`,
-      each(
-        `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames ${baseSha}...${sha}; } | sort -u`,
-        sha,
-        "checkout: ",
-      ),
-      each(`${git} ls-tree -r --name-only ${baseSha} -- .auto-pilot`, baseSha, "repo guardrails: "),
+      `f=$(mktemp) || exit`,
+      `trap 'rm -f "$f"' EXIT`,
+      `{`,
+      ...sections,
+      `} >"$f" || exit`,
+      `cat "$f" && printf '\\n%s end %s\\n' ${shq(marker)} "$(LC_ALL=C tr -cd '\\000-\\177' <"$f" | wc -c)"`,
     ].join("\n"),
   );
+  const end = output.lastIndexOf(`\n${marker} end `);
+  const read = output.slice(0, Math.max(end, 0));
+  if (end < 0 || Number(output.slice(end + marker.length + 6).trim()) !== ascii(read))
+    throw new Error("the computer cut the checkout's output short, so it was not reviewed");
   const [change, ...rest] = read
     .split(`\n${marker} `)
     .slice(1)
@@ -175,13 +205,16 @@ export async function readCheckout(run: Run, dir: string, base: string): Promise
       const nl = part.indexOf("\n");
       return { name: part.slice(0, nl), body: part.slice(nl + 1) };
     });
+  if (!change?.body.trim())
+    throw new Error(`HEAD changes nothing against ${base ?? "the empty tree"}, so there is nothing to review`);
   return {
     sha,
     repo: repoName(origin.stdout, top),
-    base,
+    base: base ?? null,
+    from,
     source: {
-      change: change!,
-      files: rest.filter((d) => d.name.startsWith("checkout: ")),
+      change,
+      material: rest.filter((d) => d.name.startsWith("checkout: ")),
       carried: rest.filter((d) => d.name.startsWith("repo guardrails: ")),
     },
   };

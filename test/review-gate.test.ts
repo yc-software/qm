@@ -12,14 +12,14 @@ import { createExactSecretValueMasker, executionSecretEnv } from "../src/securit
 import { shq } from "../src/util/shell.ts";
 
 async function core() {
-  const reviewed = new Set<string>();
+  const reviewed = new Map<string, string | null>();
   const rejected = new Set<string>();
   const asked: string[] = [];
   const server = createServer((req, res) => {
     const id = req.url!.split("/").at(-1)!;
     asked.push(`${req.headers["x-agent-capability"]} ${id}`);
     const status = [reviewed.has(id) && 200, rejected.has(id) && 409].find(Boolean) || 404;
-    res.writeHead(status).end();
+    res.writeHead(status).end(status === 200 ? JSON.stringify({ id, reviewed: true, from: reviewed.get(id) }) : "");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   server.unref();
@@ -87,11 +87,13 @@ test("an armed computer names the skill on clone and holds a push until its comm
   );
   c.qm.rejected.add(c.localHead);
   assert.ok((await c.sh("cd work && git push -q origin main")).stderr.includes("neither fixed nor waived"));
-  c.qm.reviewed.add(c.localHead);
+  c.qm.reviewed.set(c.localHead, c.localHead);
+  assert.ok((await c.sh("cd work && git push -q origin main")).stderr.includes("which origin does not have yet"));
+  c.qm.reviewed.set(c.localHead, await c.remoteHead());
   assert.equal((await c.sh("cd work && git push -q origin main")).code, 0);
   assert.equal(await c.remoteHead(), c.localHead);
   assert.equal((await c.sh("cd work && git push -q origin main:copy && git push -q origin :copy")).code, 0);
-  assert.equal(c.qm.asked.length, 3);
+  assert.equal(c.qm.asked.length, 4);
 
   const away = await c.sh(
     `cd work && echo four >d && git add d && git commit -qm four && AGENT_API_URL=http://127.0.0.1:9 git push -q origin main`,
@@ -109,7 +111,7 @@ test("a repository's own hooks still run on an armed computer", async () => {
   assert.notEqual((await c.sh("cd work && git push -q origin main")).code, 0);
   assert.notEqual((await c.sh("test -e pushed")).code, 0);
 
-  c.qm.reviewed.add((await c.sh("git -C work rev-parse HEAD")).stdout.trim());
+  c.qm.reviewed.set((await c.sh("git -C work rev-parse HEAD")).stdout.trim(), null);
   assert.equal((await c.sh("cd work && git push -q origin main")).code, 0);
   assert.ok((await c.sh("cat pushed")).stdout.includes("refs/heads/main"));
 });
