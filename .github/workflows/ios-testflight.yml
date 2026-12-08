@@ -6,7 +6,6 @@ on:
     paths:
       - "ios/**"
       - "desktop/assets/becalmed-off-halfway-rock.webp"
-      - ".github/workflows/ios-testflight.yml"
   workflow_dispatch:
 
 permissions:
@@ -36,6 +35,20 @@ jobs:
       - env:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+      - name: Import distribution certificate
+        env:
+          P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/dist.p12"
       - name: Archive
         run: |
           xcodebuild -project QM.xcodeproj -scheme QM -configuration Release \
@@ -57,12 +70,14 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
       - name: Upload to TestFlight
         env:
-          GROUP_ID: ${{ vars.TESTFLIGHT_EXTERNAL_GROUP_ID }}
+          GROUPS: ${{ vars.TESTFLIGHT_GROUPS }}
         run: |
           jq -n --arg key_id "$ASC_KEY_ID" --arg issuer_id "$ASC_ISSUER_ID" --rawfile key "$RUNNER_TEMP/AuthKey.p8" \
             '{$key_id, $issuer_id, $key}' > "$RUNNER_TEMP/asc.json"
           fastlane pilot upload --ipa "$RUNNER_TEMP/export/QM.ipa" --api_key_path "$RUNNER_TEMP/asc.json" \
-            --changelog "$(git log -1 --format=%s)" --groups "${GROUP_ID:?TESTFLIGHT_EXTERNAL_GROUP_ID is not set}" \
+            --changelog "$(git log -1 --format=%s)" --groups "${GROUPS:?TESTFLIGHT_GROUPS is not set}" \
             --distribute_external true --reject_build_waiting_for_review true
       - if: always()
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/asc.json"
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/asc.json" "$RUNNER_TEMP/dist.p12"
+          [ ! -e "$RUNNER_TEMP/signing.keychain-db" ] || security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
