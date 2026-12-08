@@ -708,7 +708,7 @@ export interface App {
   summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;
-  directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  directoryChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
   channelMemberships(
     channelIds: readonly string[],

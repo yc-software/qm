@@ -1,6 +1,7 @@
 import { reportHandledError } from "./browser-errors";
 import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
 import { previewFile } from "./file-open.ts";
+import { sharedScopeGlyph } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ArrowLeft, Boxes, Hash, Lock, Plus, Search, User, Users, type IconNode } from "lucide";
 import {
@@ -190,7 +191,7 @@ function metaForScope(scopeId: string | null, fallbackName?: string | null): { t
     return { title, glyph };
   }
   const shared = sharedContextLabel(scopeId, fallbackName ?? scopeName(scopeId));
-  if (shared) return { title: shared, glyph: scopeId?.startsWith("group:") ? Users : Hash };
+  if (shared) return { title: shared, glyph: sharedScopeGlyph(scopeId) };
   if (scopeId?.startsWith("personal:") && scopeId !== personalScopeId())
     return { title: "Shared personal space", glyph: User };
   return { title: fallbackName?.trim() || "Personal", glyph: User };

@@ -7,6 +7,7 @@ import type { ScopeId } from "../types.ts";
 import type { Icon } from "../util/icon.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { swallowAs } from "../util/errors.ts";
 
 export interface Persona {
   id: string;
@@ -70,7 +71,11 @@ export interface PersonaFields {
 
 export interface PersonaStore {
   claimTenants?(): Promise<ClaimedRow[]>;
-  create(input: PersonaFields & { name: string }, owner: ScopeId, by: string): Promise<Persona>;
+  create(
+    input: PersonaFields & { name: string },
+    access: ReadonlyArray<PersonaAccessEntry>,
+    by: string,
+  ): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
@@ -148,28 +153,77 @@ export class PersonaOwnerRequired extends Error {
   }
 }
 
+async function upsertAccessRows(
+  db: { query(sql: string, params?: unknown[]): Promise<unknown> },
+  personaId: string,
+  access: ReadonlyArray<PersonaAccessEntry>,
+  user: string,
+): Promise<void> {
+  if (!access.length) return;
+  await db.query(
+    `INSERT INTO persona_access (persona_id, grantee_scope_id, role, pinned, granted_by)
+     SELECT $1, s, r, p, $5
+     FROM UNNEST($2::text[], $3::text[], $4::boolean[]) AS t(s, r, p)
+     ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE
+       SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by, granted_at = now()
+       WHERE (persona_access.role, persona_access.pinned) IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.pinned)`,
+    [
+      personaId,
+      access.map((entry) => entry.scopeId),
+      access.map((entry) => entry.role),
+      access.map((entry) => entry.pinned === true),
+      user,
+    ],
+  );
+}
+
+async function withPinConflictLookup<T>(
+  q: (sql: string, params?: unknown[]) => Promise<Rows>,
+  personaId: string,
+  access: ReadonlyArray<PersonaAccessEntry>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (e: unknown) {
+    if ((e as { constraint?: string }).constraint !== "persona_access_one_pin") throw e;
+    const pinnedScopes = access.filter((entry) => entry.pinned === true).map((entry) => entry.scopeId);
+    if (pinnedScopes.length === 1) throw new PersonaChannelPinned(pinnedScopes[0]!, e);
+    const rows = pinnedScopes.length
+      ? await q(
+          "SELECT grantee_scope_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned AND persona_id <> $2 LIMIT 1",
+          [pinnedScopes, personaId],
+        ).catch(swallowAs("persona access: lookup pinned conflict", []))
+      : [];
+    throw new PersonaChannelPinned(
+      (rows[0]?.grantee_scope_id as ScopeId | undefined) ?? pinnedScopes[0] ?? access[0]!.scopeId,
+      e,
+    );
+  }
+}
+
 export function createPostgresPersonaStore(connectionString: string, opts: { id?: () => string } = {}): PersonaStore {
   const pg = createPgPool(connectionString);
   const { q, pool } = pg;
   const nextId = opts.id ?? randomUUID;
   return {
     claimTenants: () => claimRows({ q }, "claim_persona_tenants"),
-    async create(input, owner, by) {
+    async create(input, access, by) {
+      if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
       const id = nextId();
-      return withPgTransaction(await pool(), async (db) => {
-        const user = await ensureUserIn(db, foldPrincipalId(by));
-        await db.query(
-          `INSERT INTO personas (id, name, description, instructions, icon, created_by)
-           VALUES ($1, btrim($2), $3, $4, $5, $6)`,
-          [id, input.name, input.description ?? "", input.instructions ?? "", input.icon ?? null, user],
-        );
-        await db.query(
-          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by) VALUES ($1, $2, 'owner', $3)`,
-          [id, owner, user],
-        );
-        await db.query(RECORD_VERSION, [id, null, user]);
-        return toPersona((await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows[0]!);
-      });
+      return withPinConflictLookup(q, id, access, async () =>
+        withPgTransaction(await pool(), async (db) => {
+          const user = await ensureUserIn(db, foldPrincipalId(by));
+          await db.query(
+            `INSERT INTO personas (id, name, description, instructions, icon, created_by)
+             VALUES ($1, btrim($2), $3, $4, $5, $6)`,
+            [id, input.name, input.description ?? "", input.instructions ?? "", input.icon ?? null, user],
+          );
+          await upsertAccessRows(db, id, access, user);
+          await db.query(RECORD_VERSION, [id, null, user]);
+          return toPersona((await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows[0]!);
+        }),
+      );
     },
     async get(id) {
       const rows = await q(`${PERSONA_SELECT} WHERE p.id = $1`, [id]);
@@ -240,29 +294,18 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async replaceAccess(id, access, by) {
       if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
-      await withPgTransaction(await pool(), async (db) => {
-        await db.query("SELECT 1 FROM personas WHERE id = $1 FOR UPDATE", [id]);
-        const user = await ensureUserIn(db, foldPrincipalId(by));
-        const kept = access.map((entry) => entry.scopeId);
-        await db.query("DELETE FROM persona_access WHERE persona_id = $1 AND NOT (grantee_scope_id = ANY($2))", [
-          id,
-          kept,
-        ]);
-        for (const entry of access)
-          await db
-            .query(
-              `INSERT INTO persona_access (persona_id, grantee_scope_id, role, pinned, granted_by) VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE
-               SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by, granted_at = now()
-               WHERE (persona_access.role, persona_access.pinned) IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.pinned)`,
-              [id, entry.scopeId, entry.role, entry.pinned === true, user],
-            )
-            .catch((e: unknown) => {
-              if ((e as { constraint?: string }).constraint === "persona_access_one_pin")
-                throw new PersonaChannelPinned(entry.scopeId, e);
-              throw e;
-            });
-      });
+      await withPinConflictLookup(q, id, access, async () =>
+        withPgTransaction(await pool(), async (db) => {
+          await db.query("SELECT 1 FROM personas WHERE id = $1 FOR UPDATE", [id]);
+          const user = await ensureUserIn(db, foldPrincipalId(by));
+          const kept = access.map((entry) => entry.scopeId);
+          await db.query("DELETE FROM persona_access WHERE persona_id = $1 AND NOT (grantee_scope_id = ANY($2))", [
+            id,
+            kept,
+          ]);
+          await upsertAccessRows(db, id, access, user);
+        }),
+      );
     },
     async pinnedIn(scopes) {
       if (!scopes.length) return new Map();
