@@ -1020,6 +1020,7 @@ test("run snapshots expose authorized durable web input with safe attachment met
     seq: null,
     text: "pending input",
     createdAt: run.createdAt,
+    speakerId: run.request.actor.id,
     attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 50 }],
   });
   assert.equal(await built.app.getRun(run.id, "internal:other"), null);
