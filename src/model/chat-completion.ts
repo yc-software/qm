@@ -17,11 +17,17 @@ export class ChatCompletionError extends Error {
   }
 }
 
-function toolOptions(api: string, choice: unknown, parallel: unknown, canForce: boolean): Record<string, unknown> {
-  const name = object(object(choice)?.function)?.name;
+function toolOptions(
+  api: string,
+  choice: unknown,
+  name: unknown,
+  parallel: unknown,
+  canForce: boolean,
+): Record<string, unknown> {
   if (api === "anthropic-messages") {
-    const forced = name ? "tool" : choice === "required" ? "any" : undefined;
-    const type = forced ? (canForce ? forced : "auto") : (choice ?? "auto");
+    const forcedType = name ? "tool" : "any";
+    let type = choice ?? "auto";
+    if (name || choice === "required") type = canForce ? forcedType : "auto";
     const serial = parallel === false && type !== "none" ? true : undefined;
     return { tool_choice: { type, name: type === "tool" ? name : undefined, disable_parallel_tool_use: serial } };
   }
@@ -156,7 +162,7 @@ export async function completeChatRequest(
         : (raw) => {
             const payload = object(raw);
             if (!payload) throw new ChatCompletionError("Invalid model request");
-            return { ...payload, ...toolOptions(modelApi, choice, body.parallel_tool_calls, canForce) };
+            return { ...payload, ...toolOptions(modelApi, choice, named, body.parallel_tool_calls, canForce) };
           },
   });
   if (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "length")
@@ -172,9 +178,6 @@ export async function completeChatRequest(
       ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]
       : [],
   );
-  const calls = result.content.filter((part) => part.type === "toolCall");
-  if ((forced || schema) && !calls.some((part) => typeof named !== "string" || part.name === named))
-    throw new ChatCompletionError(`${routeLabel(route)} did not call ${wanted}`, 502);
   const text =
     structured?.type === "toolCall"
       ? JSON.stringify(structured.arguments)
@@ -182,6 +185,12 @@ export async function completeChatRequest(
           .filter((part) => part.type === "text")
           .map((part) => part.text)
           .join("");
+  const called = result.content.flatMap((part) => (part.type === "toolCall" ? [part.name] : []));
+  if ((forced || schema) && !called.some((name) => typeof named !== "string" || name === named))
+    throw new ChatCompletionError(
+      `${routeLabel(route)} did not call ${wanted}; it called ${JSON.stringify(called)} and replied ${JSON.stringify(text)}`,
+      502,
+    );
   return {
     id: `${purpose}-${randomUUID()}`,
     object: "chat.completion",
