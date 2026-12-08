@@ -119,6 +119,19 @@ test("a dropped shared-chat member cannot discard or retitle a session they can 
   );
   assert.equal(await built.app.regenerateTitle(sessionId, "member"), null, "no retitling a session they cannot read");
   assert.equal(await built.app.discardSession(sessionId, "member"), false, "no discarding it either");
-  assert.ok(await built.sessions.get(sessionId), "the session survives the refused discard");
-  assert.equal(await built.app.discardSession(sessionId, "owner"), true, "the owner can still discard it");
+  assert.equal(
+    await built.app.discardSession(sessionId, "owner"),
+    false,
+    "a chat that recorded roster events is nonempty and rejects discard",
+  );
+  assert.ok(await built.sessions.get(sessionId), "the roster-bearing session survives refused discard");
+
+  const empty = (await built.app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session.id;
+  assert.equal(
+    await built.app.discardSession(empty, "member"),
+    false,
+    "a non-participant cannot discard an empty shell",
+  );
+  assert.equal(await built.app.discardSession(empty, "owner"), true, "the owner can discard a genuinely empty shell");
+  assert.equal(await built.sessions.get(empty), null, "the empty shell is deleted");
 });

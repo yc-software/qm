@@ -171,6 +171,92 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
     assert.deepEqual((await fire(undefined, { owner: "system:persona:P1" })).slice(0, 3), [false, undefined, true]);
     assert.deepEqual((await fire(read, { owner: "system:persona:P2" })).slice(0, 3), [true, true, false]);
   });
+
+  it("persona triggers check destination visibility separately from Bot role and never send error notices to hidden rooms", async () => {
+    const scope = scopeId("persona", "P1");
+    const read = { role: async (id: string, p: string) => (id === "U-carol" && p === "P1" ? ("read" as const) : null) };
+    const dir: NonNullable<TriggerDeps["directory"]> = {
+      channelMember: async (c, who) => c === "C-vis" && who === "U-carol",
+      groupMember: async (g, who) => g === "G-vis" && who === "U-carol",
+      listChannelsFor: async (who) => (who === "U-carol" ? [{ channelId: "C-vis", name: "vis" }] : []),
+      get: async () => null,
+    };
+    const webRooms = new Map([
+      ["web:U-carol:ok", { id: "s-ok", scopeId: scopeId("group", "web:U-carol:ok"), members: new Set(["U-carol"]) }],
+      ["web:U-bob:priv", { id: "s-priv", scopeId: scopeId("group", "web:U-bob:priv"), members: new Set(["U-bob"]) }],
+    ]);
+    const sessions: NonNullable<TriggerDeps["sessions"]> = {
+      participantScopes: async () => [],
+      getByThread: (async (ref: string) => webRooms.get(ref) ?? null) as never,
+      getForParticipant: (async (sid: string, who: string) =>
+        [...webRooms.values()].find((r) => r.id === sid && r.members.has(who)) ?? null) as never,
+    };
+    const fire = async (
+      spec: Partial<Parameters<typeof runTrigger>[1]>,
+      result: TurnResult = { status: "ok", reply: "digest" },
+    ) => {
+      const { deps, seen } = captureDeps();
+      deps.personas = read;
+      deps.directory = dir;
+      deps.sessions = sessions;
+      deps.run = async (req) => (seen.push(req), result);
+      const out = await runTrigger(deps, {
+        owner: "U-carol",
+        ownerScopeId: scope,
+        input: "run",
+        fireKey: "k",
+        surface: "cron",
+        errorNotice: (r) => `err:${r}`,
+        ...spec,
+      });
+      const pending = [
+        ...(await deps.deliveries.pending("slack")),
+        ...(await deps.deliveries.pending("web")),
+        ...(await deps.deliveries.pending("group")),
+      ];
+      return { out, seen, pending };
+    };
+    const visChan: Destination = { type: "slack", target: "C-vis", audienceScopeId: scope };
+    const hidChan: Destination = { type: "slack", target: "C-priv", audienceScopeId: scope };
+    const hidGroup: Destination = { type: "group", target: "G-priv", audienceScopeId: scope };
+    const visWeb: Destination = { type: "web", target: "web:U-carol:ok", audienceScopeId: scope };
+    const hidWeb: Destination = { type: "web", target: "web:U-bob:priv", audienceScopeId: scope };
+
+    const okChan = await fire({ destination: visChan });
+    assert.deepEqual([okChan.out.authzFailed, okChan.out.ran, okChan.pending.length], [false, true, 1]);
+    const okWeb = await fire({ destination: visWeb });
+    assert.deepEqual([okWeb.out.authzFailed, okWeb.out.ran, okWeb.pending.length], [false, true, 1]);
+
+    for (const destination of [hidChan, hidGroup, hidWeb]) {
+      const ref = await fire({ destination });
+      assert.deepEqual(
+        [ref.out.authzFailed, ref.out.ownerLeft, ref.out.ran, ref.pending.length],
+        [false, undefined, true, 0],
+      );
+      assert.match(ref.out.note ?? "", /no longer visible/);
+      const errRef = await fire({ destination }, { status: "failed", reply: "boom" });
+      assert.deepEqual([errRef.out.authzFailed, errRef.pending.length], [false, 0]);
+      const msgRef = await fire({ destination, message: "ping" });
+      assert.deepEqual([msgRef.out.authzFailed, msgRef.out.status, msgRef.pending.length], [false, "refused", 0]);
+    }
+    const sysRef = await fire({ owner: "system:persona:P1", destination: visChan });
+    assert.deepEqual([sysRef.out.authzFailed, sysRef.out.ran, sysRef.pending.length], [false, true, 0]);
+    const sysErr = await fire(
+      { owner: "system:persona:P1", destination: visChan },
+      { status: "failed", reply: "boom" },
+    );
+    assert.equal(sysErr.pending.length, 0);
+    const monRef = await fire({ surface: "monitor", destination: hidChan });
+    assert.deepEqual(
+      [monRef.out.authzFailed, monRef.seen[0]?.surfaceTools, monRef.pending.length],
+      [false, undefined, 0],
+    );
+    const spoof = await fire({
+      ownerScopeId: scopeId("channel", "C-vis"),
+      destination: { type: "slack", target: "C-priv", audienceScopeId: scopeId("channel", "C-vis") },
+    });
+    assert.deepEqual([spoof.out.authzFailed, spoof.pending.length], [false, 0]);
+  });
 });
 
 describe("composeCronEditNotice: a heads-up with enough context to skip clicking", () => {

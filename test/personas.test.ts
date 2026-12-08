@@ -1982,3 +1982,62 @@ test("revoking a person's persona role stops human-owned triggers while keeping 
   const res = [(await built.crons.get(keep.id))?.enabled, ran.length, (await built.deliveries.pending("slack")).length];
   assert.deepEqual([...res, /upkeep/.test(ran[0] ?? "")], [true, 1, 0, true]);
 });
+
+test("persona triggers allow visible delivery and refuse hidden destinations without dropping the job or posting error notices", async () => {
+  const runTurn = async () => ({ reply: "ok", modelCalls: 1 });
+  const { built, personas } = setup({ agent: { ...createMockAgent(), runTurn } });
+  built.directory.channelMember = async (c, who) => c === "C_VIS" && who === BOB;
+  built.directory.listChannelsFor = async (who) => (who === BOB ? [{ channelId: "C_VIS", name: "vis" }] : []);
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const [home, schedule] = [scopeId("persona", ada.id), { everyMs: 3_600_000 }];
+  ok(
+    await personas.setAccess(ALICE, ada.id, [
+      { scopeId: scopeId("personal", ALICE), role: "owner" },
+      { scopeId: scopeId("personal", BOB), role: "write" },
+    ]),
+  );
+  const sOk = await built.sessions.getOrCreateByThread("web:bob:shared", "group", scopeId("group", "web:bob:shared"));
+  await built.sessions.addParticipant(sOk.id, BOB);
+  const sPriv = await built.sessions.getOrCreateByThread("web:alice:priv", "group", scopeId("group", "web:alice:priv"));
+  await built.sessions.addParticipant(sPriv.id, ALICE);
+  const dst = (type: "slack" | "web", target: string): Destination => ({ type, target, audienceScopeId: home });
+  const mkCron = (owner: string, destination: Destination) =>
+    built.app.createCron({ ownerScopeId: home, owner, createdBy: owner, schedule, action: "check", destination });
+  const [cVis, cHid, cWebOk, cWebHid, cSys] = await Promise.all([
+    mkCron(BOB, dst("slack", "C_VIS")),
+    mkCron(BOB, dst("slack", "C_PRIV")),
+    mkCron(BOB, dst("web", "web:bob:shared")),
+    mkCron(BOB, dst("web", "web:alice:priv")),
+    mkCron(scopeActor(home), dst("slack", "C_VIS")),
+  ]);
+  const hook = await built.app.createWebhook({
+    ownerScopeId: home,
+    owner: BOB,
+    createdBy: BOB,
+    action: "triage",
+    destination: dst("slack", "C_PRIV"),
+    verification: { scheme: "token", secret: "s3cret" },
+  });
+  await Promise.all([cVis, cHid, cWebOk, cWebHid, cSys].map((c) => runNowSettled(built.scheduler, c.id)));
+  assert.equal(
+    (await built.webhookReceiver.deliver(hook.id, { headers: {}, presentedToken: "s3cret", rawBody: "{}" })).status,
+    202,
+  );
+  await settle(async () => (await built.webhooks.get(hook.id))?.lastFiredAt !== undefined);
+  assert.deepEqual(
+    (await built.deliveries.pending("slack")).map((d) => d.destination.target),
+    ["C_VIS"],
+  );
+  assert.deepEqual(
+    (await built.deliveries.pending("web")).map((d) => d.destination.target),
+    ["web:bob:shared"],
+  );
+  for (const c of [cVis, cHid, cWebOk, cWebHid, cSys]) assert.equal((await built.crons.get(c.id))?.enabled, true, c.id);
+  assert.equal((await built.webhooks.get(hook.id))?.enabled, true);
+  built.app.turn = async () => ({ status: "failed", reply: "", reason: "boom" });
+  await Promise.all([runNowSettled(built.scheduler, cHid.id), runNowSettled(built.scheduler, cVis.id)]);
+  assert.deepEqual(
+    (await built.deliveries.pending("slack")).map((d) => d.destination.target),
+    ["C_VIS", "C_VIS"],
+  );
+});

@@ -30,7 +30,8 @@ Project credentials and memory follow the Bot. Each linked channel receives read
 
 The migration stops without changing application data if it finds any of these conditions. Its error identifies the tenant and the affected project or input record:
 
-- **An active automation has a former owner or creator.** On the previous version, transfer or disable the listed cron, webhook, Loop or Monitor, then retry. Already disabled work does not block the upgrade. After migration, a human-owned task needs a current Bot role to run or deliver from that Bot.
+- **An active automation has a former owner or creator.** On the previous version, transfer or disable the listed cron, webhook, Loop or Monitor, then retry. Already disabled work does not block the upgrade. After migration, human-owned work stays human-owned and needs a current Bot role to run, plus visibility into any delivery destination.
+- **An active automation's post-cutover owner or creator cannot act in its resulting home.** For example, a Project member who is not in the linked private channel, a channel-only member who is not in the target web chat, or a human-owned task with a historic system creator. Rehome, transfer, or disable the listed cron, webhook, Loop or Monitor on the previous version, then retry.
 - **A Project owner has both a live web invitation and a guest or bot directory identity.** Reconcile the identity or transfer ownership on the previous version, then retry.
 - **A project has a daily or monthly spend cap.** The cap covered all its chats together. Clear or move it on the previous version before retrying; copying it to every chat would multiply the allowance.
 - **A provider still has an unadopted project computer.** Complete the [existing computer upgrade](../docs/sandbox-resources.md#upgrade-and-rollback) on the previous version first. Do not rename or delete the provider's backing resource.
