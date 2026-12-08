@@ -243,7 +243,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
         error: "bad_request",
         message: "This linked conversation accepts text messages.",
       });
-    if (Array.from(text).length > 100_000 || Buffer.byteLength(text) > 2_000_000)
+    if (Array.from(text).length > 100_000)
       return sendJson(ctx.res, 413, { error: "content_too_large", message: "This linked message is too long." });
     return submitTurn(
       ctx,
