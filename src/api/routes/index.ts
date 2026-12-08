@@ -50,6 +50,7 @@ import { desktopDownloadRoutes } from "./desktop-download.ts";
 import { surfaceCacheRoutes } from "./surface-cache.ts";
 import { environmentRoutes } from "./environments.ts";
 import { emojiRoutes } from "./emoji.ts";
+import { autoPilotRoutes } from "./auto-pilot.ts";
 import { contextPolicyRoutes } from "./context-policy.ts";
 import { deploymentLayerRoutes } from "./deployment-layer.ts";
 import { egressAuditRoutes } from "./egress-audit.ts";
@@ -167,6 +168,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...surfaceCacheRoutes,
   ...environmentRoutes,
   ...emojiRoutes,
+  ...autoPilotRoutes,
   ...inboxRoutes,
   ...appRoutes,
   ...appSharingRoutes,

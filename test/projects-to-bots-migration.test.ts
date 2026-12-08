@@ -453,7 +453,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         await t.tx(`INSERT INTO public.projects(id,json) VALUES ('${id}','${projJ(id, A, [A])}')`);
       }
       const migration = readFileSync(
-        new URL("../db/migrations/0029-migrate-projects-to-bots.sql", import.meta.url),
+        new URL("../db/migrations/0030-migrate-projects-to-bots.sql", import.meta.url),
         "utf8",
       );
       await withPgTransaction(await h.owner.pool(), (c) => c.query(migration));
