@@ -5652,4 +5652,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-withdraw-non-owner-swarm-work', '2ad81488cabf785cbe925cc9a3143cac11b675ba6c8133f8cfb9f87cf852b4d5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-withdraw-non-owner-swarm-work', 'c3c6fac1e670b3d3914a6666ecf2007d8412aecd91e90d96775b7fd5467a7b13');

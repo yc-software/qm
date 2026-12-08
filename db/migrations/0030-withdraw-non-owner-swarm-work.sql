@@ -1,8 +1,11 @@
 -- Workers in a swarm a person started run as that person, and now only that person may direct them.
--- Withdraw what other participants sent into such swarms before then: drop its unstarted runs, fail its
--- undelivered notifications, and withhold its text from the workers that read the swarm.
-DELETE FROM runs
-USING swarms, jsonb_array_elements(swarms.json -> 'messages') AS message, jsonb_object_keys(message -> 'notifications') AS recipient
+-- Withdraw what other participants sent into such swarms before then: fail its unstarted runs with the reason,
+-- keeping their requests, fail its undelivered notifications, and withhold its text from the workers that read
+-- the swarm.
+UPDATE runs SET status = 'failed', finished_at = (extract(epoch FROM now()) * 1000)::bigint,
+  result = jsonb_build_object('status', 'failed', 'sessionId', runs.session_id,
+    'reason', 'withdrawn: another participant sent this before only the person who started the swarm could direct it')::text
+FROM swarms, jsonb_array_elements(swarms.json -> 'messages') AS message, jsonb_object_keys(message -> 'notifications') AS recipient
 WHERE runs.tenant_id = swarms.tenant_id
   AND runs.status = 'pending'
   AND runs.idempotency_key = 'swarm:' || (message ->> 'id') || ':' || recipient

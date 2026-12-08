@@ -159,11 +159,17 @@ test("migration withdraws work another participant left in a person's swarm befo
       states: swarm.messages
         .filter((message) => message.actorId === "bob")
         .map((m) => m.notifications[worker.id]!.state),
-      queuedRun: await f.runs.get(queued.run.id),
-      runs: await runsWith(f, "bob's"),
+      runs: (await f.runs.list())
+        .filter((run) => run.request.text.includes("bob's"))
+        .map((run) => [run.id, run.status]),
       handed: queuedForWorker.map((message) => message.text),
       read: read.filter((message) => message.text.includes("bob's")).length,
     },
-    { states: ["failed", "failed", "failed"], queuedRun: null, runs: [], handed: ["alice's work"], read: 0 },
+    {
+      states: ["failed", "failed", "failed"],
+      runs: [[queued.run.id, "failed"]],
+      handed: ["alice's work"],
+      read: 0,
+    },
   );
 });
