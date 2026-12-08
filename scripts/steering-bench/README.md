@@ -8,7 +8,7 @@ npm run bench:steering -- select D4          # one group, or single cases
 npm run bench:steering -- --base-url <url> --protocol systemone --model <id>   # another decision provider
 ```
 
-It classifies with a decision provider, as steering does in production, sending `OPENAI_API_KEY` as the bearer token when it is set. It prints each case with the guardrails chosen and their probabilities and what it missed or chose wrongly, then precision, recall and F1 over every guardrail decision, the cases that came out exactly right, and where every answer is saved in full. The exit code is 2 when any case is not exactly right.
+It classifies with a decision provider, as steering does in production, sending `OPENAI_API_KEY` as the bearer token to `api.openai.com` only; another `--base-url` gets no credential, so point it at a provider or local proxy that adds its own. It prints each case with the guardrails chosen and their probabilities and what it missed or chose wrongly, then precision, recall and F1 over every guardrail decision, the cases that came out exactly right, and where every answer is saved in full. The exit code is 2 when any case is not exactly right.
 
 ## What a case checks
 

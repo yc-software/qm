@@ -38,13 +38,14 @@ const rule: DecisionRule = {
   model: { provider: "bench", model: opts.model },
 };
 
-const key = loadConfig().openaiApiKey;
+const host = new URL(opts["base-url"]).host;
+const key = host === "api.openai.com" ? loadConfig().openaiApiKey : undefined;
 const provider: DecisionProvider = { id: "bench", protocol, baseUrl: opts["base-url"], credential: "bench" };
 let calls = 0;
 const backend = createDecisionBackend({
   providers: () => [provider],
   credential: async () => ({
-    host: new URL(opts["base-url"]).host,
+    host,
     enabled: true,
     headers: key ? { authorization: `Bearer ${key}` } : ({} as Record<string, string>),
   }),
