@@ -19,6 +19,7 @@ export interface StoredRenderBase {
   ref: string;
   chosenImage?: string;
   sandboxGroupId?: string;
+  imageId?: string;
   snapshot?: RenderSnapshot;
   tools?: string[];
   readyAtMs?: number;
@@ -29,6 +30,7 @@ export interface StoredRenderBase {
 interface RenderGolden {
   ref: string;
   snapshotId: string;
+  imageId: string;
   tools?: string[];
 }
 
@@ -57,6 +59,7 @@ export interface RenderBaseOptions {
 const goldenOf = (record: StoredRenderBase): RenderGolden => ({
   ref: record.ref,
   snapshotId: record.snapshot!.id,
+  imageId: record.imageId!,
   ...(record.tools ? { tools: record.tools } : {}),
 });
 
@@ -68,6 +71,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
   const kept = new Set([key, ...(opts.keepImages ?? []).map((ref) => keyOf(parseRenderSandboxImage(ref).digest))]);
   const isReady = (record: StoredRenderBase): boolean =>
     record.readyAtMs !== undefined &&
+    record.imageId !== undefined &&
     record.snapshot?.status === "available" &&
     record.sandboxGroupId === opts.sandboxGroupId;
   const hold = opts.hold ?? (<T>(work: () => Promise<T>) => work());
@@ -144,14 +148,21 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     if (isReady(record)) return "ready";
     try {
       if (record.error) await store.merge(key, { error: undefined });
+      let imageId = record.imageId;
+      if (!imageId) {
+        const imported = await client.importImage(image.source, image.name);
+        if (imported.status === "failed")
+          throw new Error(`Render image ${imported.id} failed: ${imported.failureReason || "no provider reason"}`);
+        if (imported.status !== "succeeded") return "pending";
+        if (imported.sourceDigest !== image.digest)
+          throw new Error(
+            `Render imported ${image.source} as ${imported.sourceDigest}, not the pinned ${image.digest}`,
+          );
+        imageId = imported.id;
+        await store.merge(key, { imageId });
+      }
       if (record.snapshot) return await finish(record.snapshot);
-      const imported = await client.importImage(image.source, image.name);
-      if (imported.status === "failed")
-        throw new Error(`Render image ${imported.id} failed: ${imported.failureReason || "no provider reason"}`);
-      if (imported.status !== "succeeded") return "pending";
-      if (imported.sourceDigest !== image.digest)
-        throw new Error(`Render imported ${image.source} as ${imported.sourceDigest}, not the pinned ${image.digest}`);
-      return await build(imported.id);
+      return await build(imageId);
     } catch (error) {
       const message = errMessage(error);
       opts.onError?.({ category: "sandbox_image", code: "base_image_failed", message });
@@ -181,7 +192,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
         }
         const retired = parseRenderSandboxImage(record.ref);
         await client.deleteImage(retired.name, retired.digest);
-        await store.merge(entryKey, { retiredAtMs: Date.now() });
+        await store.merge(entryKey, { imageId: undefined, retiredAtMs: Date.now() });
       } catch (error) {
         if (error instanceof SandboxImageInUseError) continue;
         swallow(`render-base: retire superseded golden ${record.ref}`, error);

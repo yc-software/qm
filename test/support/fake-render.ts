@@ -1,4 +1,10 @@
-import { SandboxImageInUseError, SandboxSnapshotNotFoundError, type SandboxSnapshotKind } from "@renderinc/sdk";
+import {
+  SandboxImageInUseError,
+  SandboxSnapshotNotFoundError,
+  SandboxSnapshotPlanMismatchError,
+  type SandboxPlan,
+  type SandboxSnapshotKind,
+} from "@renderinc/sdk";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
@@ -13,6 +19,7 @@ import {
   type RenderSandboxInfo,
   type RenderSnapshot,
 } from "../../src/sandbox/render-client.ts";
+import { DEFAULT_RENDER_SANDBOX_PLAN } from "../../src/sandbox/render-limits.ts";
 import type { RenderApi } from "../../src/deploy/render-api.ts";
 import type { PublishedApp } from "../../src/deploy/deploy-store.ts";
 import { scopeId } from "../../src/types.ts";
@@ -56,9 +63,13 @@ export function createFakeRender() {
   const root = mkdtempSync(join(tmpdir(), "fake-render-"));
   const sandboxes = new Map<string, RenderSandboxInfo>();
   const labels = new Map<string, { name?: string; createdAtMs: number }>();
+  const plans = new Map<string, SandboxPlan>();
   const allowlists = new Map<string, string[]>();
   const snapshots = new Map<string, RenderSnapshot>();
-  const snapshotSources = new Map<string, { sandboxId: string; name: string; kind: string; requestedAtMs: number }>();
+  const snapshotSources = new Map<
+    string,
+    { sandboxId: string; name: string; kind: string; plan: SandboxPlan; requestedAtMs: number }
+  >();
   const images = new Map<string, RenderImage & { name: string; source: string }>();
   const goldens = new Map<string, RenderSnapshot>();
   const registry = new Map<string, string>();
@@ -143,7 +154,8 @@ export function createFakeRender() {
     return image;
   };
   const client: RenderClient = {
-    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({ name, snapshotId, image, plan, lifetimeSec, egressAllowlist, onCreated }) {
+      const actualPlan = plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan;
       const id = `sbx-${sandboxes.size + 1}`;
       const info: RenderSandboxInfo = {
         id,
@@ -153,6 +165,11 @@ export function createFakeRender() {
       if (snapshotId) {
         if ((snapshots.get(snapshotId) ?? goldens.get(snapshotId))?.status !== "available")
           throw new Error("checkpoint unavailable");
+        const source = snapshotSources.get(snapshotId);
+        const sourceKind = source?.kind ?? "runtime";
+        const sourcePlan = source?.plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan;
+        if (sourceKind === "runtime" && actualPlan !== sourcePlan)
+          throw new SandboxSnapshotPlanMismatchError(`snapshot ${snapshotId} requires plan ${sourcePlan}`, 400);
         cpSync(join(root, snapshotId), home(id), { recursive: true });
       } else if (image) {
         if (images.get(image)?.status !== "succeeded") throw new Error(`image ${image} is not ready`);
@@ -161,6 +178,7 @@ export function createFakeRender() {
         mkdirSync(home(id), { recursive: true });
       }
       sandboxes.set(id, info);
+      plans.set(id, actualPlan);
       labels.set(id, { ...(name ? { name } : {}), createdAtMs: Date.now() });
       if (egressAllowlist) allowlists.set(id, egressAllowlist);
       createdFrom.push(snapshotId ?? image);
@@ -242,7 +260,13 @@ export function createFakeRender() {
       };
       cpSync(home(id), join(root, snapshotId), { recursive: true });
       snapshots.set(snapshotId, snapshot);
-      snapshotSources.set(snapshotId, { sandboxId: id, name, kind, requestedAtMs: snapshot.capturedAtMs! });
+      snapshotSources.set(snapshotId, {
+        sandboxId: id,
+        name,
+        kind,
+        plan: plans.get(id) ?? DEFAULT_RENDER_SANDBOX_PLAN.plan,
+        requestedAtMs: snapshot.capturedAtMs!,
+      });
       if (loseCheckpointReply) {
         snapshot.status = loseCheckpointReply;
         loseCheckpointReply = undefined;
@@ -284,11 +308,16 @@ export function createFakeRender() {
     home,
     runProxyCommand,
     seedGolden(ref: string) {
-      const id = `snp-golden-${goldens.size + 1}`;
-      mkdirSync(join(root, id), { recursive: true });
-      writeFileSync(join(root, id, ".base-image"), `${ref}\n`);
-      goldens.set(id, { id, sandboxGroupId: "sbg-test", status: "available" });
-      return id;
+      const snapshotId = `snp-golden-${goldens.size + 1}`;
+      const imageId = `sbb-golden-${goldens.size + 1}`;
+      const [source = ref, digest = ""] = ref.split("@");
+      mkdirSync(join(root, snapshotId), { recursive: true });
+      writeFileSync(join(root, snapshotId, ".base-image"), `${ref}\n`);
+      mkdirSync(join(root, imageId), { recursive: true });
+      writeFileSync(join(root, imageId, ".base-image"), `${ref}\n`);
+      images.set(imageId, { id: imageId, status: "succeeded", sourceDigest: digest, name: imageId, source });
+      goldens.set(snapshotId, { id: snapshotId, sandboxGroupId: "sbg-test", status: "available" });
+      return { ref, snapshotId, imageId };
     },
     publishImage(source: string, digest: string) {
       registry.set(source, digest);
@@ -311,6 +340,9 @@ export function createFakeRender() {
     },
     nameOf(sandboxId: string) {
       return labels.get(sandboxId)?.name;
+    },
+    planOf(sandboxId: string) {
+      return plans.get(sandboxId);
     },
     createdAtMs(sandboxId: string) {
       return labels.get(sandboxId)?.createdAtMs;
@@ -356,7 +388,7 @@ export function serveFakeRenderApi(
     id,
     name: fake.nameOf(id) ?? null,
     status: fake.sandboxes.get(id)!.status,
-    plan: "starter",
+    plan: fake.planOf(id) ?? DEFAULT_RENDER_SANDBOX_PLAN.plan,
     region: "oregon",
     networkPolicy: fake.allowlistOf(id)
       ? { type: "allow-list", rules: fake.allowlistOf(id)!.map((domain) => ({ domain, protocol: "https" })) }
@@ -372,7 +404,7 @@ export function serveFakeRenderApi(
     sourceSandboxId: fake.snapshotSource(snapshot.id)?.sandboxId ?? "sbx-source",
     kind: fake.snapshotSource(snapshot.id)?.kind ?? "runtime",
     status: snapshot.status,
-    plan: "starter",
+    plan: fake.snapshotSource(snapshot.id)?.plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan,
     requestedAt: new Date().toISOString(),
     ...(snapshot.capturedAtMs ? { capturedAt: new Date(snapshot.capturedAtMs).toISOString() } : {}),
     ttlSeconds: 0,
@@ -399,6 +431,7 @@ export function serveFakeRenderApi(
     if (request.method === "POST" && path === "/sandboxes") {
       const body = (await request.json()) as {
         name?: string;
+        plan?: SandboxPlan;
         snapshotId?: string;
         buildId?: string;
         timeoutSeconds?: number;
@@ -406,6 +439,7 @@ export function serveFakeRenderApi(
       };
       const { id } = await fake.client.create({
         ...(body.name ? { name: body.name } : {}),
+        ...(body.plan ? { plan: body.plan } : {}),
         ...(body.snapshotId ? { snapshotId: body.snapshotId } : {}),
         ...(body.buildId ? { image: body.buildId } : {}),
         ...(body.networkPolicy?.type === "allow-list"

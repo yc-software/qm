@@ -1,9 +1,11 @@
 import {
   ClientError,
   Render,
+  type SandboxPlan,
   type SandboxSnapshotKind,
   SandboxEndedError,
   SandboxImageNotFoundError,
+  SandboxNotFoundError,
   SandboxSnapshotFailedError,
   SandboxSnapshotNotFoundError,
   SandboxSnapshotWaitTimeoutError,
@@ -13,9 +15,9 @@ import { randomUUID } from "node:crypto";
 import { retryOperation, withAbort } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
+import { DEFAULT_RENDER_SANDBOX_PLAN } from "./render-limits.ts";
 
 export const RENDER_SCRIPT_DIR = "/dev/.qm-run";
-const RENDER_SANDBOX_PLAN = "2c-4g";
 const CONTROL_TIMEOUT_MS = 30_000;
 const SUBMIT_TIMEOUT_MS = 60_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
@@ -53,6 +55,7 @@ interface RenderCreateOptions {
   snapshotId?: string;
   image?: string;
   sandboxGroupId?: string;
+  plan?: SandboxPlan;
   lifetimeSec?: number;
   egressAllowlist?: string[];
   onCreated?: (sandboxId: string) => Promise<void>;
@@ -137,10 +140,9 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     if (!id) throw new Error("Render workspace has no default sandbox group; set one in the Render dashboard");
     return id;
   };
-  const isMissing = (error: unknown): boolean => error instanceof ClientError && error.statusCode === 404;
   const get = async (sandboxId: string): Promise<RenderLiveSandbox | null> => {
     try {
-      const value = await retryOperation(() => api.get(sandboxId), "idempotent", {
+      const value = await retryOperation((signal) => api.get(sandboxId, undefined, signal), "idempotent", {
         ...sdkErrors,
         timeoutMs: CONTROL_TIMEOUT_MS,
       });
@@ -150,7 +152,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         ...(type === "allow-all" ? {} : { egressAllowlist: (rules ?? []).map((rule) => rule.domain.toLowerCase()) }),
       };
     } catch (error) {
-      if (isMissing(error)) return null;
+      if (error instanceof SandboxNotFoundError) return null;
       throw error;
     }
   };
@@ -161,7 +163,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
         timeoutMs: CONTROL_TIMEOUT_MS,
       });
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (!(error instanceof SandboxNotFoundError)) throw error;
     }
   };
   const exec = (sandboxId: string, command: string, signal: AbortSignal) =>
@@ -169,7 +171,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
   const getSnapshot = async (snapshot: RenderSnapshot): Promise<RenderSnapshot> =>
     normalizeSnapshot(
       await retryOperation(
-        () => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }),
+        (signal) => api.snapshots.get({ sandboxGroupId: snapshot.sandboxGroupId, snapshotId: snapshot.id }, signal),
         "idempotent",
         { ...sdkErrors, timeoutMs: CONTROL_TIMEOUT_MS },
       ),
@@ -244,7 +246,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
     }
   };
   return {
-    async create({ name, snapshotId, image, sandboxGroupId, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({ name, snapshotId, image, sandboxGroupId, plan, lifetimeSec, egressAllowlist, onCreated }) {
       let source: { snapshotId: string } | { image: string } | Record<string, never> = {};
       if (snapshotId) source = { snapshotId };
       else if (image) source = { image };
@@ -254,7 +256,7 @@ export function createSdkRenderClient(opts: SdkRenderClientOptions): RenderClien
       const created = await retryOperation(
         () =>
           api.create({
-            plan: RENDER_SANDBOX_PLAN,
+            plan: plan ?? DEFAULT_RENDER_SANDBOX_PLAN.plan,
             timeoutSeconds: lifetimeSec ?? 0,
             idleTimeoutSeconds: 0,
             networkPolicy: egressAllowlist

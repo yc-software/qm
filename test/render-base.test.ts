@@ -90,11 +90,13 @@ test("Render base imports the tagged image, snapshots a builder, and does nothin
   assert.deepEqual(fake.imports, [{ source: `ghcr.io/acme/sandbox-base:${SHA_A}`, name: "qm-sandbox-base-0123456" }]);
   const record = (await store.get(DIGEST_A))!;
   assert.equal(record.ref, REF_A);
+  assert.ok(record.imageId);
   assert.equal(record.snapshot?.status, "available");
   assert.ok(record.readyAtMs);
   const builder = fake.snapshotSource(record.snapshot!.id)!.sandboxId;
   assert.ok(fake.terminated.includes(builder));
   assert.deepEqual(await source(base), { ref: REF_A, snapshotId: record.snapshot!.id });
+  assert.equal((await base.ready()).imageId, record.imageId);
   assert.deepEqual((await base.ready()).tools, record.tools);
   assert.ok(record.tools?.includes("git") && !record.tools.includes("flyctl"));
 
