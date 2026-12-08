@@ -1894,3 +1894,33 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
     await new Promise<void>((r) => srv.close(() => r()));
   }
 });
+
+test("revoking a person's persona role stops human-owned triggers while keeping system work and preserving jobs on store error", async () => {
+  const ran: string[] = [];
+  const runTurn = async (t: { input: string }) => (ran.push(t.input), { reply: "ok", modelCalls: 1 });
+  const { built, personas } = setup({ agent: { ...createMockAgent(), runTurn } });
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const [home, schedule] = [scopeId("persona", ada.id), { everyMs: 3_600_000 }];
+  const owner = { scopeId: scopeId("personal", ALICE), role: "owner" as const };
+  ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: scopeId("personal", BOB), role: "write" }]));
+  const dst: Destination = { type: "slack", target: "D_BOB", audienceScopeId: scopeId("personal", BOB) };
+  const mk = (w: string, x: Record<string, unknown>) =>
+    built.app.createCron({ ownerScopeId: home, owner: w, createdBy: w, schedule, ...x });
+  const msg = await mk(BOB, { message: "hello", destination: dst });
+  const act = await mk(BOB, { action: "check", destination: dst });
+  const sys = await mk(scopeActor(home), { action: "upkeep" });
+  const keep = await mk(ALICE, { action: "keep" });
+  const wh = { ownerScopeId: home, owner: BOB, createdBy: BOB, action: "triage" };
+  const hook = await built.app.createWebhook({ ...wh, verification: { scheme: "token", secret: "s3cret" } });
+  ok(await personas.setAccess(ALICE, ada.id, [owner]));
+  await Promise.all([runNowSettled(built.scheduler, msg.id), runNowSettled(built.scheduler, act.id)]);
+  assert.deepEqual([await built.crons.get(msg.id), await built.crons.get(act.id)], [null, null]);
+  const req = { headers: {}, presentedToken: "s3cret", rawBody: "{}" };
+  assert.equal((await built.webhookReceiver.deliver(hook.id, req)).status, 202);
+  await settle(async () => (await built.webhooks.get(hook.id))?.enabled === false);
+  await runNowSettled(built.scheduler, sys.id);
+  personas.role = async () => Promise.reject(new Error("store unavailable"));
+  await runNowSettled(built.scheduler, keep.id);
+  const res = [(await built.crons.get(keep.id))?.enabled, ran.length, (await built.deliveries.pending("slack")).length];
+  assert.deepEqual([...res, /upkeep/.test(ran[0] ?? "")], [true, 1, 0, true]);
+});

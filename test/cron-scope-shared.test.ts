@@ -146,6 +146,31 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
       ["U3"],
     );
   });
+
+  it("human-owned persona triggers recheck role before idempotency, delivery, action or error notice", async () => {
+    const scope = scopeId("persona", "P1");
+    const fire = async (personas: TriggerDeps["personas"], spec: Partial<Parameters<typeof runTrigger>[1]>) => {
+      const { deps, seen } = captureDeps();
+      deps.personas = personas;
+      let claimed = false;
+      const base = { owner: "U-carol", ownerScopeId: scope, input: "run", fireKey: "k", surface: "cron" };
+      const extras = { destination: toChannel, errorNotice: (r: string) => r, ...spec };
+      const out = await runTrigger(deps, { ...base, onClaimed: async () => void (claimed = true), ...extras });
+      const side = [claimed, await deps.idempotency.committed("k"), seen.length];
+      return [out.authzFailed, out.ownerLeft, out.ran, ...side, (await deps.deliveries.pending("slack")).length];
+    };
+    const [rev, boom] = [{ role: async () => null }, { role: async () => Promise.reject(new Error("db down")) }];
+    const read = { role: async (id: string, p: string) => (id === "U-carol" && p === "P1" ? ("read" as const) : null) };
+    for (const x of [{ message: "ping" }, {}]) {
+      assert.deepEqual(await fire(rev, x), [true, true, false, false, false, 0, 0]);
+      await assert.rejects(fire(undefined, x), { message: "Cannot verify the persona role for this trigger" });
+      await assert.rejects(fire(boom, x), { message: "db down" });
+    }
+    assert.deepEqual((await fire(rev, { surface: "webhook" })).slice(0, 5), [true, undefined, false, false, false]);
+    assert.deepEqual(await fire(read, { message: "hi" }), [false, undefined, true, true, true, 0, 1]);
+    assert.deepEqual((await fire(undefined, { owner: "system:persona:P1" })).slice(0, 3), [false, undefined, true]);
+    assert.deepEqual((await fire(read, { owner: "system:persona:P2" })).slice(0, 3), [true, true, false]);
+  });
 });
 
 describe("composeCronEditNotice: a heads-up with enough context to skip clicking", () => {

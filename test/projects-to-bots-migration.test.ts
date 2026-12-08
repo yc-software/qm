@@ -21,6 +21,7 @@ import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { createPrincipalLinkService } from "../src/identity/principal-links.ts";
 import { createPersonaHandover } from "../src/personas/persona-handover.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { createPostgresEnvironmentStore, resolveEnvironmentId } from "../src/environments/environment-store.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { createPostgresAdminGrantStore } from "../src/admin/postgres-admin-grant-store.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
@@ -383,6 +384,13 @@ describe("0032-migrate-projects-to-bots", () => {
         dd | deliveries | id='d-done'
       `;
       const before = await t.hashes(byteSpec);
+      await assert.rejects(h.migrate(), {
+        message: `Reconcile owners with a live web invitation and a guest or bot directory identity before migrating tenant ${t.tid} projects proj-guest-empty`,
+      });
+      await t.q(
+        "UPDATE public.external_members SET json=jsonb_set(json,'{expiresAt}',to_jsonb($3::bigint)) WHERE tenant_id=$1 AND id=$2",
+        [EXT, PAST],
+      );
       await t.kv("sharing_postures", `group:${rRef}`, { scopeId: `group:${rRef}`, posture: "open" });
       await assert.rejects(h.migrate(), (e: Error) =>
         [t.tid, `group:${rRef}`, "sharing_postures"].every((s) => e.message.includes(s)),
@@ -928,6 +936,145 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       await h.close();
     }
   });
+
+  it("matches live external invite, deactivation and guest precedence at cutover", async () => {
+    await withEnv(
+      async (h) => {
+        const [tLive, tInactive] = [h.t(h.tenants[0]!), h.t(h.tenants[1]!)];
+        const aU = foundingUserId(A);
+        const [timedOwner, matePerm, timedReader] = [
+          "timed-owner@ext.test",
+          "mate-perm@ext.test",
+          "timed-reader@ext.test",
+        ];
+        const [expTimed, manTimed, unseenExp, unseenMan, guestTimed, botTimed] = [
+          "exp-timed@ext.test",
+          "man-timed@ext.test",
+          "unseen-exp@ext.test",
+          "unseen-man@ext.test",
+          "guest-timed@ext.test",
+          "bot-timed@acme.test",
+        ];
+        const extJ = (email: string, expiresAt: number | null, kind?: "teammate") =>
+          js({
+            email,
+            role: "member",
+            expiresAt,
+            ...(kind ? { kind } : {}),
+            invitedBy: A,
+            createdAt: PAST,
+            updatedAt: PAST,
+          });
+        const mkBot = (id: string, projId: string) => `
+          INSERT INTO public.personas(id,name,description,instructions,created_by,created_at,updated_at) VALUES ('${id}','${id}','','','${aU}',now(),now());
+          INSERT INTO public.persona_versions(persona_id,version,name,description,instructions,edited_by,edited_at) VALUES ('${id}',1,'${id}','','','${aU}',now());
+          INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES ('${id}','${personalScope(A)}','owner','${aU}',now(),false),('${id}','org:acme','read','${aU}',now(),false),('${id}','${ps(projId)}','read','${aU}',now(),true);`;
+        await tLive.tx(`
+          ${userSql([[A], [B], [timedOwner, ["U01TOWNER"]], [matePerm, ["U01MPERM"]]])}
+          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false),('acme','${B}','b','${B}','internal',false);
+          INSERT INTO public.external_members(id,json) VALUES
+            ('${timedOwner}','${extJ(timedOwner, FUT)}'),
+            ('${matePerm}','${extJ(matePerm, null, "teammate")}'),
+            ('${timedReader}','${extJ("  Timed-Reader@Ext.Test  ", FUT)}');
+          INSERT INTO public.deactivated_principals(id,json) VALUES
+            ('U01TOWNER','{"principalId":"U01TOWNER","source":"directory-sync","at":${PAST}}'),
+            ('U01MPERM','{"principalId":"U01MPERM","source":"directory-sync","at":${PAST}}'),
+            ('${timedReader}','{"principalId":"${timedReader}","source":"directory-sync","at":${PAST}}');
+          ${mkBot("bot-org-timed", "p-org-timed")}
+          INSERT INTO public.projects(id,json) VALUES
+            ('p-timed-own','${projJ("p-timed-own", "U01TOWNER", ["U01TOWNER"])}'),
+            ('p-mate-own','${projJ("p-mate-own", "U01MPERM", ["U01MPERM"])}'),
+            ('p-org-timed','${projJ("p-org-timed", A, [A, B, "U01TOWNER", "U01MPERM"])}');
+          INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES
+            ('f-timed','${ps("p-org-timed")}','/t.md','t.md','text/plain',16,'inbound','${A}','${ps("p-org-timed")}',${PAST},${PAST});
+        `);
+        await tInactive.tx(`
+          ${userSql([[A], [B], [expTimed], [manTimed, ["U01MANTIMED"]], [guestTimed, ["U01GTIMED"]], [botTimed, ["U01BTIMED"]]])}
+          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES
+            ('acme','${A}','a','${A}','internal',false),
+            ('acme','${B}','b','${B}','internal',false),
+            ('acme','U01GTIMED','g','u01gtimed','external',false),
+            ('acme','U01BTIMED','bot','u01btimed','internal',true);
+          INSERT INTO public.external_members(id,json) VALUES
+            ('${expTimed}','${extJ(expTimed, PAST)}'),
+            ('${manTimed}','${extJ(manTimed, FUT)}'),
+            ('${unseenExp}','${extJ(unseenExp, PAST)}'),
+            ('${unseenMan}','${extJ(unseenMan, FUT)}'),
+            ('${guestTimed}','${extJ(guestTimed, FUT)}'),
+            ('${botTimed}','${extJ(botTimed, FUT)}');
+          INSERT INTO public.deactivated_principals(id,json) VALUES
+            ('U01MANTIMED','{"principalId":"U01MANTIMED","source":"manual","at":${PAST}}'),
+            ('${unseenMan}','{"principalId":"${unseenMan}","source":"manual","at":${PAST}}');
+          ${mkBot("bot-org-ok", "p-org-ok")}
+          INSERT INTO public.projects(id,json) VALUES
+            ('p-exp-empty','${projJ("p-exp-empty", expTimed, [expTimed])}'),
+            ('p-man-empty','${projJ("p-man-empty", manTimed, [manTimed])}'),
+            ('p-guest-empty','${projJ("p-guest-empty", guestTimed, [guestTimed])}'),
+            ('p-bot-empty','${projJ("p-bot-empty", botTimed, [botTimed])}'),
+            ('p-org-ok','${projJ("p-org-ok", A, [A, B, expTimed, manTimed, guestTimed, botTimed], { slackChannel: { channelId: "C_GCH", channelName: "c_gch", linkedBy: A, linkedAt: PAST } })}');
+          INSERT INTO public.file_artifacts(id,owner_scope_id,path,name,mimetype,size_bytes,direction,created_by,created_in_scope,created_at,updated_at) VALUES
+            ('f-ok','${ps("p-org-ok")}','/o.md','o.md','text/plain',16,'inbound','${A}','${ps("p-org-ok")}',${PAST},${PAST});
+        `);
+        await assert.rejects(h.migrate(), {
+          message: `Reconcile owners with a live web invitation and a guest or bot directory identity before migrating tenant ${tInactive.tid} projects p-bot-empty, p-guest-empty`,
+        });
+        await tInactive.q(
+          "UPDATE public.projects SET json=jsonb_set(json,'{ownerId}',to_jsonb($2::text)) WHERE tenant_id=$1 AND id IN ('p-bot-empty','p-guest-empty')",
+          [A],
+        );
+        await h.migrate();
+        await tLive.assertSql(`
+          SELECT project_id||':'||action||':'||coalesce(bot_id,'') FROM public.project_bot_map WHERE tenant_id=$1 => p-mate-own:create:p-mate-own | p-org-timed:create:p-org-timed | p-timed-own:create:p-timed-own
+          SELECT persona_id||':'||grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 => bot-org-timed:org:acme:read | bot-org-timed:${personalScope(A)}:owner | p-mate-own:${personalScope(matePerm)}:owner | p-org-timed:${personalScope(A)}:owner | p-org-timed:${personalScope(B)}:write | p-org-timed:${personalScope(matePerm)}:write | p-org-timed:${personalScope(timedOwner)}:write | p-timed-own:${personalScope(timedOwner)}:owner
+          SELECT id||'='||owner_scope_id FROM public.file_artifacts WHERE tenant_id=$1 => f-timed=persona:p-org-timed
+        `);
+        await tInactive.assertSql(`
+          SELECT project_id||':'||action||':'||coalesce(bot_id,'') FROM public.project_bot_map WHERE tenant_id=$1 => p-bot-empty:create:p-bot-empty | p-exp-empty:skip: | p-guest-empty:create:p-guest-empty | p-man-empty:skip: | p-org-ok:create:p-org-ok
+          SELECT grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='p-org-ok' => channel:C_GCH:read | ${personalScope(A)}:owner | ${personalScope(B)}:write
+          SELECT id||'='||owner_scope_id FROM public.file_artifacts WHERE tenant_id=$1 => f-ok=persona:p-org-ok
+        `);
+        const maps = createPostgresMapFactory(h.appDb);
+        const idSvc = createIdentityService(maps.map<DeactivationRecord>("deactivated_principals"), {
+          externalMembers: maps.map<ExternalMember>("external_members"),
+        });
+        await h.boundLinks(tLive.tid, async () => {
+          await idSvc.refresh(true);
+          const bots = createPersonaService({
+            store: createPostgresPersonaStore(h.appDb),
+            sessions: createPostgresSessionStore(h.appDb),
+            orgScope: "org:acme",
+            isActive: (p) => idSvc.isInternal(idSvc.classify(p)),
+            memberOf: async () => [],
+          });
+          assert.equal(await bots.role("U01TOWNER", "p-timed-own"), "owner");
+          assert.equal(await bots.role("U01MPERM", "p-mate-own"), "owner");
+          assert.equal(await bots.role(timedReader, "bot-org-timed"), "read");
+          assert.equal(await bots.role(timedReader, "p-org-timed"), null);
+        });
+        await h.boundLinks(tInactive.tid, async () => {
+          await idSvc.refresh(true);
+          const bots = createPersonaService({
+            store: createPostgresPersonaStore(h.appDb),
+            sessions: createPostgresSessionStore(h.appDb),
+            orgScope: "org:acme",
+            isActive: (p) => idSvc.isInternal(idSvc.classify(p)),
+            memberOf: async (p, s) => (p === guestTimed ? s.filter((x) => x === "channel:C_GCH") : []),
+          });
+          assert.equal(await bots.role(B, "bot-org-ok"), "read");
+          assert.equal(await bots.role(expTimed, "bot-org-ok"), null);
+          assert.equal(await bots.role(manTimed, "bot-org-ok"), null);
+          assert.equal(await bots.role(unseenMan, "bot-org-ok"), null);
+          assert.equal(idSvc.classify(guestTimed, true).type, "guest");
+          assert.equal(await bots.role(botTimed, "bot-org-ok"), "read");
+          assert.equal(await bots.role(guestTimed, "bot-org-ok"), "read");
+        });
+        await assertClean(h.owner, tLive.tid);
+        await assertClean(h.owner, tInactive.tid);
+      },
+      { tenants: 2 },
+    );
+  });
+
   it("preserves ownership and refuses migrations that need operator action", async () => {
     const mustRefuse = async (h: TestEnv, t: TenantHandle, proj: string, nProj: number) => {
       await assert.rejects(
@@ -1152,6 +1299,61 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     });
   });
 
+  it("preserves implicit environment homes, backing IDs and existing Bot defaults", async () => {
+    const h = await mkEnv();
+    const t = h.t(h.tenants[0]!);
+    const store = createPostgresEnvironmentStore(h.appDb);
+    const author = foundingUserId(A);
+    try {
+      await t.tx(userSql([[A], [B, [], true]]));
+      await withTenant(t.tid, async () => {
+        for (const [id, owner] of [
+          ["orphan-env", B],
+          ["attached-env", A],
+          ["named-env", A],
+        ] as const) {
+          const old = ps(id);
+          await t.kv("projects", id, JSON.parse(projJ(id, owner, owner === A ? [A] : [A, owner])));
+          await store.create({ id: old, ownerActorId: `system:${old}`, name: id });
+          if (id === "orphan-env") {
+            await store.attach("group:existing", old, A);
+            continue;
+          }
+          await t.tx(`
+            INSERT INTO public.personas(id,name,description,instructions,created_by,created_at,updated_at)
+              VALUES ('bot-${id}','Bot','','','${author}',now(),now());
+            INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,pinned)
+              VALUES ('bot-${id}','${personalScope(A)}','owner','${author}',false),('bot-${id}','${old}','read','${author}',true);
+          `);
+          const target = `persona:bot-${id}`;
+          const backing = id === "named-env" ? target : "existing-env";
+          await store.create({ id: backing, ownerActorId: A });
+          if (backing !== target) await store.attach(target, backing, A);
+        }
+        await h.migrate();
+        for (const [scope, backing] of [
+          ["persona:orphan-env", ps("orphan-env")],
+          ["group:existing", ps("orphan-env")],
+          ["persona:bot-attached-env", "existing-env"],
+          ["persona:bot-named-env", "persona:bot-named-env"],
+        ] as const)
+          assert.equal(await resolveEnvironmentId(store, scope), backing);
+        for (const [id, bot] of [
+          ["orphan-env", "orphan-env"],
+          ["attached-env", "bot-attached-env"],
+          ["named-env", "bot-named-env"],
+        ] as const) {
+          assert.equal((await store.get(ps(id)))?.ownerActorId, `system:persona:${bot}`);
+        }
+      });
+      await t.assertSql(
+        `SELECT action FROM public.project_bot_map WHERE tenant_id=$1 AND project_id='orphan-env' => create`,
+      );
+    } finally {
+      await h.close();
+    }
+  });
+
   it("keeps retired computers reachable until provider cleanup completes", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
@@ -1355,6 +1557,13 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         externalMembers: maps.map<ExternalMember>("external_members"),
       });
       await withTenant(t.tid, async () => {
+        const personas = createPersonaService({
+          store: createPostgresPersonaStore(h.appDb),
+          sessions: createPostgresSessionStore(h.appDb),
+          orgScope: "org:acme",
+          isActive: (p) => idSvc.isInternal(idSvc.classify(p)),
+          memberOf: async () => [],
+        });
         for (const [tbl, id, surface, expSc, expOw, expBy, expDest] of cases) {
           const rec = (await t.q(`SELECT json FROM public.${tbl} WHERE tenant_id=$1 AND id=$2`, [id]))[0]!.json as {
             ownerScopeId: ScopeId;
@@ -1380,6 +1589,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
               committed: async (k: string) => seen.has(k),
             } as never,
             identity: idSvc,
+            personas,
             run: async (r: TurnRequest) => ((cap = r), { status: "ok" as const, reply: "Done." }),
           };
           const out = await runTrigger(deps, {
@@ -1432,6 +1642,120 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     } finally {
       await h.close();
     }
+  });
+
+  it("refuses active migrating automations with revoked or removed human owners or creators atomically", async () => {
+    await withEnv(
+      async (h) => {
+        const [tClean, tBlk] = h.tenants.toSorted().map((id) => h.t(id)) as [TenantHandle, TenantHandle];
+        const [rev, deact] = ["revoked@acme.test", "deact@acme.test"];
+        const [bUid, dUid, revUid] = [foundingUserId(B), foundingUserId(D), foundingUserId(rev)];
+        const [pAuto, pStale, oldAuto, oldStale] = ["p-auto", "p-stale", ps("p-auto"), ps("p-stale")];
+        const wRef = `web:${A}:aroot`;
+        const link = (channelId: string, channelName: string) => ({
+          slackChannel: { channelId, channelName, linkedBy: A, linkedAt: PAST },
+        });
+        await tClean.tx(`
+          ${userSql([[A]])}
+          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false);
+          INSERT INTO public.projects(id,json) VALUES ('p-clean','${projJ("p-clean", A, [A])}');
+        `);
+        await tBlk.tx(`
+          ${userSql([[A, ["U01ALICE"]], [B, ["U01BOB"]], [C], [D], [rev, ["U01REV"], true], [deact, ["U01DEACT"]]])}
+          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot,slack_id) VALUES
+            ('acme','${A}','a','${A}','internal',false,'U01ALICE'),('acme','${B}','b','${B}','internal',false,'U01BOB'),
+            ('acme','${C}','c','${C}','internal',false,'U01CAROL'),('acme','${D}','d','${D}','internal',false,'U01DAVE');
+          INSERT INTO public.deactivated_principals(id,json) VALUES ('${deact}','{"principalId":"${deact}","source":"manual","at":${PAST}}');
+          INSERT INTO public.directory_channels(org_id,channel_id,name,name_lc,is_private,is_external,roster_known,observed_at) VALUES
+            ('acme','C_LINK','link','link',true,false,true,${PAST}),('acme','C_STALE','stale','stale',true,false,true,${PAST});
+          INSERT INTO public.directory_channel_members(org_id,channel_id,principal_id) VALUES
+            ('acme','C_LINK','${A}'),('acme','C_LINK','U01DAVE'),('acme','C_LINK','${rev}'),('acme','C_STALE','${A}');
+          INSERT INTO public.projects(id,json) VALUES
+            ('${pAuto}','${projJ(pAuto, A, [A, B, rev], link("C_LINK", "link"))}'),
+            ('${pStale}','${projJ(pStale, A, [A], { ...link("C_STALE", "stale"), channelMemberIds: [A, C] })}');
+          INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES
+            ('s-auto','group','${oldAuto}','${wRef}',${PAST},true,'web'),('s-stale','group','${oldStale}','web:${A}:stale',${PAST},true,'web');
+          INSERT INTO public.items(session_id,seq,kind,author,text,hidden,body,created_at)
+            VALUES ('s-stale',1,'UserMessage','${C}','Earlier message',false,'{"speakerId":"${C}"}',now());
+          INSERT INTO public.webhooks(id,json) VALUES
+            ('w-rev','{"id":"w-rev","ownerScopeId":"${oldAuto}","owner":"U01REV","createdBy":"U01REV","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s1"},"createdAt":${PAST}}'),
+            ('w-rem','{"id":"w-rem","ownerScopeId":"${oldStale}","owner":"${C}","createdBy":"${C}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s2"},"createdAt":${PAST}}'),
+            ('w-dis','{"id":"w-dis","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"action":"a","verification":{"scheme":"token","secret":"s3"},"createdAt":${PAST}}'),
+            ('w-sys','{"id":"w-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s4"},"createdAt":${PAST}}'),
+            ('w-chan','{"id":"w-chan","ownerScopeId":"${oldAuto}","owner":"${D}","createdBy":"${D}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s5"},"createdAt":${PAST}}');
+          INSERT INTO public.loops(id,json) VALUES
+            ('l-rev','{"id":"l-rev","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":true,"state":"enabled","name":"Rev","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
+            ('l-paused-rev','{"id":"l-paused-rev","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"state":"paused","name":"Paused","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
+            ('l-quar-rev','{"id":"l-quar-rev","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"state":"quarantined","name":"Quar","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
+            ('l-arch-rem','{"id":"l-arch-rem","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${C}","enabled":false,"state":"archived","name":"Arch","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
+            ('l-sys','{"id":"l-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"state":"enabled","name":"Sys","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
+            ('l-ok','{"id":"l-ok","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${A}","enabled":true,"state":"enabled","name":"Ok","playbook":"p","successCondition":"ok","destination":{"type":"slack","target":"C_LINK","audienceScopeId":"${oldAuto}"},"createdAt":${PAST}}');
+          INSERT INTO public.loop_items(id,json) VALUES ('li-open','{"id":"li-open","loopId":"l-rev","status":"ready"}');
+          INSERT INTO public.monitors(id,json) VALUES
+            ('m-rev','{"id":"m-rev","ownerScopeId":"${oldAuto}","owner":"U01DEACT","createdBy":"U01DEACT","enabled":true,"processId":"pm1","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${FUT},"destination":{"type":"principal","target":"${B}","audienceScopeId":"${oldAuto}"},"createdAt":${PAST}}'),
+            ('m-dis','{"id":"m-dis","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"processId":"pm2","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${FUT},"createdAt":${PAST}}');
+          INSERT INTO public.crons(id,json) VALUES
+            ('c-rev-creator','{"id":"c-rev-creator","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${revUid}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+            ('c-rev-owner','{"id":"c-rev-owner","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${B}","enabled":true,"schedule":{"firstFireAt":${FUT}},"action":"a","createdAt":${PAST}}'),
+            ('c-bound-paused-rev','{"id":"c-bound-paused-rev","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${A}","loopId":"l-paused-rev","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
+            ('c-bound-rem-owner','{"id":"c-bound-rem-owner","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${A}","loopId":"l-ok","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
+            ('c-dis','{"id":"c-dis","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+            ('c-arch','{"id":"c-arch","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":true,"archived":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+            ('c-oneshot-done','{"id":"c-oneshot-done","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":true,"schedule":{"firstFireAt":${PAST}},"lastFiredAt":${PAST},"action":"a","createdAt":${PAST}}'),
+            ('c-sys','{"id":"c-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+            ('c-sys-bound','{"id":"c-sys-bound","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","loopId":"l-sys","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
+            ('c-ok-bound','{"id":"c-ok-bound","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${rev}","loopId":"l-ok","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
+            ('c-human-creator','{"id":"c-human-creator","ownerScopeId":"${oldAuto}","owner":"U01ALICE","createdBy":"${bUid}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+            ('c-chan-uuid','{"id":"c-chan-uuid","ownerScopeId":"${oldAuto}","owner":"${dUid.toUpperCase()}","createdBy":"U01DAVE","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}');
+        `);
+        const snapSpec = [
+          "w | webhooks | id='w-rev'",
+          "l | loops | id='l-rev'",
+          "m | monitors | id='m-rev'",
+          "c | crons | id='c-rev-creator'",
+        ].join("\n");
+        const before = await tBlk.hashes(snapSpec);
+        const wantBlocked = [
+          `${tBlk.tid}/${pAuto}/cron/c-bound-paused-rev`,
+          `${tBlk.tid}/${pAuto}/cron/c-bound-rem-owner`,
+          `${tBlk.tid}/${pAuto}/cron/c-rev-creator`,
+          `${tBlk.tid}/${pAuto}/cron/c-rev-owner`,
+          `${tBlk.tid}/${pAuto}/loop/l-rev`,
+          `${tBlk.tid}/${pAuto}/monitor/m-rev`,
+          `${tBlk.tid}/${pAuto}/webhook/w-rev`,
+          `${tBlk.tid}/${pStale}/webhook/w-rem`,
+        ];
+        await assert.rejects(h.migrate(), {
+          message: `Disable, archive, or transfer active project automations with revoked or removed human owners or creators before migrating (tenant/project/type/id): ${wantBlocked.join(", ")}`,
+        });
+        assert.deepEqual(await tBlk.hashes(snapSpec), before);
+        await tClean.assertSql(
+          "SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 1\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true",
+        );
+        await tBlk.assertSql(
+          "SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 2\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT count(*) FROM public.audit_log WHERE tenant_id=$1 AND action LIKE 'project.migration.%' => 0",
+        );
+
+        await tBlk.tx(`
+          UPDATE public.webhooks SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('w-rev', 'w-rem');
+          UPDATE public.loops SET json = json || '{"state":"archived","enabled":false}'::jsonb WHERE id = 'l-rev';
+          UPDATE public.monitors SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id = 'm-rev';
+          UPDATE public.crons SET json = json || '{"enabled":false,"archived":true}'::jsonb WHERE id IN ('c-rev-creator', 'c-rev-owner', 'c-bound-paused-rev', 'c-bound-rem-owner');
+        `);
+        await h.migrate();
+        await tClean.assertSql("SELECT id FROM public.personas WHERE tenant_id=$1 => p-clean");
+        await tBlk.assertSql(
+          "SELECT principal_id FROM public.participants WHERE tenant_id=$1 AND session_id='s-stale' => " + A,
+        );
+        await tBlk.assertSql(`
+          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||coalesce(json->>'destination','none')||':'||(json->>'enabled') FROM public.crons WHERE tenant_id=$1 AND id IN ('c-sys','c-sys-bound','c-ok-bound','c-human-creator','c-chan-uuid') => c-chan-uuid:persona:${pAuto}:U01DAVE:none:true | c-human-creator:persona:${pAuto}:${bUid}:none:true | c-ok-bound:channel:C_LINK:${A}:none:true | c-sys-bound:persona:${pAuto}:system:persona:${pAuto}:none:true | c-sys:persona:${pAuto}:system:persona:${pAuto}:none:true
+          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'enabled') FROM public.webhooks WHERE tenant_id=$1 AND id IN ('w-sys','w-chan') => w-chan:persona:${pAuto}:system:persona:${pAuto}:true | w-sys:persona:${pAuto}:system:persona:${pAuto}:true
+          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'state') FROM public.loops WHERE tenant_id=$1 AND id IN ('l-sys','l-ok') => l-ok:channel:C_LINK:${A}:enabled | l-sys:persona:${pAuto}:system:persona:${pAuto}:enabled
+        `);
+        await assertClean(h.owner);
+      },
+      { tenants: 2 },
+    );
   });
 
   it("refuses malformed access and lifecycle metadata without changing application data", async () => {

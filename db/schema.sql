@@ -5712,4 +5712,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-held-pushes', '2aa7645feeff8ced8c7f582610bedffe4947454f6b18c88b1811ee5818bf830c');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0031-items-mentions-index', '41ffab6bbe491ca5d492374fffec64ae476edf4919337e94a2c734211ee415ba');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-migrate-projects-to-bots', '0cadaf7ca06c7419bf86d543ad405122a8aed5ec5bd1be16c7ed07ee9f6b8986');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-migrate-projects-to-bots', 'aef748fc07c53f0ee35d3dfe142c816f9f0eeb34c6e24f3ee3208452f67cf2b2');

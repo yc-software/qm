@@ -20,6 +20,7 @@ import { reachEnqueue } from "../reach/reach.ts";
 import { isVisible, type VisibilityDirectory } from "../directory/visibility.ts";
 import type { DirectoryMember, DirectoryStore, RecipientResolution } from "../directory/directory-store.ts";
 import { samePerson } from "../directory/person.ts";
+import type { PersonaService } from "../personas/persona-service.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { isWebThread } from "../sessions/session-store.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
@@ -34,6 +35,7 @@ export interface TriggerDeps {
   identity: IdentityService;
   run: (req: TurnRequest) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
+  personas?: Pick<PersonaService, "role">;
   directory?: VisibilityDirectory & {
     get(principalId: string): Promise<{ displayName: string; principalId?: string; slackId?: string } | null>;
     channelPrivacy?(channelId: string): Promise<boolean | undefined>;
@@ -220,6 +222,16 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ? currentMembers.map((m) => ({ externalId: m.id, ...(m.teamIds ? { teamIds: m.teamIds } : {}) }))
       : undefined;
   const { kind: ownerKind, ref: ownerRef } = parseScopeId(spec.ownerScopeId);
+  if (ownerKind === "persona" && !runsAsScope) {
+    if (!ownerRef || !deps.personas) throw new Error("Cannot verify the persona role for this trigger");
+    if (!(await deps.personas.role(actorId, ownerRef)))
+      return {
+        authzFailed: true,
+        ...(scheduled ? { ownerLeft: true } : {}),
+        ran: false,
+        note: "the owner no longer has access to this persona",
+      };
+  }
   const threadRef = spec.threadRef ?? spec.fireKey;
   let conversation: TurnRequest["conversation"] = { kind: "dm", threadRef };
   let roster: DirectoryMember[] | undefined;
@@ -247,7 +259,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   if (scheduled && ownerIsMember === false)
     return { authzFailed: true, ownerLeft: true, ran: false, note: "the owner left this conversation" };
   let homeAccess: { ok: boolean; note?: string };
-  if (runsAsScope || ownerIsMember) {
+  if (runsAsScope || ownerIsMember || ownerKind === "persona") {
     homeAccess = { ok: true };
   } else if (ownerIsMember === false) {
     homeAccess = { ok: false, note: MEMBERSHIP_SKIP_NOTE };

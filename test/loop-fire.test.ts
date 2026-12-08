@@ -59,6 +59,7 @@ function service(
     grants?: ReturnType<typeof createShipGrantStore>;
     triageEnabledFor?: (owner: string) => Promise<boolean>;
     directory?: DirectoryStore;
+    personas?: TriggerDeps["personas"];
     resolveRecipient?: TriggerDeps["resolveRecipient"];
     files?: Parameters<typeof createLoopFireService>[0]["files"];
     inboxPass?: InboxPass;
@@ -89,6 +90,7 @@ function service(
       idempotency,
       identity: fakeIdentity() as never,
       ...(overrides?.directory ? { directory: overrides.directory } : {}),
+      ...(overrides?.personas ? { personas: overrides.personas } : {}),
       ...(overrides?.resolveRecipient ? { resolveRecipient: overrides.resolveRecipient } : {}),
       run: async (req): Promise<TurnResult> => {
         const run = async (): Promise<TurnResult> => {
@@ -172,7 +174,9 @@ test("a playbook that points at its own loop reaches the agent with the real id"
 });
 
 test("every stage of a persona-owned loop's fire runs as its owner, wearing the persona", async () => {
-  const s = service(HAPPY);
+  const s = service(HAPPY, {
+    personas: { role: async (id, personaId) => (id === "josh" && personaId === "P1" ? "write" : null) },
+  });
   const loop = await makeLoop(s.loops, { ownerScopeId: scopeId("persona", "P1") });
   await s.fire.fire(loop.id, "f1");
   const worn = s.turns.map((turn) => [stage(turn), turn.actor.externalId, turn.personaId]);

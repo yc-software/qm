@@ -2796,6 +2796,7 @@ export function buildApp(
     run: runTriggered,
     directory,
     currentScopeMembers,
+    personas,
     sessions,
     resolveRecipient,
   };
@@ -2813,10 +2814,7 @@ export function buildApp(
           grant,
         )
     : undefined;
-  const dropResolution = keychain
-    ? (drop: DropResolution) =>
-        fireDropResolution({ deliveries, idempotency, identity, run: runTriggered, directory, resolveRecipient }, drop)
-    : undefined;
+  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(triggerDeps, drop) : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({
@@ -2966,13 +2964,7 @@ export function buildApp(
   const connectionWake = createConnectionWake(triggerDeps);
   const webhookReceiver = createWebhookReceiver({
     webhooks,
-    deliveries,
-    idempotency,
-    identity,
-    run: runTriggered,
-    directory,
-    currentScopeMembers,
-    resolveRecipient,
+    ...triggerDeps,
     advisoryLock,
     admittedWork,
   });
