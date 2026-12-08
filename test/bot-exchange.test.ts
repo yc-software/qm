@@ -300,7 +300,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     const badSecret = await call("bots", {
       action: "reply",
       askId: crossAskId,
-      text: "Key is sk-proj-1234567890abcdef1234567890abcdef123456",
+      text: `Key is ${["sk", "1234567890abcdef1234567890abcdef"].join("-")}`,
     });
     assert.equal(badSecret.isError, true);
     assert.match(badSecret.text, /secret-shaped text/);
