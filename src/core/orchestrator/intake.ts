@@ -46,7 +46,7 @@ export function senderLine(
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
   const named = !!said.trim() && (turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId));
-  return senderNote(named ? speakerName(speaker, nameOf) : undefined, speaker.origin.id);
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined);
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {

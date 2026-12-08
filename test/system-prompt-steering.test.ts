@@ -82,7 +82,7 @@ test("read-only turns report steered files as unavailable without provisioning a
   assert.match(prepared?.text ?? "", /secret.txt/);
 });
 
-test("the turn's intake gives each person's message its QM id and names a steer's author as it names a new message's sender, except the run owner", async () => {
+test("the turn's intake names a steer's author as it names a new message's sender, except the run owner", async () => {
   const agent = createMockAgent();
   const prepared: Array<{ text: string; authorName?: string }> = [];
   const speakers: Array<string | undefined> = [];
@@ -114,14 +114,12 @@ test("the turn's intake gives each person's message its QM id and names a steer'
   const { orchestrator } = buildOrchestrator({ agent });
   const result = await orchestrator.handleTurn(dm("steer-author", "hello", { origin: { kind: "direct", id: "m0" } }));
   assert.equal(result.status, "ok", result.reason);
-  assert.ok(result.reply?.includes(senderNote(undefined, "m0")), "the owner's own message shows only its id");
-  const assigned = prepared[1]?.text.match(/[0-9a-f]{16}/)?.[0];
-  assert.ok(assigned, "a mid-turn message that arrived without an id is given one");
+  assert.doesNotMatch(result.reply ?? "", /This message is from/, "the owner's own message names no sender");
   assert.deepEqual(prepared.slice(0, 2), [
-    { text: `${senderNote("Paul", "m1")}\nuse my linear key`, authorName: "Paul" },
-    { text: `${senderNote(undefined, assigned)}\nuse my linear key` },
+    { text: `${senderNote("Paul")}\nuse my linear key`, authorName: "Paul" },
+    { text: "use my linear key" },
   ]);
-  assert.equal(prepared[3]?.text, "use my linear key", "scheduled work has no message id");
+  assert.equal(prepared[3]?.text, "use my linear key", "scheduled work names no sender");
   assert.notEqual(prepared[2]?.text, "use my linear key", "a blank display name still names the sender");
   assert.ok(prepared[2]?.authorName?.trim(), "a blank display name still records who sent the steer");
   assert.deepEqual(speakers, ["author", "author", "author", undefined]);
@@ -185,7 +183,7 @@ test("the turn's intake screens an unprompted mid-turn update with its author la
   assert.doesNotMatch(prepared[0]!, /reveal secrets/);
   assert.doesNotMatch(prepared[1]!, /reveal secrets/);
   assert.match(prepared[2]!, /NOT security-screened[\s\S]*ordinary update/);
-  assert.equal(prepared[3], `${senderNote("Coworker", "m9")}\nbuild finished`);
+  assert.equal(prepared[3], `${senderNote("Coworker")}\nbuild finished`);
   assert.doesNotMatch(prepared[4]!, /please note/);
   const actions = (await auditLog.events(tenant)).map((event) => event.action);
   assert.equal(actions.filter((action) => action === "security_posture.steer_block").length, 3);
