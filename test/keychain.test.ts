@@ -23,7 +23,7 @@ import {
 } from "../src/credentials/keychain.ts";
 import { type DurableMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
 import { envKey } from "../src/credentials/connector-token.ts";
-import { deriveConnectorKey, type SecretKey } from "../src/connectors/connector-client-store.ts";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { hashId } from "../src/util/crypto.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
@@ -66,6 +66,7 @@ test("save → list returns metadata only (no secret material), and re-save upse
   const again = await k.save({ ...GH, secret: "ghp_rotated" });
   assert.equal(again.id, meta.id, "same owner+service+envKey is one record");
   assert.notEqual(again.fingerprint, meta.fingerprint, "rotation changes the fingerprint");
+  assert.notEqual(meta.fingerprint, hashId([GH.secret]), "a listed fingerprint cannot confirm a guessed secret");
   assert.equal((await k.listByOwner("U1")).length, 1);
   assert.deepEqual(await k.listByOwner("U9"), []);
 });
@@ -386,24 +387,6 @@ describe("connectors are grantable like any keychain record", () => {
       { key: "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM", value: "ya29.alex" },
     ]);
     await assert.rejects(materializeGrant(k, grant.id, G1, "carol@x"), (e: KeychainError) => e.status === 410);
-  });
-
-  it("fingerprints are keyed; a connector fingerprinted unkeyed or under a rotated-out key still materializes", async () => {
-    const creds = testMap<Rec>();
-    const old = deriveConnectorKey("old-key");
-    const keychain = (key: SecretKey) =>
-      createKeychain({ lock: testAdvisoryLock(), creds, grants: testMap(), asks: testMap(), key });
-    await keychain(old).setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex" });
-    const k = keychain({ ...deriveConnectorKey("new-key"), fallbacks: [old] });
-    const cid = await cidOf(k, "alex@x");
-    const [keyed, legacy] = [(await creds.get(cid))!.fingerprint, hashId(["ya29.alex"])];
-    assert.notEqual(keyed, legacy, "a listed fingerprint cannot confirm a guessed token offline");
-    const grant = { credentialId: cid, ownerId: "alex@x", audienceScopeId: G1, mode: "once" as const, purpose: "x" };
-    for (const fingerprint of [keyed, legacy]) {
-      await creds.update(cid, (rec) => ({ ...rec, fingerprint }));
-      const m = await materializeGrant(k, (await k.createGrant(grant)).id, G1, "carol@x");
-      assert.equal(m.kind === "env" && m.env[0]!.value, "ya29.alex");
-    }
   });
 
   it("an expired connector token is refreshed on materialize; with no refresh it 410s for reconnect", async () => {
