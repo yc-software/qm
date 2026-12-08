@@ -505,6 +505,12 @@ function credId(ownerId: string, service: string, slot: string): string {
   return hashId([ownerId, service, slot]);
 }
 
+export function envCredentialId(ownerId: string, service: string, envKeys?: string[]): string {
+  const normalized = keychainService(service);
+  const keys = envKeys?.length ? [...envKeys].sort() : [defaultEnvKey(normalized)];
+  return credId(canonicalPerson(ownerId), normalized, `env:${keys.join(",")}`);
+}
+
 function defaultEnvKey(service: string): string {
   return `${service.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_TOKEN`;
 }
@@ -1014,15 +1020,11 @@ export function createKeychain(deps: {
     const fieldsMeta = fields?.map((f) => ({ envKey: f.envKey, secret: f.secret }));
     const targets = files?.map((f) => f.path);
     const t = now();
-    let slot = `env:${envKey}`;
-    if (kind === "file") slot = "file";
-    else if (fields)
-      slot = `env:${fields
-        .map((f) => f.envKey)
-        .sort()
-        .join(",")}`;
     const ownerId = canonicalPerson(input.ownerId);
-    const id = credId(ownerId, service, slot);
+    const id =
+      kind === "file"
+        ? credId(ownerId, service, "file")
+        : envCredentialId(ownerId, service, fields ? fields.map((f) => f.envKey) : [envKey!]);
     const secretEnc = await secrets.put(secretName(id, "secret"), secret);
     const buildRec = (prior?: KeychainCredential | null): KeychainCredential => {
       return {
