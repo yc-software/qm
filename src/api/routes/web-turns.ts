@@ -1,3 +1,6 @@
+import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
+import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
+import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
 import { clientSurfaceOf } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
@@ -14,7 +17,7 @@ import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
-import { type ApiCtx, type Route, tenantOf } from "./route.ts";
+import { type ApiCtx, type Route, tenantOf, usesBrowserSession } from "./route.ts";
 
 type WebConversation = TurnRequest["conversation"];
 type Refusal = { error: string; message: string };
@@ -160,7 +163,7 @@ export async function webTurnBase(
   };
 }
 
-function submitTurn(ctx: ApiCtx, turn: TurnRequest): Promise<void> {
+function submitTurn(ctx: ApiCtx, turn: TurnRequest, linkedWebContinuation?: true): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
     console.info("[web] turn response", {
@@ -168,7 +171,7 @@ function submitTurn(ctx: ApiCtx, turn: TurnRequest): Promise<void> {
       elapsedMs: Math.round(performance.now() - startedAt),
     });
   });
-  return postTurn({ ...ctx, body: turn, url: new URL("/v1/turns?async=1", ctx.url) });
+  return postTurn({ ...ctx, body: turn, url: new URL("/v1/turns?async=1", ctx.url) }, linkedWebContinuation);
 }
 
 function attachmentsOf(raw: unknown): NonNullable<TurnRequest["attachments"]> {
@@ -206,13 +209,54 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
   const text = String(p.text ?? "");
-  const threadRef = webThreadRef(p.threadRef) ?? `web:${user}:default`;
+  const linkedRef =
+    typeof p.threadRef === "string" && p.threadRef.startsWith(`${GENERIC_CHAT}:`) ? p.threadRef : undefined;
+  const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;
   const attachments = attachmentsOf(p.attachments);
   const approval = approvalOf(p.approval);
   if (approval && ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
+  const timezone = trimmed(p.timezone, 64);
+  const modelOptions = {
+    ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
+    ...(typeof p.thinkingLevel === "string" && p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
+    ...(typeof p.fastMode === "boolean" ? { fastMode: p.fastMode } : {}),
+    ...(timezone ? { timezone } : {}),
+  };
+  if (linkedRef) {
+    const session = await ctx.deps.sessions.getByThread(threadRef);
+    if (
+      ctx.actor?.imp ||
+      ctx.capability ||
+      !usesBrowserSession(ctx.req, { browser: true }) ||
+      !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? "")) ||
+      !session ||
+      !(await canContinueLinkedOnWeb(ctx.deps, user, session)) ||
+      !(await ctx.deps.sessions.getForParticipant(session.id, user))
+    )
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "This linked conversation is read-only here." });
+    const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
+    if (!idempotencyKey || !text.trim() || attachments.length || approval || p.ephemeral || p.fireAndForget)
+      return sendJson(ctx.res, 400, {
+        error: "bad_request",
+        message: "This linked conversation accepts text messages.",
+      });
+    if (Array.from(text).length > 100_000 || Buffer.byteLength(text) > 2_000_000)
+      return sendJson(ctx.res, 413, { error: "content_too_large", message: "This linked message is too long." });
+    return submitTurn(
+      ctx,
+      {
+        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
+        idempotencyKey,
+        midTurn: "queue",
+        ...modelOptions,
+        ...(p.declinePendingApprovals === true ? { declinePendingApprovals: true } : {}),
+      },
+      true,
+    );
+  }
   const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
   const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
   if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
@@ -240,13 +284,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
-  const timezone = trimmed(p.timezone, 64);
   return submitTurn(ctx, {
     ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-    ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
-    ...(typeof p.thinkingLevel === "string" && p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
-    ...(typeof p.fastMode === "boolean" ? { fastMode: p.fastMode } : {}),
-    ...(timezone ? { timezone } : {}),
+    ...modelOptions,
     ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
     ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
     ...(attachments.length ? { attachments } : {}),

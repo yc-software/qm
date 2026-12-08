@@ -916,6 +916,7 @@ interface AppGitPrincipals {
 }
 
 export interface AppDeps {
+  linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;

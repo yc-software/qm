@@ -664,6 +664,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     });
   }
 
+  function allowsFileAttachments(): boolean {
+    return ctx.chat.state.forkSession?.surface !== "partner-chat";
+  }
+
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
     if (options.slack) return slackForm(agent, options.slack);
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
@@ -778,24 +782,30 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         })}
         <div class="composer-toolbar">
           <div class="composer-left">
-            <input
-              class="file-input"
-              type="file"
-              multiple
-              hidden
-              ?disabled=${attachingDisabled}
-              @change=${(e: Event) => void onFilesSelected(e, agent)}
-            />
-            <button
-              class="icon-btn composer-attach"
-              type="button"
-              aria-label="Attach files"
-              ${tip("Attach files")}
-              ?disabled=${attachingDisabled}
-              @click=${() => pickFiles()}
-            >
-              ${icon(Paperclip, 18)}
-            </button>
+            ${
+              allowsFileAttachments()
+                ? html`
+                    <input
+                      class="file-input"
+                      type="file"
+                      multiple
+                      hidden
+                      ?disabled=${attachingDisabled}
+                      @change=${(e: Event) => void onFilesSelected(e, agent)}
+                    />
+                    <button
+                      class="icon-btn composer-attach"
+                      type="button"
+                      aria-label="Attach files"
+                      ${tip("Attach files")}
+                      ?disabled=${attachingDisabled}
+                      @click=${() => pickFiles()}
+                    >
+                      ${icon(Paperclip, 18)}
+                    </button>
+                  `
+                : nothing
+            }
             ${runtimeControls}
           </div>
           <div class="composer-right">${sendControls(agent)}</div>
@@ -2027,7 +2037,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function onComposerPaste(e: ClipboardEvent, agent: Agent): Promise<void> {
     const data = e.clipboardData;
-    if (!data) return;
+    if (!data || !allowsFileAttachments()) return;
     const files = Array.from(data.items)
       .filter((item) => item.kind === "file")
       .map((item) => item.getAsFile())
@@ -2139,7 +2149,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function addFiles(files: File[], agent: Agent, folders: DropEntryLike[] = []): Promise<void> {
-    if ((!files.length && !folders.length) || ctx.chat.state.resolvingApprovals.size > 0) return;
+    if (!allowsFileAttachments() || (!files.length && !folders.length) || ctx.chat.state.resolvingApprovals.size > 0)
+      return;
     if (composerState.processingFiles) {
       composerState.error = "Still preparing the previous drop. Try again in a moment.";
       ctx.chat.drawActiveChat(agent);
@@ -2166,13 +2177,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function onDragEnter(e: DragEvent): void {
     if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
-    fileDrag.enter(e);
+    if (allowsFileAttachments()) fileDrag.enter(e);
   }
 
   function onDragOver(e: DragEvent): void {
     if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    if (e.dataTransfer) e.dataTransfer.dropEffect = allowsFileAttachments() ? "copy" : "none";
   }
 
   function onDragLeave(e: DragEvent): void {

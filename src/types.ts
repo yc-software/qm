@@ -451,6 +451,7 @@ export interface ClientToolResult {
 }
 
 export interface TurnRequest {
+  linkedWebContinuation?: true;
   desktopClientId?: string;
   desktopName?: string;
   clientSurface?: ClientSurface;

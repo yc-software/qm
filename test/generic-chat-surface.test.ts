@@ -38,6 +38,9 @@ import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 
+import { createServer as createApiServer } from "../src/api/server.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+
 const SECRET = "generic-chat-test-secret-0123456789abcdef";
 const ISSUER = "https://idp.example";
 const accountTenant = async () => TEST_TENANT;
@@ -156,11 +159,11 @@ function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
 }
 
-async function genericChatApp() {
+async function genericChatApp(webContinuation = false) {
   const genericChat = await fakeGenericChat();
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "generic-chat-surface-")),
-    genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER },
+    genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER, webContinuation },
     emailAuthDomain: "example.com",
   });
   const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
@@ -1429,3 +1432,43 @@ test("a person's reaction to the agent's message starts one turn, while the agen
     await genericChat.close();
   }
 });
+
+for (const enabled of [false, true]) {
+  test(`the normal composer continues a private linked chat only when enabled (${enabled})`, async () => {
+    const { built, genericChat, deliver } = await genericChatApp(enabled);
+    const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const payload = event({ body: "!preamble Original", messageId: "1001", protocol: 2 });
+      payload.chat.kind = "dm";
+      payload.chat.members = payload.chat.members.filter((member) => member.id !== "6");
+      assert.equal((await deliver(payload)).status, 200);
+      await settle(async () => genericChat.shown().some((message) => message.body === "All clear"));
+      const threadRef = "partner-chat:7001:dm:88";
+      const source = await built.sessions.getByThread(threadRef);
+      assert.ok(source);
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const cookie = browserSessionCookie("ada@example.com");
+      const row = await fetch(`${base}/api/sessions/row?id=${source.id}`, { headers: { cookie } });
+      assert.equal(row.status, 200);
+      assert.equal(((await row.json()) as { session: { canContinue: boolean } }).session.canContinue, enabled);
+      const text = "!preamble Continue here";
+      const response = await fetch(`${base}/api/turn`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: browserSessionDeps.portalUrl, cookie },
+        body: JSON.stringify({ threadRef, text, idempotencyKey: "linked-web-continuation" }),
+      });
+      const result = (await response.json()) as { runId: string };
+      assert.equal(response.status, enabled ? 202 : 403, JSON.stringify(result));
+      if (!enabled) return;
+      await settle(async () => (await built.runs.get(result.runId))?.status === "done");
+      const run = await built.runs.get(result.runId);
+      assert.equal(run?.sessionId, threadRef);
+      assert.equal(run?.request.linkedWebContinuation, true);
+      assert.equal((await built.sessions.getByThread(threadRef))?.id, source.id);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await genericChat.close();
+    }
+  });
+}

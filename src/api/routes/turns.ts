@@ -109,6 +109,7 @@ export function zodMessage(field: string, error: z.ZodError): string {
 function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { error: string } {
   const {
     surfaceOrigin: _surfaceOrigin,
+    linkedWebContinuation: _linkedWebContinuation,
     spawned: _spawned,
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
@@ -147,7 +148,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   };
 }
 
-export async function postTurn(ctx: ApiCtx): Promise<void> {
+export async function postTurn(ctx: ApiCtx, linkedWebContinuation?: true): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
     return sendJson(res, 400, { error: "bad_request", message: "expected a TurnRequest" });
@@ -155,7 +156,11 @@ export async function postTurn(ctx: ApiCtx): Promise<void> {
   const wantAsync = url.searchParams.get("async") === "1" || body.async === true;
   const sanitized = sanitizedTurnRequest(body);
   if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
-  const result = await app.turn({ ...sanitized.request, async: wantAsync });
+  const result = await app.turn({
+    ...sanitized.request,
+    ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
+    async: wantAsync,
+  });
   if (result.status === "queued") return sendJson(res, 202, result);
   const status = result.status === "refused" ? 403 : 200;
   return sendJson(res, status, result);

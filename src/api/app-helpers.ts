@@ -1,4 +1,5 @@
 import { recordAuditInBinding, recordAuditManyInBinding, type AuditEvent } from "../audit/audit-log.ts";
+import { canContinueLinkedOnWeb } from "./linked-web-session.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
@@ -1007,10 +1008,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   async function canContinueOnWeb(
     principalId: string,
-    session: Pick<Session, "threadRef" | "scopeId" | "type">,
+    session: Pick<Session, "threadRef" | "scopeId" | "type" | "surface">,
     sharedAccess?: Map<string, Promise<boolean>>,
   ): Promise<boolean> {
-    if (!session.threadRef.startsWith("web:") && !isSubagentThreadRef(session.threadRef)) return false;
+    if (!session.threadRef.startsWith("web:") && !isSubagentThreadRef(session.threadRef))
+      return canContinueLinkedOnWeb(deps, principalId, session, sharedAccess);
     return mayWriteSession(principalId, session, sharedAccess);
   }
 
