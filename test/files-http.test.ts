@@ -292,16 +292,17 @@ test("uploadFileForViewer to a shared context is visible to another context memb
 });
 
 test("a bot's files follow the bot's access list: members read, editors add and edit, others get nothing", async () => {
-  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const bytes = createMemoryDurableByteStore();
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), bytes);
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
   const app = makeUploadApp(files, acl, { U1: "write", U2: "read" });
   const bot = scopeId("persona", "B1");
-  const upload = (who: string, text: string) =>
-    app.uploadFileForViewer(tenant, who, { scopeId: bot, name: "plan.md", data: chunks(Buffer.from(text)) });
-  const edit = (who: string, text: string, replaces: string) =>
-    app.editFileForViewer(tenant, file!.id, who, {
+  const upload = (who: string, text: string, name = "plan.md") =>
+    app.uploadFileForViewer(tenant, who, { scopeId: bot, name, data: chunks(Buffer.from(text)) });
+  const edit = (who: string, text: string, replaces: string, id = file!.id) =>
+    app.editFileForViewer(tenant, id, who, {
       replacesSha256: createHash("sha256").update(replaces).digest("hex"),
       data: chunks(Buffer.from(text)),
     });
@@ -330,6 +331,22 @@ test("a bot's files follow the bot's access list: members read, editors add and 
   assert.deepEqual(edited, { ...file!, sizeBytes: 12 });
   assert.equal(await edit("U1", "lost update", "v1"), "conflict");
   assert.equal(await read("U2"), "v2 is longer");
+
+  const twin = await upload("U1", "v2 is longer", "twin.md");
+  assert.deepEqual(await ownedBy("U2"), [twin!.id, file!.id]);
+  const { artifact: unhashed } = await files.publish({
+    id: "a".repeat(32),
+    ownerScopeId: bot,
+    createdBy: "U1",
+    name: "big.txt",
+    path: "artifacts/big.txt",
+    mimetype: "text/plain",
+    direction: "out",
+    ...(await bytes.put(chunks(Buffer.from("big")))),
+    sha256: null,
+  });
+  assert.equal(await edit("U1", "stale", "old", unhashed.id), "conflict");
+  assert.equal(((await edit("U1", "bigger", "big", unhashed.id)) as { sizeBytes: number }).sizeBytes, 6);
 });
 
 test("scoped file listing pages within the requested context", async () => {

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { MIMEType } from "node:util";
 import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
@@ -59,6 +61,14 @@ export function createPostgresFileArtifactStore(
 
   async function getRow(id: string): Promise<FileArtifact | null> {
     return (await getRows([id]))[0] ?? null;
+  }
+
+  async function storedSha256(blobKey: string): Promise<string | null> {
+    const bytes = await byteStore.open(blobKey);
+    if (!bytes) return null;
+    const hash = createHash("sha256");
+    await pipeline(bytes.stream, hash);
+    return hash.digest("hex");
   }
 
   async function listFiles(
@@ -230,12 +240,13 @@ export function createPostgresFileArtifactStore(
       );
     },
 
-    async replaceContent(tenant, id, data, opts) {
+    async replaceContent(tenant, held, data, opts) {
+      if (!held.blobKey || (held.sha256 ?? (await storedSha256(held.blobKey))) !== opts.replacesSha256) return null;
       const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes: opts.maxBytes });
       const rows = await forTenant(tenant).q(
         `UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
-          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND sha256 = $7 RETURNING *`,
-        [tenant.id, id, blobKey, sha256, sizeBytes, Date.now(), opts.replacesSha256],
+          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 RETURNING *`,
+        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey],
       );
       return rows[0] ? rowToArtifact(rows[0]) : null;
     },

@@ -23,24 +23,25 @@ async function sendFile(method: "POST" | "PUT", path: string, q: URLSearchParams
     headers: { "content-type": type || "application/octet-stream" },
     body,
   });
+  if (r.ok) return;
   const text = await r.text();
-  let parsed: { file?: FileItem; message?: string; error?: string } = {};
+  let message = `Couldn't send this file (${r.status}).`;
   try {
-    parsed = JSON.parse(text) as typeof parsed;
+    const parsed = JSON.parse(text) as { message?: string; error?: string };
+    message = parsed.message ?? parsed.error ?? message;
   } catch {
-    parsed = { message: text.trim() };
+    if (text.trim()) message = text.trim();
   }
-  if (r.ok && parsed.file) return parsed.file;
-  throw new Error(parsed.message || parsed.error || `Couldn't send this file (${r.status}).`);
+  throw new Error(message);
 }
 
-export function uploadFile(file: File, scope: string | null): Promise<FileItem> {
+export function uploadFile(file: File, scope: string | null): Promise<void> {
   const q = new URLSearchParams({ name: file.name || "file" });
   if (scope) q.set("scope", scope);
   return sendFile("POST", "/api/files/upload", q, file.type, file);
 }
 
-export async function saveFileText(file: FileItem, text: string, previous: string): Promise<FileItem> {
+export async function saveFileText(file: FileItem, text: string, previous: string): Promise<void> {
   const q = new URLSearchParams({ replaces: await sha256Hex(new Blob([previous])) });
   return sendFile("PUT", `/api/files/${encodeURIComponent(file.id)}/content`, q, file.mimetype, new Blob([text]));
 }

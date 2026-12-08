@@ -833,15 +833,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     });
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+    const within = { ...opts, ...(inScope ? { createdInScope: inScope } : {}) };
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
-      const handles = await deps.acl.handlesFor(tenant, myScopes);
       const ownedScopes = new Set(myScopes);
       return toPage(
-        await deps.files.listDocuments(myScopes, toRefs(handles), {
-          ...opts,
-          ...(inScope ? { createdInScope: inScope } : {}),
-        }),
+        opts?.ownerScope
+          ? await deps.files.listOwnedByScopes(myScopes, within)
+          : await deps.files.listDocuments(myScopes, toRefs(await deps.acl.handlesFor(tenant, myScopes)), within),
         (ownerScopeId) => ownedScopes.has(ownerScopeId),
       );
     }
@@ -850,6 +849,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
     const orgScope = scopeId("org", orgIdOf());
     const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
+    const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
+    const isOwned = (ownerScopeId: ScopeId): boolean => {
+      if (ownerScopeId === roomScope) return true;
+      if (ownScopeBotWork) return false;
+      const parsed = parseScopeId(ownerScopeId);
+      return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
+    };
+    if (opts?.ownerScope) return toPage(await deps.files.listOwnedByScopes(readableScopes, within), isOwned);
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
@@ -860,19 +867,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const refs = [...byFile.values()]
       .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, effectiveInternal, audienceSets))
       .map((grants) => ({ ownerScopeId: grants[0]!.ownerScopeId, id: grants[0]!.ref }));
-    const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
-    return toPage(
-      await deps.files.listDocuments(readableScopes, refs, {
-        ...opts,
-        ...(inScope ? { createdInScope: inScope } : {}),
-      }),
-      (ownerScopeId) => {
-        if (ownerScopeId === roomScope) return true;
-        if (ownScopeBotWork) return false;
-        const parsed = parseScopeId(ownerScopeId);
-        return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
-      },
-    );
+    return toPage(await deps.files.listDocuments(readableScopes, refs, within), isOwned);
   }
 
   async function currentResourceScopesForViewer(principalId: string, ownScopeBotWork: boolean): Promise<ScopeId[]> {

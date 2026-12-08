@@ -864,8 +864,7 @@ export function createSessionMethods(
       const art = await fileArtifactForViewer(tenant, id, principalId, false);
       if (!art) return "not_found";
       if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
-      if (art.sha256 !== input.replacesSha256) return "conflict";
-      const edited = await deps.files.replaceContent(tenant, id, input.data, {
+      const edited = await deps.files.replaceContent(tenant, art, input.data, {
         replacesSha256: input.replacesSha256,
         maxBytes: MAX_ATTACHMENT_BYTES,
       });

@@ -67,12 +67,12 @@ export function botFiles(
       picture: browserRenderableImage(file.type) ? URL.createObjectURL(file) : null,
       state: "waiting",
     }));
-    const added: FileRow[] = [];
+    const known = new Set(rows.map((row) => row.id));
     for (const upload of adding) {
       upload.state = "sending";
       redraw();
       try {
-        added.unshift({ ...(await uploadFile(upload.file, owner)), source: "added" });
+        await uploadFile(upload.file, owner);
       } catch (e) {
         notice = [notice, `Couldn't add "${upload.file.name}": ${errMessage(e, "Upload failed.")}`]
           .filter(Boolean)
@@ -81,8 +81,8 @@ export function botFiles(
       if (upload.picture) URL.revokeObjectURL(upload.picture);
       adding = adding.filter((other) => other !== upload);
     }
-    fresh = new Set(added.map((file) => file.id));
-    rows = [...added, ...rows];
+    await load();
+    fresh = new Set(rows.filter((row) => !known.has(row.id)).map((row) => row.id));
     redraw();
   };
 
@@ -99,7 +99,8 @@ export function botFiles(
     };
     if (editable)
       shown.save = async (text, previous) => {
-        const saved = { ...(await saveFileText(file, text, previous)), source: file.source };
+        await saveFileText(file, text, previous);
+        const saved = { ...file, sizeBytes: new Blob([text]).size };
         rows = rows.map((row) => (row.id === saved.id ? saved : row));
         forgetFilePeek(saved.id);
         Object.assign(shown, { size: saved.sizeBytes, detail: detail(saved) });

@@ -101,7 +101,7 @@ export interface FileArtifactStore {
 
   replaceContent(
     tenant: Tenant,
-    id: string,
+    held: FileArtifact,
     data: ByteSource,
     opts: { replacesSha256: string; maxBytes: number },
   ): Promise<FileArtifact | null>;
