@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +9,8 @@ import vm from "node:vm";
 const context = { window: {} };
 const electronNet = {};
 const electronApp = {};
+const powerMonitor = new EventEmitter();
+const recorder = {};
 vm.runInNewContext(await readFile(new URL("../segments.js", import.meta.url), "utf8"), context);
 
 function segments(loud, until = 40_000) {
@@ -46,9 +49,13 @@ test("meeting detection counts only listed meeting apps, including browser helpe
     namedExports: {
       app: electronApp,
       net: electronNet,
-      Menu: {},
-      Notification: class {},
-      systemPreferences: {},
+      Menu: { getApplicationMenu() {} },
+      Notification: class {
+        on() {}
+        show() {}
+      },
+      powerMonitor,
+      systemPreferences: { getMediaAccessStatus: () => "granted" },
     },
   });
   mock.module("../pill.mjs", { namedExports: { pillLevel() {}, registerPill() {}, showPill() {} } });
@@ -56,7 +63,9 @@ test("meeting detection counts only listed meeting apps, including browser helpe
     namedExports: { hideMeetingTray() {}, showMeetingTray() {}, trayRecording() {} },
   });
   mock.module("../desk.mjs", { namedExports: { startWhisper() {}, watchMicrophone() {} } });
-  mock.module("../recorder.mjs", { namedExports: { registerRecorder() {}, startCapture() {} } });
+  mock.module("../recorder.mjs", {
+    namedExports: { registerRecorder() {}, startCapture: (options) => recorder.start(options) },
+  });
   const { meetingApp } = await import("../meetings.mjs");
   assert.equal(meetingApp([{ bundle_id: "us.zoom.xos", pid: 1 }]), "Zoom");
   assert.equal(
@@ -77,6 +86,46 @@ test("meeting detection counts only listed meeting apps, including browser helpe
     "Zoom",
   );
   assert.equal(meetingApp([]), undefined);
+});
+
+test("a recording ends when the Mac goes to sleep, dated to the moment it slept", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "qm-sleep-"));
+  electronApp.getPath = () => folder;
+  await writeFile(path.join(folder, "meetings.json"), JSON.stringify({ automatic: false, local: false }));
+  let enabled = true;
+  const stopped = Promise.withResolvers();
+  const json = (status, value) => new Response(JSON.stringify(value), { status });
+  const request = async (pathname, method, _signal, _type, body) => {
+    if (method === "GET") return json(200, pathname === "/api/meetings" ? { enabled } : {});
+    if (pathname === "/api/meetings") return json(201, { path: `/meetings/${body.id}`, prompt: "" });
+    if (pathname.endsWith("/stop")) stopped.resolve(body);
+    return json(200, {});
+  };
+  let captureStopped = false;
+  recorder.start = () => async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    captureStopped = true;
+  };
+  const { configureMeetings, meetingState, refreshMeetings, startMeeting, stopRecording } =
+    await import("../meetings.mjs");
+  configureMeetings({ request, openNotes() {}, publish() {} });
+  t.after(async () => {
+    enabled = false;
+    await stopRecording();
+    await refreshMeetings();
+  });
+  await refreshMeetings();
+  await startMeeting();
+  const slept = Date.now();
+  powerMonitor.emit("suspend");
+  const stop = await Promise.race([
+    stopped.promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("the recording kept going")), 2000)),
+  ]);
+  assert.ok(captureStopped, "capture stops before the meeting is ended");
+  assert.ok(stop.endedAt >= slept && stop.endedAt < slept + 50, `ended at sleep (${stop.endedAt - slept} ms late)`);
+  await stopRecording();
+  assert.deepEqual(meetingState(), { recording: false });
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {
