@@ -429,7 +429,7 @@ for (const rejects of [false, true]) {
       entered.resolve();
       await new Promise<void>((resolve) => input.cancel!.addEventListener("abort", () => resolve(), { once: true }));
       if (rejects) throw new Error("cancelled operation");
-      return { status: "silent", stopped: true };
+      return { status: "queued", sessionId: "s1", runId: enq.id, stopped: true };
     });
     const work = processRun({ runs, orchestrator, leaseTtlMs: 5_000 }, run!, { shutdown: shutdown.signal });
     const settled = rejects ? assert.rejects(work, /cancelled operation/) : work;
@@ -472,7 +472,7 @@ test("failed shutdown handback retains the lease for expiry without charging an 
   };
   const orchestrator = fakeOrchestrator(async () => {
     shutdown.abort();
-    return { status: "silent", stopped: true };
+    return { status: "queued", sessionId: "s1", runId: enq.id, stopped: true };
   });
   await processRun({ runs, orchestrator, leaseTtlMs: 5_000 }, run!, { shutdown: shutdown.signal });
   const retained = (await runs.get(enq.id))!;

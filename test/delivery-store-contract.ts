@@ -82,6 +82,21 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     [sourced.id],
     "legacy sourceThreadRef provenance is enough",
   );
+  const runKey = "post:run_1:slack:C1:1.0:1";
+  const forRun = await store.enqueue({
+    destination: { type: "slack", target: "C1:1.0" },
+    text: "turn post",
+    idempotencyKey: runKey,
+    provenance: { ...sourced.provenance!, fireKey: runKey, sourceRunId: "run_1" },
+  });
+  const byKey = await store.listBySourceSession("source-session", "agent:main:cron:c1", {
+    idempotencyKey: { prefix: "post:run_1:", exact: "ack:run_1" },
+  });
+  assert.deepEqual(
+    byKey.map((e) => e.id),
+    [forRun.id],
+  );
+  await store.ack(forRun.id, 334);
   await store.ack(sourced.id, 333);
 
   const slackPending = await store.pending("slack");
@@ -241,6 +256,10 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     "existing keys cover enqueued rows and ack tombstones alike",
   );
   assert.deepEqual(await store.existingKeys([]), new Set());
+  assert.deepEqual(
+    (await store.listByKeys(["fire-1", "run:r-2", "never-enqueued"])).map((d) => d.idempotencyKey).sort(),
+    ["fire-1", "run:r-2"],
+  );
 
   assert.deepEqual(await store.enqueueMany([]), []);
   const batched = await store.enqueueMany([
