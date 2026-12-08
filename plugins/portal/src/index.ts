@@ -256,7 +256,7 @@ const appHandoff = createAppHandoff({
   claim: (jti) => claimTrusted(`handoff:${jti}`, Date.now() + 120_000),
   session: (req) => currentSession(req),
   signOut: (res) => setSession(res, signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN)),
-  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, false),
+  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, { domainWide: false }),
   page: (res, status, html) => sendHtml(res, status, html),
   errorHtml: (detail) => signInErrorHtml(detail),
 });
@@ -1385,7 +1385,7 @@ async function trustedLogin(
   const pending = openTmp(readCookie(req.headers.cookie, "portal_oidc_tmp"), tmpKey, Date.now())?.returnTo;
   const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo") ?? pending ?? null, PUBLIC_URL, APPS_DOMAIN);
   const existing = currentSession(req);
-  const signedIn = existing && !existing.appOnly && existing.sub.startsWith(trustedSubjectPrefix!);
+  const signedIn = existing?.trustedEntry && !existing.appOnly && existing.sub.startsWith(trustedSubjectPrefix!);
   if (signedIn) {
     res.writeHead(302, { location: returnTo, "cache-control": "no-store" });
     return void res.end();
@@ -1441,7 +1441,7 @@ function setAuthenticatedSession(
   name = "",
   appOnly = false,
   tenant?: string,
-  domainWide = true,
+  options: { domainWide?: boolean; trustedEntry?: true } = {},
 ): void {
   const now = Math.floor(Date.now() / 1000);
   const session: SessionClaims = {
@@ -1453,10 +1453,11 @@ function setAuthenticatedSession(
     exp: now + SESSION_TTL_S,
     ...(name ? { name } : {}),
     ...(appOnly ? { appOnly: true } : {}),
+    ...(options.trustedEntry ? { trustedEntry: true } : {}),
     ...(tenant ? { t: tenant } : {}),
   };
   setSession(res, [
-    ...sessionCookieSet(seal(session, sessionKey), session.sub, domainWide),
+    ...sessionCookieSet(seal(session, sessionKey), session.sub, options.domainWide ?? true),
     clearCookie("portal_trusted_tmp", "/auth/trusted", SECURE_COOKIES),
     clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
     clearCookie("portal_tenant_choice", "/auth", SECURE_COOKIES),
@@ -1562,7 +1563,7 @@ async function finishTrustedSignIn(
   tenant?: string,
 ): Promise<void> {
   await signedInNames.record(who.sub, who.name, tenant);
-  setAuthenticatedSession(res, who.sub, who.name, false, tenant);
+  setAuthenticatedSession(res, who.sub, who.name, false, tenant, { trustedEntry: true });
   res.writeHead(302, { location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN), "cache-control": "no-store" });
   res.end();
 }

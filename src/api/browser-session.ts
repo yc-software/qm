@@ -336,6 +336,7 @@ export async function browserIdentity(
   return {
     p: target ?? sub,
     authenticatedAs: session.sub,
+    ...(session.trustedEntry ? { trustedSubject: session.sub } : {}),
     ...(target ? { imp: sub } : {}),
     ...(!target && session.name ? { n: session.name } : {}),
     exp: session.exp * 1000,

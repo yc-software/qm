@@ -14,6 +14,7 @@ import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope } from "../../types.ts";
+import { genericChatReplySubject } from "./generic-chat-reply.ts";
 
 export interface WebMeConfig {
   analytics?: { module: string; options?: unknown };
@@ -74,7 +75,9 @@ async function me(ctx: ApiCtx): Promise<void> {
     slackWorkspaceUrl: slack.workspaceUrl,
     slackAppIconUrl: slack.appIconUrl,
     chatSurfaces: app.chatSurfaces(),
-    ...(deps.genericChatReply && !actor.imp ? { genericChatWebReplies: true } : {}),
+    ...(!actor.imp && genericChatReplySubject(deps.genericChatReply?.issuer, actor.trustedSubject)
+      ? { genericChatWebReplies: true }
+      : {}),
     individualModelAuth: auth.individualModelAuth,
     modelAuthConnected: auth.connections.some(
       (c) => !auth.account || auth.account === "personal" || auth.account === c.provider,

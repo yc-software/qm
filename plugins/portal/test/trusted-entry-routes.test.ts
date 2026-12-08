@@ -196,6 +196,7 @@ test("trusted route issues an ordinary scoped session, clears transient cookies,
   const session = openSession(sessionCookie, deriveKey(sessionSecret, "portal.session.v1"), Date.now(), "test-company");
   assert.ok(session);
   assert.match(session.sub, /^oidc:/);
+  assert.equal(session.trustedEntry, true);
   assert.notEqual(session.sub, "admin@example.test");
   const replay = await fetch(login.callback, { redirect: "manual", headers: { cookie: login.cookie } });
   assert.equal(replay.status, 400);

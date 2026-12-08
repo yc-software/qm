@@ -40,6 +40,7 @@ import { mockHeldTurns } from "./support/mock-agent.ts";
 
 import { createServer as createApiServer } from "../src/api/server.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { trustedSubjectPrincipal } from "../src/admin/admin-service.ts";
 
 const SECRET = "generic-chat-test-secret-0123456789abcdef";
 const ISSUER = "https://idp.example";
@@ -1397,9 +1398,14 @@ test("a person's reaction to the agent's message starts one turn, while the agen
 
 test("a browser reply is saved at the host and its event continues the original direct session once", async () => {
   const { built, genericChat, deliver } = await genericChatApp(true);
-  const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
+  const server = createApiServer(built.app, {
+    ...built,
+    ...browserSessionDeps,
+    signingSecret: SECRET,
+    web: { events: {} as never, me: { suggestedActivities: [] }, shell: { release: async () => undefined } as never },
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/generic-chat/reply`;
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const direct = (body: string, messageId: string) => {
     const payload = event({ body, messageId, eventId: `reply-${messageId}`, protocol: 2 });
     payload.chat.kind = "dm";
@@ -1407,6 +1413,15 @@ test("a browser reply is saved at the host and its event continues the original 
     return payload;
   };
   try {
+    const subject = trustedSubjectPrincipal(ISSUER, "5");
+    await withTenant(TEST_TENANT, () =>
+      built.principalLinks.link({
+        principalId: "ada@example.com",
+        canonicalId: subject,
+        evidence: "test",
+        linkedBy: "test",
+      }),
+    );
     await deliver(direct("!preamble First reply", "1001"));
     await settle(async () => genericChat.shown().some((message) => message.body === "All clear"));
     const threadRef = "partner-chat:7001:dm:88";
@@ -1416,19 +1431,31 @@ test("a browser reply is saved at the host and its event continues the original 
       sessionId: session.id,
       text: "!preamble Continued reply",
       clientMessageId: randomUUID(),
-      actor_emails: ["someone@example.com"],
+      actor_subject: "6",
     };
-    const send = (user = "ada@example.com") =>
-      fetch(url, {
+    const cookie = (user: string, trustedEntry: boolean) =>
+      browserSessionCookie(user, trustedEntry ? { trustedEntry: true } : {});
+    const me = async (trustedEntry: boolean) => {
+      const response = await fetch(`${url}/me`, { headers: { cookie: cookie(subject, trustedEntry) } });
+      assert.equal(response.status, 200);
+      return (await response.json()) as { genericChatWebReplies?: boolean };
+    };
+    const send = (user = subject, trustedEntry = true) =>
+      fetch(`${url}/api/generic-chat/reply`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           origin: browserSessionDeps.portalUrl,
-          cookie: browserSessionCookie(user),
+          cookie: cookie(user, trustedEntry),
         },
         body: JSON.stringify(body),
       });
-    assert.equal((await send("grace@example.com")).status, 404);
+    assert.equal((await me(false)).genericChatWebReplies, undefined);
+    assert.equal((await me(true)).genericChatWebReplies, true);
+    assert.equal((await send(subject, false)).status, 403);
+    assert.equal((await send("ada@example.com", false)).status, 403);
+    assert.equal((await send(trustedSubjectPrincipal("https://other.example", "5"))).status, 403);
+    assert.equal((await send(trustedSubjectPrincipal(ISSUER, "6"))).status, 404);
     const response = await send();
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await response.json(), { sent: true });
@@ -1439,7 +1466,7 @@ test("a browser reply is saved at the host and its event continues the original 
     assert.ok(sent[0]);
     assert.deepEqual(sent[0].body, {
       chat_id: "88",
-      actor_emails: ["ada@example.com"],
+      actor_subject: "5",
       body: body.text,
       client_message_id: body.clientMessageId,
     });

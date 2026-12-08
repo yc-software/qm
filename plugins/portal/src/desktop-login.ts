@@ -35,6 +35,7 @@ export function mintDesktopLogin(
       org: session.org,
       name: session.name,
       t: session.t,
+      trustedEntry: session.trustedEntry,
       auth: session.auth ?? session.iat,
       sessionExp: session.exp,
       challenge,
@@ -64,6 +65,7 @@ export function openDesktopLogin(
     !p ||
     p.k !== "desktop-login" ||
     p.appOnly !== undefined ||
+    (p.trustedEntry !== undefined && p.trustedEntry !== true) ||
     (p.t !== undefined && !isTenantId(p.t)) ||
     p.aud !== origin ||
     p.org !== org ||
@@ -102,6 +104,7 @@ export function openDesktopLogin(
     exp: p.sessionExp,
     ...(typeof p.name === "string" ? { name: p.name } : {}),
     ...(typeof p.t === "string" ? { t: p.t } : {}),
+    ...(p.trustedEntry === true ? { trustedEntry: true } : {}),
   };
   return { session, jti: p.jti, expiresAtMs: p.exp * 1000 };
 }

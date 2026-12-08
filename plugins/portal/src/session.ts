@@ -39,6 +39,7 @@ export interface SessionClaims {
   name?: string;
   auth?: number;
   appOnly?: boolean;
+  trustedEntry?: true;
   t?: string;
   iat: number;
   exp: number;
@@ -82,6 +83,7 @@ export function openSession(
   )
     return null;
   if (p.appOnly !== undefined && typeof p.appOnly !== "boolean") return null;
+  if (p.trustedEntry !== undefined && p.trustedEntry !== true) return null;
   if (p.t !== undefined && !isTenantId(p.t)) return null;
   if (expectedOrg !== undefined && p.org !== expectedOrg) return null;
   if (now >= p.exp * 1000) return null;

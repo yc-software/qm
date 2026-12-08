@@ -174,7 +174,13 @@ test("codes are bounded by signature, audience, organization, state, and browser
 
 test("desktop handoff renews a browser session near expiry without resetting its original authentication", async () => {
   const testNow = Math.floor(Date.now() / 1000);
-  const oldBrowser = { ...browser, auth: testNow - 900_000, iat: testNow - 604_770, exp: testNow + 30 };
+  const oldBrowser: SessionClaims = {
+    ...browser,
+    auth: testNow - 900_000,
+    iat: testNow - 604_770,
+    exp: testNow + 30,
+    trustedEntry: true,
+  };
   const oldCookie = `portal_session=${seal(oldBrowser, deriveKey(secret, "portal.session.v1"))}`;
   const page = await fetch(`${base}${requestPath}`, { headers: { cookie: oldCookie } });
   assert.equal(page.status, 200);
@@ -191,6 +197,7 @@ test("desktop handoff renews a browser session near expiry without resetting its
     (testNow + 31) * 1000,
   );
   assert.equal(effective?.session.auth, oldBrowser.auth);
+  assert.equal(effective?.session.trustedEntry, true);
   assert.ok(effective && effective.session.exp >= testNow + 604_800);
 });
 

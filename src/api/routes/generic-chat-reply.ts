@@ -1,4 +1,5 @@
 import { GenericChatHttpError } from "../../surfaces/generic-chat/client.ts";
+import { trustedSubjectPrincipal } from "../../admin/admin-service.ts";
 import {
   GENERIC_CHAT,
   genericChatMessageIdSchema,
@@ -13,11 +14,23 @@ import { sendJson } from "../http.ts";
 import { activePrincipal, isObj } from "./shared.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 
+export function genericChatReplySubject(
+  issuer: string | undefined,
+  trustedSubject: string | undefined,
+): string | undefined {
+  const encoded = trustedSubject?.split(":")[2];
+  if (!issuer || !encoded) return;
+  const subject = Buffer.from(encoded, "base64url").toString("utf8");
+  if (subject && subject.length <= 255 && trustedSubjectPrincipal(issuer, subject) === trustedSubject) return subject;
+}
+
 async function genericChatReply(ctx: ApiCtx): Promise<void> {
   if (!ctx.actor || ctx.actor.imp || ctx.capability)
     return sendJson(ctx.res, 403, { error: "browser_identity_required" });
   const integration = ctx.deps.genericChatReply;
   if (!integration) return sendJson(ctx.res, 404, { error: "not_found" });
+  const subject = genericChatReplySubject(integration.issuer, ctx.actor.trustedSubject);
+  if (!subject) return sendJson(ctx.res, 403, { error: "trusted_host_identity_required" });
   if (!(await activePrincipal(ctx.deps, ctx.actor.p))) return sendJson(ctx.res, 403, { error: "forbidden" });
   const body = isObj(ctx.body) ? ctx.body : {};
   if (
@@ -45,11 +58,10 @@ async function genericChatReply(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 404, { error: "not_found" });
   const actor = await ctx.deps.users.get(ctx.actor.p);
   if (!actor || actor.kind !== "person" || actor.offboardedAt) return sendJson(ctx.res, 403, { error: "forbidden" });
-  const actorEmails = actor.aliases.filter((alias) => alias.includes("@"));
   try {
     const result = await integration.client.call(target.account, "/agent_app/conversations/messages", {
       chat_id: target.chat,
-      actor_emails: actorEmails,
+      actor_subject: subject,
       body: body.text,
       client_message_id: body.clientMessageId,
     });

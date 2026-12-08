@@ -4,6 +4,7 @@ import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
 export interface PortalIdentity {
   p: string;
   authenticatedAs?: string;
+  trustedSubject?: string;
   n?: string;
   imp?: string;
   t?: string;
@@ -27,5 +28,6 @@ export async function verifyPortalIdentity(
     return null;
   if (claims.t !== undefined && !isTenantId(claims.t)) return null;
   if (nowMs > claims.exp) return null;
+  delete claims.trustedSubject;
   return claims;
 }
