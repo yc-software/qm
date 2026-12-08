@@ -524,23 +524,13 @@ function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACK
 }
 
 function warnUnprotectedSandboxes(env: NodeJS.ProcessEnv): void {
+  const backend = env.SANDBOX_BACKEND ?? "";
   if (
-    ["aws", "sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(
-      env.SANDBOX_BACKEND ?? "",
-    ) &&
-    !egressProxyFor(env, env.SANDBOX_BACKEND ?? "").egressProxyUrl
+    ["aws", "sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(backend) &&
+    (!egressProxyFor(env, backend).egressProxyUrl || (backend === "aws" && !env.AWS_SANDBOX_EGRESS_CONNECTORS))
   ) {
     console.warn(
-      `[config] SANDBOX_BACKEND=${env.SANDBOX_BACKEND} has no egress proxy — sandboxes run with NO egress enforcement (fail-open); set EGRESS_PROXY_URL to the public egress proxy and keep ${env.SANDBOX_BACKEND} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it.`,
-    );
-  }
-  if (
-    env.SANDBOX_BACKEND === "aws" &&
-    egressProxyFor(env, "aws").egressProxyUrl &&
-    !env.AWS_SANDBOX_EGRESS_CONNECTORS
-  ) {
-    console.warn(
-      "[config] SANDBOX_BACKEND=aws uses the egress proxy but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs get AWS's open INTERNET_EGRESS connector and can bypass the proxy (fail-open); set it to an egress connector that only reaches the proxy.",
+      `[config] SANDBOX_BACKEND=${backend} has no egress proxy enforcement — sandboxes run fail-open; set EGRESS_PROXY_URL to the public egress proxy and keep ${backend} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it${backend === "aws" ? ", and set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy" : ""}.`,
     );
   }
   if (env.E2B_API_KEY && !env.E2B_SNAPSHOT_S3_BUCKET) {

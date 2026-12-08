@@ -7,7 +7,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createBackendBlobStaging,
@@ -326,7 +326,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
-    egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
+    egressEnforcement: opts.egressProxyUrl && opts.egressConnectorArns?.length ? "domain" : "none",
     spec: {
       os: "Amazon Linux 2023, glibc",
       runtimes: ["Node 24", "Python 3 (venv on PATH)"],
@@ -429,11 +429,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       endpointById.set(id, body.endpoint);
       const coldStart = body.coldStart;
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(opts.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id,
         rootDir: WORKSPACE_DIR,
