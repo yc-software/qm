@@ -20,7 +20,7 @@ interface RuntimeParams {
   fastMode?: boolean;
 }
 
-export const DECISION_PROTOCOLS = ["chat-completions", "decisions", "systemone"] as const;
+export const DECISION_PROTOCOLS = ["chat-completions", "decisions", "systemone", "chat-json"] as const;
 const DECISION_MODES = ["off", "observe", "enforce"] as const;
 
 export interface DecisionProvider {

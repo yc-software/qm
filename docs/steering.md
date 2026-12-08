@@ -8,7 +8,8 @@ never blocks, approves or changes a tool call, and any failure adds nothing.
 
 Steering runs for everyone with the `auto_pilot` feature flag on (Settings → Feature flags). With
 no rule saved at the `steer` hook, QM uses the built-in rule below, asking the deployment's utility
-model through the model gateway; a deployment without a gateway needs a saved rule. An org admin can
+model through the model gateway with the `chat-json` protocol (an ordinary chat model answering in
+JSON mode); a deployment without a gateway needs a saved rule. An org admin can
 replace it by saving a rule at the `steer` hook (Settings → Decision rules, or the `decisions` admin
 resource), for example to use another classifier. The rule asks whether the work has changed
 since guardrails were last chosen; its `keep` option means no, its `select` option means yes,

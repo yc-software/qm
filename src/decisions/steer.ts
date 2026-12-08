@@ -43,7 +43,7 @@ const BASIS_CHARS = 2_500;
 const SINCE_CHARS = MAX_STATE_CHARS - BASIS_CHARS - 500;
 const guideId = (g: Guardrail) => `guardrail ${g.id}`;
 
-export const STEER_GATEWAY_PROVIDER: DecisionProvider = { id: "steer-gateway", protocol: "chat-completions" };
+export const STEER_GATEWAY_PROVIDER: DecisionProvider = { id: "steer-gateway", protocol: "chat-json" };
 
 export const builtInSteerRule = (model: string): DecisionRule => ({
   id: "steer-guardrails",

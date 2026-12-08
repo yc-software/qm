@@ -214,6 +214,25 @@ function capture(response: unknown) {
   return { calls, fetchImpl };
 }
 
+test("chat-json asks an ordinary chat model for probabilities in JSON mode and reads them inside a code fence", async () => {
+  const { calls, fetchImpl } = capture({
+    choices: [{ message: { content: `\`\`\`json\n${JSON.stringify({ decision: { yes: 3, no: 1 } })}\n\`\`\`` } }],
+  });
+  const backend = createDecisionBackend({
+    providers: () => [{ id: "cj", protocol: "chat-json" }],
+    gateway: { url: "http://gateway:8080/", apiKey: "gk", apiKeyHeader: "api-key", actorKey: "k" },
+    credential: async () => null,
+    fetch: fetchImpl,
+  });
+  assert.deepEqual(await withModelRequestContext({}, () => ask(backend, { provider: "cj", model: "m" })), {
+    yes: 0.75,
+    no: 0.25,
+  });
+  assert.equal(calls[0]!.url, "http://gateway:8080/chat/completions");
+  assert.deepEqual(calls[0]!.body.response_format, { type: "json_object" });
+  assert.equal((calls[0]!.body.messages as { content: string }[])[1]!.content, "s");
+});
+
 test("providers name a protocol, and a custom endpoint needs an org credential", () => {
   assert.ok("provider" in parseDecisionProvider({ id: "gw", protocol: "chat-completions" }));
   assert.ok(

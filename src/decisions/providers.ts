@@ -101,6 +101,9 @@ const typesafeQuestions = (questions: Questions) =>
   );
 const byKey = (answers: unknown) => (k: string) => ((answers ?? {}) as Record<string, unknown>)[k];
 
+const CHAT_JSON_INSTRUCTIONS =
+  "Answer each question about the state the user sends. Reply with a JSON object mapping each question's key to an object giving every one of its options a probability from 0 to 1; a question's probabilities sum to 1. Questions:\n";
+
 const PROTOCOLS: Record<
   DecisionProvider["protocol"],
   {
@@ -130,6 +133,23 @@ const PROTOCOLS: Record<
     path: "/systemone",
     request: (model, questions, state) => ({ model, questions: typesafeQuestions(questions), state }),
     answers: (body) => byKey(body.answers),
+  },
+  "chat-json": {
+    path: "/chat/completions",
+    request: (model, questions, state) => ({
+      model,
+      messages: [
+        { role: "system", content: CHAT_JSON_INSTRUCTIONS + JSON.stringify(questions) },
+        { role: "user", content: state },
+      ],
+      response_format: { type: "json_object" },
+    }),
+    answers: (body) => {
+      const content = (body.choices as { message?: { content?: string } }[] | undefined)?.[0]?.message?.content;
+      if (typeof content !== "string") throw new Error(`classifier returned no message content: ${sample(body)}`);
+      const parsed = parseJson(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1));
+      return (k) => ({ probabilities: parsed[k] });
+    },
   },
   "chat-completions": {
     path: "/chat/completions",
