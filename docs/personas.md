@@ -105,7 +105,7 @@ context block saying what personas do and where the API is, so the agent can off
 still apply, and anyone may still pick another persona for one conversation. On each turn,
 if the sender holds a role on the persona (counting the conversation's channel), the turn:
 
-- reads `persona:<id>` as an extra read-only scope (its skills and notes, with its files under `shared/`);
+- reads `persona:<id>` as an extra read-only scope (its skills and notes, with its files in `files` list);
 - offers keychain grants and org service credentials granted to `persona:<id>` alongside
   the conversation's own;
 - can run commands on a computer the persona holds, when the sender has write or owner;

@@ -864,10 +864,9 @@ test("noteCron rejects empty, over-cap (counted in code points), and marker-forg
   assert.equal(long.ok, false);
   assert.equal(long.ok ? "" : long.code, "bad_request");
   assert.match(long.ok ? "" : long.message, /401 chars.*cap is 400/);
-  assert.match(long.ok ? "" : long.message, /Files with the upload helper listed in GET \/v1\/apis, verify success/);
+  assert.match(long.ok ? "" : long.message, /save longer state with files action write/);
   assert.match(long.ok ? "" : long.message, /put the file ID in the note/);
-  assert.match(long.ok ? "" : long.message, /GET \/v1\/files\/:id\/content/);
-  assert.match(long.ok ? "" : long.message, /If publication is unavailable/);
+  assert.match(long.ok ? "" : long.message, /If saving fails, report it/);
   assert.doesNotMatch(long.ok ? "" : long.message, /workspace disk/);
 
   const astral = await control.noteCron(id, "🚀".repeat(399), claims("U1"));
@@ -923,11 +922,11 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   assert.match(loopNote.ok ? "" : loopNote.message, /don't read shift-change notes/);
   for (const result of [oneShotNote, bangNote, loopNote]) {
     assert.ok(!result.ok);
-    assert.match(result.message, /Files with the upload helper listed in GET \/v1\/apis and verify success/);
+    assert.match(result.message, /save durable handoff state with files action write/);
     assert.match(result.message, /file ID in the consuming workflow/);
     assert.match(result.message, /GET \/v1\/files\/:id\/content/);
     assert.match(result.message, /cannot recover it from a note/);
-    assert.match(result.message, /If publication is unavailable/);
+    assert.match(result.message, /If saving fails, report it/);
     assert.doesNotMatch(result.message, /workspace disk/);
   }
 });

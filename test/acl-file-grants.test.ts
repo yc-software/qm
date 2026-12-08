@@ -50,10 +50,7 @@ async function fixture() {
 test("file grants require a real, enabled Files ID owned by the granting scope", async () => {
   const { files, acl, grants } = await fixture();
   for (const ref of ["reports/report.md", "report.md", "artifacts/F1/report.md", "missing"]) {
-    await assert.rejects(
-      acl.grant(tenant, { ...grant, ref }),
-      /put the file in Files first with the helper from GET \/v1\/files\/upload-client/,
-    );
+    await assert.rejects(acl.grant(tenant, { ...grant, ref }), /save the file with files action write first/);
   }
   await assert.rejects(
     acl.grant(tenant, { ...grant, ownerScopeId: recipient, grantedBy: "bob" }),
@@ -92,10 +89,10 @@ test("conditional replacement validates file grants before changing persisted ac
   assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, "F1", [replacement], [], "alice"), true);
 });
 
-test("shared handles use the Files name and ID and disappear when the file is disabled or deleted", async () => {
+test("shared handles use the Files ID and disappear when the file is disabled or deleted", async () => {
   const { files, acl } = await fixture();
   await acl.grant(tenant, grant);
-  const expected = [{ handlePath: "shared/report.md", fileId: "F1", ownerScopeId: owner, permission: "read" }];
+  const expected = [{ fileId: "F1", ownerScopeId: owner, permission: "read" }];
   assert.deepEqual(await acl.handlesFor(tenant, [recipient]), expected);
   assert.deepEqual(await acl.handlesForAudience(tenant, [bob], recipient, org, entitledScopes), expected);
   assert.deepEqual(await acl.handlesForAudience(tenant, [], recipient, org, entitledScopes), []);

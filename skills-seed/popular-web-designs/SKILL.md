@@ -30,13 +30,13 @@ Skills index, when installed) instead of picking from this catalog.
 1. Pick a design from the catalog below
 2. Read it: `skills({ action: "read", name: "popular-web-designs", path: "templates/<site>.md" })`
 3. Use the design tokens and component specs when generating HTML
-4. Build with `files` action `write`, then serve the result with the `publish` skill
+4. Create the HTML on the computer with `execute`, then serve the result with the `publish` skill
 
 Each template includes an **Implementation Notes** block at the top with:
 
 - CDN font substitute and Google Fonts `<link>` tag (ready to paste)
 - CSS font-family stacks for primary and monospace
-- Reminders to use `files` action `write` for HTML creation and local headless Chromium for verification
+- Reminders to create the HTML with `execute` and verify with local headless Chromium
 
 ## HTML Generation Pattern
 
@@ -67,7 +67,7 @@ Each template includes an **Implementation Notes** block at the top with:
 </html>
 ```
 
-Write the file with `files` action `write`; use the same explicit `sandbox_id` for
+Write the file on the computer with `execute`; use the same explicit `sandbox_id` for
 writing, building, previewing, and publishing. Verify locally with `execute` running
 `curl -fsS http://localhost:<port>`, then
 `chromium --headless --no-sandbox --disable-gpu --screenshot=/tmp/page.png http://localhost:<port>`

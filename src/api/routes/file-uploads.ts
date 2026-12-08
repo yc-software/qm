@@ -3,18 +3,15 @@ import { sendJson } from "../http.ts";
 import { fileWebUrl } from "../../util/conversation-links.ts";
 import { scopeId, type ScopeId } from "../../types.ts";
 import { FileUploadError } from "../../files/file-upload-store.ts";
-import { selfReadAudience } from "../../auth/self-read-audience.ts";
+import { filesHomeScope } from "../../auth/self-read-audience.ts";
 import { isObj, audit } from "./shared.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 
 type Uploads = NonNullable<ApiCtx["deps"]["fileUploads"]>;
 type Upload = NonNullable<Awaited<ReturnType<Uploads["get"]>>>;
 
-const uploadScope = (capability: ApiCtx["capability"], actorId: string): ScopeId | null | undefined => {
-  if (!capability) return undefined;
-  const { inOwnPrivate, roomScope } = selfReadAudience(capability, actorId);
-  return inOwnPrivate ? capability.scopeId : (roomScope ?? null);
-};
+const uploadScope = (capability: ApiCtx["capability"], actorId: string): ScopeId | null | undefined =>
+  capability ? filesHomeScope(capability, actorId) : undefined;
 
 const scopeAuthorized = ({ app, capability }: ApiCtx, actorId: string, scope: ScopeId): Promise<boolean> =>
   capability ? app.authorizesAudienceScope(capability, scope) : app.belongsToScope(actorId, scope);

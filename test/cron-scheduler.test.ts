@@ -767,10 +767,8 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
   assert.deepEqual(priorAssistantSeen, [0, 0], "fire 2 does not replay fire 1's assistant entry");
   assert.match(texts[1] ?? "", /no memory of previous fires/);
   assert.match(texts[1] ?? "", /action="runs"/);
-  assert.match(texts[1] ?? "", /upload helper listed in GET \/v1\/apis/);
-  assert.match(texts[1] ?? "", /GET \/v1\/files\/:id\/content/);
-  assert.match(texts[1] ?? "", /confirm publication succeeds/);
-  assert.match(texts[1] ?? "", /If publication is unavailable/);
+  assert.match(texts[1] ?? "", /a later fire reads it back with `files` read/);
+  assert.match(texts[1] ?? "", /If saving fails, report that/);
   assert.doesNotMatch(texts[1] ?? "", /Your workspace disk/);
   assert.doesNotMatch(texts[1] ?? "", /Recent fires/);
   assert.doesNotMatch(texts[1] ?? "", /first <invoke name="execute">/);

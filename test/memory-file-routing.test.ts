@@ -57,11 +57,11 @@ function agent(opts: { memoryStart?: string; recall?: boolean } = {}) {
   return { ctx, sandboxFiles, getDurable: () => durable };
 }
 
-test("write() under memory/ is refused with a pointer at the `memory` tool — never a ghost write", async () => {
+test("saving under memory/ is refused with a pointer at the `memory` tool — never a ghost write", async () => {
   const { ctx, sandboxFiles, getDurable } = agent({ memoryStart: "# Memory\n- real fact\n" });
   for (const path of [MEMORY_FILE, "memory/log/2026-06-29.md"]) {
     await assert.rejects(
-      () => ctx.write(path, "## Onboarding\n- Onboarding: dismissed v2 on 2026-06-29.\n"),
+      () => ctx.saveFile({ name: path, data: "## Onboarding\n- Onboarding: dismissed v2 on 2026-06-29.\n" }),
       /`memory` tool/,
     );
   }
@@ -89,19 +89,11 @@ test("read(MEMORY_FILE) cannot bypass disabled recall or fall back to a sandbox 
   await assert.rejects(() => ctx.read(MEMORY_FILE), /memory recall is not enabled/);
 });
 
-test("non-memory writes still go to the computer", async () => {
-  const { ctx, sandboxFiles, getDurable } = agent();
-  await ctx.write("notes/todo.txt", "buy milk");
-  assert.equal(sandboxFiles.get("notes/todo.txt"), "buy milk");
-  assert.equal(getDurable(), "");
-});
-
-test("a write whose path holds a long run of slashes returns promptly", async () => {
-  const { ctx, sandboxFiles } = agent();
+test("a save whose name holds a long run of slashes returns promptly", async () => {
+  const { ctx } = agent();
   const path = `notes${"/".repeat(100_000)}todo.txt`;
   const started = performance.now();
-  await ctx.write(path, "buy milk");
+  await assert.rejects(ctx.saveFile({ name: path, data: "buy milk" }), /cannot save to Files/);
   const elapsedMs = performance.now() - started;
-  assert.equal(sandboxFiles.get(path), "buy milk");
   assert.ok(elapsedMs < 1_000, `write took ${Math.round(elapsedMs)} ms`);
 });

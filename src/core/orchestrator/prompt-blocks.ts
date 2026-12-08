@@ -341,7 +341,7 @@ export function renderGatewayContext(
 }
 
 export function sharedFilesSystemSection(handles: readonly GrantedHandle[]): string {
-  const total = new Set(handles.map((h) => h.handlePath)).size;
+  const total = new Set(handles.map((h) => h.fileId)).size;
   if (!total) return "";
   return `## Files\n${total} ${total === 1 ? "file is" : "files are"} shared with you; list and read them with the \`files\` tool.`;
 }
