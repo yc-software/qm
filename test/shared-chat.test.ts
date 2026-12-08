@@ -113,10 +113,17 @@ test("adding a colleague turns a private chat into a group chat in place, after 
   await built.sessions.addParticipant(fire.id, "member");
   assert.equal((await built.app.getSessionForViewer(fire.id, { actorId: "member" }))?.session.id, fire.id);
 
+  const rereads: Array<boolean | undefined> = [];
+  const emit = built.sessionStateBus.emit.bind(built.sessionStateBus);
+  built.sessionStateBus.emit = (event) => {
+    if (event.state === "metadata" && event.sessionId === session.id) rereads.push(event.appended);
+    return emit(event);
+  };
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
   assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
   assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
+  assert.deepEqual(rereads, [true, undefined], "a removal that wrote no line asks no open chat to re-read");
   const people = { by: { id: "owner", name: "owner" }, members: [{ id: "member", name: "member" }] };
   assert.deepEqual(
     (await built.sessions.getItems(session.id)).flatMap((item) => (item.kind === "Wake" ? [item.body] : [])),

@@ -822,13 +822,9 @@ export function createTurnMethods(
                 text: run.request.displayText ?? run.request.text ?? "",
                 createdAt: run.createdAt,
                 ...(personSpokeTurn(run.request, run.request.conversation.kind)
-                  ? {
-                      speakerId: run.request.actor.id,
-                      ...(run.request.actor.displayName?.trim()
-                        ? { speaker: run.request.actor.displayName.trim() }
-                        : {}),
-                    }
+                  ? { speakerId: run.request.actor.id }
                   : {}),
+                ...(run.request.actor.displayName?.trim() ? { speaker: run.request.actor.displayName.trim() } : {}),
                 ...(run.request.attachments?.length
                   ? {
                       attachments: run.request.attachments.map(({ name, mimetype, sizeBytes }) => ({

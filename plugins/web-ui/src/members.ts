@@ -7,7 +7,7 @@ import { contextsState, ensureContexts, scopeTitle } from "./contexts";
 import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
-import { groupAvatarStackTpl } from "./group-avatars";
+import { facesShown, groupAvatarStackTpl } from "./group-avatars";
 import { rememberMentionPeople } from "./mention-card";
 import { startPrivateChat } from "./new-chat";
 import {
@@ -122,7 +122,10 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
   return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
 }
 
-export function membersChangedNoteTpl(note: Extract<HistorySystemNote, { note: "members_changed" }>): TemplateResult {
+export function membersChangedNoteTpl(
+  note: Extract<HistorySystemNote, { note: "members_changed" }>,
+  sessionId: string | null,
+): TemplateResult {
   const viewer = appState.me?.user;
   const mine = (person: { id: string }) => samePrincipal(person.id, viewer);
   const left = note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id));
@@ -130,10 +133,18 @@ export function membersChangedNoteTpl(note: Extract<HistorySystemNote, { note: "
   const named = note.members
     .toSorted((a, b) => Number(mine(b)) - Number(mine(a)))
     .map((member) => ({ displayName: mine(member) ? "you" : member.name }));
-  const faces = (left ? [note.by] : note.members).map((person) => ({
+  const people = left ? [note.by] : note.members;
+  const roster = (sessionId && rosters.get(sessionId)?.members) || [];
+  const drawn = new Set(facesShown(people));
+  const faceOf = (person: (typeof people)[number]) => {
+    const member = roster.find((m) => samePrincipal(m.principalId, person.id));
+    if (member) return member.avatarUrl;
+    return drawn.has(person) ? speakerAvatar(person.id) : undefined;
+  };
+  const faces = people.map((person) => ({
     principalId: person.id,
     displayName: person.name,
-    avatarUrl: speakerAvatar(person.id),
+    avatarUrl: faceOf(person),
   }));
   return html`<div class="system-note members-note">
     ${groupAvatarStackTpl(faces)}<span dir="auto"

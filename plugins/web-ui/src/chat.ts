@@ -2223,7 +2223,7 @@ export function createChatSurface(
       const note = message as unknown as HistorySystemNote;
       if (note.note === "members_changed")
         return html`<article class="message-row system-note-row" data-index=${index}>
-          ${membersChangedNoteTpl(note)}
+          ${membersChangedNoteTpl(note, chatState.sessionId)}
         </article>`;
       const row = (body: TemplateResult) => html`
         <article

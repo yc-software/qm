@@ -1819,6 +1819,9 @@ a.navrow {
 .group-chat .others-row:is(.stuck, :has(+ .continued-row)) > .inbox-avatar {
   display: none;
 }
+.group-chat .others-row.stuck > :not(.inbox-avatar) {
+  margin-left: 0;
+}
 .group-chat :is(.user-row, .assistant-row) > .speaker-label {
   min-height: 0;
   margin-bottom: 2px;
@@ -1829,6 +1832,9 @@ a.navrow {
 }
 .group-chat .others-row > .speaker-label {
   margin-left: calc(var(--face-gutter) + 12px);
+}
+.group-chat .others-row.stuck > .speaker-label {
+  margin-left: 12px;
 }
 .group-chat .assistant-row > .speaker-label {
   margin-top: 6px;

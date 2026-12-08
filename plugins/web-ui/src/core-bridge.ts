@@ -1786,6 +1786,7 @@ export interface SessionStateEvent {
   threadRef: string;
   sessionId?: string;
   state: "working" | "awaiting_approval" | "idle" | "metadata" | "ui" | "notify";
+  appended?: boolean;
   at: number;
   ui?: unknown;
   notice?: ReplyNotice;

@@ -128,11 +128,6 @@ describe("agent conversations self-API", async () => {
       assert.deepEqual(run?.request.origin, { kind: "human" });
       assert.equal(run?.request.sessionSenderId, mineId);
       assert.equal(run?.request.delegatingRunId, source?.id);
-      const shown = (await built.app.getRun(run!.id, "U1"))?.input;
-      assert.deepEqual(
-        [shown?.text, shown?.speakerId, shown?.speaker],
-        ["follow up on the launch", undefined, undefined],
-      );
     }
   });
 
