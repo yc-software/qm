@@ -49,8 +49,10 @@ export function botFiles(
     redraw();
     try {
       const page = await fetchFilePage(cursor, { owner });
-      rows = cursor ? [...rows, ...page.rows] : page.rows;
-      nextCursor = page.nextCursor;
+      const listed = new Set(page.rows.map((row) => row.id));
+      const kept = rows.filter((row) => !listed.has(row.id));
+      rows = cursor ? [...kept, ...page.rows] : [...page.rows, ...kept];
+      if (cursor || !nextCursor) nextCursor = page.nextCursor;
     } catch (e) {
       notice = errMessage(e, "Couldn't load these files.");
     }
