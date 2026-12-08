@@ -376,7 +376,12 @@ import { finishProcessCredentials } from "./credentials/execute-files.ts";
 import { createTurnStream } from "./runs/turn-stream.ts";
 import type { SessionStateBus } from "./runs/session-state-bus.ts";
 import { createPostgresSessionStateBus } from "./runs/postgres-session-state-bus.ts";
-import { watchReplyNotices } from "./notifications/reply-notifications.ts";
+import {
+  createNoticeSender,
+  watchReplyNotices,
+  withMentionNotices,
+  type AddressedReplyNotice,
+} from "./notifications/reply-notifications.ts";
 import { createApnsPush, type ApnsDeviceRecord, type ApnsPush, type WebActivityRecord } from "./notifications/apns.ts";
 import type { RunActivityStore } from "./runs/run-activity-store.ts";
 import { createPostgresRunActivityStore } from "./runs/postgres-run-activity-store.ts";
@@ -1368,7 +1373,9 @@ export function buildApp(
   const secretDrops: SecretDropStore = createSecretDropStore(artifactMap("secret_drops"));
   const autoPilotReviews = artifactMap<ReviewRecord>("auto_pilot_reviews");
 
-  const sessions: SessionStore = createPostgresSessionStore(databaseUrl);
+  const sessions: SessionStore = withMentionNotices(createPostgresSessionStore(databaseUrl), (notices) =>
+    sendNotices(notices),
+  );
   memorySessions.store = sessions;
   const toolOutput = createPostgresToolOutputStore({
     pool: pgArtifactMap.pool,
@@ -2232,6 +2239,21 @@ export function buildApp(
   const promptSnapshots = artifactMap<PromptSnapshot>("prompt_snapshots");
   const inviteMailer =
     config.resendApiKey && config.emailFrom ? resendMailer(config.resendApiKey, config.emailFrom) : undefined;
+  const heldPushes = artifactMap<AddressedReplyNotice>("held_pushes");
+  const apns = config.apns
+    ? createApnsPush({
+        devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
+        activity: artifactMap<WebActivityRecord>("web_activity"),
+        held: heldPushes,
+        unread: async (pairs) => (await sessions.getForParticipants(pairs)).map((s) => s?.unread === true),
+        key: config.apns,
+      })
+    : undefined;
+  const sendNotices = createNoticeSender({
+    bus: sessionStateBus,
+    desktop: () => enabledPeople(featureFlags, "web_notifications"),
+    ...(apns ? { push: apns.send } : {}),
+  });
   const orchestratorDeps: OrchestratorDeps = {
     advisoryLock,
     admittedWork,
@@ -2277,6 +2299,7 @@ export function buildApp(
     capabilityTokenCompression: config.capabilityTokenCompression,
     apiBaseUrl: config.apiBaseUrl,
     publicWebUrl: config.publicWebUrl,
+    chatWebUrl: config.chatWebUrl,
     webhookPublicUrl: config.publicUrl,
     memoryPolicy: { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard },
     memoryStrategy,
@@ -2325,7 +2348,7 @@ export function buildApp(
   };
   const orchestrator = createOrchestrator(orchestratorDeps);
 
-  const recoveryAdminBase = config.publicWebUrl?.replace(/\/$/, "");
+  const recoveryAdminBase = config.chatWebUrl?.replace(/\/$/, "");
   const recoveryAdminUrlFor = recoveryAdminBase
     ? (sessionId: string): string | undefined =>
         uuidSchema.safeParse(sessionId).success ? adminSessionUrl(recoveryAdminBase, sessionId) : undefined
@@ -2447,6 +2470,7 @@ export function buildApp(
     identity,
     users,
     publicWebUrl: config.publicWebUrl,
+    chatWebUrl: config.chatWebUrl,
     sessions,
     orchestrator,
     surfaces,
@@ -2545,7 +2569,7 @@ export function buildApp(
     sessionStatus: artifactMap<SlackSessionStatusState>("slack_session_status"),
     statusActivity: {
       work: createSessionWork({ runs, sessions, ...(processes ? { processes } : {}), monitors, deliveries }),
-      publicWebUrl: config.publicWebUrl,
+      chatWebUrl: config.chatWebUrl,
     },
     inboxEvent: (event) => inboxRealtime.onConversationEvent(event),
     app,
@@ -2600,19 +2624,7 @@ export function buildApp(
       if (root) await settle(root);
     })().catch(swallowAs("session-state: terminal emit", undefined));
   });
-  const apns = config.apns
-    ? createApnsPush({
-        devices: artifactMap<ApnsDeviceRecord>("apns_devices", ["principalId"]),
-        activity: artifactMap<WebActivityRecord>("web_activity"),
-        key: config.apns,
-      })
-    : undefined;
-  watchReplyNotices({
-    bus: sessionStateBus,
-    sessions,
-    notifiable: () => enabledPeople(featureFlags, "web_notifications"),
-    ...(apns ? { send: apns.send } : {}),
-  });
+  watchReplyNotices({ bus: sessionStateBus, sessions, send: sendNotices });
   let lastSignalPrune = 0;
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
@@ -2689,6 +2701,13 @@ export function buildApp(
           held: genericChatTurns.held,
         })
       : null;
+  const heldPushSweeper =
+    apns &&
+    createSweeper(
+      () => advisoryLock.tryWithLock("held-pushes", () => claimThenBind(heldPushes.claimTenants, apns.releaseDue)),
+      60_000,
+      { label: "held-pushes" },
+    );
   const webTranscriptSweeper = createSweeper(() => deliveries.transcribeUndelivered("web"), 5_000, {
     label: "web transcripts",
   });
@@ -3159,6 +3178,7 @@ export function buildApp(
       webhookRedriveSweeper.start();
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
+      heldPushSweeper?.start();
       genericChatDelivery?.start();
     };
     if (backgroundStopping)
@@ -3198,6 +3218,7 @@ export function buildApp(
       webhookRedriveSweeper.stop(),
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
+      heldPushSweeper?.stop(),
       genericChatDelivery?.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),

@@ -64,10 +64,10 @@ export function botIdentityArgs(
 export function originContext(opts: {
   persona?: WornPersona;
   appPersonaId: string | undefined;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
   source?: { page: "crons" | "webhooks"; id: string; title?: string };
 }): Record<string, unknown> | undefined {
-  const base = trimTrailingSlashes(opts.webUiPublicUrl?.trim() ?? "");
+  const base = trimTrailingSlashes(opts.chatWebUrl?.trim() ?? "");
   const linked = (name: string, path: string): string => {
     const label = escapeSlackText(name);
     return base ? `<${base}/${path}|${label}>` : label;
@@ -120,8 +120,8 @@ export function slackReplyArgs(
   };
 }
 
-export function scopeSurfaceUrl(webUiPublicUrl: string | undefined, scopeId: string): string | undefined {
-  const base = trimTrailingSlashes((webUiPublicUrl ?? "").trim());
+export function scopeSurfaceUrl(chatWebUrl: string | undefined, scopeId: string): string | undefined {
+  const base = trimTrailingSlashes((chatWebUrl ?? "").trim());
   if (!base || !scopeId) return undefined;
   const person = parseScopeId(scopeId as ScopeId);
   const local = person.kind === "personal" && person.ref.includes("@") ? person.ref.split("@")[0]! : "";
@@ -138,14 +138,14 @@ export function slackPersonaReplyArgs(
     unfurlLinks?: boolean;
     persona?: WornPersona;
     appPersonaId: string | undefined;
-    webUiPublicUrl?: string;
+    chatWebUrl?: string;
     footer?: Array<Record<string, unknown>>;
     hideOrigin?: boolean;
   },
 ): PostMessageArgs {
   const origin =
     opts.persona && !opts.hideOrigin
-      ? originContext({ persona: opts.persona, appPersonaId: opts.appPersonaId, webUiPublicUrl: opts.webUiPublicUrl })
+      ? originContext({ persona: opts.persona, appPersonaId: opts.appPersonaId, chatWebUrl: opts.chatWebUrl })
       : undefined;
   const footer = [...(opts.footer ?? []), ...(origin ? [origin] : [])];
   return {
@@ -154,8 +154,8 @@ export function slackPersonaReplyArgs(
   };
 }
 
-export function channelSurfaceUrl(webUiPublicUrl: string | undefined, channelId: string): string | undefined {
-  return scopeSurfaceUrl(webUiPublicUrl, `channel:${channelId}`);
+export function channelSurfaceUrl(chatWebUrl: string | undefined, channelId: string): string | undefined {
+  return scopeSurfaceUrl(chatWebUrl, `channel:${channelId}`);
 }
 
 export function channelWelcomeMessage(surfaceUrl: string | undefined): string {
@@ -234,7 +234,7 @@ export function createSurfaceHeaderEnsurer(opts: {
   appPersonaId?: string;
   headerFacts(scope: string): Promise<{ agentLabel?: string; modelName: string }>;
   channelPinEnabled?(scope: string): Promise<boolean>;
-  webUiPublicUrl: string | undefined;
+  chatWebUrl: string | undefined;
   ids: { botUserId: string };
   maxTracked?: number;
 }): (
@@ -257,10 +257,7 @@ export function createSurfaceHeaderEnsurer(opts: {
     inFlight.add(channel);
     void (async () => {
       try {
-        const desired = surfaceHeaderText(
-          await opts.headerFacts(scopeId),
-          scopeSurfaceUrl(opts.webUiPublicUrl, scopeId),
-        );
+        const desired = surfaceHeaderText(await opts.headerFacts(scopeId), scopeSurfaceUrl(opts.chatWebUrl, scopeId));
         if (!desired) return;
         const enabled = kind === "dm" || ((await opts.channelPinEnabled?.(scopeId)) ?? false);
         const goal = enabled ? desired : HEADER_PIN_OFF;
@@ -313,13 +310,13 @@ export async function onBotJoinedChannel(opts: {
   channel: string | undefined;
   joinerUserId: string | undefined;
   botUserId: string;
-  webUiPublicUrl: string | undefined;
+  chatWebUrl: string | undefined;
   syncDirectory: () => Promise<void>;
   ensureHeader?: (channel: string) => void;
 }): Promise<void> {
-  const { client, channel, joinerUserId, botUserId, webUiPublicUrl, syncDirectory, ensureHeader } = opts;
+  const { client, channel, joinerUserId, botUserId, chatWebUrl, syncDirectory, ensureHeader } = opts;
   if (!channel || !joinerUserId || joinerUserId !== botUserId) return;
-  const surfaceUrl = channelSurfaceUrl(webUiPublicUrl, channel);
+  const surfaceUrl = channelSurfaceUrl(chatWebUrl, channel);
   try {
     const info = (await client.conversations.info({ channel })).channel;
     if (!isExternallyShared(info)) {

@@ -142,6 +142,7 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;

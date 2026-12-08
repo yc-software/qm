@@ -66,6 +66,8 @@ enum QMTheme {
   @MainActor static var border: Color { ink.opacity(0.12) }
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
+  static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
+  static let onMention = Color.white
   /// An "on" switch track — the web's `--success`.
   static let switchOn = Color(
     uiColor: UIColor { traits in

@@ -1377,7 +1377,7 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId, seq) => void openSessionAtMessage(sessionId, seq, undefined, "push"),
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();

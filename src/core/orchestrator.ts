@@ -172,6 +172,7 @@ import {
   type OverheardEntryPayload,
 } from "../agent/replay.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../util/errors.ts";
+import { mentionedPeople } from "../sessions/mention-text.ts";
 import { turnStartOnce } from "../decisions/hooks.ts";
 import { skillGuardrails } from "../decisions/steer.ts";
 import { pgTextSafe } from "../util/text.ts";
@@ -2600,6 +2601,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               Object.assign(body, swarmEntryProvenance);
               if (!steered) delete body.speakerId;
               if (personSpoke && !syntheticPrompt && !continuation && !steered && !overheard) body.speakerId = actor.id;
+              const mentions =
+                session.surface === "web" && typeof body.speakerId === "string"
+                  ? mentionedPeople(entry.text ?? "", body.speakerId)
+                  : [];
+              if (mentions.length) body.mentions = mentions;
               const ownWords = !steered || !entry.author || samePerson(entry.author, actor.id);
               if (ownWords && actor.displayName?.trim() && typeof body.name !== "string")
                 body.name = actor.displayName.trim();
