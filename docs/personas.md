@@ -42,6 +42,12 @@ read, and its grant reaches conversations in it and the people currently in it, 
 use the persona (membership comes from the synced rosters). A person's role is the
 highest one reaching them. Every persona keeps at least one owner.
 
+Personal, team and org roles apply to active internal people. In a shared conversation,
+the agent can look up Bots shared with that room; in an all-internal room, it can also
+look up org-wide Bots. Its lookup does not include someone's other rooms or private Bots.
+To change a Bot's settings, access, credentials or Slack app, use the web app or your
+own private conversation. A linked room can still use the Bot and its credentials.
+
 An owner can also **pin** a persona in a channel or group it's shared with (`pinned: true` on that
 channel's access entry, column `persona_access.pinned`). A channel or group pins at most one persona; pinning a second
 one is refused until the first is unpinned. Removing the channel's grant unpins it.

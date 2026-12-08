@@ -9,7 +9,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeActor, scopeId, type Destination, type TurnRequest } from "../src/types.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
-import type { PersonaResult } from "../src/personas/persona-service.ts";
+import { unsharedAppRefusal, type PersonaResult } from "../src/personas/persona-service.ts";
 import { orgId } from "../src/config.ts";
 import { provisionPersonaSlackChannel } from "../src/personas/persona-slack-channel.ts";
 import { createPostgresPersonaStore, type PersonaVersion } from "../src/personas/persona-store.ts";
@@ -1652,4 +1652,182 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
   assert.equal(refreshFailed.slackChannel.invited, 0);
   assert.match(String(refreshFailed.slackWarning), /invitations were skipped/);
   assert.ok(!refreshCalls.includes("conversations.invite"));
+});
+
+test("org-only persona grants apply only to active internal people while linked channels keep working for guests and room actors", async () => {
+  const { built, personas } = setup();
+  const ch = scopeId("channel", "C_LINKED");
+  const mk = (name: string, access: Array<{ scopeId: string; role: "read"; pinned?: boolean }>) =>
+    personas.create(ALICE, { name, access }).then(ok);
+  const orgBot = await mk("Org Bot", [{ scopeId: scopeId("org", orgId()), role: "read" }]);
+  const chanBot = await mk("Channel Bot", [{ scopeId: ch, role: "read", pinned: true }]);
+  const ownBot = await mk("Direct Bot", [{ scopeId: scopeId("personal", BOB), role: "read" }]);
+  await built.identity.deactivate(BOB);
+  const roomActor = scopeActor(ch);
+  for (const actor of [BOB, roomActor]) {
+    assert.deepEqual([await personas.role(actor, orgBot.id), await personas.role(actor, orgBot.id, ch)], [null, null]);
+    assert.deepEqual(
+      ok(await personas.list(actor, [ch, scopeId("org", orgId())])).map((p) => p.id),
+      [chanBot.id],
+    );
+    assert.equal(typeof (await personas.forTurn(orgBot.id, actor, ch)), "string");
+    assert.equal(
+      (await unsharedAppRefusal(personas, { surface: "slack", personaId: orgBot.id }, actor, ch))?.status,
+      "refused",
+    );
+    assert.equal(await personas.role(actor, chanBot.id, ch), "read");
+    assert.equal(typeof (await personas.forTurn(chanBot.id, actor, ch)), "object");
+    assert.equal(typeof (await personas.forTurn(undefined, actor, ch)), "object");
+    assert.equal(await unsharedAppRefusal(personas, { surface: "slack", personaId: chanBot.id }, actor, ch), undefined);
+    assert.deepEqual(
+      (await personas.summaries(testTenant, actor, ch)).map((b) => b.id),
+      [chanBot.id],
+    );
+  }
+  assert.deepEqual(ok(await personas.list(BOB)), []);
+  assert.equal((await personas.detail(BOB, ownBot.id)).status, "not_found");
+  assert.equal((await personas.create(roomActor, { name: "SysBot" })).status, "invalid");
+  assert.equal(await personas.role(ALICE, orgBot.id, ch), "owner");
+  await built.identity.reactivate(BOB);
+  assert.deepEqual([await personas.role(BOB, orgBot.id), await personas.role(BOB, ownBot.id)], ["read", "read"]);
+});
+
+test("persona HTTP routes scope room-bound capabilities and keep management in personal DM or web sessions", async () => {
+  const { built, personas, sysprompt } = setup();
+  const room = scopeId("channel", "C_ROOM");
+  const me = scopeId("personal", ALICE);
+  await built.app.upsertDirectory([
+    { principalId: ALICE, displayName: "Alice", type: "internal" },
+    { principalId: BOB, displayName: "Bob", type: "internal" },
+    { principalId: "G_ROOM", displayName: "Guest", type: "guest" },
+  ]);
+  const sync = (ids: string[]) =>
+    built.directory.replaceChannels(
+      [{ channelId: "C_ROOM", name: "room", isPrivate: true }],
+      ids.map((principalId) => ({ channelId: "C_ROOM", principalId })),
+      Date.now(),
+      ["C_ROOM"],
+      [],
+      true,
+    );
+  await sync([ALICE, BOB]);
+  const priv = ok(await personas.create(ALICE, { name: "Private Bot", instructions: "secret" }));
+  const orgB = ok(
+    await personas.create(ALICE, { name: "Org Bot", access: [{ scopeId: scopeId("org", orgId()), role: "read" }] }),
+  );
+  const roomB = ok(
+    await personas.create(ALICE, { name: "Room Bot", access: [{ scopeId: room, role: "read", pinned: true }] }),
+  );
+  const dm = await sysprompt(ALICE, { kind: "dm", threadRef: "dm:U_ALICE:room-test" });
+  ok(await personas.assign(ALICE, (await built.sessions.get(dm.sessionId))!, roomB.id));
+  const cronBase = { owner: ALICE, createdBy: ALICE, schedule: { everyMs: 3_600_000 } };
+  await built.app.createCron({
+    ...cronBase,
+    ownerScopeId: me,
+    title: "Private Cron",
+    action: "x",
+    sessionRef: "dm:U_ALICE:room-test",
+  });
+  await built.app.createCron({
+    ...cronBase,
+    ownerScopeId: scopeId("persona", roomB.id),
+    title: "Room Bot Cron",
+    action: "y",
+  });
+  const rTurn = await sysprompt(ALICE, { kind: "channel", channelRef: "C_ROOM", threadRef: "channel:C_ROOM:t1" });
+
+  const srv = createInsecureTestServer(built.app, {
+    ...testCore(built),
+    capabilitySecret: TEST_CAPABILITY_SECRET,
+    runs: liveRunStore(),
+  });
+  srv.listen(0);
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string, token?: string, body?: unknown) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(token ? { "x-agent-capability": token } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+  const exp = Date.now() + CAPABILITY_TTL_MS;
+  const members = [
+    { id: ALICE, type: "internal" as const },
+    { id: BOB, type: "internal" as const },
+  ];
+  const mint = (x: Record<string, unknown>) =>
+    mintCapabilityToken({ ...liveRunClaims(ALICE), actorId: ALICE, exp, ...x } as never, TEST_CAPABILITY_SECRET);
+  const [roomCap, dmCap, botCap] = await Promise.all([
+    mint({ scopeId: room, audienceScopeId: room, sessionId: rTurn.sessionId, members }),
+    mint({ scopeId: me, audienceScopeId: me, sessionId: dm.sessionId }),
+    mint({ scopeId: me, audienceScopeId: me, botActor: true }),
+  ]);
+  const check = async (tok: string | undefined, rows: ReadonlyArray<readonly [string, string, unknown, number]>) => {
+    for (const [m, p, b, st] of rows) assert.equal((await call(m, p, tok, b)).status, st, `${m} ${p}`);
+  };
+  try {
+    const items = (await call("GET", "/v1/personas", roomCap)).json.personas as Array<{
+      id: string;
+      crons: Array<{ title: string }>;
+    }>;
+    assert.deepEqual(items.map((p) => p.id).sort(), [orgB.id, roomB.id].sort());
+    assert.deepEqual(
+      items.find((p) => p.id === roomB.id)?.crons.map((c) => c.title),
+      ["Room Bot Cron"],
+    );
+    const sPath = `/v1/sessions/${rTurn.sessionId}/persona`;
+    const rPath = `/v1/personas/${roomB.id}`;
+    await check(roomCap, [
+      ["GET", rPath, undefined, 200],
+      ["GET", `/v1/personas/${priv.id}`, undefined, 404],
+      ["GET", `/v1/personas/${priv.id}/versions`, undefined, 404],
+      ["PUT", sPath, { personaId: roomB.id }, 200],
+      ["PUT", sPath, { personaId: orgB.id }, 200],
+      ["PUT", sPath, { personaId: priv.id }, 404],
+      ["POST", "/v1/personas", { name: "Blocked" }, 403],
+      ["PATCH", rPath, { description: "nope" }, 403],
+      ["POST", `${rPath}/versions/1/restore`, {}, 403],
+      ["PUT", `${rPath}/access`, { access: [{ scopeId: me, role: "owner" }] }, 403],
+      ["DELETE", rPath, {}, 403],
+      ["GET", `${rPath}/slack`, undefined, 403],
+      ["POST", `${rPath}/slack/create`, {}, 403],
+      ["PUT", `${rPath}/slack`, { botToken: "t", signingSecret: "s" }, 403],
+      ["DELETE", `${rPath}/slack`, {}, 403],
+    ]);
+    await sync([ALICE, BOB, "G_ROOM"]);
+    const guestItems = (await call("GET", "/v1/personas", roomCap)).json.personas as Array<{
+      id: string;
+      crons: unknown[];
+    }>;
+    assert.deepEqual(
+      guestItems.map((p) => [p.id, p.crons.length]),
+      [[roomB.id, 0]],
+    );
+    await check(roomCap, [
+      ["GET", rPath, undefined, 200],
+      ["GET", `/v1/personas/${orgB.id}`, undefined, 404],
+      ["PUT", sPath, { personaId: roomB.id }, 200],
+      ["PUT", sPath, { personaId: orgB.id }, 404],
+    ]);
+    assert.deepEqual((await call("GET", "/v1/personas", botCap)).json.personas, []);
+    await check(botCap, [
+      ["PATCH", `/v1/personas/${priv.id}`, { description: "bot" }, 403],
+      ["GET", `/v1/personas/${priv.id}/slack`, undefined, 403],
+    ]);
+    assert.ok(
+      ((await call("GET", "/v1/personas", dmCap)).json.personas as Array<{ id: string }>).some((p) => p.id === priv.id),
+    );
+    await check(dmCap, [
+      ["PATCH", `/v1/personas/${priv.id}`, { description: "dm-ok" }, 200],
+      ["POST", `/v1/personas/${priv.id}/versions/1/restore`, {}, 200],
+      ["GET", `/v1/personas/${priv.id}/slack`, undefined, 200],
+    ]);
+    await check(undefined, [["PATCH", `/v1/personas/${priv.id}`, { principalId: ALICE, description: "api-ok" }, 200]]);
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
 });

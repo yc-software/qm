@@ -5,7 +5,6 @@ import { trimTrailingSlashes } from "../util/text.ts";
 import type { WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
-import { parseScopeId, type ScopeId } from "../types.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
 export interface SlackReplyArgs {
@@ -123,9 +122,6 @@ export function slackReplyArgs(
 export function scopeSurfaceUrl(chatWebUrl: string | undefined, scopeId: string): string | undefined {
   const base = trimTrailingSlashes((chatWebUrl ?? "").trim());
   if (!base || !scopeId) return undefined;
-  const person = parseScopeId(scopeId as ScopeId);
-  const local = person.kind === "personal" && person.ref.includes("@") ? person.ref.split("@")[0]! : "";
-  if (local && /^[a-z0-9._-]+$/i.test(local)) return `${base}/projects/${local.toLowerCase()}`;
   return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
 }
 

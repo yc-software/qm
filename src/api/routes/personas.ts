@@ -4,7 +4,9 @@ import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./sh
 import { viewerScopeLabels } from "./directory.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
-import { samePerson } from "../../directory/person.ts";
+import { attestableAudience, samePerson } from "../../directory/person.ts";
+import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import type { PersonaResult } from "../../personas/persona-service.ts";
 import type { Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
@@ -12,7 +14,7 @@ import { provisionPersonaSlackChannel } from "../../personas/persona-slack-chann
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { parseScopeId, scopeId, type ScopeId } from "../../types.ts";
+import { isSharedScope, isSystemActor, parseScopeId, scopeId, type ScopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
@@ -46,15 +48,66 @@ function service(ctx: ApiCtx) {
   return ctx.app.personas;
 }
 
+interface PersonaReadScope {
+  inOwnPrivate: boolean;
+  internalRoom: boolean;
+  roomScope?: ScopeId;
+  onlyScopes?: ScopeId[];
+}
+
+function hasPersonalTurnScope(capability: CapabilityClaims, principalId: string): boolean {
+  if (capability.internalAudience !== true) return false;
+  if (capability.members?.some((member) => member.type !== "internal")) return false;
+  if (!attestableAudience(principalId, capability.scopeId)) return false;
+  const deliveryAudience = capability.audienceScopeId ?? capability.destination?.audienceScopeId;
+  if (deliveryAudience !== undefined) return attestableAudience(principalId, deliveryAudience);
+  return capability.destination === undefined;
+}
+
+function requirePersonaManagement(ctx: ApiCtx, principalId: string): boolean {
+  if (!ctx.capability) return true;
+  if (!requirePersonAuthority(ctx)) return false;
+  if (!hasPersonalTurnScope(ctx.capability, principalId)) {
+    sendJson(ctx.res, 403, {
+      error: "forbidden",
+      message: "managing personas requires your own private conversation or the web app",
+    });
+    return false;
+  }
+  return true;
+}
+
+async function resolvePersonaReadScope(ctx: ApiCtx, principalId: string): Promise<PersonaReadScope> {
+  if (!ctx.capability) return { inOwnPrivate: true, internalRoom: false };
+  const audience = selfReadAudience(ctx.capability, principalId);
+  if ((audience.inOwnPrivate || hasPersonalTurnScope(ctx.capability, principalId)) && ctx.capability.botActor !== true)
+    return { inOwnPrivate: true, internalRoom: false };
+  const roomScope = audience.roomScope ?? (isSharedScope(ctx.capability.scopeId) ? ctx.capability.scopeId : undefined);
+  if (!roomScope || !isSharedScope(roomScope)) {
+    return { inOwnPrivate: false, internalRoom: false, onlyScopes: [] };
+  }
+  if (!(await ctx.app.authorizesAudienceScope(ctx.capability, roomScope))) {
+    return { inOwnPrivate: false, internalRoom: false, roomScope, onlyScopes: [] };
+  }
+  const { internalRoom } = await ctx.app.roomAudience(ctx.capability);
+  const onlyScopes: ScopeId[] = [roomScope];
+  if (internalRoom && !isSystemActor(principalId) && ctx.capability.botActor !== true) {
+    onlyScopes.push(orgScope(ctx.deps));
+  }
+  return { inOwnPrivate: false, internalRoom, roomScope, onlyScopes };
+}
+
 async function listPersonas(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "query");
   if (!personas || !principalId) return;
-  const result = await personas.list(principalId);
+  const scope = await resolvePersonaReadScope(ctx, principalId);
+  const result = await personas.list(principalId, scope.onlyScopes);
   if (result.status !== "ok") return respond(ctx, result, "personas");
   const viewer = ctx.capability ?? { actorId: principalId };
+  const visibleIds = new Set(result.value.map((persona) => persona.id));
   const [crons, pinned] = await Promise.all([
-    cronsByPersona(ctx, personas, principalId),
+    cronsByPersona(ctx, personas, principalId, scope, visibleIds),
     ctx.app.listScopePinsBatch(
       tenantOf(ctx),
       result.value.map((persona) => scopeId("persona", persona.id)),
@@ -73,15 +126,21 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "query");
   if (!personas || !principalId) return;
-  const result = await personas.detail(principalId, ctx.params.id!);
+  const scope = await resolvePersonaReadScope(ctx, principalId);
+  const result = await personas.detail(principalId, ctx.params.id!, scope.onlyScopes);
   if (result.status !== "ok") return respond(ctx, result, "persona");
-  const labels = await granteeLabelsForAccess(ctx, principalId, result.value.access);
+  const labels = await granteeLabelsForAccess(
+    ctx,
+    principalId,
+    result.value.access,
+    scope.inOwnPrivate || scope.internalRoom,
+  );
   const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
   const [visibleSkills, cronsMap, pinnedMap] = await Promise.all([
     ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
-    cronsByPersona(ctx, personas, principalId),
+    cronsByPersona(ctx, personas, principalId, scope, new Set([result.value.id])),
     ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
   ]);
   const skills = visibleSkills
@@ -98,9 +157,18 @@ async function cronsByPersona(
   ctx: ApiCtx,
   personas: NonNullable<ApiCtx["app"]["personas"]>,
   principalId: string,
+  scope: PersonaReadScope,
+  visiblePersonaIds: ReadonlySet<string>,
 ): Promise<Map<string, PersonaCron[]>> {
+  if (!scope.inOwnPrivate && (!scope.internalRoom || ctx.capability?.botActor === true)) return new Map();
   const { owned, visible } = await ctx.app.listCronsForViewer(principalId);
-  const crons = [...new Map([...owned, ...visible].map((c) => [c.id, c])).values()].filter((c) => !c.archived);
+  const crons = [...new Map([...owned, ...visible].map((c) => [c.id, c])).values()].filter((c) => {
+    if (c.archived) return false;
+    if (scope.inOwnPrivate) return true;
+    if (c.ownerScopeId === scope.roomScope) return true;
+    const owner = parseScopeId(c.ownerScopeId);
+    return owner.kind === "persona" && visiblePersonaIds.has(owner.ref);
+  });
   const refsOf = (c: Cron) => [...new Set([c.destination?.target, c.sessionRef])].filter((ref) => ref !== undefined);
   const [pinned, threads] = await Promise.all([
     personas.pinnedIn([...new Set(crons.map((c) => c.ownerScopeId))]),
@@ -139,6 +207,7 @@ async function granteeLabelsForAccess(
   ctx: ApiCtx,
   principalId: string,
   access: ReadonlyArray<{ scopeId: string }>,
+  includePersonalDirectory = true,
 ): Promise<Map<string, string>> {
   const sharedScopes: string[] = [];
   const personalGrants: Array<{ scopeId: string; ref: string }> = [];
@@ -146,7 +215,7 @@ async function granteeLabelsForAccess(
     const { kind, ref } = parseScopeId(grant.scopeId);
     if (!ref) continue;
     if (kind === "team" || kind === "channel") sharedScopes.push(grant.scopeId);
-    else if (kind === "personal") personalGrants.push({ scopeId: grant.scopeId, ref });
+    else if (includePersonalDirectory && kind === "personal") personalGrants.push({ scopeId: grant.scopeId, ref });
   }
   const [sharedLabels, members] = await Promise.all([
     sharedScopes.length ? viewerScopeLabels(ctx, principalId, sharedScopes) : Promise.resolve({}),
@@ -258,11 +327,10 @@ async function credentialExposureWarning(
 async function createPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const slack = body.slack;
   const hasSharedSetup = body.access !== undefined || slack !== undefined;
-  if (hasSharedSetup && !requirePersonAuthority(ctx)) return;
   if (!hasSharedSetup) return respond(ctx, await personas.create(principalId, ctx.body), "persona", 201);
   if (slack !== undefined && (!isObj(slack) || slack.createChannel === undefined))
     return sendJson(ctx.res, 400, { error: "invalid", message: "slack.createChannel is required" });
@@ -306,7 +374,12 @@ async function suggestPersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
   if (!personas || !principalId) return;
-  respond(ctx, await personas.suggest(principalId, isObj(ctx.body) ? ctx.body.brief : undefined), null);
+  const scope = await resolvePersonaReadScope(ctx, principalId);
+  respond(
+    ctx,
+    await personas.suggest(principalId, isObj(ctx.body) ? ctx.body.brief : undefined, scope.onlyScopes),
+    null,
+  );
 }
 
 async function routePersona(ctx: ApiCtx): Promise<void> {
@@ -340,7 +413,7 @@ async function syncPersonaSlackIcon(
 async function updatePersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const result = await personas.update(principalId, ctx.params.id!, ctx.body);
   if (result.status === "ok" && isObj(ctx.body) && "icon" in ctx.body && result.value.icon) {
     const slackIconWarning = await syncPersonaSlackIcon(ctx, result.value.id, result.value.icon, principalId);
@@ -356,7 +429,7 @@ function auditPersona(ctx: ApiCtx, principalId: string, personaId: string, actio
 async function deletePersona(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const id = ctx.params.id!;
   if (!(await actionApproved(ctx, { summary: `Delete persona ${id}` }))) return;
   const result = await personas.remove(principalId, id, (grantId) =>
@@ -383,13 +456,19 @@ async function listPersonaVersions(ctx: ApiCtx): Promise<void> {
   const limit = ctx.url.searchParams.get("limit");
   if (limit !== null && positiveInt(limit) === undefined)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "limit must be a positive integer" });
+  const scope = await resolvePersonaReadScope(ctx, principalId);
   respond(
     ctx,
-    await personas.versions(principalId, ctx.params.id!, {
-      ...(before ? { before: Number(before) } : {}),
-      limit: limit ? Number(limit) : VERSION_PAGE,
-      ...(ctx.url.searchParams.get("full") === "1" ? { full: true } : {}),
-    }),
+    await personas.versions(
+      principalId,
+      ctx.params.id!,
+      {
+        ...(before ? { before: Number(before) } : {}),
+        limit: limit ? Number(limit) : VERSION_PAGE,
+        ...(ctx.url.searchParams.get("full") === "1" ? { full: true } : {}),
+      },
+      scope.onlyScopes,
+    ),
     null,
   );
 }
@@ -397,7 +476,7 @@ async function listPersonaVersions(ctx: ApiCtx): Promise<void> {
 async function restorePersonaVersion(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const version = positiveInt(ctx.params.version);
   if (version === undefined)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "version must be a positive integer" });
@@ -416,7 +495,7 @@ function withPersonaAccessLock<T>(ctx: ApiCtx, personaId: string, fn: () => Prom
 async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const access = body.access;
   const id = ctx.params.id!;
@@ -463,7 +542,7 @@ async function keychainResult<T>(ctx: ApiCtx, fn: () => Promise<PersonaResult<T>
 async function attachCredential(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const credentialId = body.credentialId;
   const id = ctx.params.id!;
@@ -502,7 +581,7 @@ async function attachCredential(ctx: ApiCtx): Promise<void> {
 async function detachCredential(ctx: ApiCtx): Promise<void> {
   const personas = service(ctx);
   const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId || !requirePersonAuthority(ctx)) return;
+  if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const [id, grantId] = [ctx.params.id!, ctx.params.grantId!];
   await keychainResult(
     ctx,
@@ -534,7 +613,8 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   const personaId = isObj(ctx.body) ? ctx.body.personaId : undefined;
   if (personaId !== null && (typeof personaId !== "string" || !personaId))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "personaId (string or null) required" });
-  respond(ctx, await personas.assign(principalId, viewed.session, personaId), "persona");
+  const scope = await resolvePersonaReadScope(ctx, principalId);
+  respond(ctx, await personas.assign(principalId, viewed.session, personaId, scope.onlyScopes), "persona");
 }
 
 async function authorizePersonaSlack(
@@ -542,7 +622,7 @@ async function authorizePersonaSlack(
   principalId: string,
 ): Promise<{ id: string; name: string; description: string; icon?: Icon } | null> {
   const personas = service(ctx);
-  if (!personas) return null;
+  if (!personas || !requirePersonaManagement(ctx, principalId)) return null;
   const id = ctx.params.id!;
   const detail = await personas.detail(principalId, id);
   if (detail.status === "ok") {

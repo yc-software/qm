@@ -741,7 +741,10 @@ test("surface header ensurer writes the header once, then goes quiet", async () 
   h.ensure(h.client, "D1");
   await h.flush();
   assert.equal(h.calls.set, 1);
-  assert.equal(h.read()?.value, "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/josh|More settings>");
+  assert.equal(
+    h.read()?.value,
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=personal%3Ajosh%40acme.dev|More settings>",
+  );
   h.ensure(h.client, "D1");
   await h.flush();
   assert.equal(h.calls.info, 1, "the settled memo spares a steady-state DM both calls");
@@ -1039,11 +1042,11 @@ test("scopeSurfaceUrl deep-links each context to its own context page", () => {
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:user.one@acme.dev"),
-    "https://claw.acme.dev/projects/user.one",
+    "https://claw.acme.dev/contexts?scope=personal%3Auser.one%40acme.dev",
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:User.Two@acme.dev"),
-    "https://claw.acme.dev/projects/user.two",
+    "https://claw.acme.dev/contexts?scope=personal%3AUser.Two%40acme.dev",
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:unsafe+slug@acme.dev"),
