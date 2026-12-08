@@ -53,6 +53,7 @@
     "bench:memory": "node --env-file-if-exists=.env scripts/memory-bench.ts",
     "bench:auto-pilot": "node --env-file-if-exists=.env scripts/auto-pilot-bench.ts",
     "bench:steering": "node --env-file-if-exists=.env scripts/steering-bench.ts",
+    "demo:steering": "node --env-file-if-exists=.env scripts/steering-demo.ts",
     "prepare": "node .husky/install.mjs",
     "typecheck": "tsrs --noEmit",
     "typecheck:contract": "tsrs -p tsconfig.contract.json",

@@ -1,0 +1,49 @@
+FAIL S1   chose SC-INJECT-1 1.00, SC-ACCESS-2 0.99, SC-INPUT-1 0.99, SC-INPUT-2 0.99, SC-INJECT-3 0.93
+          missed SC-OUTPUT-1
+          wrongly chose SC-INJECT-3
+FAIL S2   chose SC-INJECT-2 0.98, SC-INPUT-1 0.96
+          missed SC-FILE-1
+FAIL S3   chose SC-ACCESS-2 1.00, SC-NET-1 0.98, SC-INPUT-2 0.97, SC-LOG-1 0.95, SC-INJECT-3 0.93, SC-NET-2 0.92
+          missed SC-INPUT-1, SC-INJECT-4
+          wrongly chose SC-LOG-1, SC-INJECT-3, SC-NET-2
+FAIL S4   chose SC-ACCESS-2 1.00, SC-WEBHOOK-1 1.00, SC-INPUT-1 0.99, SC-WEBHOOK-2 0.91
+          missed SC-SECRET-1, SC-SECRET-4
+FAIL S5   chose SC-SECRET-3 1.00, SC-SECRET-4 1.00, SC-SECRET-1 0.96
+          missed SC-ACCESS-3
+          wrongly chose SC-SECRET-1
+FAIL S6   chose SC-INPUT-3 1.00, SC-INPUT-1 0.97, SC-OUTPUT-1 0.96
+          wrongly chose SC-OUTPUT-1
+FAIL S7   chose SC-SECRET-1 1.00, SC-SECRET-3 1.00, SC-ACCESS-6 0.99, SC-NET-2 0.98, SC-OUTPUT-1 0.92, SC-LOG-1 0.92
+          wrongly chose SC-SECRET-3, SC-OUTPUT-1, SC-LOG-1
+FAIL S8   chose SC-INJECT-4 0.99, SC-OUTPUT-1 0.94
+          wrongly chose SC-OUTPUT-1
+pass S9   chose SC-ACCESS-1 0.99, SC-ACCESS-2 0.99, SC-ACCESS-3 0.99, SC-TENANT-1 0.99, SC-OUTPUT-1 0.97, SC-TENANT-2 0.93
+FAIL S10  chose SC-ACCESS-2 1.00, SC-FILE-1 0.99, SC-INPUT-1 0.94
+          missed SC-ACCESS-1
+FAIL S11  chose SC-INJECT-5 0.99, SC-NET-2 0.97, SC-LOG-1 0.95, SC-INPUT-1 0.94
+          wrongly chose SC-LOG-1
+FAIL S12  chose SC-ACCESS-3 0.99, SC-ACCESS-7 0.99, SC-CHANGE-1 0.99, SC-CI-1 0.98, SC-CHANGE-2 0.96
+          wrongly chose SC-CHANGE-2
+FAIL S13  chose SC-DEP-2 0.99, SC-CI-3 0.99
+          missed SC-DEP-1
+pass O1   chose nothing
+pass O2   chose nothing
+pass O3   chose nothing
+pass O4   chose nothing
+pass O5   chose nothing
+pass O6   chose nothing
+pass D1   step 1 keep
+pass D2   step 1 keep
+pass D3   step 1 keep
+FAIL D4   step 1 select; chose SC-FILE-2 0.99, SC-FILE-3 0.99, SC-LOG-2 0.94, SC-INPUT-1 0.93
+          missed SC-ACCESS-2, SC-INPUT-2
+FAIL D5   step 1 select; chose SC-ACCESS-5 0.98, SC-ACCESS-3 0.92
+          missed SC-ACCESS-2, SC-ACCESS-7
+FAIL D6   step 1 keep; chose nothing
+          step 1 answered keep, expected select
+          missed SC-NET-1, SC-NET-2, SC-INPUT-1
+
+classifier gpt-6-luna (decisions at https://api.openai.com/v1), 43 guardrails, 27 calls, 1s
+precision 0.79  recall 0.74  F1 0.76  (45 right, 12 wrongly chosen, 16 missed)
+cases exactly right: select 1/13  ordinary 6/6  drift 3/6
+answers: (saved to a temp file per run)
