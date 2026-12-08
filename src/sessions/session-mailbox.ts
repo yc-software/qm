@@ -45,6 +45,7 @@ export interface SessionMessage {
   resultOf?: string;
   delegatingRunId?: string;
   peerDepth?: number;
+  botAskPending?: string;
   botAsk?: BotAskMeta;
   botReply?: BotReplyMeta;
 }
@@ -52,7 +53,11 @@ export interface SessionMessage {
 export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
   return {
     async send(message: SessionMessage): Promise<void> {
-      await backing.putIfAbsent(message.id, message);
+      const stored =
+        message.botAsk && !message.botAsk.answeredAt
+          ? { ...message, botAskPending: message.recipientId }
+          : message;
+      await backing.putIfAbsent(message.id, stored);
     },
     async get(id: string): Promise<SessionMessage | null> {
       return backing.get(id);
@@ -63,17 +68,33 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       await backing.merge(id, {
         consumed: true,
         wake: undefined,
+        botAskPending: undefined,
         botAsk: { ...row.botAsk, answeredAt: Date.now() },
       });
       return true;
+    },
+    async reject(recipientId: string, id: string): Promise<void> {
+      const row = await backing.get(id);
+      if (row?.recipientId !== recipientId) return;
+      await backing.merge(id, {
+        consumed: true,
+        wake: undefined,
+        botAskPending: undefined,
+        ...(row.botAsk && !row.botAsk.answeredAt ? { botAsk: { ...row.botAsk, answeredAt: Date.now() } } : {}),
+      });
     },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
       const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });
       return rows.filter((row) => !row.consumed).sort((a, b) => a.createdAt - b.createdAt);
     },
-    async unansweredBotAsks(recipientId: string): Promise<SessionMessage[]> {
-      const rows = await backing.select({ where: { field: "recipientId", anyOfFold: [recipientId] } });
-      return rows.filter((row) => row.botAsk && !row.botAsk.answeredAt).sort((a, b) => a.createdAt - b.createdAt);
+    async unansweredBotAsks(recipientId: string): Promise<Array<Omit<SessionMessage, "text">>> {
+      const rows = await backing.select({
+        where: { field: "botAskPending", anyOfFold: [recipientId] },
+        omit: ["text"],
+      });
+      return rows
+        .filter((row) => row.recipientId === recipientId && row.botAsk && !row.botAsk.answeredAt)
+        .sort((a, b) => a.createdAt - b.createdAt);
     },
     async unread(recipientId: string, id: string): Promise<boolean> {
       const row = await backing.get(id);

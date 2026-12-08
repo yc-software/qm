@@ -9,7 +9,7 @@ import type { Run, RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStore } from "./session-store.ts";
 import { armedWatches, finalWakeMonitorId, type MonitorStore } from "../monitors/monitor-store.ts";
-import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
+import type { BotReplyMeta, SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { swallowAs } from "../util/errors.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -89,6 +89,7 @@ export interface SubagentMailDeps {
   monitors?: Pick<MonitorStore, "ownedBy">;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
+  verifyBotReply?: (parent: Session, reply: BotReplyMeta, prepared: OrchestratorInput) => Promise<string | null>;
 }
 
 type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
@@ -343,11 +344,11 @@ async function wakeDirectedMail(
   source: ParentSource & { peerDepth: number; personaId?: string; botMessage?: boolean },
   mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
   kind: "peer" | "bot_ask" | "bot_reply",
-  verifyPrepared?: (prepared: OrchestratorInput) => string | null,
+  verifyPrepared?: (prepared: OrchestratorInput) => Promise<string | null> | string | null,
 ): Promise<"woken" | "busy" | "settled"> {
   const wake = messageWake(mail.id, kind);
   const turn = await parentTurn(deps, sender, recipient, source, mail.text, wake.displayText);
-  const rejected = verifyPrepared?.(turn.prepared);
+  const rejected = await verifyPrepared?.(turn.prepared);
   if (rejected) throw new Error(rejected);
   const marked: ParentMail = {
     ...mail,
@@ -375,7 +376,7 @@ export async function wakeBotSession(
   recipient: Session,
   source: ParentSource & { peerDepth: number; personaId?: string },
   mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
-  verifyPrepared?: (prepared: OrchestratorInput) => string | null,
+  verifyPrepared?: (prepared: OrchestratorInput) => Promise<string | null> | string | null,
 ): Promise<"woken" | "busy" | "settled"> {
   return wakeDirectedMail(
     deps,
@@ -392,6 +393,7 @@ type UnreadMailDeps = ParentMailDeps & {
   sessions: Pick<SessionStore, "get" | "getByThread">;
   signals: Pick<RunSignalStore, "pending">;
   advisoryLock: AdvisoryLock;
+  verifyBotReply?: SubagentMailDeps["verifyBotReply"];
 };
 
 export async function wakeForUnreadMail(
@@ -448,7 +450,19 @@ async function wakeParentForMail(
             const turn = await parentTurn(deps, child, parent, source, message.text, wake.displayText).catch(
               swallowAs("sessions: unread mail wake", undefined),
             );
-            return turn ? wakeParent(deps, parent, turn, message.id, wake) : "settled";
+            if (!turn) return "settled";
+            if (message.botReply) {
+              const rejected = deps.verifyBotReply
+                ? await deps
+                    .verifyBotReply(parent, message.botReply, turn.prepared)
+                    .catch(swallowAs("sessions: verify bot reply", "verification failed"))
+                : "bot reply verifier unavailable";
+              if (rejected) {
+                await deps.mailbox.acknowledge(parent.id, [message.id]);
+                return "settled";
+              }
+            }
+            return wakeParent(deps, parent, turn, message.id, wake);
           });
     if (outcome !== "settled") return outcome;
     await deps.mailbox.settle(parent.id, message.id);

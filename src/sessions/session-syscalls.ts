@@ -452,9 +452,10 @@ export interface SessionSyscallDeps {
   ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   canReceiveBotAsk?: (
     actorId: string,
-    personaId: string,
+    ask: NonNullable<SessionMessage["botAsk"]>,
     contextScope: ScopeId,
-    crossOwner: boolean,
+    audienceMemberIds: readonly string[],
+    publicRoom: boolean,
   ) => Promise<boolean>;
   conversations?: {
     search?: CoreSearch["search"];
@@ -792,7 +793,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
   const lock = deps.advisoryLock;
 
   return {
-    rejectMessage: (sessionId, messageId) => deps.mailbox.acknowledge(sessionId, [messageId]),
+    rejectMessage: (sessionId, messageId) => deps.mailbox.reject(sessionId, messageId),
     forTurn(binding) {
       const callerTitle = binding.session.title?.trim() || "Untitled";
 
@@ -1021,9 +1022,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                     (!deps.canReceiveBotAsk ||
                       !(await deps.canReceiveBotAsk(
                         caller.actor.id,
-                        message.botAsk.targetPersonaId,
+                        message.botAsk,
                         binding.scopeId,
-                        message.botAsk.crossOwner,
+                        audience.members.map((person) => person.id),
+                        Boolean(audience.publicRoom),
                       )))
                   )
                     continue;

@@ -320,7 +320,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     personaId: fin.id,
     text: "draft reply",
   });
-  assert.match(sawPendingNote, new RegExp(crossAskId));
+  assert.match(sawPendingNote, /Pending bot question\(s\) in this chat \(1\)/);
   assert.equal(draftTurn.status, "pending_approval");
   const card = draftTurn.pendingApprovals![0]!;
   assert.deepEqual(card.grantModes, { session: false, always: false });
@@ -451,7 +451,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   ok(
     await personas.setAccess(BOB, fin.id, [
       { scopeId: ps(BOB), role: "owner" },
-      { scopeId: ps(CAROL), role: "read" },
+      { scopeId: ps(CAROL), role: "owner" },
       { scopeId: ps(ALICE), role: "ask" },
     ]),
   );
@@ -489,6 +489,13 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     text: "ask fin room",
   });
   assert.ok(readerAskId);
+  ok(
+    await personas.setAccess(BOB, fin.id, [
+      { scopeId: ps(BOB), role: "owner" },
+      { scopeId: ps(CAROL), role: "read" },
+      { scopeId: ps(ALICE), role: "ask" },
+    ]),
+  );
   let readerErr = "";
   let readerListText = "";
   handler = async ({ call }) => {
@@ -506,6 +513,23 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   });
   assert.doesNotMatch(readerListText, new RegExp(readerAskId));
   assert.match(readerErr, /Only a bot owner/);
+  let ownerSharedList = "";
+  let ownerSharedReply = "";
+  handler = async ({ call }) => {
+    ownerSharedList = (await call("bots", { action: "list" })).text;
+    ownerSharedReply = (await call("bots", { action: "reply", askId: readerAskId, text: "Owner in mixed room." })).text;
+    return "owner-shared";
+  };
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: BOB }, workspace: "T1", audience: "internal" },
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: finRoomConv,
+    personaId: fin.id,
+    text: "owner shared check",
+  });
+  assert.doesNotMatch(ownerSharedList, new RegExp(readerAskId));
+  assert.match(ownerSharedReply, /people who cannot view this bot question/);
 
   ok(await personas.setAccess(BOB, fin.id, [{ scopeId: ps(BOB), role: "owner" }]));
   let revokedErr = "";
@@ -547,7 +571,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     personaId: fin.id,
     text: "check pending note",
   });
-  assert.doesNotMatch(afterDeclineNote, new RegExp(ask2Id));
+  assert.doesNotMatch(afterDeclineNote, /Pending bot question/);
 
   const qaDup = ok(
     await personas.create(ALICE, {
@@ -572,6 +596,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   let botOriginAskId = "";
   handler = async ({ call }) => {
     const r = await call("bots", { action: "ask", bot: qa.id, question: "Bot-origin check?" });
+    assert.match(r.text, /crosses owners/);
     botOriginAskId = /askId: (ask-[a-f0-9]+)/.exec(r.text)?.[1] ?? "";
     return "bot ask";
   };
@@ -585,17 +610,26 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   assert.ok(botOriginAskId);
   wakes.length = 0;
   handler = async ({ call }) => {
-    const r = await call("bots", { action: "reply", askId: botOriginAskId, text: "Bot-origin answer." });
-    assert.equal(r.isError, false, r.text);
-    return "bot reply";
+    await call("bots", { action: "reply", askId: botOriginAskId, text: "Bot-origin answer." });
+    return "draft bot reply";
   };
-  await app.turn({
+  const botOriginDraft = await app.turn({
     surface: "web",
     actor: { externalId: ALICE, displayName: "Alice" },
     conversation: dm(ALICE, "qa-pin"),
     personaId: qa.id,
     text: "reply bot origin",
   });
+  assert.equal(botOriginDraft.status, "pending_approval");
+  const botOriginApproved = await app.turn({
+    surface: "web",
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: dm(ALICE, "qa-pin"),
+    personaId: qa.id,
+    text: "",
+    approval: { requestId: botOriginDraft.pendingApprovals![0]!.requestId, approved: true, scope: "once" },
+  });
+  assert.equal(botOriginApproved.status, "ok");
   const botReplyRun = await built.runs.getByDedupKey(`subagent-followup:reply-${botOriginAskId}`);
   assert.equal(botReplyRun?.request.botActor, true);
 
@@ -641,6 +675,185 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   assert.match(JSON.stringify(longSourcesCard.blocks), /SHORT_ANSWER_VISIBLE/);
   assert.match(JSON.stringify(longSourcesCard.blocks), /Flagged as:/);
   assert.doesNotMatch(JSON.stringify(longSourcesCard.blocks), /<!here>/);
+
+  ok(
+    await personas.setAccess(BOB, fin.id, [
+      { scopeId: ps(BOB), role: "owner" },
+      { scopeId: ps(ALICE), role: "ask" },
+    ]),
+  );
+  await setSalesMembers([ALICE, CAROL]);
+  let badAskSecret = "";
+  handler = async ({ call }) => {
+    const r = await call("bots", {
+      action: "ask",
+      bot: fin.id,
+      question: `Check key ${["sk", "1234567890abcdef1234567890abcdef"].join("-")}`,
+    });
+    assert.equal(r.isError, true);
+    badAskSecret = r.text;
+    return "blocked";
+  };
+  await app.turn({
+    surface: "web",
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: dm(ALICE, "main"),
+    text: "secret ask",
+  });
+  assert.match(badAskSecret, /secret-shaped text/);
+
+  let toctouAskId = "";
+  handler = async ({ call }) => {
+    const r = await call("bots", { action: "ask", bot: fin.id, question: "TOCTOU runway?" });
+    toctouAskId = /askId: (ask-[a-f0-9]+)/.exec(r.text)?.[1] ?? "";
+    return "asked toctou";
+  };
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: ALICE }, workspace: "T1", audience: "internal" },
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: salesConv,
+    text: "ask toctou",
+  });
+  assert.ok(toctouAskId);
+  handler = async ({ call }) => {
+    await call("bots", { action: "reply", askId: toctouAskId, text: "TOCTOU_SECRET_REPLY" });
+    return "drafted toctou";
+  };
+  const toctouDraft = await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "fin-pin"),
+    personaId: fin.id,
+    text: "draft toctou",
+  });
+  assert.equal(toctouDraft.status, "pending_approval");
+  let releaseBusy!: () => void;
+  let busyStarted!: () => void;
+  const busyWait = new Promise<void>((resolve) => {
+    releaseBusy = resolve;
+  });
+  const busyEntered = new Promise<void>((resolve) => {
+    busyStarted = resolve;
+  });
+  handler = async () => {
+    busyStarted();
+    await busyWait;
+    return "busy-done";
+  };
+  const busyTurnPromise = app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: ALICE }, workspace: "T1", audience: "internal" },
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: salesConv,
+    text: "hold busy",
+  });
+  await busyEntered;
+  const toctouApproved = await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "fin-pin"),
+    personaId: fin.id,
+    text: "",
+    approval: { requestId: toctouDraft.pendingApprovals![0]!.requestId, approved: true, scope: "once" },
+  });
+  assert.equal(toctouApproved.status, "ok");
+  await setSalesMembers([ALICE, CAROL, DAN]);
+  releaseBusy();
+  await busyTurnPromise;
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(await built.runs.getByDedupKey(`subagent-followup:reply-${toctouAskId}`), null);
+  let afterToctouMail = "";
+  handler = async ({ call }) => {
+    afterToctouMail = (await call("subagents", { action: "wait", timeoutMs: 0 })).text;
+    return "checked";
+  };
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: ALICE }, workspace: "T1", audience: "internal" },
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: {
+      ...salesConv,
+      audience: [{ externalId: ALICE }, { externalId: CAROL }, { externalId: DAN }],
+      publishMembers: [{ externalId: ALICE }, { externalId: CAROL }, { externalId: DAN }],
+    },
+    text: "check mail after toctou",
+  });
+  assert.doesNotMatch(afterToctouMail, /TOCTOU_SECRET_REPLY/);
+
+  const teamBot = ok(
+    await personas.create(BOB, {
+      name: "Board Bot",
+      description: "Owner only",
+      access: [
+        { scopeId: ps(BOB), role: "owner" },
+        { scopeId: ps(ALICE), role: "ask" },
+      ],
+    }),
+  );
+  await built.directory.replaceChannels(
+    [
+      { channelId: "C_SALES", name: "sales", isPrivate: true },
+      { channelId: "C_BOARD", name: "board-room", isPrivate: true },
+    ],
+    [
+      { channelId: "C_SALES", principalId: ALICE },
+      { channelId: "C_SALES", principalId: "U_GUEST" },
+      { channelId: "C_BOARD", principalId: BOB },
+      { channelId: "C_BOARD", principalId: CAROL },
+    ],
+    Date.now(),
+    ["C_SALES", "C_BOARD"],
+  );
+  const boardConv: TurnRequest["conversation"] = {
+    kind: "channel",
+    threadRef: "slack:C_BOARD:1",
+    channelRef: "C_BOARD",
+    channelName: "board-room",
+    isPrivate: true,
+    audience: [{ externalId: BOB }, { externalId: CAROL }],
+    publishMembers: [{ externalId: BOB }, { externalId: CAROL }],
+  };
+  handler = async () => "seed board";
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: BOB }, workspace: "T1", audience: "internal" },
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: boardConv,
+    personaId: teamBot.id,
+    text: "seed board",
+  });
+  const boardSess = (await built.sessions.getByThread("slack:C_BOARD:1"))!;
+  await built.sessions.pinSession(tenant, scopeId("persona", teamBot.id), boardSess.id, BOB);
+  let sharedPinRefused = "";
+  handler = async ({ call }) => {
+    const r = await call("bots", { action: "ask", bot: teamBot.id, question: "Board secret?" });
+    assert.equal(r.isError, true);
+    sharedPinRefused = r.text;
+    return "refused";
+  };
+  await app.turn({
+    surface: "web",
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: dm(ALICE, "main"),
+    text: "ask board",
+  });
+  assert.match(sharedPinRefused, /doesn't have a pinned chat yet/);
+
+  let mixedListText = "";
+  handler = async ({ call }) => {
+    mixedListText = (await call("bots", { action: "list" })).text;
+    return "listed";
+  };
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: ALICE }, workspace: "T1", audience: "internal" },
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: salesConv,
+    text: "list in mixed",
+  });
+  assert.doesNotMatch(mixedListText, /Finance Bot/);
+  assert.doesNotMatch(mixedListText, /QA Bot/);
 
   let depthErr = "";
   handler = async ({ call }) => {

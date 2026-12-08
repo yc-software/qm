@@ -1198,3 +1198,48 @@ test("retrying an unqueued child preserves detachment", async (t) => {
   assert.equal(retry.sessionId, child.id);
   assert.equal((await r.sessions.get(child.id))?.parentSessionId ?? null, null);
 });
+
+test("rejecting a quarantined bot ask marks it answered while acknowledge keeps it pending", async () => {
+  const r = await rig();
+  const baseAsk = {
+    callerSessionId: "s-caller",
+    callerScopeId: scopeId("personal", "U_ALICE"),
+    callerLabel: "Alice",
+    callerActorId: "U_ALICE",
+    callerAudienceIds: ["u_alice"],
+    targetPersonaId: "p-fin",
+    targetPersonaName: "Finance Bot",
+    crossOwner: true,
+    question: "Q4 numbers?",
+  };
+  await r.mailbox.send({
+    id: "ask-ack",
+    recipientId: r.room.id,
+    senderId: "s-caller",
+    actor: { id: "U_ALICE", displayName: "Alice", type: "internal" },
+    text: "ask ack",
+    createdAt: Date.now(),
+    botAsk: { ...baseAsk, askId: "ask-ack" },
+  });
+  await r.mailbox.send({
+    id: "ask-rej",
+    recipientId: r.room.id,
+    senderId: "s-caller",
+    actor: { id: "U_ALICE", displayName: "Alice", type: "internal" },
+    text: "ask rej",
+    createdAt: Date.now() + 1,
+    botAsk: { ...baseAsk, askId: "ask-rej" },
+  });
+  assert.equal((await r.mailbox.unansweredBotAsks(r.room.id)).length, 2);
+  await r.mailbox.acknowledge(r.room.id, ["ask-ack"]);
+  assert.deepEqual(
+    (await r.mailbox.unansweredBotAsks(r.room.id)).map((row) => row.id),
+    ["ask-ack", "ask-rej"],
+  );
+  await r.mailbox.reject(r.room.id, "ask-rej");
+  assert.deepEqual(
+    (await r.mailbox.unansweredBotAsks(r.room.id)).map((row) => row.id),
+    ["ask-ack"],
+  );
+  assert.ok((await r.mailbox.get("ask-rej"))?.botAsk?.answeredAt);
+});

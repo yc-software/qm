@@ -2165,6 +2165,20 @@ export function buildApp(
       : undefined;
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
+  const botExchange = createBotExchange({
+    mailbox: sessionMailbox,
+    sessions,
+    runs,
+    personas,
+    deliveries,
+    advisoryLock,
+    maxAttempts,
+    prepareRequest: prepareSessionRequest,
+    roomAudience: (capability) => app.roomAudience(capability),
+    currentScopeMembers: (scope) => app.currentScopeMembers(scope),
+    membershipControlsScope: (scope) => app.membershipControlsScope(scope),
+    classifyPrincipal: (id) => identity.classify(id),
+  });
   const sessionSyscalls = createSessionSyscalls({
     mailbox: sessionMailbox,
     sessions,
@@ -2178,10 +2192,8 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
-    canReceiveBotAsk: async (actorId, personaId, contextScope, crossOwner) => {
-      const held = await personas.role(actorId, personaId, contextScope);
-      return crossOwner ? held === "owner" : held !== null;
-    },
+    canReceiveBotAsk: (actorId, ask, contextScope, audienceMemberIds, publicRoom) =>
+      botExchange.canAudienceViewBotAsk(actorId, ask, contextScope, audienceMemberIds, publicRoom),
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
@@ -2222,20 +2234,6 @@ export function buildApp(
       return (await resolveRuntimeChoice(configStore, runtimeOrgScope, scope, fallback, {}, hydrateModelCatalog))
         .modelId;
     },
-  });
-  const botExchange = createBotExchange({
-    mailbox: sessionMailbox,
-    sessions,
-    runs,
-    personas,
-    deliveries,
-    advisoryLock,
-    maxAttempts,
-    prepareRequest: prepareSessionRequest,
-    roomAudience: (capability) => app.roomAudience(capability),
-    currentScopeMembers: (scope) => app.currentScopeMembers(scope),
-    membershipControlsScope: (scope) => app.membershipControlsScope(scope),
-    classifyPrincipal: (id) => identity.classify(id),
   });
   const uiState = artifactMap<PersistedUiState>("web_ui_state");
   const cachedMessages: Pick<SurfaceCache, "readMessages"> = {
@@ -2452,6 +2450,7 @@ export function buildApp(
     maxAttempts,
     mailbox: sessionMailbox,
     prepareRequest: prepareSessionRequest,
+    verifyBotReply: botExchange.verifyReplyDelivery,
     deliveries,
     signals: runSignals,
     advisoryLock,
