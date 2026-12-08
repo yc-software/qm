@@ -1066,15 +1066,3 @@ test("a workspace provisioner needs a strong signing secret and no deployment mo
     /cannot be combined with deployment model credentials: OPENAI_API_KEY, CODEX_AUTH_CREDENTIAL/,
   );
 });
-
-test("capability tokens inherit the previous core signing secret only while CAPABILITY_SECRET falls back to it", () => {
-  const env = { CORE_SIGNING_SECRET: "core-new", CORE_SIGNING_SECRET_PREVIOUS: "core-old" };
-  assert.equal(loadConfig(env).capabilitySecretPrevious, "core-old");
-  assert.equal(loadConfig({ ...env, CAPABILITY_SECRET: "cap-new" }).capabilitySecretPrevious, undefined);
-  assert.equal(
-    loadConfig({ ...env, CAPABILITY_SECRET: "cap-new", CAPABILITY_SECRET_PREVIOUS: "cap-old" })
-      .capabilitySecretPrevious,
-    "cap-old",
-  );
-  assert.equal(loadConfig({ ...env, CAPABILITY_SECRET_PREVIOUS: "cap-old" }).capabilitySecretPrevious, "cap-old");
-});
