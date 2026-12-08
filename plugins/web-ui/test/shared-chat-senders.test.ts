@@ -2,7 +2,7 @@ import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { continuableMessages } from "../src/core-bridge.ts";
-import { harness, SESSION } from "./deep-link-boot-fixture.ts";
+import { harness, SESSION, settle } from "./deep-link-boot-fixture.ts";
 
 const tess = { id: "tester", name: "Tess Ter" };
 const maya = { id: "maya", name: "Maya Chen" };
@@ -124,6 +124,34 @@ test("speech heard in a meeting keeps the face in the name line and the viewer's
         ["Others", "OT", null],
       ],
     );
+  } finally {
+    await h.close();
+  }
+});
+
+test("a roster change made while the chat is open shows its line without a reload", async () => {
+  const heard: Array<(event: { data: string }) => void> = [];
+  class Stream {
+    onopen = null;
+    addEventListener(name: string, listener: (event: { data: string }) => void): void {
+      if (name === "session_state") heard.push(listener);
+    }
+    close(): void {}
+  }
+  const session = { ...SESSION, type: "dm" as const, createdAt: 1000 };
+  const items = [said(0, tess, "Mine")];
+  const h = await harness({ path: `/s/${session.id}`, session, listSessions: [session], items });
+  Object.defineProperty(globalThis, "EventSource", { configurable: true, writable: true, value: Stream });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    await settle(() => heard.length > 0);
+    items.push(roster(1, "added", tess, [maya]));
+    const frame = { threadRef: session.threadRef, sessionId: session.id, state: "metadata", at: Date.now() };
+    for (const listener of heard) listener({ data: JSON.stringify(frame) });
+    await settle(() => document.querySelector(".members-note") !== null);
+    assert.equal(document.querySelector(".members-note > span:last-child")?.textContent?.trim(), "You added Maya Chen");
   } finally {
     await h.close();
   }

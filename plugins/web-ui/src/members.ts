@@ -20,6 +20,7 @@ import {
   type DirectoryMatch,
 } from "./people-results";
 import { appState } from "./shell-state";
+import { samePrincipal } from "./slack-view";
 import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
@@ -123,11 +124,12 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
 
 export function membersChangedNoteTpl(note: Extract<HistorySystemNote, { note: "members_changed" }>): TemplateResult {
   const viewer = appState.me?.user;
+  const mine = (person: { id: string }) => samePrincipal(person.id, viewer);
   const left = note.action === "removed" && note.members.every((member) => member.id === note.by.id);
-  const actor = note.by.id === viewer ? "You" : note.by.name;
+  const actor = mine(note.by) ? "You" : note.by.name;
   const named = note.members
-    .toSorted((a, b) => Number(b.id === viewer) - Number(a.id === viewer))
-    .map((member) => ({ displayName: member.id === viewer ? "you" : member.name }));
+    .toSorted((a, b) => Number(mine(b)) - Number(mine(a)))
+    .map((member) => ({ displayName: mine(member) ? "you" : member.name }));
   const faces = (left ? [note.by] : note.members).map((person) => ({
     principalId: person.id,
     displayName: person.name,

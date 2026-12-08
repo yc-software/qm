@@ -1,8 +1,9 @@
 import type { DirectoryMember } from "../directory/directory-store.ts";
-import { freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
+import { canonicalPerson, freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { isWebThread } from "../sessions/session-store.ts";
 import { isSharedChat, membersChangedItem } from "../sessions/shared-chat.ts";
 import { personalScope, type Session } from "../types.ts";
+import { reportFailureAs } from "../util/errors.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps, ChatMembers } from "./app-types.ts";
 
@@ -59,8 +60,10 @@ export function createParticipantMethods(
   ): Promise<void> {
     if (!memberIds.length) return;
     const viewOf = await h.memberViews([by, ...memberIds]);
-    const named = (id: string) => ({ id, name: viewOf(id).displayName });
-    await deps.sessions.append({ sessionId: session.id }, membersChangedItem(action, named(by), memberIds.map(named)));
+    const named = (id: string) => ({ id: canonicalPerson(id), name: viewOf(id).displayName });
+    await deps.sessions
+      .append({ sessionId: session.id }, membersChangedItem(action, named(by), memberIds.map(named)))
+      .catch(reportFailureAs("shared chat: roster line", undefined, session.id));
   }
 
   async function current(sessionId: string, principalId: string) {

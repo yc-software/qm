@@ -1785,7 +1785,7 @@ a.navrow {
   margin-right: 12px;
 }
 .group-chat .named-assistant-row:has(> .assistant-body > .inline-steer:first-child) > .speaker-label,
-.assistant-body > .speaker-label:is(:last-child, :has(+ :is(.inline-steer, .message-meta))) {
+.group-chat .assistant-body > .speaker-label:is(:last-child, :has(+ :is(.inline-steer, .message-meta))) {
   display: none;
 }
 .user-row.others-row {
@@ -1824,6 +1824,9 @@ a.navrow {
 .group-chat .others-row:has(+ .continued-row) > .inbox-avatar {
   display: none;
 }
+.group-chat .others-row.stuck > .inbox-avatar {
+  box-shadow: 0 0 0 8px var(--background);
+}
 .group-chat .others-row.stuck:not(.pin-expanded) > .inbox-avatar {
   top: 8px;
   bottom: auto;
@@ -1846,40 +1849,62 @@ a.navrow {
   .group-chat .others-row > .user-bubble {
     max-width: calc(min(72%, 620px) - var(--face-gutter));
   }
-  .user-row:has(+ .continued-row),
-  .group-chat > .user-row:not(.latest-prompt) {
+  .group-chat .others-row:has(+ .continued-row) > .message-meta {
+    margin-left: 0;
+  }
+  @container chat (min-width: 600px) {
+    .group-chat:not(.with-side-chats) > .user-row:not(.latest-prompt, :has(+ .continued-row)) {
+      align-self: flex-end;
+      width: fit-content;
+      max-width: min(72%, 620px);
+      padding-bottom: 10px;
+    }
+    .group-chat:not(.with-side-chats) > .others-row:not(.latest-prompt, :has(+ .continued-row)) {
+      align-self: flex-start;
+    }
+    .group-chat:not(.with-side-chats)
+      > .user-row:not(.latest-prompt, :has(+ .continued-row))
+      > :is(.user-bubble, .speaker-label) {
+      max-width: none;
+    }
+    .group-chat:not(.with-side-chats) > .user-row:not(.latest-prompt, :has(+ .continued-row)) > .message-meta {
+      bottom: 10px;
+      left: auto;
+      right: 100%;
+      padding-right: 8px;
+    }
+    .group-chat:not(.with-side-chats) > .others-row:not(.latest-prompt, :has(+ .continued-row)) > .message-meta {
+      left: 100%;
+      right: auto;
+      margin-left: 0;
+      padding-left: 8px;
+    }
+    .group-chat:not(.with-side-chats) > .others-row:not(.latest-prompt, :has(+ .continued-row)) > .inbox-avatar {
+      bottom: 10px;
+    }
+  }
+  .user-row:has(+ .continued-row) {
     align-self: flex-end;
     width: fit-content;
     max-width: min(72%, 620px);
     padding-bottom: 2px;
   }
-  .user-row.others-row:has(+ .continued-row),
-  .group-chat > .others-row:not(.latest-prompt) {
+  .user-row.others-row:has(+ .continued-row) {
     align-self: flex-start;
   }
-  .user-row:has(+ .continued-row) > :is(.user-bubble, .speaker-label),
-  .group-chat > .user-row:not(.latest-prompt) > :is(.user-bubble, .speaker-label) {
+  .user-row:has(+ .continued-row) > :is(.user-bubble, .speaker-label) {
     max-width: none;
   }
-  .user-row:has(+ .continued-row) > .message-meta,
-  .group-chat > .user-row:not(.latest-prompt) > .message-meta {
+  .user-row:has(+ .continued-row) > .message-meta {
     bottom: 2px;
     left: auto;
     right: 100%;
     padding-right: 8px;
   }
-  .user-row.others-row:has(+ .continued-row) > .message-meta,
-  .group-chat > .others-row:not(.latest-prompt) > .message-meta {
+  .user-row.others-row:has(+ .continued-row) > .message-meta {
     left: 100%;
     right: auto;
-    margin-left: 0;
     padding-left: 8px;
-  }
-  .group-chat > .user-row:not(.latest-prompt, :has(+ .continued-row)) {
-    padding-bottom: 10px;
-  }
-  .group-chat > .user-row:not(.latest-prompt, :has(+ .continued-row)) > :is(.message-meta, .inbox-avatar) {
-    bottom: 10px;
   }
   .user-row:has(+ .continued-row) > .user-bubble {
     border-bottom-right-radius: 6px;
@@ -1932,25 +1957,29 @@ a.navrow {
   margin-bottom: 0;
 }
 .message-stack .named-user-row.stuck > .speaker-label {
+  background: var(--background);
+}
+.group-chat .named-user-row.stuck > .speaker-label {
   padding-right: 6px;
   border-radius: 6px;
-  background: var(--background);
   box-shadow:
     0 0 0 3px var(--background),
     var(--chat-surface-shadow);
 }
-.named-assistant-row > .assistant-body > .inline-steer:first-child > .user-row:not(.latest-prompt) {
+.group-chat .named-assistant-row > .assistant-body > .inline-steer:first-child > .user-row:not(.latest-prompt) {
   margin-top: 0;
 }
-.named-assistant-row > .assistant-body > .inline-steer:has(+ .speaker-label) > .user-row:not(.latest-prompt) {
+.group-chat
+  .named-assistant-row
+  > .assistant-body
+  > .inline-steer:has(+ .speaker-label)
+  > .user-row:not(.latest-prompt) {
   margin-bottom: 0;
 }
-.named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row {
+.group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row {
   margin-top: 10px;
 }
-.message-stack
-  .named-assistant-row:has(> .assistant-body > .message-meta.has-versions)
-  + .named-user-row.latest-prompt {
+.group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row.latest-prompt {
   margin-top: 2px;
 }
 

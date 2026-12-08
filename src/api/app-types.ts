@@ -367,7 +367,7 @@ export interface App {
       seq: number | null;
       text: string;
       createdAt: number;
-      speakerId: string;
+      speakerId?: string;
       speaker?: string;
       attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
     };

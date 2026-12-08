@@ -31,6 +31,7 @@ async function chatWith(name: string) {
       actor: { externalId: who },
       conversation,
       text,
+      origin: { kind: "human" },
       ...(async ? { async, midTurn: "queue" as const } : {}),
     });
   assert.equal((await say("owner", solo, "SOLO_TOPIC")).status, "ok");

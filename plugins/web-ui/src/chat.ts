@@ -172,6 +172,8 @@ import {
   hiddenMessage,
   slackBranchStatus,
   slackRows,
+  samePrincipal,
+  someoneElseTyped,
 } from "./slack-view";
 import { charForName } from "./emoji-picker";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
@@ -364,6 +366,7 @@ export function createChatSurface(
     pins: [] as SessionPin[],
     pinsExpanded: false,
     labelSpeakers: false,
+    groupLayout: false,
     assistantSpeakerLabel: "",
   };
 
@@ -415,28 +418,21 @@ export function createChatSurface(
     return Boolean(ctx.container()?.closest(".side-chat-panel"));
   }
 
-  let anotherPersonWrote = false;
-
   function updateSpeakerLabels(messages: AgentMessage[]): void {
     const names = new Set<string>();
     const viewerId = appState.me?.user;
-    anotherPersonWrote = false;
     for (const m of messages) {
-      const { role, speaker, speakerId, overheard } = m as {
-        role?: string;
-        speaker?: string;
-        speakerId?: string;
-        overheard?: boolean;
-      };
-      if ((role !== "user" && role !== "user-with-attachments") || (viewerId && speakerId === viewerId)) continue;
+      const { role, speaker, speakerId } = m as { role?: string; speaker?: string; speakerId?: string };
+      if (role !== "user" || samePrincipal(speakerId, viewerId)) continue;
       if (typeof speaker === "string" && speaker.trim()) names.add(speaker.trim());
-      if (speakerId && viewerId && !overheard) anotherPersonWrote = true;
     }
+    const typed = someoneElseTyped(messages, viewerId);
+    chatState.groupLayout = typed && !ctx.inbox && !isSideChatSurface() && !isReadOnlySlackView();
     const viewer = appState.me?.displayName?.trim().toLowerCase();
     chatState.labelSpeakers =
       isSideChatSurface() ||
       isReadOnlySlackView() ||
-      anotherPersonWrote ||
+      typed ||
       names.size > 1 ||
       (Boolean(viewer) && [...names].some((n) => n.toLowerCase() !== viewer));
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
@@ -457,13 +453,9 @@ export function createChatSurface(
     return isSideChatSurface() ? appState.me?.displayName || "You" : undefined;
   }
 
-  function namesWebChatSenders(): boolean {
-    return anotherPersonWrote && !ctx.inbox && !isSideChatSurface() && !isReadOnlySlackView();
-  }
-
   function sentByViewer(message: AgentMessage): boolean {
     const speakerId = (message as { speakerId?: string }).speakerId;
-    return namesWebChatSenders() && Boolean(speakerId) && speakerId === appState.me?.user;
+    return chatState.groupLayout && samePrincipal(speakerId, appState.me?.user);
   }
 
   function assistantLabelTpl(
@@ -492,7 +484,7 @@ export function createChatSurface(
   }
 
   function avatarBesideBubble(message: AgentMessage): boolean {
-    return namesWebChatSenders() && fromSomeoneElse(message, appState.me?.user);
+    return chatState.groupLayout && fromSomeoneElse(message, appState.me?.user);
   }
 
   function speakerFaceTpl(speaker: string, message: AgentMessage): TemplateResult {
@@ -1853,7 +1845,7 @@ export function createChatSurface(
           ${approvals.length ? ctx.composer.composerApprovalPanel(approvals) : nothing}
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
-            <div class="message-stack ${namesWebChatSenders() ? "group-chat" : ""}">
+            <div class="message-stack ${chatState.groupLayout ? "group-chat" : ""}">
               ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
@@ -1925,7 +1917,7 @@ export function createChatSurface(
             >
               ${pinnedStrip()}
               <div
-                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${namesWebChatSenders() ? "group-chat" : ""}"
+                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
               >
                 ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
                 ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
@@ -2109,7 +2101,7 @@ export function createChatSurface(
     const speakerLabel =
       message.role === "assistant" && chatState.labelSpeakers
         ? Object.values(assistantSpeaker(message)).join("\n")
-        : `${chatState.labelSpeakers}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
+        : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
@@ -3482,7 +3474,7 @@ export function createChatSurface(
       return html`<div class="inline-steer">
           ${steer ? chatMessage(steer.message, steer.index, false, true) : nothing}
         </div>
-        ${namesWebChatSenders() ? assistantLabelTpl({ name: chatState.assistantSpeakerLabel, icon: undefined }) : nothing}`;
+        ${chatState.groupLayout ? assistantLabelTpl({ name: chatState.assistantSpeakerLabel, icon: undefined }) : nothing}`;
     }
     if (item.kind === "thinking") {
       const key = timelineKey(item);
