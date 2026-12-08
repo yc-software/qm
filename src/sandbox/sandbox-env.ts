@@ -66,13 +66,20 @@ export function forceThroughProxyEnv(
   };
 }
 
+export function forcesEgress(
+  egressProxyUrl: string | undefined,
+  provOpts: Pick<ProvisionOptions, "egressToken"> | undefined,
+): boolean {
+  return !!egressProxyUrl && !!provOpts?.egressToken;
+}
+
 export function turnEnv(
   egressProxyUrl: string | undefined,
   provOpts: Pick<ProvisionOptions, "env" | "egressToken"> | undefined,
 ): Record<string, string> {
   const env = Object.fromEntries(Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)));
-  return egressProxyUrl && provOpts?.egressToken
-    ? forceThroughProxyEnv(egressProxyUrl, provOpts.egressToken, env)
+  return forcesEgress(egressProxyUrl, provOpts)
+    ? forceThroughProxyEnv(egressProxyUrl!, provOpts!.egressToken!, env)
     : env;
 }
 

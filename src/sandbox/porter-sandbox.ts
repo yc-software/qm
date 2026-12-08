@@ -17,7 +17,7 @@ import {
   type PorterSandboxLike,
 } from "./porter-client.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, turnEnv } from "./sandbox-env.ts";
+import { commandScript, forcesEgress, turnEnv } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createBackendBlobStaging, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
 import {
@@ -292,7 +292,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
 
     async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const scratch = provOpts?.scratch;
-      const forceEgress = !!egressProxyHost && !!provOpts?.egressToken;
+      const forceEgress = forcesEgress(opts.egressProxyUrl, provOpts);
       let name: string;
       let coldStart: boolean;
       if (scratch) {

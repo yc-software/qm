@@ -55,6 +55,11 @@ function awsSandboxEnv(env: NodeJS.ProcessEnv): AwsSandboxEnv {
       : undefined;
   const ingress = csv(env.AWS_SANDBOX_INGRESS_CONNECTORS);
   const egress = csv(env.AWS_SANDBOX_EGRESS_CONNECTORS);
+  const proxy = egressProxyFor(env, "aws");
+  if (env.AWS_SANDBOX_S3_BUCKET && proxy.egressProxyUrl && !egress)
+    throw new Error(
+      "EGRESS_PROXY_URL applies to the aws sandbox backend but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs would get open internet egress that bypasses the proxy. Set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy, or list aws in EGRESS_PROXY_EXEMPT_BACKENDS.",
+    );
   return {
     region: env.AWS_SANDBOX_REGION ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-west-2",
     ...(env.AWS_SANDBOX_PROFILE ? { profile: env.AWS_SANDBOX_PROFILE } : {}),
@@ -63,7 +68,7 @@ function awsSandboxEnv(env: NodeJS.ProcessEnv): AwsSandboxEnv {
     ...(env.AWS_SANDBOX_EXEC_ROLE_ARN ? { executionRoleArn: env.AWS_SANDBOX_EXEC_ROLE_ARN } : {}),
     ...(ingress ? { ingressConnectorArns: ingress } : {}),
     ...(egress ? { egressConnectorArns: egress } : {}),
-    ...egressProxyFor(env, "aws"),
+    ...proxy,
     ...(env.AWS_SANDBOX_S3_BUCKET ? { s3Bucket: env.AWS_SANDBOX_S3_BUCKET } : {}),
     ...(env.AWS_SANDBOX_S3_PREFIX ? { s3Prefix: env.AWS_SANDBOX_S3_PREFIX } : {}),
     ...optNum(env, "AWS_SANDBOX_AGENT_PORT", "agentPort"),
@@ -524,13 +529,14 @@ function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACK
 }
 
 function warnUnprotectedSandboxes(env: NodeJS.ProcessEnv): void {
-  const backend = env.SANDBOX_BACKEND ?? "";
   if (
-    ["aws", "sprites", "e2b", "modal", "smolmachines", "porter", "render", "do-managed-agents"].includes(backend) &&
-    (!egressProxyFor(env, backend).egressProxyUrl || (backend === "aws" && !env.AWS_SANDBOX_EGRESS_CONNECTORS))
+    ["aws", "sprites", "e2b", "modal", "smolmachines", "porter", "agent37", "render", "do-managed-agents"].includes(
+      env.SANDBOX_BACKEND ?? "",
+    ) &&
+    !egressProxyFor(env, env.SANDBOX_BACKEND ?? "").egressProxyUrl
   ) {
     console.warn(
-      `[config] SANDBOX_BACKEND=${backend} has no egress proxy enforcement — sandboxes run fail-open; set EGRESS_PROXY_URL to the public egress proxy and keep ${backend} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it${backend === "aws" ? ", and set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy" : ""}.`,
+      `[config] SANDBOX_BACKEND=${env.SANDBOX_BACKEND} has no egress proxy — sandboxes run with NO egress enforcement (fail-open); set EGRESS_PROXY_URL to the public egress proxy and keep ${env.SANDBOX_BACKEND} out of EGRESS_PROXY_EXEMPT_BACKENDS to force sandbox traffic through it.`,
     );
   }
   if (env.E2B_API_KEY && !env.E2B_SNAPSHOT_S3_BUCKET) {

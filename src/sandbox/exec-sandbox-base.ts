@@ -3,7 +3,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { shortHash } from "../util/crypto.ts";
-import { turnEnv, commandScript } from "./sandbox-env.ts";
+import { forcesEgress, turnEnv, commandScript } from "./sandbox-env.ts";
 import type { LayerToolInstaller } from "./layer-tool-install.ts";
 import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
@@ -170,7 +170,7 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     };
 
     try {
-      if (deps.egressProxyUrl && provOpts?.egressToken) await deps.ensureEgress?.(name);
+      if (forcesEgress(deps.egressProxyUrl, provOpts)) await deps.ensureEgress?.(name);
       const env = turnEnv(deps.egressProxyUrl, provOpts);
       if (Object.keys(env).length) handle.env = env;
       const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, deps.credentialPaths)}`;

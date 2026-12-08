@@ -326,7 +326,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
-    egressEnforcement: opts.egressProxyUrl && opts.egressConnectorArns?.length ? "domain" : "none",
+    egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
       os: "Amazon Linux 2023, glibc",
       runtimes: ["Node 24", "Python 3 (venv on PATH)"],
