@@ -372,11 +372,14 @@ test("gateway document support uses provider metadata rather than vision alone",
 });
 
 test("gateway reasoning follows the gateway's flag on any provider, within its advertised effort levels", async () => {
-  const levels = { providers: ["gemini"], supports_reasoning: true, supported_reasoning_efforts: ["high", "max"] };
-  await fixture([group("thinker", levels)]).catalog.refresh();
-  const model = resolveModel("gateway/thinker")!;
-  const clamped = (["medium", "max"] as const).map((level) => clampThinkingLevel(model, level));
-  assert.deepEqual([model.reasoning, ...clamped], [true, "high", "max"]);
+  const providers = ["gemini", "anthropic", "openai"];
+  const levels = { supports_reasoning: true, supported_reasoning_efforts: ["high", "max"] };
+  await fixture(providers.map((provider) => group(provider, { ...levels, providers: [provider] }))).catalog.refresh();
+  for (const provider of providers) {
+    const model = resolveModel(`gateway/${provider}`)!;
+    const clamped = (["medium", "max"] as const).map((level) => clampThinkingLevel(model, level));
+    assert.deepEqual([model.reasoning, ...clamped], [true, "high", "max"]);
+  }
 });
 
 test("the Fast toggle is accepted on a gateway model only when the gateway flags it for Anthropic fast mode", async () => {
