@@ -3,6 +3,7 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 import {
   effortLevelsForModel,
+  offeredEffort,
   groupModelsByProvider,
   loadoutActions,
   loadLoadout,
@@ -167,7 +168,13 @@ test("native reasoning choices require model metadata and always offer Default",
   assert.ok(
     effortLevelsForModel(option("one").model).every(({ value }) => value !== "adaptive" && value !== "default"),
   );
+  assert.deepEqual(
+    (["max", "medium", "default"] as const).map((effort) => offeredEffort(model, effort)),
+    ["high", "high", "default"],
+  );
   const withoutEfforts = { ...model, effortLevels: [] };
+  const highOnly = { ...model, effortLevels: ["auto", "high"] };
+  assert.equal(offeredEffort(highOnly, "adaptive", "high"), "high");
   assert.deepEqual(effortLevelsForModel(withoutEfforts), [{ value: "auto", label: "Default" }]);
   const saved = [entry("one", "adaptive"), entry("two", "default"), entry("three", "auto")];
   assert.deepEqual(parseLoadout(JSON.stringify(saved)), saved);
