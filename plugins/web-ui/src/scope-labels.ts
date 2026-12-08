@@ -42,7 +42,9 @@ export function friendlyPrincipal(principal: string | undefined): string {
 }
 
 export async function loadScopeLabels(scopes: Iterable<string>): Promise<boolean> {
-  const unique = [...new Set(scopes)].filter((scope) => scope.startsWith("personal:") || scope.startsWith("channel:"));
+  const unique = [...new Set(scopes)].filter(
+    (scope) => scope.startsWith("personal:") || scope.startsWith("channel:") || scope.startsWith("team:"),
+  );
   const waits = new Set<Promise<boolean>>();
   const missing: string[] = [];
   for (const scope of unique) {
@@ -85,7 +87,7 @@ export function scopePersonLabel(scope: string): string {
 }
 
 export function scopeName(scope: string | null): string | null {
-  return (scope?.startsWith("channel:") && labels.get(scope)) || null;
+  return ((scope?.startsWith("channel:") || scope?.startsWith("team:")) && labels.get(scope)) || null;
 }
 
 export function rememberScopeLabels(

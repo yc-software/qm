@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHalt, routeIncoming, type Incoming, type LiveTurn } from "../src/wake/route-incoming.ts";
+import { isHalt, liveTurnOf, routeIncoming, type Incoming, type LiveTurn } from "../src/wake/route-incoming.ts";
+import type { Run } from "../src/runs/run-store.ts";
 
 const person: Incoming = {
   origin: "human",
@@ -35,6 +36,8 @@ test("a different model account queues; a personal account steers only its owner
     reason: "account",
   });
   assert.equal(routeIncoming({ ...person, actorId: "U2" }, live, steer).kind, "steer");
+  const unrecorded = { request: { origin: { kind: "human" }, actor: { id: "U1" } }, dedupKey: null } as unknown as Run;
+  assert.equal(routeIncoming(person, liveTurnOf(unrecorded), steer).kind, "steer");
 });
 
 test("the turn already handling this very message takes it past the origin gates and the Queue preference", () => {

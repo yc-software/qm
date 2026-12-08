@@ -219,9 +219,9 @@ function drawPersonasPage(): void {
               onClick: () =>
                 showNewPersonaForm(paneHost(), {
                   onBack: backToList,
-                  onCreated: (created) => {
+                  onCreated: (created, flash = "") => {
                     setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, "");
+                    void openPersona(created.id, flash, { push: true });
                   },
                 }),
             },
