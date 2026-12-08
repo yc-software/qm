@@ -162,6 +162,7 @@ export interface CoreSession {
   pinned?: boolean;
   color?: string | null;
   unread?: boolean;
+  mentions?: number;
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;

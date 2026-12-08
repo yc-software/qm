@@ -46,6 +46,7 @@ struct Conversation: Codable, Identifiable, Hashable {
   var forkedFrom: ForkOrigin?
   var forkBoundarySeq: Int?
   var unread: Bool?
+  var mentions: Int?
   var goal: Goal? = nil
   var subagents: Subagents? = nil
 
