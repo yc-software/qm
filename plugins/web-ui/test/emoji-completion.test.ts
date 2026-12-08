@@ -37,7 +37,7 @@ test("emoji completion converts names and accepts suggestions without sending", 
       ></textarea>`,
       root,
     );
-    const input = root.querySelector("textarea")!;
+    let input: HTMLTextAreaElement | HTMLInputElement = root.querySelector("textarea")!;
     const type = (value: string, caret = value.length, isComposing = false) => {
       input.value = value;
       input.setSelectionRange(caret, caret);
@@ -95,9 +95,28 @@ test("emoji completion converts names and accepts suggestions without sending", 
     type(":sweat-sm");
     root.querySelector<HTMLButtonElement>('[role="option"]')!.click();
     assert.equal(draft, "😅");
+    type("go :zap:");
+    key("Enter");
+    assert.deepEqual([draft, sends], ["go ⚡", 4]);
     type(":smile");
     render(null, root);
     assert.equal(root.querySelector('[role="listbox"]'), null);
+    const { renameField } = await server.ssrLoadModule("/src/rename-field.ts");
+    let commits = 0;
+    const rename = { label: "Rename", value: "", commit: () => commits++, cancel: () => commits++ };
+    render(renameField({ ...rename, input: (value: string) => (draft = value) }), root);
+    input = root.querySelector("input")!;
+    type("post quantum :zap:");
+    key("Enter");
+    assert.deepEqual([draft, commits], ["post quantum ⚡", 1]);
+    type(":zap");
+    key("Escape");
+    assert.deepEqual([root.querySelector('[role="listbox"]'), commits], [null, 1]);
+    type(":zap");
+    key("Enter");
+    assert.deepEqual([draft, commits], ["⚡", 1]);
+    key("Enter");
+    assert.equal(commits, 2);
   } finally {
     await server.close();
     dom.window.close();

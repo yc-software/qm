@@ -2,8 +2,8 @@ import { html, nothing, render } from "lit";
 import { fireTurn } from "./core-bridge";
 import { onModifierHeld } from "./composer-input";
 import { embeddedComposer } from "./embedded-composer";
-import { sentAt } from "./fire-and-forget";
-import { appState, can, freshThreadRef } from "./shell-state";
+import { canFire, sentAt } from "./fire-and-forget";
+import { appState, freshThreadRef } from "./shell-state";
 
 const WIDTH = 560;
 const NOTE = "Carry out a task to completion. You'll hear back only if truly blocked.";
@@ -21,7 +21,7 @@ let held = false;
 
 export function trackQuickFireKey(onChange: () => void): void {
   onModifierHeld((down) => {
-    const next = down && can("fire_and_forget");
+    const next = down && canFire();
     if (next === held) return;
     held = next;
     onChange();

@@ -50,7 +50,7 @@ export interface UserActivity {
 
 export interface UserLinkStore {
   links(): Promise<UserLink[]>;
-  ensure(alias: string): Promise<string>;
+  ensure(aliases: readonly string[]): Promise<Map<string, string>>;
   link(link: Omit<UserLink, "userId">): Promise<UserLink>;
   unlink(aliasId: string): Promise<UserLink | null>;
 }
@@ -169,30 +169,49 @@ const onClient =
   async (text, params) =>
     (await client.query(text, params)).rows;
 
-async function findUser(q: Query, alias: string): Promise<string | undefined> {
-  return (await q(`SELECT user_id FROM user_links WHERE alias_id = $1`, [alias]))[0]?.user_id as string | undefined;
+async function linkedUsers(q: Query, aliases: readonly string[]): Promise<Map<string, string>> {
+  const rows = await q(`SELECT alias_id, user_id FROM user_links WHERE alias_id = ANY($1::text[])`, [aliases]);
+  return new Map(rows.map((row) => [row.alias_id as string, row.user_id as string]));
+}
+
+async function ensureUsersIn(client: PoolClient, aliases: readonly string[]): Promise<Map<string, string>> {
+  const q = onClient(client);
+  const users = await linkedUsers(q, aliases);
+  const missing = [...new Set(aliases)].filter((alias) => !users.has(alias)).sort();
+  if (!missing.length) return users;
+  await q(`LOCK TABLE user_links IN ROW EXCLUSIVE MODE`);
+  const insert = async (wanted: string[], id: (alias: string) => string | null) =>
+    (await q(
+      `INSERT INTO users(id, primary_alias)
+       SELECT coalesce(s.id, gen_random_uuid()), s.alias FROM unnest($1::text[], $2::uuid[]) AS s(alias, id)
+       ON CONFLICT DO NOTHING RETURNING id, primary_alias`,
+      [wanted, wanted.map(id)],
+    )) as { id: string; primary_alias: string }[];
+  const founded = await insert(missing, foundingUserId);
+  const foundedAliases = new Set(founded.map((row) => row.primary_alias));
+  const retry = missing.filter((alias) => !foundedAliases.has(alias));
+  const created = retry.length ? [...founded, ...(await insert(retry, () => null))] : founded;
+  if (created.length) {
+    const linkedRows = await q(
+      `INSERT INTO user_links(alias_id, user_id, evidence, created_at)
+       SELECT s.alias, s.id, 'primary', now() FROM unnest($1::text[], $2::uuid[]) AS s(alias, id)
+       ON CONFLICT (tenant_id, alias_id) DO NOTHING RETURNING alias_id`,
+      [created.map((row) => row.primary_alias), created.map((row) => row.id)],
+    );
+    const linked = new Set(linkedRows.map((row) => row.alias_id as string));
+    const lost = created.filter((row) => !linked.has(row.primary_alias));
+    if (lost.length) await q(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [lost.map((row) => row.id)]);
+    for (const row of created) if (linked.has(row.primary_alias)) users.set(row.primary_alias, row.id);
+  }
+  const unresolved = missing.filter((alias) => !users.has(alias));
+  if (unresolved.length) for (const [alias, user] of await linkedUsers(q, unresolved)) users.set(alias, user);
+  const absent = missing.find((alias) => !users.has(alias));
+  if (absent) throw new Error(`users: could not resolve or create a user for ${absent}`);
+  return users;
 }
 
 export async function ensureUserIn(client: PoolClient, alias: string): Promise<string> {
-  const q = onClient(client);
-  const found = await findUser(q, alias);
-  if (found) return found;
-  const insert = `INSERT INTO users(id, primary_alias) VALUES (coalesce($2::uuid, gen_random_uuid()), $1)
-                  ON CONFLICT DO NOTHING RETURNING id`;
-  const created = ((await q(insert, [alias, foundingUserId(alias)]))[0]?.id ??
-    (await q(insert, [alias, null]))[0]?.id) as string | undefined;
-  if (created) {
-    const linked = await q(
-      `INSERT INTO user_links(alias_id, user_id, evidence, created_at) VALUES ($1, $2, 'primary', now())
-       ON CONFLICT (tenant_id, alias_id) DO NOTHING RETURNING alias_id`,
-      [alias, created],
-    );
-    if (linked.length) return created;
-    await q(`DELETE FROM users WHERE id = $1`, [created]);
-  }
-  const winner = await findUser(q, alias);
-  if (!winner) throw new Error(`users: could not resolve or create a user for ${alias}`);
-  return winner;
+  return (await ensureUsersIn(client, [alias])).get(alias)!;
 }
 
 const MARKED = "string_to_array(current_setting('qm.marked_apps'), ',')::uuid[]";
@@ -279,8 +298,14 @@ export function createPostgresUserStore(connectionString: string): UserStore {
   const { q } = pg;
   const transaction = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> =>
     withPgTransaction(await pg.pool(), fn);
-  const ensureUser = async (alias: string): Promise<string> =>
-    (await findUser(q, alias)) ?? transaction((client) => ensureUserIn(client, alias));
+  const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
+    const users = await linkedUsers(q, aliases);
+    const missing = aliases.filter((alias) => !users.has(alias));
+    if (!missing.length) return users;
+    for (const [alias, user] of await transaction((client) => ensureUsersIn(client, missing))) users.set(alias, user);
+    return users;
+  };
+  const ensureUser = async (alias: string): Promise<string> => (await ensureUsers([alias])).get(alias)!;
   return {
     async list() {
       const rows = await q(
@@ -315,7 +340,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
       const alias = foldPrincipalId(id);
       const seen = `UPDATE users u SET first_seen_at = ${ts("$2")}, source = $3
                      WHERE u.id = $1 AND u.first_seen_at IS NULL RETURNING u.id`;
-      const known = await findUser(q, alias);
+      const known = (await linkedUsers(q, [alias])).get(alias);
       if (known) return (await q(seen, [known, at, source])).length > 0;
       return transaction(async (client) => {
         const user = await ensureUserIn(client, alias);
@@ -412,7 +437,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
       );
       return rows[0] ? toRecord(rows[0]) : null;
     },
-    ensure: ensureUser,
+    ensure: ensureUsers,
     async links() {
       return (await q(LINK_SELECT)).map(toLink);
     },

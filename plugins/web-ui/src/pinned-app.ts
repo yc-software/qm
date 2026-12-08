@@ -1,17 +1,19 @@
 import "./pinned-app.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError, startGoogleConnect } from "./core-bridge";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
-import { renameField, waveLoader } from "./ui";
+import { waveLoader } from "./ui";
+import { renameField } from "./rename-field";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { openAppById, saveAppSetting } from "./apps-page";
 import { appTitle, type AppView } from "./app-view";
 import { appChat, appChatButton, toggleAppChat } from "./app-chat";
-import { appGlyph, findPin, onPinsChange, pinnedAppsEnabled, pinsState, refreshPins, unpinApp } from "./app-pins";
+import { appGlyph, findPin, onPinsChange, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
+import { handleTodosMessage } from "./todos-app";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write"; manage?: boolean };
 
@@ -81,7 +83,7 @@ function draw(): void {
 
 async function load(reset: boolean): Promise<void> {
   const current = ++generation;
-  if (pinnedAppsEnabled() && !pinsState.loaded) await refreshPins();
+  if (!pinsState.loaded) await refreshPins();
   if (current !== generation) return;
   const pin = findPin(page.target);
   page.seed = pin?.seed ?? page.seed;
@@ -143,12 +145,7 @@ async function unpinCurrent(): Promise<void> {
 
 async function connectGoogle(): Promise<void> {
   try {
-    const result = await api<{ authorizeUrl?: string }>("/api/connectors/google/start", {
-      method: "POST",
-      body: JSON.stringify({ returnTo: location.pathname }),
-    });
-    if (!result.authorizeUrl) throw new Error("Google didn't return a sign-in page.");
-    location.href = result.authorizeUrl;
+    await startGoogleConnect();
   } catch (cause) {
     page.error = errMessage(cause, "Couldn't start connecting Google.");
     draw();
@@ -180,7 +177,7 @@ function confirmUpdate(): void {
 }
 
 const owns = (app: FramedApp | null): boolean => app?.permission === "write";
-const edits = (app: FramedApp | null): boolean => app?.manage === true && pinnedAppsEnabled();
+const edits = (app: FramedApp | null): boolean => app?.manage === true;
 
 function follow(saved: FramedApp | undefined): void {
   if (!saved || page.app?.id !== saved.id) return;
@@ -281,7 +278,7 @@ function action(label: string, glyph: TemplateResult, run: () => void): Template
 }
 
 function headTpl(app: FramedApp | null, framed: boolean, chats: boolean): TemplateResult {
-  const pinned = pinnedAppsEnabled() && Boolean(findPin(page.target));
+  const pinned = Boolean(findPin(page.target));
   return html`<div
     class="pane-head ${page.resetting || page.pickingIcon ? "held" : ""}"
     role=${framed ? "toolbar" : nothing}
@@ -412,9 +409,17 @@ onPinsChange(() => {
   draw();
 });
 
+const todosFailed =
+  (message: string) =>
+  (cause: unknown): void => {
+    page.error = errMessage(cause, message);
+    draw();
+  };
+
 window.addEventListener("message", (event: MessageEvent) => {
   const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
   if (!frame || event.source !== frame.contentWindow || !owns(page.app)) return;
-  const data = event.data as { type?: unknown; connector?: unknown } | null;
+  const data = event.data as { type?: unknown; connector?: unknown; id?: unknown; status?: unknown } | null;
   if (data?.type === "qm:connect" && data.connector === "google") void connectGoogle();
+  if (page.seed === "todos") handleTodosMessage(frame, data, todosFailed);
 });

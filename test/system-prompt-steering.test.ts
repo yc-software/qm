@@ -127,6 +127,37 @@ test("the turn's intake gives each person's message its QM id and names a steer'
   assert.deepEqual(speakers, ["author", "author", "author", undefined]);
 });
 
+test("a mid-turn message says which app and which Mac it was sent from", async () => {
+  const agent = createMockAgent();
+  const prepared: string[] = [];
+  agent.runTurn = async (turn) => {
+    for (const client of ["desktop", "browser"] as const)
+      prepared.push(
+        (
+          await turn.prepareSteer!("and this", {
+            surface: "web",
+            actor: { externalId: actor.id },
+            conversation: { kind: "dm", threadRef: "steer-client" },
+            text: "and this",
+            origin: { kind: "human" },
+            clientSurface: client,
+            desktopName: "Ada's Mac Studio",
+          })
+        ).text,
+      );
+    return { reply: "" };
+  };
+  const { orchestrator } = buildOrchestrator({ agent });
+  await orchestrator.handleTurn(dm("steer-client", "hello"));
+  assert.deepEqual(
+    prepared.map((text) => text.split("\n").slice(-2)),
+    [
+      ["Client: desktop app on Ada's Mac Studio.", "and this"],
+      ["Client: browser.", "and this"],
+    ],
+  );
+});
+
 test("the turn's intake screens an unprompted mid-turn update with its author label before the model sees it", async () => {
   const agent = createMockAgent();
   const prepared: string[] = [];

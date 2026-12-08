@@ -51,6 +51,7 @@
     "livetest": "node scripts/api-livetest.ts",
     "bench:compaction": "node --env-file-if-exists=.env scripts/compaction-bench.ts",
     "bench:memory": "node --env-file-if-exists=.env scripts/memory-bench.ts",
+    "bench:auto-pilot": "node --env-file-if-exists=.env scripts/auto-pilot-bench.ts",
     "prepare": "node .husky/install.mjs",
     "typecheck": "tsrs --noEmit",
     "typecheck:contract": "tsrs -p tsconfig.contract.json",
@@ -62,8 +63,7 @@
     "lint:knip": "knip",
     "lint:tenancy": "node scripts/tenant-ratchet.ts",
     "lint:ci": "node scripts/ci-lint.ts",
-    "audit:prod": "node scripts/audit-prod.ts",
-    "build:app-annotations": "node scripts/build-app-devbar.mjs"
+    "audit:prod": "node scripts/audit-prod.ts"
   },
   "lint-staged": {
     "*": "prettier --write --ignore-unknown"
@@ -83,7 +83,7 @@
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
     "@modelcontextprotocol/sdk": "1.32.1",
-    "@renderinc/sdk": "1.11.0",
+    "@renderinc/sdk": "1.13.0",
     "@sentry/node": "10.75.0",
     "@slack/bolt": "^4.7.3",
     "@slack/socket-mode": "^2.0.7",
@@ -93,6 +93,7 @@
     "apns2": "14.0.0",
     "croner": "^10.0.1",
     "cronstrue": "3.29.0",
+    "dataloader": "^2.2.3",
     "e2b": "^2.51.0",
     "emoji-datasource": "^16.0.0",
     "fastify": "^5.12.5",
@@ -128,12 +129,14 @@
       "fast-uri": "3.1.9"
     },
     "brace-expansion": "^5.0.12",
+    "cross-spawn": "7.1.1",
     "fast-json-stringify": {
       "fast-uri": "4.2.3"
     },
     "undici": "$undici",
     "e2b": {
-      "undici8": "npm:undici@8.12.3"
+      "undici8": "npm:undici@8.12.3",
+      "tar": "8.0.2"
     },
     "ip-address": "10.7.4",
     "protobufjs": "7.6.5",
@@ -149,7 +152,6 @@
     "@types/tar-stream": "^3.1.4",
     "@types/ws": "^8.18.1",
     "@yc-software/qm": "file:./cli",
-    "devbar.sh": "1.1.0",
     "esbuild": "0.28.1",
     "eslint": "^10.4.1",
     "globals": "^17.6.0",

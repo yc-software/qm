@@ -495,6 +495,7 @@ test("a project session names its linked Slack home channel; unlinked projects g
     membership: async () => true,
     members: async () => [actor.id],
     version: async () => "1",
+    roster: async () => ({ members: [actor.id], version: "1" }),
     withVersion: async <T>(_ref: string, _version: string | undefined, fn: () => Promise<T>) => fn(),
     slackChannel: async (ref: string) =>
       ref === "web-project-linked" ? { channelId: "C-ENG", channelName } : undefined,
@@ -914,34 +915,52 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
   assert.doesNotMatch(diff, /SECRET_LINE|ONLY_SECRET|fake|### t/);
 });
 
-test("a message sent from a different app than the session's first one says where it came from", async () => {
-  const { orchestrator } = buildOrchestrator({});
-  const turn = async (clientSurface: "desktop" | "browser") => {
+test("every message says which app and which Mac it was sent from", async () => {
+  const { orchestrator, sessions } = buildOrchestrator({});
+  const threadRef = "web:U1:clients";
+  const turn = async (clientSurface: "desktop" | "browser", desktopName?: string) => {
     const result = await orchestrator.handleTurn({
       surface: "web",
       actor,
-      conversation: { kind: "dm", threadRef: "web:U1:clients", audience: [actor] },
+      conversation: { kind: "dm", threadRef, audience: [actor] },
       text: "!sysprompt",
       origin: { kind: "human" },
       clientSurface,
+      ...(desktopName ? { desktopClientId: crypto.randomUUID(), desktopName } : {}),
     });
     const reply = result.reply ?? "";
     const system = reply.split("\n\n<environment>")[0]!;
     return { system, environment: reply.slice(system.length) };
   };
   const desktop = await turn("desktop");
-  assert.match(desktop.environment, /^Sent from the QM desktop app\.$/m);
-  assert.doesNotMatch(desktop.system, /Sent from the QM desktop app\./);
-  const desktopAgain = await turn("desktop");
-  assert.equal(desktopAgain.system, desktop.system);
-  assert.doesNotMatch(desktopAgain.environment, /Sent from the QM desktop app\.|Changed since the system prompt/);
+  assert.match(desktop.environment, /^Client: desktop app\.$/m);
+  assert.doesNotMatch(desktop.system, /Client: desktop app\.|web app|Web DM/);
+  const laptop = await turn("desktop", "Ada's MacBook Pro");
+  assert.equal(laptop.system, desktop.system);
+  assert.match(laptop.environment, /^Client: desktop app on Ada's MacBook Pro\.$/m);
+  const laptopAgain = await turn("desktop", "Ada's MacBook Pro");
+  assert.match(laptopAgain.environment, /^Client: desktop app on Ada's MacBook Pro\.$/m);
+  const studio = await turn("desktop", "Ada's Mac Studio");
+  assert.match(studio.environment, /^Client: desktop app on Ada's Mac Studio\.$/m);
   const browser = await turn("browser");
   assert.equal(browser.system, desktop.system);
-  assert.match(browser.environment, /^Sent from a web browser\.$/m);
-  assert.doesNotMatch(browser.environment, /Changed since the system prompt|Sent from the QM desktop app\./);
-  const browserAgain = await turn("browser");
-  assert.equal(browserAgain.system, desktop.system);
-  assert.doesNotMatch(browserAgain.environment, /Sent from a web browser\.|Changed since the system prompt/);
+  assert.match(browser.environment, /^Client: browser\.$/m);
+  assert.doesNotMatch(browser.environment, /Changed since the system prompt|desktop app/);
+  const session = await sessions.getByThread(threadRef);
+  const stored = (await sessions.getItems(session!.id))
+    .filter((item) => item.kind === "UserMessage")
+    .map((item) => item.body.clientSurface as { client: string; desktopName?: string; desktopClientId?: string });
+  assert.deepEqual(
+    stored.map(({ client, desktopName }) => [client, desktopName]),
+    [
+      ["desktop", undefined],
+      ["desktop", "Ada's MacBook Pro"],
+      ["desktop", "Ada's MacBook Pro"],
+      ["desktop", "Ada's Mac Studio"],
+      ["browser", undefined],
+    ],
+  );
+  assert.equal(typeof stored[3]!.desktopClientId, "string");
 });
 
 test("consecutive automated resumes keep stored surface, gateway context, and cron destinations", async () => {
@@ -1083,8 +1102,8 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
   await turn("!sysprompt", "browser");
   assert.deepEqual(continuationSystems, [s1, s1]);
   assert.match(continuationEnvs[0] ?? "", /EVICT_SURVIVED_RULE/);
-  assert.match(continuationEnvs[0] ?? "", /Sent from a web browser/);
-  assert.doesNotMatch(continuationEnvs[1] ?? "", /EVICT_SURVIVED_RULE|Sent from a web browser/);
+  assert.match(continuationEnvs[0] ?? "", /Client: browser/);
+  assert.doesNotMatch(continuationEnvs[1] ?? "", /EVICT_SURVIVED_RULE|Client: browser/);
   for (let i = 0; i < 6; i++) await turn(`filler-${i}-${"x".repeat(2500)}`);
   const sAfter = await turn("!sysprompt");
   assert.match(sAfter, /EVICT_SURVIVED_RULE/);

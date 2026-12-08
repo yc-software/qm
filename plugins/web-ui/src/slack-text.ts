@@ -41,16 +41,24 @@ function segmentForToken(inner: string): SlackWireSegment {
   return { kind: "text", text: `<${decodeSlackEntities(inner)}>` };
 }
 
+export function wireTokens(text: string): Array<{ at: number; end: number; inner: string }> {
+  return [...text.matchAll(WIRE_TOKEN)].map((match) => ({
+    at: match.index,
+    end: match.index + match[0].length,
+    inner: match[1] ?? "",
+  }));
+}
+
 export function splitSlackWire(text: string): SlackWireSegment[] {
   const segments: SlackWireSegment[] = [];
   let cursor = 0;
   const pushText = (raw: string): void => {
     if (raw) segments.push({ kind: "text", text: decodeSlackEntities(raw) });
   };
-  for (const match of text.matchAll(WIRE_TOKEN)) {
-    pushText(text.slice(cursor, match.index));
-    segments.push(segmentForToken(match[1] ?? ""));
-    cursor = match.index + match[0].length;
+  for (const token of wireTokens(text)) {
+    pushText(text.slice(cursor, token.at));
+    segments.push(segmentForToken(token.inner));
+    cursor = token.end;
   }
   pushText(text.slice(cursor));
   return segments;

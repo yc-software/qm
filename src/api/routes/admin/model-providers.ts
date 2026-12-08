@@ -1,6 +1,7 @@
 import { isModelProvider, providerBaseUrl, type ModelProvider } from "../../../model/provider-endpoints.ts";
 import { cachedModelCatalog, selectableModelCatalog } from "../../../model/model-catalog.ts";
 import { sendJson } from "../../http.ts";
+import { reportFailure } from "../../../util/errors.ts";
 import type { ApiCtx } from "../route.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
 import { moveGatewayDefaultsToProvider } from "../../../model/own-provider-defaults.ts";
@@ -43,8 +44,11 @@ export async function validateProviderApiKey(ctx: ApiCtx, provider: ModelProvide
       headers: VALIDATION_REQUESTS[provider].headers(apiKey),
       signal: AbortSignal.timeout(5_000),
     });
+    if (!response.ok && response.status !== 401 && response.status !== 403)
+      console.warn(`[model-providers] ${provider} key validation returned ${response.status}`);
     return response.ok;
-  } catch {
+  } catch (e) {
+    reportFailure("model-providers.validate-key", e, provider);
     return false;
   }
 }

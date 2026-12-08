@@ -10,15 +10,18 @@ import type {
   ScopeId,
   Session,
 } from "../types.ts";
+import { slackAppOf, wornOn } from "../types.ts";
 import {
   openGroupViaSurface,
   reachEnqueue,
+  throughItsPoster,
   resolveReachTarget,
   withReact,
   withEdit,
   withDelete,
   type ReachResolution,
 } from "../reach/reach.ts";
+import type { ResolvedRoomAudience } from "../reach/room-audience.ts";
 import { type SandboxHandle } from "../sandbox/sandbox.ts";
 import type {
   SurfaceToolDeps,
@@ -48,20 +51,17 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
   completedSurfaceEnqueues,
-  replaceThreadSegment,
   stripAckPrefix,
   turnPostKeys,
   type TurnPostKeys,
 } from "../core/orchestrator/turn-helpers.ts";
 import { replyEditNote } from "../delivery/run-result-delivery.ts";
-import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
-import { webTranscript } from "./web-spine.ts";
+import { editableIn, SLACK, threadTargetIn, turnCapabilities } from "./registry.ts";
 import { sleep } from "../util/async.ts";
-import { foldPrincipalId } from "../directory/person.ts";
+import { foldPrincipalId, ownPrivateConversation } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { Item, NewItem } from "../sessions/items.ts";
-import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
+import type { Item } from "../sessions/items.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
@@ -112,7 +112,6 @@ export interface SpineState {
   surfaceOutboundCount: number;
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
-  transcript?: NewItem[];
 }
 
 export interface SurfaceToolsContext {
@@ -124,6 +123,7 @@ export interface SurfaceToolsContext {
   session: Session;
   scopeId: ScopeId;
   internalAudience?: boolean;
+  roomAudience?: () => Promise<ResolvedRoomAudience>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -219,8 +219,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   } = ctx;
   if (!surfaceToolsActive(ctx) || !defaultDestination) return undefined;
   const currentDestination = defaultDestination;
-  const transcript = spine?.transcript ? webTranscript(spine, spine.transcript, deps.sessions, session.id) : undefined;
-  const inTranscript = (d: Destination) => !!transcript && d === currentDestination;
   const textOnly = (d: Destination) => turnCapabilities(deps.surfaces.get(d.type), input)?.textOnly === true;
   const editable = (d: Destination) => editableIn(deps.surfaces, d.type, input);
   const externalAccount = Boolean(
@@ -312,8 +310,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       { mayOpenGroup: opts?.mayOpenGroup === true },
     );
     if (!r.ok) return { ok: false, message: r.message };
-    const persona = currentDestination.persona;
-    return { ok: true, destination: persona ? { ...r.destination, persona } : r.destination };
+    const { persona } = currentDestination;
+    return {
+      ok: true,
+      destination: persona ? wornOn(r.destination, persona, slackAppOf(currentDestination)) : r.destination,
+    };
   };
   const enqueue = async (
     destination: Destination,
@@ -325,7 +326,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const idempotencyKey = postKeys.key(destination, seq);
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
-        destination,
+        destination: await throughItsPoster(deps.deliveries, tenant, destination),
         text: postText,
         ...(attachments?.length ? { attachments } : {}),
         idempotencyKey,
@@ -405,13 +406,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const seq = postKeys.take();
       let destination = currentDestination;
       if (opts?.ts && destination.type !== "principal") {
-        const surface = deps.surfaces.get(destination.type);
-        destination = {
-          ...destination,
-          target: surface?.threadTarget
-            ? await surface.threadTarget(destination.target, opts.ts)
-            : replaceThreadSegment(destination.target, opts.ts),
-        };
+        destination = { ...destination, target: await threadTargetIn(deps.surfaces, destination, opts.ts) };
       } else if (opts?.broadcast && destination.type !== "principal" && conversation.channelRef) {
         destination = { ...destination, target: conversation.channelRef };
       }
@@ -419,8 +414,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         return { ok: false, message: "This conversation takes text messages only; nothing was sent." };
       const f = await resolveFiles(files, sandboxId);
       if (!f.ok) return { ok: false, message: f.message };
-      if (transcript)
-        return transcript.post(postText, f.attachments?.length ? postedFileMetas(f.attachments) : undefined);
       let unknownMentions: string[] | undefined;
       if (postText.includes("<@") && deliversOwnMessageTs(destination)) {
         const roster = await rosterForMentions();
@@ -464,8 +457,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const sending = postText.trim().length > 0 || (f.attachments?.length ?? 0) > 0;
       const d = await resolveDestination(target, { mayOpenGroup: sending });
       if (!d.ok) return { ok: false, message: d.message };
-      if (d.destination.type === "principal" && d.destination.target)
-        await surfaceFiredSession(deps.sessions, session, d.destination.target);
       const r0 = await enqueue(d.destination, postText, seq, f.attachments);
       if (!r0.ok) return r0;
       const r = f.attachments?.length ? { ...r0, attachments: postedFileMetas(f.attachments) } : r0;
@@ -494,7 +485,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         ...(input.participants !== undefined ? { participants: input.participants } : {}),
       });
       if (!d.ok) return { ok: false, message: d.message };
-      if (inTranscript(d.destination)) return transcript!.edit(input.ref, input.text);
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
       return enqueue(withEdit(d.destination, input.ref), input.text, seq);
@@ -589,16 +579,26 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
           };
-        if (!internalAudience)
+        const liveAudience = internalAudience && ctx.roomAudience ? await ctx.roomAudience() : undefined;
+        if (!liveAudience?.internalRoom)
           return {
             ok: false,
             message: "live search across Slack requires an all-internal conversation; search this conversation instead",
           };
+        const ownDm =
+          conversation.kind === "dm" && ownPrivateConversation(actor.id, scopeId, currentDestination.audienceScopeId);
+        const viewerSlackId = liveAudience.viewerSlackId;
+        const searchRoom =
+          liveAudience.searchRoom && (liveAudience.searchRoom.kind !== "dm" || ownDm)
+            ? liveAudience.searchRoom
+            : { kind: "public" as const };
         if (!surfaceContext?.searchLive) return { ok: false, message: "live search isn't available from this turn" };
         if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
         const result = await surfaceContext.searchLive(input.surface ?? "unknown", {
           conversationTarget: dest.target,
           viewer: actor.id,
+          ...(viewerSlackId ? { viewerSlackId } : {}),
+          searchRoom,
           ...rateLimitRecipient,
           count: SURFACE_READ_MAX,
           searchAll: q,
@@ -628,10 +628,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         });
       }
       const container = dest.target ?? conversation.channelRef ?? conversation.threadRef;
-      if (surfaceCache && mirroredHome && container) {
+      const containerId = mirroredHome && container ? mirroredHome.containerOf(container) : "";
+      if (surfaceCache && mirroredHome && containerId) {
         const hits = await surfaceCache.search(q, {
           surface: mirroredHome.kind,
-          container: mirroredHome.containerOf(container),
+          container: containerId,
           limit,
         });
         return withCoverage({

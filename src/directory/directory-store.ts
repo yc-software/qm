@@ -75,6 +75,7 @@ export interface DirectoryStore {
     partial?: boolean,
   ): Promise<boolean>;
   list(): Promise<DirectoryMember[]>;
+  people(tenant: Tenant, limit: number): Promise<DirectoryMember[]>;
   teammateName(tenant: Tenant, principalId: string): Promise<string | null>;
   listChannels(): Promise<DirectoryChannel[]>;
   getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
@@ -86,9 +87,11 @@ export interface DirectoryStore {
   channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelMemberIds(channelId: string): Promise<string[] | undefined>;
+  channelRosters?(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
-  rosterCoversAudience(channelId: string): Promise<boolean | undefined>;
+  channelsByIds(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, DirectoryChannel>>;
+  rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
   replaceGroups(
     groupMembers: GroupMembership[],
     syncedAt?: number,
@@ -109,7 +112,7 @@ export interface DirectoryStore {
   listGroupsFor(principalId: string): Promise<string[]>;
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;
-  listChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  listChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
   memberRecallRooms?(
     tenant: Tenant,
     actorId: string,

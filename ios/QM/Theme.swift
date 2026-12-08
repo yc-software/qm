@@ -66,6 +66,13 @@ enum QMTheme {
   @MainActor static var border: Color { ink.opacity(0.12) }
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
+  /// An "on" switch track — the web's `--success`.
+  static let switchOn = Color(
+    uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 63 / 255, green: 185 / 255, blue: 80 / 255, alpha: 1)
+        : UIColor(red: 26 / 255, green: 127 / 255, blue: 55 / 255, alpha: 1)
+    })
 }
 
 struct QMList<Content: View>: View {
@@ -88,6 +95,15 @@ struct QMList<Content: View>: View {
   }
 }
 
+/// Switches take the web's on-color instead of the app's `ink` tint, which in dark mode is
+/// near-white and leaves a white thumb on a white track. Applied by `QMForm`, since sheets do
+/// not inherit a toggle style set at the app root.
+struct QMSwitchStyle: ToggleStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Toggle(configuration).toggleStyle(.switch).tint(QMTheme.switchOn)
+  }
+}
+
 struct QMForm<Content: View>: View {
   @ViewBuilder let content: () -> Content
   var body: some View {
@@ -96,6 +112,7 @@ struct QMForm<Content: View>: View {
         .listRowBackground(QMTheme.surface)
         .listRowSeparatorTint(QMTheme.border)
     }
+    .toggleStyle(QMSwitchStyle())
     .scrollContentBackground(.hidden)
     .background(QMTheme.paper)
     .foregroundStyle(QMTheme.ink)

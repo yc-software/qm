@@ -204,6 +204,11 @@ describe("conversation pins self-API", async () => {
       actor: { externalId: "U9" },
       conversation: { kind: "dm", threadRef: SLACK_DM },
       origin: { kind: "human", messageTs: "1723497600.000100" },
+      surfaceOrigin: {
+        author: { surface: "slack", account: "persona:a", id: "U9" },
+        workspace: "T1",
+        audience: "internal",
+      },
       text: "the venue is booked for Sept 4",
     };
     await built.app.turn(slackTurn);
@@ -215,6 +220,11 @@ describe("conversation pins self-API", async () => {
     assert.equal(queued.length, 1, "the DM entry pin enqueues one native pin action");
     assert.deepEqual(queued[0]!.destination.pin, { messageTs: "1723497600.000100" });
     assert.equal(queued[0]!.destination.target, "D0PINCHAN");
+    assert.deepEqual(
+      queued[0]!.destination.account,
+      { id: "persona:a", workspace: "T1" },
+      "through the app the DM is with",
+    );
     await built.deliveries.ack(queued[0]!.id, Date.now());
 
     const noteRes = await call("POST", "/v1/pins", { text: "just a note" }, token);

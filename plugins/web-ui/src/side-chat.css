@@ -455,7 +455,8 @@
 }
 .side-chat-panel:not(.maximized) .user-row {
   align-items: stretch;
-  position: static;
+  position: relative;
+  top: auto;
 }
 .side-chat-panel:not(.maximized) .user-bubble > .pin-content {
   max-height: none;

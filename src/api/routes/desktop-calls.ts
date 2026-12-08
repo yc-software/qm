@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { answerDesktopCall, claimDesktopCall } from "../../surfaces/desktop-calls.ts";
+import { cleanDisplayName } from "../../identity/user-store.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, clientResultSchema, zodMessage } from "./turns.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const claimSchema = z.object({ desktopClientId: z.uuid(), name: z.string().trim().min(1).optional() });
+const claimSchema = z.object({ desktopClientId: z.uuid(), name: z.string().optional().transform(cleanDisplayName) });
 const resultSchema = claimSchema.extend({ result: clientResultSchema.shape.result });
 
 async function claim(ctx: ApiCtx): Promise<void> {

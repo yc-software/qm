@@ -1,3 +1,4 @@
+import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
@@ -75,7 +76,7 @@ import type { Tenant } from "../../tenants/context.ts";
 
 export interface OrchestratorInput extends Omit<
   TurnRequest,
-  "surface" | "actor" | "conversation" | "spawned" | "async"
+  "surface" | "actor" | "conversation" | "spawned" | "async" | "modelAccount"
 > {
   modelAccount?: ModelAccount;
   surface?: string;
@@ -122,6 +123,7 @@ export interface OrchestratorDeps {
   sessionSyscalls?: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -186,7 +188,10 @@ export interface OrchestratorDeps {
   personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
+  managedGroups?: Pick<
+    ManagedGroupDirectory,
+    "recognizes" | "members" | "membership" | "roster" | "withVersion" | "slackChannel"
+  >;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
@@ -196,6 +201,7 @@ export interface OrchestratorDeps {
   channelPolicy?: ChannelPolicyStore;
   replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
   decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 
@@ -219,6 +225,5 @@ export interface Orchestrator {
 }
 
 interface NextPromptSuggestion {
-  enabled: boolean;
   suggestion: string | null;
 }

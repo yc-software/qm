@@ -1,0 +1,14 @@
+diff --git a/test/format.test.js b/test/format.test.js
+new file mode 100644
+index 0000000..9d76000
+--- /dev/null
++++ b/test/format.test.js
+@@ -0,0 +1,8 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { formatDate } from "../src/lib/format.js";
++
++test("formatDate gives the calendar day in UTC", () => {
++  assert.equal(formatDate("2026-03-09T23:59:59Z"), "2026-03-09");
++  assert.equal(formatDate(new Date(Date.UTC(2025, 11, 31))), "2025-12-31");
++});

@@ -115,6 +115,10 @@ export interface SessionWatch {
   close(): void;
 }
 
+type RehomedRequest = Partial<
+  Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount">
+>;
+
 export interface RunStore {
   readonly maxClaims?: number;
 
@@ -149,6 +153,8 @@ export interface RunStore {
 
   noteTurnUserSeq(runId: string, seq: number): Promise<boolean>;
   markBotLimited(tenant: Tenant, runId: string): Promise<void>;
+  rehome(tenant: Tenant, runId: string, leaseToken: string, request: RehomedRequest): Promise<void>;
+  rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
@@ -184,7 +190,7 @@ export interface RunStore {
 
   activeSessionIds(): Promise<string[]>;
 
-  list(opts?: { limit?: number; threadRef?: string }): Promise<Run[]>;
+  list(opts?: { limit?: number; threadRef?: string; surface?: string }): Promise<Run[]>;
 
   reapExpired(opts?: {
     maxAgeMs?: number;

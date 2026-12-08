@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   completeClaudeLogin,
+  pollChatGPTLogin,
   refreshChatGPTTokens,
   refreshClaudeTokens,
+  startChatGPTLogin,
   startClaudeLogin,
 } from "../src/model/subscription-oauth.ts";
 
@@ -102,4 +104,60 @@ test("Claude refresh posts the refresh grant and keeps the old refresh token whe
   });
   assert.equal(tokens.accessToken, "cat-3");
   assert.equal(tokens.refreshToken, "crt-old");
+});
+
+test("ChatGPT device login is stateless across start, pending poll, approval, and denial", async (t) => {
+  let state: "pending403" | "pending404" | "slowDown" | "approved" | "denied" = "pending403";
+  const calls: Array<{ url: string; body: string }> = [];
+  const json = (status: number, value: unknown) =>
+    new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+  const access = jwt({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_9" } });
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, body: String(init?.body ?? "") });
+    if (url.endsWith("/api/accounts/deviceauth/usercode")) {
+      return json(200, { device_auth_id: "device-1", user_code: "ABCD-1234", interval: "5" });
+    }
+    if (url.endsWith("/api/accounts/deviceauth/token")) {
+      if (state === "pending403") return json(403, { error: { code: "deviceauth_authorization_pending" } });
+      if (state === "pending404") return json(404, {});
+      if (state === "slowDown") return json(400, { error: { code: "slow_down" } });
+      if (state === "denied") return json(400, { error: { code: "access_denied", message: "denied by user" } });
+      return json(200, { authorization_code: "code-1", code_verifier: "verifier-1" });
+    }
+    if (url.endsWith("/oauth/token")) {
+      return json(200, { access_token: access, refresh_token: "ref-1", expires_in: 3600 });
+    }
+    return json(404, {});
+  });
+
+  const prompt = await startChatGPTLogin();
+  assert.equal(prompt.deviceAuthId, "device-1");
+  assert.equal(prompt.userCode, "ABCD-1234");
+  assert.equal(prompt.verificationUrl, "https://auth.openai.com/codex/device");
+  assert.equal(prompt.intervalMs, 5000);
+
+  assert.equal(await pollChatGPTLogin("device-1", "ABCD-1234"), "pending");
+  state = "pending404";
+  assert.equal(await pollChatGPTLogin("device-1", "ABCD-1234"), "pending");
+  state = "slowDown";
+  assert.equal(await pollChatGPTLogin("device-1", "ABCD-1234"), "pending");
+
+  state = "approved";
+  const tokens = await pollChatGPTLogin("device-1", "ABCD-1234");
+  assert.notEqual(tokens, "pending");
+  assert.equal((tokens as { accessToken: string }).accessToken, access);
+  assert.equal((tokens as { refreshToken?: string }).refreshToken, "ref-1");
+  assert.equal((tokens as { accountId?: string }).accountId, "acct_9");
+  const exchange = calls.find((c) => c.url.endsWith("/oauth/token"));
+  assert.match(exchange?.body ?? "", /code_verifier=verifier-1/);
+  assert.match(exchange?.body ?? "", /deviceauth%2Fcallback/);
+
+  state = "denied";
+  await assert.rejects(pollChatGPTLogin("device-1", "ABCD-1234"), /denied by user/);
+});
+
+test("ChatGPT device login surfaces provider failures on start", async (t) => {
+  mockToken(t, 500, { error: "unavailable" });
+  await assert.rejects(startChatGPTLogin(), /chatgpt device login failed \(500\)/);
 });

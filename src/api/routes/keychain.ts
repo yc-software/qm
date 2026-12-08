@@ -7,7 +7,8 @@ import {
   type CredentialFile,
   type GrantMode,
 } from "../../credentials/keychain.ts";
-import { parseScopeId } from "../../types.ts";
+import { parseScopeId, wornOn } from "../../types.ts";
+import { personaWornBy } from "../../personas/persona-service.ts";
 import { actionApproved } from "../action-approval.ts";
 import { samePerson } from "../../directory/person.ts";
 import { approvalCardDestination } from "../../credentials/keychain-approval.ts";
@@ -374,9 +375,19 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
   const cronId = cronIdOf(capability.threadRef);
   const cron = cronId ? await app.getCron(cronId) : null;
   const dest = resolveCapabilityDestination(capability, undefined);
-  const requesterDestination =
+  const home =
     (dest.ok && dest.destination) || (cron?.ownerScopeId === capability.scopeId ? cron.destination : undefined);
   const originRun = capability.runId ? await deps.runs.get(capability.runId) : null;
+  const persona = cron
+    ? await personaWornBy(
+        { personas: app.personas, errors: deps.errors },
+        originRun?.request.personaId,
+        actorId,
+        capability.scopeId,
+        `a credential ask from cron ${cron.id}`,
+      )
+    : undefined;
+  const requesterDestination = home && persona ? wornOn(home, persona) : home;
   const requesterSeq = originRun && originRun.sessionId === capability.threadRef ? originRun?.turnUserSeq : null;
   const runRequest = originRun && originRun.sessionId === capability.threadRef ? originRun.request : undefined;
   const humanOrigin = runRequest?.origin.kind === "human" ? runRequest.origin : undefined;

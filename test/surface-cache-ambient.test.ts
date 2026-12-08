@@ -397,6 +397,27 @@ test("a message the direct path owns (ingested handled) is excluded from the amb
   }
 });
 
+test("the ambient judge answers to the name of the app the room belongs to", async () => {
+  const built = freshApp();
+  built.runtime.start();
+  try {
+    const container = "C-two-apps";
+    await built.app.setChannelPolicy(container, "", "U-admin", undefined, undefined, true);
+    const seen = (ts: string, account: string, name: string) => {
+      const source = { account, workspace: "T1", assistant: name };
+      const event = { container, ts, authorId: "U1", text: `note ${ts}`, createdAt: 1, source };
+      return built.app.ingestSurfaceEvents([event], "slack", { name, mentionId: name });
+    };
+    await seen("1.0", "default", "qm");
+    await seen("2.0", "persona:a", "ada");
+    const second = (rows: any[]) => rows.find((r) => r.prompt?.includes("note 2.0"));
+    const rows = await judged(built.ambientJudgments!, container, (rows) => Boolean(second(rows)));
+    assert.match(second(rows).prompt, /you are "qm"/);
+  } finally {
+    await built.runtime.stop();
+  }
+});
+
 test("a message that @mentions ANOTHER person (not the bot) is judged normally, never excluded", async () => {
   const built = freshApp();
   built.runtime.start();

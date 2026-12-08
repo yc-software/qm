@@ -124,7 +124,8 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
     const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
-    const { createConversation } = await vite.ssrLoadModule("/src/conversations.ts");
+    const { createConversation, approveFromPage } = await vite.ssrLoadModule("/src/conversations.ts");
+    document.addEventListener("keydown", approveFromPage);
     const { itemsToMessages, attachPendingApprovals } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const { transcriptModel } = await vite.ssrLoadModule("/src/model-options.ts");
     const { seedRuntimeConfig } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
@@ -307,6 +308,28 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
       await until(() => chat.state.resolvingApprovals.size === 0 && !!host.querySelector(".ac-card"));
       assert.match(chat.composer.state.error, /unavailable/i);
+    });
+    await t.test("command-enter approves from anywhere on the page, but not from another field", async () => {
+      pending = [{ ...approval, requestId: "k1" }];
+      decision = deferred<Response>();
+      mount();
+      await until(() => !!host.querySelector(".ac-card"));
+      const other = document.createElement("input");
+      document.body.append(other);
+      const press = (target: Element) =>
+        target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+      press(other);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(
+        requests.some((r) => r.path === "/api/approvals/k1"),
+        false,
+      );
+      other.remove();
+      press(document.body);
+      await until(() => requests.some((r) => r.path === "/api/approvals/k1"));
+      assert.deepEqual(requests.find((r) => r.path === "/api/approvals/k1")?.body, { approved: true, scope: "once" });
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
     });
     await t.test("one call on a card holding several can be approved on its own", async () => {
       pending = ["b1", "b2"].map((requestId) => ({ ...approval, requestId }));

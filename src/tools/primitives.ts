@@ -1,6 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
+import type { SideChatSourceEdit } from "../core/side-chat-edit.ts";
 import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
 import { rankedSkills } from "../skills/materialize.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
@@ -41,6 +42,7 @@ import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
+import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
 import type {
@@ -56,6 +58,7 @@ import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } fr
 import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
 import { appUrlOf } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
+import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
@@ -77,6 +80,7 @@ import {
 import { brainRefused, providerRef } from "../memory/provider-router.ts";
 import {
   forgetFacts,
+  problemLine,
   withProviders,
   writeFacts,
   type MemoryForget,
@@ -215,7 +219,9 @@ export type AttachResult = { ok: true; files: AttachedFileMeta[]; staged: number
 export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) => Promise<AttachResult>;
 
 export interface ToolContext extends SurfaceToolDeps {
+  autoPilot?: AutoPilot;
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
+  editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
   selfApi?: SelfApiCall;
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;
@@ -270,7 +276,7 @@ export interface ToolContext extends SurfaceToolDeps {
     q: string,
     limit?: number,
     scope?: ScopeId,
-  ): Promise<{ hits: string[]; problems: MemoryProviderProblem[] } | null>;
+  ): Promise<{ hits: string[]; replayHits?: string[]; problems: MemoryProviderProblem[] } | null>;
   memoryRead(scope?: ScopeId): Promise<string | null>;
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
@@ -577,6 +583,7 @@ export interface ToolContextDeps {
   monitorBroker?: MonitorBroker;
   control?: ControlService;
   controlClaims?: CapabilityClaims;
+  inInternalRoom?: () => Promise<boolean>;
   webhookPublicUrl?: string;
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
@@ -585,6 +592,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -704,6 +712,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     return run(deps.control, deps.controlClaims);
   }
 
+  async function assertInternalRoom(action: string): Promise<void> {
+    const check =
+      deps.inInternalRoom ??
+      (deps.control && deps.controlClaims ? () => deps.control!.inInternalRoom(deps.controlClaims!) : undefined);
+    if (check && !(await check())) throw new Error(`${action} requires an all-internal conversation`);
+  }
+
   function surfaceOp<R>(run: (surface: SurfaceToolDeps) => Promise<R>): Promise<R | { ok: false; message: string }> {
     if (!deps.surface) return Promise.resolve({ ok: false, message: SURFACE_UNAVAILABLE_MESSAGE });
     return run(deps.surface);
@@ -792,7 +807,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const stageCredentials = (...args: Parameters<typeof materializeCredentials>) =>
     tracePhase("exec.credentials", () => materializeCredentials(...args));
 
-  return {
+  const context: ToolContext = {
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
@@ -1058,7 +1073,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const { handle } = await machine(sandboxId);
           await withAbort(() => deps.sandbox.writeFile(handle, path, parked.text), signal);
           return {
-            content: `[copied the full output (${parked.text.length} chars) to ${path} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
+            content: `[copied the full output (${parked.text.length} chars) to ${posixJoin(handle.rootDir, path)} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
             sourceScopeId: writableScopeId,
           };
         }
@@ -1131,6 +1146,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {
+      await assertInternalRoom("publishing apps");
       if (input.share !== undefined || input.public !== undefined)
         throw new Error("publish does not accept sharing options; use apps action share to change access");
       const owner: ScopeId = scopeId("personal", deps.createdBy);
@@ -1150,12 +1166,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error("publish directory must stay inside the workspace — no .. path segments");
       }
       if (!effectiveEntrypoint && input.sandboxId !== undefined) await accessSandbox(input.sandboxId);
-      const files: DeployFile[] = effectiveEntrypoint
-        ? filesUnder(await collectTree(deps.sandbox, (await machine(input.sandboxId)).handle, input.dir), input.dir)
+      const source = effectiveEntrypoint ? (await machine(input.sandboxId)).handle : undefined;
+      const files: DeployFile[] = source
+        ? filesUnder(await collectTree(deps.sandbox, source, input.dir), input.dir)
         : [];
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
+      const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
+      if (reviewed && !reviewed.reviewed)
+        throw new Error(
+          `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
+        );
       const authEnv = effectiveEntrypoint
         ? Object.assign(
             {},
@@ -1207,6 +1229,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async setAppPublic(id: string, isPublic: boolean) {
+      if (deps.controlClaims && !carriesPersonAuthority(deps.controlClaims))
+        throw new Error("changing an app's public link needs its owner's authority");
+      await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };
@@ -1225,8 +1250,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               report,
             }));
       if (!search) return null;
-      const { value: hits, problems } = await withProviders("search", search);
-      return hits === null ? null : { hits: hits ?? [], problems };
+      const { value, problems } = await withProviders("search", search);
+      return value === null ? null : { ...(value ?? { hits: [] }), problems };
     },
 
     async memoryRead(scope?: ScopeId): Promise<string | null> {
@@ -1507,6 +1532,25 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ? deps.attach(files, sandboxId)
         : Promise.resolve({ ok: false as const, message: ATTACH_UNAVAILABLE_MESSAGE }),
   };
+  if (deps.autoPilot)
+    context.autoPilot = createAutoPilot({
+      ...deps.autoPilot,
+      actorId: deps.createdBy,
+      run: async (sandboxId) => {
+        const { handle } = await machine(sandboxId);
+        return (command) => deps.sandbox.run(handle, command);
+      },
+      collect: async (dir, sandboxId) =>
+        filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
+      ownNotebook: async () => (await context.memoryRead()) ?? "",
+      searchMemory: async (query, limit) => {
+        const found = await context.memorySearch(query, limit);
+        if (!found) throw new Error("memory is not available on this turn");
+        if (found.problems.length) throw new Error(found.problems.map(problemLine).join("; "));
+        return found.hits;
+      },
+    });
+  return context;
 }
 
 const ATTACH_UNAVAILABLE_MESSAGE =

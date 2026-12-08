@@ -1,10 +1,13 @@
 import { perTenant } from "../tenants/cache.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
+import { orgScope } from "../config.ts";
 import { decryptSecret, encryptSecret, type SecretKey } from "../connectors/connector-client-store.ts";
 import { createEncryptedSecretStore, deleteReplacedSecrets, type SecretStore } from "../credentials/secret-store.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { parseScopeId, scopeId, type ScopeId, scopeLabel } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
 import { errMessage } from "../util/errors.ts";
+import { trimTrailing } from "../util/text.ts";
 import {
   isPrivateHost,
   MEMORY_PROVIDER_ID,
@@ -16,13 +19,9 @@ import type { MemoryCapturePolicy, MemoryProviderRoute } from "./provider-router
 export const MEMORY_REGISTRY_TABLE = "memory_registry";
 const RECORD_ID = "org";
 
-const BRAIN_PRESETS = {
-  "gbrain-v1": {
-    read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars", pagesTool: "query" },
-    write: { tool: "memory_write", factsArg: "facts", idempotencyArg: "idempotency_key" },
-    forget: { tool: "forget_fact", idempotencyArg: "request_id" },
-  },
-} as const;
+const PERSONAL_PRESET = "gbrain-v1";
+const SCOPE_PRESET = "gbrain-scope-v5";
+const knownPreset = (preset: unknown): preset is string => preset === PERSONAL_PRESET || preset === SCOPE_PRESET;
 
 export interface RegistryBrain {
   id: string;
@@ -40,6 +39,7 @@ interface RegistryBinding {
   id: string;
   brain: string;
   scope: ScopeId;
+  sourceId?: string;
   capture: Exclude<MemoryCapturePolicy, "automatic">;
   recall: boolean;
   failOpen: boolean;
@@ -49,7 +49,7 @@ interface RegistryBinding {
 }
 
 export interface MemoryRegistry {
-  schema: 1 | 2;
+  schema: 1 | 2 | 3;
   memberBrains?: boolean;
   brains: RegistryBrain[];
   bindings: RegistryBinding[];
@@ -81,20 +81,37 @@ export class MemoryRegistryError extends Error {
 const invalid = (message: string) => new MemoryRegistryError(400, message);
 const conflict = (message: string) => new MemoryRegistryError(409, message);
 
-function presetOf(brain: Pick<RegistryBrain, "preset">) {
-  return Object.hasOwn(BRAIN_PRESETS, brain.preset)
-    ? BRAIN_PRESETS[brain.preset as keyof typeof BRAIN_PRESETS]
-    : undefined;
-}
-
-function isPersonalScope(scope: string): boolean {
+function bindingOptions(
+  brain: RegistryBrain,
+  scope: string,
+  capture: unknown,
+  sourceId: unknown,
+): Pick<RegistryBinding, "capture" | "sourceId"> {
   const { kind, ref } = parseScopeId(scope);
-  return scope === "personal" || (kind === "personal" && ref.length > 0);
+  if (brain.preset === SCOPE_PRESET) {
+    if (
+      scope !== "org" &&
+      scope !== orgScope() &&
+      !((kind === "channel" || kind === "group" || kind === "team") && ref.trim() && !ref.includes("*"))
+    )
+      throw invalid("a scope brain serves the org or one concrete channel, group or team scope");
+    if (capture !== "off") throw invalid('a scope brain requires capture "off"');
+    if (typeof sourceId !== "string" || sourceId.length > 32 || !isDnsLabel(sourceId))
+      throw invalid("sourceId must be 1–32 lowercase letters or digits with optional interior hyphens");
+    return { capture, sourceId };
+  }
+  if (sourceId !== undefined) throw invalid("sourceId is only available on a scope brain");
+  if (scope !== "personal" && !(kind === "personal" && ref.length > 0))
+    throw invalid(`${scope} isn't a personal scope (brain ${brain.id} serves personal memory)`);
+  if (brain.owner && scope !== scopeId("personal", brain.owner))
+    throw invalid(`brain ${brain.id} belongs to ${brain.owner} and serves only their own personal memory`);
+  if (capture === "automatic")
+    throw invalid('automatic capture into a brain isn\'t available yet; use "off" or "explicit"');
+  if (capture !== "off" && capture !== "explicit") throw invalid('capture must be "off" or "explicit"');
+  return { capture };
 }
 
-function brainConfig(brain: RegistryBrain, bindings: readonly RegistryBinding[], clientSecret: string) {
-  const preset = presetOf(brain)!;
-  const { pagesTool, ...read } = preset.read;
+function brainProvider(brain: RegistryBrain, clientSecret: string) {
   const credentials = { clientIdEnv: "QM_BRAIN_CLIENT_ID", clientSecretEnv: "QM_BRAIN_CLIENT_SECRET" };
   const config = parseMemoryProviderConfig(
     JSON.stringify({
@@ -105,35 +122,35 @@ function brainConfig(brain: RegistryBrain, bindings: readonly RegistryBinding[],
           url: brain.url,
           timeoutMs: brain.timeoutMs,
           attestActor: true,
-          read: { ...read, ...credentials },
-          write: { ...preset.write, ...credentials },
+          read: { tool: "memory_recall", queryArg: "query", maxCharsArg: "max_chars", ...credentials },
+          ...(brain.preset === PERSONAL_PRESET
+            ? { write: { tool: "memory_write", factsArg: "facts", idempotencyArg: "idempotency_key", ...credentials } }
+            : {}),
         },
       ],
-      routes: bindings.map((binding) => ({
-        provider: brain.id,
-        scopes: [binding.scope],
-        capture: binding.capture,
-        recall: binding.recall,
-        failOpen: binding.failOpen,
-        label: binding.label,
-      })),
+      routes: [],
     }),
     { QM_BRAIN_CLIENT_ID: brain.auth.clientId, QM_BRAIN_CLIENT_SECRET: clientSecret },
   )!;
-  return {
-    ...config,
-    providers: config.providers.map((provider) =>
-      provider.type === "mcp"
-        ? { ...provider, read: { ...provider.read, pagesTool }, forget: { ...preset.forget, auth: provider.read.auth } }
-        : provider,
-    ),
-  };
+  const provider = config.providers[0]!;
+  if (provider.type !== "mcp") throw invalid("registry brains must be MCP providers");
+  return brain.preset === SCOPE_PRESET
+    ? { ...provider, scopeRead: true as const }
+    : {
+        ...provider,
+        read: { ...provider.read, pagesTool: "query" },
+        forget: { tool: "forget_fact", idempotencyArg: "request_id", auth: provider.read.auth },
+      };
 }
 
 export function readRegistry(value: unknown): MemoryRegistry {
   if (value === null || value === undefined) return EMPTY_MEMORY_REGISTRY;
   const record = value as Partial<MemoryRegistry>;
-  if ((record.schema !== 1 && record.schema !== 2) || !Array.isArray(record.brains) || !Array.isArray(record.bindings))
+  if (
+    (record.schema !== 1 && record.schema !== 2 && record.schema !== 3) ||
+    !Array.isArray(record.brains) ||
+    !Array.isArray(record.bindings)
+  )
     throw conflict("the memory registry record has a shape this QM build doesn't know");
   return record as MemoryRegistry;
 }
@@ -143,17 +160,39 @@ function brainBlock(
   record: MemoryRegistry,
   overlayIds: ReadonlySet<string>,
 ): RegistryDisabledCode | undefined {
-  if (!presetOf(brain)) return "preset_unknown";
+  if (brain.preset === SCOPE_PRESET && (record.schema !== 3 || brain.owner !== undefined)) return "invalid_config";
   if (brain.owner && !memberBrainsOn(record)) return "member_brains_off";
   if (overlayIds.has(brain.id)) return "id_taken";
-  if (!brain.auth.clientSecretEnc) return "secret_missing";
+  if (!brain.auth?.clientSecretEnc) return "secret_missing";
   return undefined;
 }
 
 export interface RegistryContext {
   overlayIds: ReadonlySet<string>;
+  overlayClients?: ReadonlySet<string>;
   key: SecretKey;
   secrets?: SecretStore;
+}
+
+function clientKey(url: string, clientId: string): string {
+  const endpoint = URL.parse(url);
+  if (!endpoint) return "";
+  endpoint.hostname = trimTrailing(endpoint.hostname, (ch) => ch === ".");
+  return JSON.stringify([endpoint.origin, clientId]);
+}
+
+function registeredClients(record: MemoryRegistry, overlayClients?: ReadonlySet<string>) {
+  const personal = new Set(overlayClients);
+  const scoped = new Set<string>();
+  for (const brain of record.brains)
+    (brain.preset === SCOPE_PRESET ? scoped : personal).add(clientKey(brain.url, brain.auth?.clientId));
+  return { personal, scoped };
+}
+
+function checkClient(brain: RegistryBrain, clients: ReturnType<typeof registeredClients>): void {
+  const opposite = brain.preset === SCOPE_PRESET ? clients.personal : clients.scoped;
+  if (opposite.has(clientKey(brain.url, brain.auth.clientId)))
+    throw conflict("personal and scope brains must use distinct OAuth clients on the same origin");
 }
 
 async function openBrainSecrets(
@@ -163,7 +202,8 @@ async function openBrainSecrets(
   const opened = new Map<string, string | Error>();
   if (!secrets) return opened;
   await Promise.all(
-    record.brains.map(async ({ auth: { clientSecretEnc } }) => {
+    record.brains.map(async ({ auth }) => {
+      const clientSecretEnc = auth?.clientSecretEnc;
       if (!clientSecretEnc) return;
       try {
         opened.set(clientSecretEnc, await secrets.get(clientSecretEnc));
@@ -177,12 +217,13 @@ async function openBrainSecrets(
 
 export function resolveMemoryRegistry(
   record: MemoryRegistry,
-  { overlayIds, key }: RegistryContext,
+  { overlayIds, overlayClients, key }: RegistryContext,
   opened?: ReadonlyMap<string, string | Error>,
 ): { config: MemoryProviderConfig; disabled: DisabledRegistryRoute[] } {
   const config: MemoryProviderConfig = { providers: [], routes: [] };
   const disabled: DisabledRegistryRoute[] = [];
   const brains = new Map(record.brains.map((brain) => [brain.id, brain]));
+  const clients = registeredClients(record, overlayClients);
   const served = new Set<string>();
   for (const binding of record.bindings) {
     const brain = brains.get(binding.brain);
@@ -200,8 +241,17 @@ export function resolveMemoryRegistry(
       disable("invalid_config", `brain ${binding.brain} isn't registered`);
       continue;
     }
-    if (!isPersonalScope(binding.scope)) {
-      disable("invalid_config", `${binding.scope} isn't a personal scope`);
+    if (!knownPreset(brain.preset)) {
+      disable("preset_unknown");
+      continue;
+    }
+    try {
+      bindingOptions(brain, binding.scope, binding.capture, binding.sourceId);
+      if (typeof binding.recall !== "boolean" || typeof binding.failOpen !== "boolean")
+        throw invalid("recall and failOpen must be booleans");
+      checkClient(brain, clients);
+    } catch (error) {
+      disable("invalid_config", errMessage(error));
       continue;
     }
     const code = brainBlock(brain, record, overlayIds);
@@ -222,10 +272,18 @@ export function resolveMemoryRegistry(
       continue;
     }
     try {
-      const resolved = brainConfig(brain, [binding], clientSecret);
-      if (!served.has(brain.id)) config.providers.push(...resolved.providers);
+      if (!served.has(brain.id)) config.providers.push(brainProvider(brain, clientSecret));
       served.add(brain.id);
-      config.routes.push(...resolved.routes);
+      config.routes.push({
+        provider: brain.id,
+        scopes: [binding.scope],
+        capture: binding.capture,
+        recall: binding.recall,
+        manage: false,
+        failOpen: binding.failOpen,
+        label: binding.label,
+        ...(binding.sourceId === undefined ? {} : { sourceId: binding.sourceId }),
+      });
     } catch (error) {
       disable("invalid_config", errMessage(error));
     }
@@ -278,14 +336,17 @@ export function putBrain(
   const existing = record.brains.find((brain) => brain.id === id);
   const brainOwner = existing ? existing.owner : owner;
   const preset = body.preset ?? existing?.preset;
-  if (typeof preset !== "string" || !presetOf({ preset }))
-    throw invalid(`preset must be one of: ${Object.keys(BRAIN_PRESETS).join(", ")}`);
+  if (!knownPreset(preset)) throw invalid(`preset must be one of: ${PERSONAL_PRESET}, ${SCOPE_PRESET}`);
+  if (preset === SCOPE_PRESET && (brainOwner !== undefined || body.owner !== undefined))
+    throw invalid("a scope brain cannot have a personal owner");
+  if (existing && existing.preset !== preset && record.bindings.some((binding) => binding.brain === id))
+    throw conflict("delete the brain's bindings before changing its preset");
   const url = text(body.url ?? existing?.url, "url");
   publicUrl(url);
   const clientSecret = body.clientSecret === undefined ? undefined : nonBlank(body.clientSecret, "clientSecret");
   if (clientSecret !== undefined && (body.url === undefined || body.url === null))
     throw invalid("a request that sets clientSecret must restate url, so the secret goes only to a url it names");
-  const kept = url === existing?.url ? existing.auth.clientSecretEnc : undefined;
+  const kept = url === existing?.url && existing.preset === preset ? existing.auth.clientSecretEnc : undefined;
   const clientSecretEnc =
     clientSecret === undefined ? kept : (change.clientSecretRef ?? encryptSecret(clientSecret, change.key));
   const timeoutMs = body.timeoutMs ?? existing?.timeoutMs;
@@ -303,22 +364,23 @@ export function putBrain(
     updatedAt: change.now,
     updatedBy: change.actor,
   };
+  checkClient(brain, registeredClients(record, change.overlayClients));
   try {
-    brainConfig(brain, [], clientSecret ?? "unset");
+    brainProvider(brain, clientSecret ?? "unset");
   } catch (error) {
     throw invalid(errMessage(error));
   }
-  return {
+  return versioned({
     ...record,
     brains: existing ? record.brains.map((entry) => (entry.id === id ? brain : entry)) : [...record.brains, brain],
-  };
+  });
 }
 
 export function deleteBrain(record: MemoryRegistry, id: string): MemoryRegistry {
   if (!record.brains.some((brain) => brain.id === id)) throw new MemoryRegistryError(404, `no brain ${id}`);
   const bound = record.bindings.find((binding) => binding.brain === id);
   if (bound) throw conflict(`brain ${id} still serves binding ${bound.id}; delete it first`);
-  return { ...record, brains: record.brains.filter((brain) => brain.id !== id) };
+  return versioned({ ...record, brains: record.brains.filter((brain) => brain.id !== id) });
 }
 
 export function putBinding(record: MemoryRegistry, id: string, input: unknown, change: RegistryChange): MemoryRegistry {
@@ -330,26 +392,30 @@ export function putBinding(record: MemoryRegistry, id: string, input: unknown, c
   const brain = record.brains.find((entry) => entry.id === brainId);
   if (!brain) throw new MemoryRegistryError(404, `no brain ${String(brainId)}`);
   const scope = text(body.scope ?? existing?.scope, "scope");
-  if (!isPersonalScope(scope))
-    throw invalid(`brain ${brain.id} serves personal memory: bind the kind personal or one member's personal scope`);
-  if (brain.owner && scope !== scopeId("personal", brain.owner))
-    throw invalid(`brain ${brain.id} belongs to ${brain.owner} and serves only their own personal memory`);
-  const capture = body.capture ?? existing?.capture ?? "off";
-  if (capture === "automatic")
-    throw invalid('automatic capture into a brain isn\'t available yet; use "off" or "explicit"');
-  if (capture !== "off" && capture !== "explicit") throw invalid('capture must be "off" or "explicit"');
+  const capture =
+    brain.preset === SCOPE_PRESET && body.capture === null ? null : (body.capture ?? existing?.capture ?? "off");
+  const options = bindingOptions(
+    brain,
+    scope,
+    capture,
+    body.sourceId === undefined && existing?.brain === brain.id ? existing.sourceId : body.sourceId,
+  );
   const twin = record.bindings.find(
     (binding) =>
       binding.id !== id &&
       binding.brain === brain.id &&
-      (binding.scope === scope || binding.scope === "personal" || scope === "personal"),
+      (binding.scope === scope ||
+        binding.scope === "personal" ||
+        scope === "personal" ||
+        (binding.scope === "org" && scope === orgScope()) ||
+        (scope === "org" && binding.scope === orgScope())),
   );
   if (twin) throw conflict(`${scopeLabel(twin.scope)} is already bound to brain ${brain.id} by binding ${twin.id}`);
   const binding: RegistryBinding = {
     id,
     brain: brain.id,
     scope,
-    capture,
+    ...options,
     recall: flag(body.recall, "recall", existing?.recall ?? true),
     failOpen: flag(body.failOpen, "failOpen", existing?.failOpen ?? true),
     label: text(body.label ?? existing?.label ?? brain.label, "label"),
@@ -432,7 +498,7 @@ export function putMemberBrain(
     Object.keys(body).every((key) => body[key] === stored[key])
   )
     return record;
-  const defaults = existing ? {} : { preset: "gbrain-v1", label: "Personal memory" };
+  const defaults = existing ? {} : { preset: PERSONAL_PRESET, label: "Personal memory" };
   const withBrain = putBrain(record, id, { ...defaults, ...body }, change, owner);
   return withBrain.bindings.some((binding) => binding.id === id)
     ? withBrain
@@ -443,11 +509,11 @@ export function deleteMemberBrain(record: MemoryRegistry, owner: string): Memory
   const id = memberBrainId(owner);
   if (!record.brains.some((brain) => brain.id === id && brain.owner === owner))
     throw new MemoryRegistryError(404, "you have no brain connected");
-  return {
+  return versioned({
     ...record,
     brains: record.brains.filter((brain) => brain.id !== id),
     bindings: record.bindings.filter((binding) => binding.brain !== id),
-  };
+  });
 }
 
 export function setMemberBrains(record: MemoryRegistry, input: unknown): MemoryRegistry {
@@ -473,10 +539,10 @@ export function redactBrain({ auth, ...rest }: RegistryBrain) {
   return { ...rest, auth: { clientId: auth.clientId, hasClientSecret: !!auth.clientSecretEnc } };
 }
 
-const versioned = (record: MemoryRegistry): MemoryRegistry => ({
-  ...record,
-  schema: record.brains.some((brain) => brain.owner) ? 2 : 1,
-});
+function versioned(record: MemoryRegistry): MemoryRegistry {
+  if (record.brains.some((brain) => brain.preset === SCOPE_PRESET)) return { ...record, schema: 3 };
+  return { ...record, schema: record.brains.some((brain) => brain.owner) ? 2 : 1 };
+}
 
 const brainSecretName = (id: string) => `memory-brains/${id}`;
 
@@ -507,6 +573,15 @@ export function createMemoryRegistryStore(opts: {
   const secrets = opts.secrets ?? createEncryptedSecretStore(opts.key);
   const ctx: RegistryContext = {
     overlayIds: new Set(opts.overlay?.providers.map(({ id }) => id) ?? []),
+    overlayClients: new Set(
+      opts.overlay?.providers.flatMap((provider) =>
+        provider.type === "mcp" && provider.attestActor
+          ? [provider.read, provider.write, provider.forget].flatMap((op) =>
+              op ? [clientKey(provider.url, op.auth.clientId)] : [],
+            )
+          : [],
+      ),
+    ),
     key: opts.key,
     secrets,
   };

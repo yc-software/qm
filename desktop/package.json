@@ -1,7 +1,7 @@
 {
   "name": "qm-desktop",
   "productName": "QM",
-  "version": "0.1.10",
+  "version": "0.1.13",
   "private": true,
   "type": "module",
   "main": "main.mjs",
@@ -11,7 +11,8 @@
     "package": "node package.mjs",
     "package:release": "node package.mjs --release",
     "test:electron": "electron test/navigation.electron.mjs",
-    "test:runtime": "electron test/runtime.electron.mjs"
+    "test:runtime": "electron test/runtime.electron.mjs",
+    "test:meetings": "electron test/meetings.electron.mjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",

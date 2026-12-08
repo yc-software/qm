@@ -266,6 +266,8 @@ async function userCanvasScript(ctx: ApiCtx): Promise<void> {
   const site = req.headers["sec-fetch-site"];
   if (site !== undefined && site !== "same-origin")
     return sendJson(res, 403, { error: "forbidden", message: "cross-origin request refused" });
+  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker")
+    return sendJson(res, 403, { error: "forbidden", message: "service worker script request refused" });
   const canvas = await userCanvasOf(ctx);
   if (!canvas) return;
   if (String(canvas.rev) !== url.searchParams.get("rev")) return sendJson(res, 409, { error: "stale_revision" });

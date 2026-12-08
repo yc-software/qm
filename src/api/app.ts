@@ -5,6 +5,7 @@ import { createAppHelpers } from "./app-helpers.ts";
 import { createAmbientHelpers } from "./app-ambient.ts";
 import { createTurnMethods } from "./app-turn.ts";
 import { createSessionMethods } from "./app-sessions.ts";
+import { createParticipantMethods } from "./app-participants.ts";
 import { createMessagingMethods } from "./app-messaging.ts";
 import { createAppMethods } from "./app-published-apps.ts";
 import { createSkillMethods } from "./app-skills.ts";
@@ -26,6 +27,7 @@ export function createApp(deps: AppDeps): App {
     personaHandover: deps.personaHandover,
     ...createTurnMethods(deps, helpers, ambient),
     ...createSessionMethods(deps, helpers),
+    ...createParticipantMethods(deps, helpers),
     ...createMessagingMethods(deps, helpers, ambient, app),
     ...createAppMethods(deps, helpers),
     ...createSkillMethods(deps, helpers),

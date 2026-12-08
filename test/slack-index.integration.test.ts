@@ -399,6 +399,7 @@ async function fixture(
     allowFrom?: string[];
     denyMessage?: string;
     coreSingleton?: boolean;
+    personaApp?: string;
     externalAccess?: import("../src/slack/external-access.ts").ExternalSlackAccess;
   } = {},
 ) {
@@ -415,6 +416,7 @@ async function fixture(
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
         ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
         ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
+        ...(options.personaApp ? { accountId: `persona:${options.personaApp}`, personaId: options.personaApp } : {}),
       },
       core,
       TENANT,
@@ -666,6 +668,8 @@ test("a DM becomes one scoped live turn and one Slack reply", async () => {
   }
 });
 
+const ADA_ICON = { kind: "emoji" as const, value: "🎨" };
+
 test("a DM reply wearing a persona posts under its name and icon", async () => {
   const f = await fixture();
   try {
@@ -683,6 +687,23 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
         elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
       });
     }
+  } finally {
+    await f.stop();
+  }
+});
+
+test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
+  const f = await fixture({ personaApp: "p1", webUiPublicUrl: "https://claw.example.dev" });
+  try {
+    f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada", icon: ADA_ICON } };
+    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
+    const [reply] = f.client.posts;
+    assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
+    f.core.headerPinScopes.add("channel:C1");
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.1" }, "Ev-ada-join");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(f.client.posts.length, 1);
+    assert.equal(f.client.pinnedByChannel.get("C1"), undefined);
   } finally {
     await f.stop();
   }
@@ -1326,8 +1347,8 @@ test("an unaddressed top-level channel message is mirrored but never becomes a t
   }
 });
 
-test("a group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
-  const f = await fixture();
+test("a persona app's group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
+  const f = await fixture({ personaApp: "p1" });
   try {
     f.client.channelsById.set("G1", { id: "G1", name: "", is_member: true, is_private: true, is_mpim: true });
     f.client.membersByChannel.set("G1", ["U1", "U2", "UBOT"]);

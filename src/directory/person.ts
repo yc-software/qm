@@ -115,9 +115,25 @@ export function samePerson(a: string | null | undefined, b: string | null | unde
   return key !== "" && key === personKey(b);
 }
 
+export function hasAllPeople(presentIds: readonly string[], requiredIds: readonly string[]): boolean {
+  if (!requiredIds.length) return false;
+  const present = new Set(presentIds.map(personKey).filter(Boolean));
+  return requiredIds.every((id) => {
+    const key = personKey(id);
+    return key !== "" && present.has(key);
+  });
+}
+
 export interface RosterPerson {
   principalId?: string;
   slackId?: string;
+}
+
+export function directorySlackId(member: RosterPerson | undefined): string | undefined {
+  if (member?.slackId) return member.slackId;
+  if (member?.principalId && !member.principalId.includes("@") && !member.principalId.includes(":"))
+    return member.principalId;
+  return undefined;
 }
 
 export function personKeys(member: RosterPerson | null | undefined, rawId: string): Set<string> {

@@ -51,27 +51,28 @@ export function createPostgresMap<T>(
   pg: PgPool,
   table: string,
   indexedFields: readonly Extract<keyof T, string>[] = [],
-  { tenanted = true }: { tenanted?: boolean } = {},
+  { tenanted = true, versioned = true }: { tenanted?: boolean; versioned?: boolean } = {},
 ): DurableMap<T> {
   assertTableName(table);
   const key = tenanted ? "tenant_id, id" : "id";
+  const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
      ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = ${VERSIONS_TABLE}.v + 1`;
   async function withBump<R>(fn: (client: PoolClient) => Promise<R>): Promise<R> {
     return withPgTransaction(await pg.pool(), async (client) => {
-      if (tenanted) await client.query(bumpSql);
+      if (trackVersion) await client.query(bumpSql);
       return fn(client);
     });
   }
   const CACHE_MAX_AGE_MS = 15_000;
   const caches = perTenant<{ last?: { v: string; fetchedAt: number; entries: Array<[string, T]> } }>(() => ({}));
   async function version(): Promise<string> {
-    if (!tenanted) return randomUUID();
+    if (!trackVersion) return randomUUID();
     const vRows = await pg.q(`SELECT v FROM ${VERSIONS_TABLE} WHERE tbl = '${table}'`);
     return vRows.length ? String(vRows[0]!.v) : "";
   }
   async function snapshot(): Promise<Array<[string, T]>> {
-    if (!tenanted) {
+    if (!trackVersion) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
       return rows.map((row) => [row.id as string, row.json as T]);
     }

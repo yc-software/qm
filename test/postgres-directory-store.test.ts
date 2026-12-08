@@ -488,6 +488,9 @@ test("pg directory: an unknown group roster clears the previous membership", { s
   );
   assert.equal(await store.groupMembership("G-one", "U-old-one"), false);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G-one"), []);
+  assert.equal(await store.rosterCoversAudience("G-one", "group"), false);
+  assert.equal(await store.rosterCoversAudience("G-two", "group"), true);
+  assert.equal(await store.rosterCoversAudience("G-unlisted", "group"), undefined);
   assert.equal(await store.groupMembership("G-two", "U-old-two"), false);
   assert.equal(await store.groupMembership("G-two", "U-new-two"), true);
   assert.equal(await store.groupMembership("G-new", "U-new"), false);
@@ -497,12 +500,18 @@ test("pg directory: group observations are ordered per room", { skip }, async ()
   const store = createPostgresDirectoryStore(testDatabaseUrl());
   const group = "G-fresh";
   await store.upsertGroup(group, ["U-one"], "slack", 100);
+  assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 50), true);
+  assert.equal(await store.upsertGroup(group, ["U-two"], "slack", 100), false);
+  assert.equal(await store.rosterCoversAudience(group, "group"), false);
   await store.upsertGroup(group, undefined, "slack", 300);
+  assert.equal(await store.upsertGroup(group, undefined, "slack", 300), true);
+  assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 300), false);
   await store.upsertGroup(group, ["U-one"], "slack", 200);
   await store.replaceGroups([{ groupId: group, principalId: "U-one" }], 250);
   assert.deepEqual(await store.rosterPrincipalIds("group", group), []);
   assert.equal(await store.groupMembership(group, "U-one"), false);
   await store.replaceGroups([], 400);
+  assert.equal(await store.upsertGroup("partner-chat:1:group:88", undefined, "partner-chat", 350), true);
   await store.upsertGroup(group, ["U-one"], "slack", 350);
   assert.equal(await store.groupMember(group, "U-one"), false);
   await store.upsertGroup(group, ["U-two"], "slack", 450);

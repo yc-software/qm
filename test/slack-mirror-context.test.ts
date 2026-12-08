@@ -552,3 +552,19 @@ test("explicit live reads reject truncated threads instead of returning an unusa
   };
   await assert.rejects(read(client, "C1", "1.0", undefined, false, true), /thread exceeds the history limit/);
 });
+
+test("a reply another of the deployment's bots wrote is not read back as this bot's own", async () => {
+  const f = fixture();
+  await f.cache.ingest([
+    { container: "C7", ts: "1", text: "root <@UADA>", authorId: "U1", mentionsSelf: true },
+    { container: "C7", ts: "2", sub: "1", text: "on it", botId: "BADA", bot: true, self: true },
+  ]);
+  const { raw } = await createSlackHistoryReader({ core: f.core, ids, directory, ...allow })({}, "C7", "1", "3");
+  assert.deepEqual(
+    raw.map((m) => [m.user, m.bot_id]),
+    [
+      ["U1", undefined],
+      [undefined, "BADA"],
+    ],
+  );
+});

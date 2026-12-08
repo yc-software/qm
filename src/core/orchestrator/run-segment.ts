@@ -1,6 +1,7 @@
 import { assignedGoal, type GoalRecord, openGoal } from "../../agent/goal.ts";
 import type { MemoryProviderOutcome } from "../../memory/memory-service.ts";
 import { memoryRecallDelta } from "../../memory/recall-delta.ts";
+import { renderRecall } from "../../memory/cross-scope.ts";
 import { goalView } from "../../runs/turn-stream.ts";
 import type { SessionWriter } from "../../sessions/session-store.ts";
 import { createSwarmGoalInbox, type openSwarmMailbox } from "../../swarms/swarm-goal-inbox.ts";
@@ -17,11 +18,13 @@ export function segmentEnvironment(segment: {
   history: Item[];
   memoryView: { held: Parameters<typeof memoryRecallDelta>[2]; heldMessages?: Parameters<typeof memoryRecallDelta>[6] };
   context: {
-    memoryLabels: Parameters<typeof memoryRecallDelta>[3];
+    memoryLabels: ReadonlyMap<string, string>;
     remember(scope: ScopeId, sources?: readonly ScopeId[]): void;
   };
   recallOutcomes: MemoryProviderOutcome[];
   rosterMembers: Parameters<typeof membershipEvent>[0];
+  screenedPeople: Parameters<typeof membershipEvent>[3];
+  rosterHistory: Item[];
   rawEntries: Item[];
   session: Session;
   deps: OrchestratorDeps;
@@ -46,6 +49,8 @@ export function segmentEnvironment(segment: {
     context,
     recallOutcomes,
     rosterMembers,
+    screenedPeople,
+    rosterHistory,
     rawEntries,
     session,
     deps,
@@ -61,8 +66,12 @@ export function segmentEnvironment(segment: {
     promptDelta,
     clientSurfaceNote,
   } = segment;
+  const shared = renderRecall(
+    recalled.filter((fact) => fact.source?.turnLocal),
+    context.memoryLabels,
+  );
   const recall = memoryRecallDelta(
-    recalled,
+    recalled.filter((fact) => !fact.source?.turnLocal),
     continuation?.history ?? history,
     memoryView.held,
     context.memoryLabels,
@@ -70,8 +79,9 @@ export function segmentEnvironment(segment: {
     cards,
     memoryView.heldMessages,
   );
+  const turnLocalMemory = shared ? environmentNote((recall.text ? "" : memoryHeading) + shared) : "";
   for (const row of recall.added) context.remember(row.scope, row.sources);
-  const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rawEntries, session.id);
+  const snapshot = membershipEvent(rosterMembers, continuation?.history ?? rosterHistory, session.id, screenedPeople);
   const guidance = soulScopeId
     ? guidanceUpdateEvent(
         {
@@ -102,9 +112,10 @@ export function segmentEnvironment(segment: {
     !snapshot.text &&
     !guidance?.text &&
     !recall.text &&
+    !turnLocalMemory &&
     !promptDelta &&
     !clientSurfaceNote;
-  return { recall, snapshot, guidance, environment, silentResume };
+  return { recall, snapshot, guidance, environment, turnLocalMemory, silentResume };
 }
 
 export async function openSegmentGoal(segment: {

@@ -338,7 +338,7 @@ test("an aud-less token never opens the admin door", async () => {
   }
 });
 
-test("a role change through the agent runs only once the admin approves that exact request", async () => {
+test("a role change or credential grant through the agent runs only once the admin approves that exact request", async () => {
   const s = await start();
   try {
     const headers = { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" };
@@ -354,7 +354,7 @@ test("a role change through the agent runs only once the admin approves that exa
       (await s.built.admin.listGrants(tenant)).filter((g) => g.principalId === who).map((g) => g.role);
     const grants = "/v1/admin/grants";
     const change = { principalId: "admin-bob", role: "developer" };
-    const signed = (body: object) => signedBy(s, "admin-alice", { method: "POST", path: grants, body });
+    const signed = (body: object, path = grants) => signedBy(s, "admin-alice", { method: "POST", path, body });
     const revokePath = `${grants}/admin-bob?role=owner`;
 
     assert.equal(await call("POST", grants, { principalId: "U9", role: "admin" }), 400, "refused with no card");
@@ -371,6 +371,10 @@ test("a role change through the agent runs only once the admin approves that exa
     assert.equal(await call("DELETE", revokePath, undefined, revoke), 200);
     assert.deepEqual(await held("admin-bob"), []);
     assert.equal(await call("DELETE", revokePath), 200, "nothing left to revoke, so no card");
+    const lend = { credentialId: (await s.keychain.save({ ownerId: "U1", service: "github", secret: "s" })).id };
+    assert.equal(await call("POST", "/v1/admin/keychain/grants", lend), 202);
+    assert.equal(await call("POST", "/v1/admin/keychain/grants", lend, signed(lend, "/v1/admin/keychain/grants")), 200);
+    assert.equal((await s.keychain.listGrants({ ownerId: "U1" })).length, 1);
   } finally {
     await s.close();
   }
@@ -421,16 +425,18 @@ test("admin walls hold for every spelling of a path, and encoded params still ro
   }
 });
 
-test("MCP server registration refuses agent tokens — the agent cannot change which calls need approval", async () => {
+test("MCP server and custom provider changes refuse agent tokens — the agent cannot change approvals or endpoints", async () => {
   const s = await start();
   try {
-    const res = await fetch(`${s.base}/v1/admin/mcp-servers/crm`, {
-      method: "PUT",
-      headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
-      body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
-    });
-    assert.equal(res.status, 403);
-    assert.match(((await res.json()) as any).message, /portal-only/);
+    for (const path of ["mcp-servers/crm", "custom-providers/acme"]) {
+      const res = await fetch(`${s.base}/v1/admin/${path}`, {
+        method: "PUT",
+        headers: { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://tools.example.com/mcp", approval: "none", validate: false }),
+      });
+      assert.equal(res.status, 403);
+      assert.match(((await res.json()) as any).message, /portal-only/);
+    }
   } finally {
     await s.close();
   }
