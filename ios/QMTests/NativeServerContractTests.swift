@@ -84,7 +84,6 @@ final class NativeServerContractTests: XCTestCase {
   func testAgentBehaviorIsOfferedOnlyForChannelAndGroupScopes() throws {
     let client = server.client([:])
     XCTAssertNil(ChannelPolicyModel(client: client, scopeId: "personal:alice"))
-    XCTAssertNil(ChannelPolicyModel(client: client, scopeId: "project:p1"))
     XCTAssertNil(ChannelPolicyModel(client: client, scopeId: "unscoped"))
     let channel = try XCTUnwrap(ChannelPolicyModel(client: client, scopeId: "channel:C1"))
     XCTAssertTrue(channel.supportsHeaderPin)

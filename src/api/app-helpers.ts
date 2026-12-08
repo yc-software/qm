@@ -1108,6 +1108,26 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
+  async function canReadScopes(
+    tenant: Tenant,
+    principalId: string,
+    scopes: readonly ScopeId[],
+  ): Promise<Map<ScopeId, boolean>> {
+    const unique = [...new Set(scopes)];
+    if (unique.length === 0) return new Map();
+    const rules = await snapshotRules(tenant, principalId, unique);
+    const orgScope = scopeId("org", orgIdOf());
+    return new Map(
+      await Promise.all(
+        unique.map(async (scope) => {
+          const { kind } = parseScopeId(scope);
+          if (kind === "org" && scope !== orgScope) return [scope, false] as const;
+          return [scope, await rules.canReadScope(principalId, scope)] as const;
+        }),
+      ),
+    );
+  }
+
   async function appPermissions(
     tenant: Tenant,
     publishedApps: readonly AppAccess[],
@@ -1382,6 +1402,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     principalCanReadApp,
     principalGitPermission,
     belongsToScopes,
+    canReadScopes,
     appPermissions,
     refreshSurfaceDirectory,
     ownedSignalRun,

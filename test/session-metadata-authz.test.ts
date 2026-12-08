@@ -86,7 +86,11 @@ test("the single-session read applies the shared-chat membership check the sessi
   );
   assert.equal(await built.app.getSessionItemForViewer(sessionId, "member", 1), null, "nor a single item");
   assert.equal(await built.app.sessionBackground(sessionId, "member"), null, "nor its background work");
-  assert.equal(await built.app.updateSession(sessionId, asMember, { title: "stolen" }), null, "nor rename it");
+  assert.equal(
+    await built.app.updateSession(sessionId, asMember, { title: "stolen" }, testTenant),
+    null,
+    "nor rename it",
+  );
   assert.ok(
     !(await built.app.listSessions(asMember)).some((session) => session.id === sessionId),
     "the list rejects it too, so both paths agree",

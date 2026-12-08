@@ -52,8 +52,20 @@ async function listPersonas(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId) return;
   const result = await personas.list(principalId);
   if (result.status !== "ok") return respond(ctx, result, "personas");
-  const crons = await cronsByPersona(ctx, personas, principalId);
-  const value = result.value.map((persona) => ({ ...persona, crons: crons.get(persona.id) ?? [] }));
+  const viewer = ctx.capability ?? { actorId: principalId };
+  const [crons, pinned] = await Promise.all([
+    cronsByPersona(ctx, personas, principalId),
+    ctx.app.listScopePinsBatch(
+      tenantOf(ctx),
+      result.value.map((persona) => scopeId("persona", persona.id)),
+      viewer,
+    ),
+  ]);
+  const value = result.value.map((persona) => ({
+    ...persona,
+    crons: crons.get(persona.id) ?? [],
+    pinnedSessions: pinned.get(scopeId("persona", persona.id)) ?? [],
+  }));
   respond(ctx, { status: "ok", value }, "personas");
 }
 
@@ -65,14 +77,21 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (result.status !== "ok") return respond(ctx, result, "persona");
   const labels = await granteeLabelsForAccess(ctx, principalId, result.value.access);
   const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
-  const home = `persona:${result.value.id}`;
-  const skills = (await ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)))
+  const home = scopeId("persona", result.value.id);
+  const viewer = ctx.capability ?? { actorId: principalId };
+  const [visibleSkills, cronsMap, pinnedMap] = await Promise.all([
+    ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
+    cronsByPersona(ctx, personas, principalId),
+    ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
+  ]);
+  const skills = visibleSkills
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
     .filter((skill) => skill.scopeId === home)
     .map((skill) => ({ id: skill.id, name: skill.manifest.name, description: skill.manifest.description }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const crons = (await cronsByPersona(ctx, personas, principalId)).get(result.value.id) ?? [];
-  respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons } }, "persona");
+  const crons = cronsMap.get(result.value.id) ?? [];
+  const pinnedSessions = pinnedMap.get(home) ?? [];
+  respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons, pinnedSessions } }, "persona");
 }
 
 async function cronsByPersona(

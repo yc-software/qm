@@ -76,7 +76,7 @@ export function parseDeepLink(
   if (
     view === "projects" ||
     (view === "contexts" && (params.get("scope") ?? item)?.startsWith("group:web-project-")) ||
-    (pathView === "projects" && !projectItem)
+    (pathView === "projects" && (!projectItem || item?.startsWith("web-project-")))
   )
     return { view: "personas", session: null, item: null };
   const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;

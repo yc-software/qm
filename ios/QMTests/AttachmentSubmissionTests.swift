@@ -59,7 +59,7 @@ final class AttachmentSubmissionTests: XCTestCase {
     defer { DraftStore.removeAccount(base.absoluteString + "test") }
     let chat = ChatModel(
       conversation: Conversation(
-        id: "shared", scopeId: "group:web-project-p1", threadRef: "web:test:shared",
+        id: "shared", scopeId: "group:launch", threadRef: "web:test:shared",
         surface: "web", canContinue: true),
       client: client, user: "test", knownSession: true)
     chat.draft = "Ship it once the approval clears"

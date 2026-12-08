@@ -1471,7 +1471,7 @@ BEGIN
   CREATE TEMP TABLE _pm_project (
     id text PRIMARY KEY, old_scope text UNIQUE NOT NULL, project jsonb NOT NULL, channel text,
     owner_id uuid, owner_alias text, owner_active boolean, has_assets boolean NOT NULL DEFAULT false,
-    pinned_here text, candidate text, bot text, chat_bot text, action text NOT NULL DEFAULT 'create',
+    pinned_here text, blocked_bot text, candidate text, bot text, chat_bot text, action text NOT NULL DEFAULT 'create',
     member_role text NOT NULL DEFAULT 'write'
   ) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_chat (
@@ -1527,6 +1527,27 @@ BEGIN
     SELECT CASE jsonb_typeof(member->'expiresAt') WHEN 'number' THEN (member->>'expiresAt')::numeric > at_ms
       WHEN 'null' THEN member->>'kind' IS NOT DISTINCT FROM 'teammate' ELSE false END
   $invite$;
+  CREATE FUNCTION pg_temp._pm_active_grant(g jsonb, at_ms bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $grant$
+    SELECT g->>'status' = 'active'
+      AND (jsonb_typeof(g->'expiresAt') IS DISTINCT FROM 'number' OR (g->>'expiresAt')::numeric >= at_ms)
+      AND NOT (g->>'mode' = 'once' AND g ? 'usedAt')
+  $grant$;
+  CREATE FUNCTION pg_temp._pm_owned_scopes(t_id uuid, at_ms bigint) RETURNS SETOF text LANGUAGE sql STABLE AS $assets$
+    SELECT scope_id FROM public.memory_facts WHERE tenant_id = t_id AND deleted_at IS NULL
+    UNION ALL SELECT owner_scope_id FROM public.file_artifacts WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'scopeId' FROM public.skills WHERE tenant_id = t_id AND json->>'status' IS DISTINCT FROM 'archived'
+    UNION ALL SELECT json->>'ownerScopeId' FROM public.crons WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'ownerScopeId' FROM public.webhooks WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'ownerScopeId' FROM public.loops WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'ownerScopeId' FROM public.monitors WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'ownerScopeId' FROM public.deployments WHERE tenant_id = t_id
+    UNION ALL SELECT jsonb_array_elements_text(json #> '{defaultAudience,granteeScopeIds}') FROM public.deployments WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'scopeId' FROM public.connector_clients WHERE tenant_id = t_id
+    UNION ALL SELECT json->>'ownerScopeId' FROM public.sandbox_resources WHERE tenant_id = t_id
+        AND (json->>'state' IS DISTINCT FROM 'retired' OR coalesce((json->>'cleanupPending')::boolean, false) OR json->>'error' IS NOT NULL)
+    UNION ALL SELECT split_part(id, '|', 1) FROM public.connector_clients WHERE tenant_id = t_id AND strpos(id, '|') > 0
+    UNION ALL SELECT json->>'audienceScopeId' FROM public.keychain_grants WHERE tenant_id = t_id AND pg_temp._pm_active_grant(json, at_ms)
+  $assets$;
   CREATE FUNCTION pg_temp._pm_home(p_tenant uuid, d jsonb, old_scope text, p_channel text, web_home text)
   RETURNS text LANGUAGE sql STABLE AS $home$
     SELECT coalesce(web_home, CASE
@@ -1609,39 +1630,27 @@ BEGIN
     UNION SELECT t_id, l.alias_id FROM inactive i JOIN public.user_links l ON l.tenant_id = t_id AND l.user_id::text = i.subject;
     WITH scopes(scope) AS (
       SELECT scope_id FROM public.sessions WHERE tenant_id = t_id
-      UNION ALL SELECT scope_id FROM public.memory_facts WHERE tenant_id = t_id AND deleted_at IS NULL
-      UNION ALL SELECT owner_scope_id FROM public.file_artifacts WHERE tenant_id = t_id
+      UNION ALL SELECT * FROM pg_temp._pm_owned_scopes(t_id, now_ms)
       UNION ALL SELECT data->>'scopeId' FROM public.file_uploads WHERE tenant_id = t_id AND state IN ('pending', 'completing')
-      UNION ALL SELECT json->>'scopeId' FROM public.skills WHERE tenant_id = t_id AND json->>'status' <> 'archived'
       UNION ALL SELECT json->>'targetScopeId' FROM public.skill_packs WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.crons WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.webhooks WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.loops WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.monitors WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.deployments WHERE tenant_id = t_id
-      UNION ALL SELECT jsonb_array_elements_text(json #> '{defaultAudience,granteeScopeIds}') FROM public.deployments WHERE tenant_id = t_id
       UNION ALL SELECT json->>'audienceScopeId' FROM public.keychain_grants WHERE tenant_id = t_id AND json->>'status' = 'active'
       UNION ALL SELECT json->>'requesterScopeId' FROM public.keychain_asks WHERE tenant_id = t_id
       UNION ALL SELECT json->>'audienceScopeId' FROM public.secret_drops WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'scopeId' FROM public.connector_clients WHERE tenant_id = t_id
       UNION ALL SELECT id FROM public.sandbox_defaults WHERE tenant_id = t_id
       UNION ALL SELECT id FROM public.memory_tidy_profiles WHERE tenant_id = t_id
-      UNION ALL SELECT json->>'ownerScopeId' FROM public.sandbox_resources WHERE tenant_id = t_id
-        AND (json->>'state' IS DISTINCT FROM 'retired' OR coalesce((json->>'cleanupPending')::boolean, false) OR json->>'error' IS NOT NULL)
       UNION ALL SELECT id FROM public.soul_configs WHERE tenant_id = t_id AND nullif(btrim(json->>'content'), '') IS NOT NULL
+      UNION ALL SELECT x.old_scope FROM _pm_seed x JOIN public.channel_policy cp
+        ON cp.tenant_id = x.tenant_id AND cp.org_id = x.project->>'orgId' AND cp.container = 'web-project-' || x.id
+        WHERE x.tenant_id = t_id AND nullif(btrim(cp.orders), '') IS NOT NULL
       UNION ALL SELECT scope_id FROM public.environment_attachments WHERE tenant_id = t_id
       UNION ALL SELECT b->>'scope' FROM public.memory_registry, jsonb_array_elements(json->'bindings') b WHERE tenant_id = t_id AND id = 'org'
       UNION ALL SELECT owner_scope_id FROM public.acl_grants WHERE tenant_id = t_id
       UNION ALL SELECT grantee_scope_id FROM public.acl_grants WHERE tenant_id = t_id
       UNION ALL SELECT scope_id FROM public.admin_grants WHERE tenant_id = t_id
       UNION ALL SELECT scope_id FROM public.team_rooms WHERE tenant_id = t_id
+      UNION ALL SELECT scope_id FROM public.pinned_sessions WHERE tenant_id = t_id
     )
     UPDATE _pm_seed x SET has_assets = true WHERE x.tenant_id = t_id AND x.old_scope IN (SELECT scope FROM scopes);
-    IF to_regclass('public.pinned_sessions') IS NOT NULL THEN
-      UPDATE _pm_seed x SET has_assets = true WHERE x.tenant_id = t_id AND EXISTS (
-        SELECT FROM public.pinned_sessions s WHERE s.tenant_id = t_id AND s.scope_id = x.old_scope
-      );
-    END IF;
     UPDATE _pm_seed x SET stale_org = true FROM (
       SELECT min(org_id) AS org_id FROM public.directory_members WHERE tenant_id = t_id HAVING count(DISTINCT org_id) = 1
     ) directory WHERE x.tenant_id = t_id AND x.project->>'orgId' <> directory.org_id;
@@ -1829,7 +1838,8 @@ BEGIN
       SELECT a.persona_id FROM public.persona_access a
       WHERE a.tenant_id = t_id AND a.pinned AND a.grantee_scope_id = 'channel:' || x.channel
     )) WHERE x.action <> 'skip' AND x.owner_active;
-    PERFORM 1 FROM public.personas b WHERE b.tenant_id = t_id AND b.id IN (SELECT candidate FROM _pm_project)
+    PERFORM 1 FROM public.personas b WHERE b.tenant_id = t_id
+      AND b.id IN (SELECT candidate FROM _pm_project UNION SELECT pinned_here FROM _pm_project)
     ORDER BY b.id FOR UPDATE;
 
     UPDATE _pm_project x SET candidate = NULL WHERE candidate IS NOT NULL AND NOT EXISTS (
@@ -1837,19 +1847,39 @@ BEGIN
       WHERE a.tenant_id = t_id AND a.persona_id = x.candidate AND a.role = 'owner'
         AND a.grantee_scope_id = 'personal:' || x.owner_id::text
     );
-    WITH effective AS (
-      SELECT a.persona_id, a.grantee_scope_id, CASE
-        WHEN starts_with(a.grantee_scope_id, 'team:') THEN 'personal:' || m.user_id::text
-        ELSE a.grantee_scope_id END AS grantee
+    WITH targets AS MATERIALIZED (
+      SELECT x.*, coalesce(x.pinned_here, x.candidate) AS target FROM _pm_project x
+      WHERE x.action <> 'skip' AND (x.candidate IS NOT NULL OR x.pinned_here IS NOT NULL)
+    ), cand_bots(persona_id) AS (
+      SELECT DISTINCT target FROM targets
+    ), bot_assets AS MATERIALIZED (
+      SELECT persona_id FROM cand_bots WHERE 'persona:' || persona_id IN (SELECT * FROM pg_temp._pm_owned_scopes(t_id, now_ms))
+    ), effective AS MATERIALIZED (
+      SELECT a.persona_id, a.grantee_scope_id,
+        CASE WHEN starts_with(a.grantee_scope_id, 'team:') THEN 'personal:' || m.user_id::text
+             ELSE a.grantee_scope_id END AS grantee,
+        CASE WHEN starts_with(a.grantee_scope_id, 'team:') THEN coalesce(m.active, false)
+             ELSE true END AS active
       FROM public.persona_access a
-      LEFT JOIN public.team_members t ON t.tenant_id = t_id AND starts_with(a.grantee_scope_id, 'team:') AND t.team_id = substr(a.grantee_scope_id, 6)
-      LEFT JOIN _pm_identity m ON m.alias_id = t.principal_id
-      WHERE a.tenant_id = t_id AND a.persona_id IN (SELECT candidate FROM _pm_project)
+      LEFT JOIN public.team_members t
+        ON t.tenant_id = t_id AND starts_with(a.grantee_scope_id, 'team:') AND t.team_id = substr(a.grantee_scope_id, 6)
+      LEFT JOIN _pm_identity m
+        ON m.alias_id = CASE WHEN strpos(t.principal_id, '@') > 0 THEN lower(btrim(t.principal_id)) ELSE btrim(t.principal_id) END
+      WHERE a.tenant_id = t_id AND a.persona_id IN (SELECT persona_id FROM cand_bots)
+    ), mismatch AS (
+      SELECT x.id, x.target, x.target IN (SELECT persona_id FROM bot_assets) AND EXISTS (
+        SELECT a.grantee FROM _pm_audience a WHERE a.project_id = x.id
+        EXCEPT SELECT e.grantee FROM effective e WHERE e.persona_id = x.target AND e.grantee_scope_id <> x.old_scope AND e.active
+      ) AS wider_project, (x.has_assets OR x.target IN (SELECT persona_id FROM bot_assets)) AND EXISTS (
+        SELECT e.grantee FROM effective e WHERE e.persona_id = x.candidate AND e.grantee_scope_id <> x.old_scope
+        EXCEPT SELECT a.grantee FROM _pm_audience a WHERE a.project_id = x.id
+      ) AS wider_bot
+      FROM targets x
     )
-    UPDATE _pm_project x SET candidate = NULL WHERE x.has_assets AND EXISTS (
-      SELECT FROM effective e WHERE e.persona_id = x.candidate AND e.grantee_scope_id <> x.old_scope
-        AND NOT EXISTS (SELECT FROM _pm_audience a WHERE a.project_id = x.id AND a.grantee = e.grantee)
-    );
+    UPDATE _pm_project x SET candidate = NULL,
+      blocked_bot = CASE WHEN m.wider_project THEN m.target END,
+      pinned_here = CASE WHEN NOT m.wider_project THEN x.pinned_here END
+    FROM mismatch m WHERE x.id = m.id AND (m.wider_project OR m.wider_bot);
     WITH unsafe AS (
       SELECT DISTINCT x.candidate FROM _pm_project x JOIN _pm_project y ON y.candidate = x.candidate
       JOIN _pm_audience addition ON addition.project_id = y.id
@@ -1873,22 +1903,15 @@ BEGIN
     UPDATE _pm_project x SET member_role = 'read'
     WHERE action = 'merge' AND EXISTS (
       SELECT FROM public.keychain_grants k
-      LEFT JOIN public.keychain_credentials c ON c.tenant_id = t_id AND c.id = k.json->>'credentialId'
-      LEFT JOIN _pm_identity g ON g.alias_id = k.json->>'ownerId'
-      LEFT JOIN _pm_identity h ON h.alias_id = c.json->>'ownerId'
-      WHERE k.tenant_id = t_id AND k.json->>'status' = 'active'
-        AND (k.json->>'expiresAt' IS NULL OR (k.json->>'expiresAt')::bigint > now_ms)
-        AND NOT (k.json->>'mode' = 'once' AND k.json ? 'usedAt')
+      WHERE k.tenant_id = t_id AND pg_temp._pm_active_grant(k.json, now_ms)
         AND (k.json->>'audienceScopeId' = 'persona:' || x.bot OR EXISTS (
           SELECT FROM _pm_project other WHERE other.bot = x.bot AND other.old_scope = k.json->>'audienceScopeId'
-        )) AND (g.user_id IS DISTINCT FROM x.owner_id OR h.user_id IS DISTINCT FROM x.owner_id)
-    );
-    UPDATE _pm_project x SET member_role = 'read' WHERE x.action = 'merge' AND EXISTS (
-      SELECT FROM _pm_project other WHERE other.bot = x.bot AND other.member_role = 'read'
+        ))
     );
 
-    FOR target_project IN SELECT x.*, coalesce(nullif(btrim(s.json->>'content'), ''), '') AS instructions
+    FOR target_project IN SELECT x.*, concat_ws(E'\n\n---\n\n', nullif(btrim(s.json->>'content'), ''), nullif(btrim(cp.orders), '')) AS instructions
       FROM _pm_project x LEFT JOIN public.soul_configs s ON s.tenant_id = t_id AND s.id = x.old_scope
+      LEFT JOIN public.channel_policy cp ON cp.tenant_id = t_id AND cp.org_id = x.project->>'orgId' AND cp.container = 'web-project-' || x.id
       WHERE x.action <> 'skip' ORDER BY x.id
     LOOP
       IF target_project.action = 'create' THEN
@@ -1929,13 +1952,19 @@ BEGIN
     SELECT t_id, access.persona_id, audience.grantee, 'read', access.granted_by
     FROM public.persona_access access JOIN _pm_project x ON access.grantee_scope_id = x.old_scope
     JOIN _pm_audience audience ON audience.project_id = x.id
-    WHERE access.tenant_id = t_id AND x.action <> 'skip' ON CONFLICT DO NOTHING;
+    WHERE access.tenant_id = t_id AND x.action <> 'skip'
+      AND access.persona_id IS DISTINCT FROM x.blocked_bot
+    ON CONFLICT DO NOTHING;
     DELETE FROM public.persona_access access USING _pm_project x
     WHERE access.tenant_id = t_id AND access.grantee_scope_id = x.old_scope;
     DELETE FROM public.soul_configs s USING _pm_project x WHERE s.tenant_id = t_id AND s.id = x.old_scope;
     IF FOUND THEN v_mutated := array_append(v_mutated, 'soul_configs'); END IF;
     DELETE FROM public.soul_history s USING _pm_project x WHERE s.tenant_id = t_id AND s.json->>'scopeId' = x.old_scope;
     IF FOUND THEN v_mutated := array_append(v_mutated, 'soul_history'); END IF;
+    DELETE FROM public.channel_policy cp USING _pm_project x
+    WHERE cp.tenant_id = t_id AND cp.org_id = x.project->>'orgId' AND cp.container = 'web-project-' || x.id;
+    DELETE FROM public.channel_policy_history cp USING _pm_project x
+    WHERE cp.tenant_id = t_id AND cp.org_id = x.project->>'orgId' AND cp.container = 'web-project-' || x.id;
 
     WITH web_chats AS (
       SELECT c.session_id, c.project_id, c.root_ref
@@ -2025,7 +2054,7 @@ BEGIN
       type = 'group',
       fire_and_forget = false,
       scope_id = 'group:' || c.root_ref,
-      persona_id = COALESCE(s.persona_id, COALESCE(p.chat_bot, p.bot)),
+      persona_id = CASE WHEN s.persona_id IS NULL OR s.persona_id = p.blocked_bot THEN COALESCE(p.chat_bot, p.bot) ELSE s.persona_id END,
       spawn_meta = CASE
         WHEN s.spawn_meta IS NOT NULL AND pg_input_is_valid(s.spawn_meta, 'jsonb') AND jsonb_typeof(s.spawn_meta::jsonb) = 'object' THEN (
           s.spawn_meta::jsonb
@@ -2212,23 +2241,17 @@ BEGIN
     FROM delivery_targets dt
     WHERE d.tenant_id = t_id AND d.id = dt.id;
 
-    IF to_regclass('public.pinned_sessions') IS NOT NULL THEN
-      EXECUTE $pm_q$
-        INSERT INTO public.pinned_sessions (tenant_id, scope_id, session_id, pinned_by, pinned_at)
-        SELECT $1, 'persona:' || p.bot, ps.session_id,
-          CASE WHEN ps.pinned_by = 'system:' || p.old_scope THEN 'system:persona:' || p.bot ELSE ps.pinned_by END,
-          ps.pinned_at
-        FROM public.pinned_sessions ps
-        JOIN _pm_project p ON p.old_scope = ps.scope_id AND p.bot IS NOT NULL
-        WHERE ps.tenant_id = $1
-        ON CONFLICT (tenant_id, scope_id, session_id) DO NOTHING
-      $pm_q$ USING t_id;
+    INSERT INTO public.pinned_sessions (tenant_id, scope_id, session_id, pinned_by, pinned_at)
+    SELECT t_id, 'persona:' || p.bot, ps.session_id,
+      CASE WHEN ps.pinned_by = 'system:' || p.old_scope THEN 'system:persona:' || p.bot ELSE ps.pinned_by END,
+      ps.pinned_at
+    FROM public.pinned_sessions ps
+    JOIN _pm_project p ON p.old_scope = ps.scope_id AND p.bot IS NOT NULL
+    WHERE ps.tenant_id = t_id
+    ON CONFLICT (tenant_id, scope_id, session_id) DO NOTHING;
 
-      EXECUTE $pm_q$
-        DELETE FROM public.pinned_sessions ps USING _pm_project p
-        WHERE ps.tenant_id = $1 AND ps.scope_id = p.old_scope
-      $pm_q$ USING t_id;
-    END IF;
+    DELETE FROM public.pinned_sessions ps USING _pm_project p
+    WHERE ps.tenant_id = t_id AND ps.scope_id = p.old_scope;
 
     WITH target_live AS (
       SELECT mf.id, mf.scope_id, COALESCE('persona:' || p.bot, mf.scope_id) AS dest_scope,
@@ -2617,13 +2640,14 @@ BEGIN
           END AS new_scope,
           CASE
             WHEN h.own_pid IS NULL THEN h.raw_owner
+            WHEN v_tbl = 'crons' AND NOT h.is_sys THEN h.raw_owner
             WHEN h.bound_owner IS NOT NULL THEN h.bound_owner
             WHEN h.is_sys THEN 'system:' || h.bot_scope
             WHEN h.home_scope IS NOT NULL THEN h.raw_owner
             ELSE 'system:' || h.bot_scope
           END AS new_owner,
           CASE
-            WHEN h.own_pid IS NULL THEN false
+            WHEN h.own_pid IS NULL OR (v_tbl = 'crons' AND NOT h.is_sys) THEN false
             WHEN h.bound_owner IS NOT NULL THEN (NOT h.is_sys AND h.bound_owner = 'system:' || h.bot_scope)
             ELSE (NOT h.is_sys AND h.home_scope IS NULL)
           END AS converted,
@@ -2683,6 +2707,12 @@ BEGIN
         JOIN public.loop_items i ON i.tenant_id = t_id AND i.json->>'loopId' = tr.id
         WHERE tr.own_pid IS NOT NULL AND tr.orig_json->>'state' IS DISTINCT FROM 'archived'
           AND i.json->>'status' NOT IN ('shipped', 'skipped');
+        INSERT INTO _pm_live_thread
+        SELECT h.project_id, c.thread_ref, h.scope
+        FROM _pm_chat c JOIN _pm_live_thread h
+          ON h.project_id = c.project_id
+          AND h.thread_ref = split_part(c.thread_ref, ':fire:', 1) || ':item:' || split_part(c.thread_ref, ':item:', -1)
+        WHERE strpos(c.thread_ref, ':fire:') > 0 AND strpos(c.thread_ref, ':item:') > 0;
       ELSIF v_tbl = 'monitors' THEN
         INSERT INTO _pm_live_thread
         SELECT tr.own_pid, tr.fallback_ref, o.next_json->>'ownerScopeId'
@@ -2737,19 +2767,20 @@ BEGIN
     WHERE split_part(h.scope, ':', 1) NOT IN ('channel', 'group')
       OR (c.is_web AND h.scope <> 'group:' || c.root_ref)
       OR c.project_id <> h.project_id
-      OR EXISTS (SELECT FROM _pm_live_thread other WHERE other.thread_ref = h.thread_ref AND other.scope <> h.scope);
+      OR h.thread_ref IN (SELECT thread_ref FROM _pm_live_thread GROUP BY thread_ref HAVING min(scope) <> max(scope));
     IF v_conflict IS NOT NULL THEN
       RAISE EXCEPTION 'Rehome or finish open Loop items and active Monitors before migrating (tenant/project): %/%', t_id, v_conflict;
     END IF;
 
     WITH homes AS (
-      SELECT c.session_id, COALESCE(h.scope, 'group:' || c.root_ref) AS scope, COALESCE(p.chat_bot, p.bot) AS bot
+      SELECT c.session_id, COALESCE(h.scope, 'group:' || c.root_ref) AS scope, COALESCE(p.chat_bot, p.bot) AS bot, p.blocked_bot
       FROM _pm_chat c JOIN _pm_project p ON p.id = c.project_id
       LEFT JOIN (SELECT DISTINCT project_id, thread_ref, scope FROM _pm_live_thread) h USING (project_id, thread_ref)
       WHERE NOT c.is_web
     )
     UPDATE public.sessions s
-    SET scope_id = h.scope, type = split_part(h.scope, ':', 1), persona_id = COALESCE(s.persona_id, h.bot)
+    SET scope_id = h.scope, type = split_part(h.scope, ':', 1),
+        persona_id = CASE WHEN s.persona_id IS NULL OR s.persona_id = h.blocked_bot THEN h.bot ELSE s.persona_id END
     FROM homes h WHERE s.tenant_id = t_id AND s.id = h.session_id;
 
     WITH rewritten AS (
@@ -3174,6 +3205,8 @@ BEGIN
     SELECT t_id, now_ms, 'system', CASE action WHEN 'skip' THEN 'project.migration.skipped_empty_orphaned'
       WHEN 'merge' THEN 'project.migration.merged' ELSE 'project.migration.created' END,
       id, old_scope, bot FROM _pm_project;
+    INSERT INTO public.project_bot_map(tenant_id, project_id, bot_id, action)
+    SELECT t_id, id, bot, action FROM _pm_project;
     DELETE FROM public.projects s USING _pm_project x WHERE s.tenant_id = t_id AND s.id = x.id;
     IF FOUND THEN v_mutated := array_append(v_mutated, 'projects'); END IF;
     INSERT INTO public.durable_map_versions(tenant_id, tbl, v)
@@ -3184,6 +3217,8 @@ BEGIN
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
   DROP FUNCTION pg_temp._pm_strings(jsonb);
+  DROP FUNCTION pg_temp._pm_owned_scopes(uuid,bigint);
+  DROP FUNCTION pg_temp._pm_active_grant(jsonb,bigint);
   DROP FUNCTION pg_temp._pm_live_invite(jsonb,bigint);
   DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_project;
 END
@@ -3398,6 +3433,14 @@ BEGIN
                  FROM personal_scope_tally t GROUP BY 1, 2;
   DELETE FROM personal_scope_tally;
 END $_$;
+
+CREATE FUNCTION public.qm_refuse_project_write() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'Projects moved to Bots; stop the old writer and upgrade it' USING ERRCODE = '55000';
+END
+$$;
 
 CREATE FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
@@ -4697,6 +4740,15 @@ CREATE TABLE public.personas (
     CONSTRAINT personas_name_check CHECK ((btrim(name) <> ''::text))
 );
 
+CREATE TABLE public.pinned_sessions (
+    scope_id text NOT NULL,
+    session_id text NOT NULL,
+    pinned_by text NOT NULL,
+    pinned_at timestamp with time zone DEFAULT now() NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    CONSTRAINT pinned_sessions_scope_id_check CHECK (((split_part(scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'channel'::text, 'team'::text, 'org'::text, 'group'::text, 'persona'::text])) AND (POSITION((':'::text) IN (scope_id)) > 0) AND (substr(scope_id, (POSITION((':'::text) IN (scope_id)) + 1)) <> ''::text)))
+);
+
 CREATE TABLE public.porter_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -4718,6 +4770,16 @@ CREATE TABLE public.process_sessions (
     credential_files jsonb,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_actor text
+);
+
+CREATE TABLE public.project_bot_map (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    project_id text NOT NULL,
+    bot_id text,
+    action text NOT NULL,
+    migrated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_bot_map_action_check CHECK ((action = ANY (ARRAY['create'::text, 'merge'::text, 'skip'::text]))),
+    CONSTRAINT project_bot_map_check CHECK (((action = 'skip'::text) = (bot_id IS NULL)))
 );
 
 CREATE TABLE public.projects (
@@ -5583,11 +5645,17 @@ ALTER TABLE ONLY public.persona_versions
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_pkey PRIMARY KEY (tenant_id, scope_id, session_id);
+
 ALTER TABLE ONLY public.porter_deploy_bodies
     ADD CONSTRAINT porter_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_pkey PRIMARY KEY (tenant_id, process_id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_pkey PRIMARY KEY (tenant_id, project_id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (tenant_id, id);
@@ -6025,6 +6093,8 @@ CREATE INDEX monitors_ownerscopeid_unicode ON public.monitors USING btree (id) W
 
 CREATE INDEX oauth_flows_inbound_id ON public.oauth_flows USING btree (id);
 
+CREATE INDEX participants_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE archived;
+
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
@@ -6032,6 +6102,10 @@ CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
+
+CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
+
+CREATE INDEX pinned_sessions_by_session ON public.pinned_sessions USING btree (tenant_id, session_id);
 
 CREATE UNIQUE INDEX run_signals_by_dedupe_key ON public.run_signals USING btree (tenant_id, dedupe_key) WHERE (dedupe_key IS NOT NULL);
 
@@ -6156,6 +6230,8 @@ CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EA
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
+
+CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
@@ -6497,11 +6573,20 @@ ALTER TABLE ONLY public.personas
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.porter_deploy_bodies
     ADD CONSTRAINT porter_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -6892,9 +6977,13 @@ ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.personas ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.pinned_sessions ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.porter_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.process_sessions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.project_bot_map ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
@@ -7190,9 +7279,13 @@ CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = pu
 
 CREATE POLICY tenant_isolation ON public.personas USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.pinned_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.porter_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.process_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.project_bot_map USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -7357,4 +7450,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-migrate-projects-to-bots', '5f9cc807d1194085b3695cfa19adca96348d0df23fc3d0645198f2a6e61c5102');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-migrate-projects-to-bots', '30fb9b6b664159b4fdb57ef212c0f20da7e278eef3476655c3b65d8d4b630951');

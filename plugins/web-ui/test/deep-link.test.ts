@@ -86,6 +86,7 @@ test("generic scope paths under /projects still open the contexts view", () => {
 test("legacy project bookmarks route to the bots list without guessing a bot id", () => {
   const botsList = { view: "personas", session: null, item: null };
   assert.deepEqual(parseDeepLink("", "/projects", ""), botsList);
+  assert.deepEqual(parseDeepLink("", "/projects/web-project-p1", ""), botsList);
   assert.deepEqual(parseDeepLink("", "/", "?view=projects"), botsList);
   assert.deepEqual(parseDeepLink("", "/contexts", "?scope=group:web-project-p1"), botsList);
   assert.deepEqual(parseDeepLink("/web-ui/", "/web-ui/contexts", "?scope=group:web-project-p1"), botsList);
