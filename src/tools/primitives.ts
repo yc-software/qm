@@ -42,6 +42,7 @@ import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
+import type { TurnBotExchange } from "../personas/bot-exchange.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { evaluateCommandWithLayer } from "../policy/command-policy.ts";
 import { waitForClientResult, type RunSignalStore } from "../runs/run-signal-store.ts";
@@ -225,6 +226,7 @@ export interface ToolContext extends SurfaceToolDeps {
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;
   attach: AttachFiles;
   sessionSyscalls?: SessionSyscalls;
+  botExchange?: TurnBotExchange;
   humanTurn?: boolean;
   toolOutput?: Pick<ToolOutputStore, "inlineTokens" | "save">;
   execute(
@@ -586,6 +588,7 @@ export interface ToolContextDeps {
   surface?: SurfaceToolDeps;
   attach?: AttachFiles;
   sessionSyscalls?: SessionSyscalls;
+  botExchange?: TurnBotExchange;
   humanTurn?: boolean;
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
@@ -1310,6 +1313,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     ...(deps.humanTurn ? { humanTurn: true } : {}),
     ...(deps.sessionSyscalls ? { sessionSyscalls: deps.sessionSyscalls } : {}),
+    ...(deps.botExchange ? { botExchange: deps.botExchange } : {}),
 
     async history(q: string, limit?: number): Promise<string[]> {
       if (!deps.sessionHistory) return [];

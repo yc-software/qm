@@ -1899,8 +1899,24 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           switchedRuntime: () => switchedRuntime,
         });
+        const turnBotExchange =
+          !external && !input.swarm && !ephemeral && deps.botExchange && (await deps.personas?.enabledFor?.(actor.id))
+            ? deps.botExchange.forTurn({
+                tenant,
+                session,
+                scopeId: scopeId as ScopeId,
+                capability: runtimeClaims,
+                request: {
+                  ...input,
+                  readOnly: strictReadOnly,
+                  memoryNotebookOnly: notebookOnly,
+                },
+              })
+            : undefined;
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
+        const pendingBotNote =
+          (await turnBotExchange?.pendingNote().catch(swallowAs("bot-exchange: pending note", ""))) ?? "";
         const personAuthority = carriesPersonAuthority(runtimeClaims);
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
@@ -2006,6 +2022,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           sessionId: session.id,
           ...(surfaceToolDeps ? { surface: surfaceToolDeps } : {}),
           ...(turnSessionSyscalls ? { sessionSyscalls: turnSessionSyscalls } : {}),
+          ...(turnBotExchange ? { botExchange: turnBotExchange } : {}),
           ...(strictReadOnly ? {} : { attach: attachStaging.attach }),
           memory: context.memory,
           memoryScopeId: notebookScopeId,
@@ -2329,6 +2346,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             promptSnapshot.frame === modeFrame ? "" : turnFrameNote(modeFrame),
             promptDelta,
             initialLiveNote,
+            pendingBotNote,
             initialAskEvents,
           ]
             .filter((s) => s && s.trim())

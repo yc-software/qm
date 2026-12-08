@@ -509,6 +509,7 @@ export interface SessionStore {
     principalId: string,
     opts?: { shared?: boolean; botActor?: boolean; limit?: number },
   ): Promise<Map<ScopeId, Session[]>>;
+  latestPinnedSessionId(tenant: Tenant, scopeId: ScopeId): Promise<string | null>;
 
   addPin(sessionId: string, pin: NewSessionPin, maxPins?: number): Promise<SessionPin | null>;
   listPins(sessionId: string): Promise<SessionPin[]>;

@@ -89,9 +89,15 @@ function commandBody(a: PendingApproval): TemplateResult {
 
 function approvalBody(a: PendingApproval): TemplateResult {
   const call = approvalCall(a);
-  if (call) return html`${argsView(argView(call.args))}`;
+  const detail = a.summaryDetail
+    ? a.summaryDetail
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => html`<div class="ac-note" dir="auto">${line}</div>`)
+    : nothing;
+  if (call) return html`${argsView(argView(call.args))}${detail}`;
   const reason = a.reason;
-  return html`${commandBody(a)}
+  return html`${commandBody(a)}${detail}
   ${reason ? html`<div class="ac-note">${reason.charAt(0).toUpperCase() + reason.slice(1)}.</div>` : nothing}`;
 }
 

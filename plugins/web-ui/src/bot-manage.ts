@@ -213,6 +213,11 @@ function credentialsSection(persona: PersonaDetail, reload: (flash: Flash) => vo
   );
 }
 
+function channelSubtitle(personaName: string, grant: PersonaGrant): string {
+  if (grant.role === "ask") return ROLE_LABELS.ask;
+  return grant.pinned ? `Pinned: QM answers as ${personaName} here` : "";
+}
+
 function channelsSection(persona: PersonaDetail): TemplateResult {
   const owner = canSharePersona(persona.role);
   const channels = persona.access.filter((grant) => isSharedScopeId(grant.scopeId));
@@ -224,7 +229,7 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
               >${icon(scopeGlyph(grant.scopeId, grant.label ?? null), 14)}</span
             >`,
             grantLabel(grant),
-            grant.role === "ask" ? ROLE_LABELS.ask : grant.pinned ? `Pinned: QM answers as ${persona.name} here` : "",
+            channelSubtitle(persona.name, grant),
             owner ? `Remove ${grantLabel(grant)}` : null,
             () => void removeGrantee(persona, grant),
             owner && grant.role !== "ask"

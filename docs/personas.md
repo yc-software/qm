@@ -32,12 +32,12 @@ notebook, and keychain grants to `persona:<id>`.
 
 ## Access
 
-| Role  | Can                                                                         |
-| ----- | --------------------------------------------------------------------------- |
-| owner | everything below, plus share, attach credentials, delete                    |
-| write | edit name, description, instructions and icon; add or edit its skills; chat |
-| read  | chat; see its instructions, access list and attached credential names       |
-| ask   | ask through another bot; cannot open, chat with, wear or pin the persona    |
+| Role  | Can                                                                                 |
+| ----- | ----------------------------------------------------------------------------------- |
+| owner | everything below, plus share, attach credentials, delete                            |
+| write | edit name, description, instructions and icon; add or edit its skills; chat         |
+| read  | chat; see its instructions, access list and attached credential names               |
+| ask   | ask through the `bots` tool (`list`/`ask`/`reply`); cannot open, chat, wear, or pin |
 
 Holders are people (`personal:`), teams (`team:`), the org (`org:`), Slack channels
 (`channel:`) or groups such as Slack group DMs (`group:`). A channel or group can only hold

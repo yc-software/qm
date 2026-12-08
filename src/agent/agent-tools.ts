@@ -18,6 +18,7 @@ import { codeTools } from "./agent-tools/code.ts";
 import { appFileTools } from "./agent-tools/app-files.ts";
 import { recallTools } from "./agent-tools/recall.ts";
 import { sessionTools } from "./agent-tools/sessions.ts";
+import { botsTool } from "./agent-tools/bots.ts";
 import { cronTools } from "./agent-tools/cron.ts";
 import { controlPlaneTools } from "./agent-tools/control.ts";
 import { surfaceTool } from "./agent-tools/surface.ts";
@@ -50,6 +51,7 @@ export interface ToolContextRef {
     purpose?: string;
     approvalKey?: string;
     summary?: string;
+    summaryDetail?: string;
     grantModes?: { session: boolean; always: boolean };
     call?: ApprovedToolCallSpec;
   }>;
@@ -99,6 +101,7 @@ export interface ToolContextRef {
 
 export interface AgentToolsOptions {
   sessionTools?: boolean;
+  botsTool?: boolean;
   execTimeoutMs?: number;
   execTimeoutCeilingMs?: number;
   backgroundJobTtlMs?: number;
@@ -170,6 +173,7 @@ const EPHEMERAL_OMITTED_TOOLS = new Set([
   "background",
   "subagents",
   "sessions",
+  "bots",
   "sandbox",
   "cron",
   "webhook",
@@ -219,6 +223,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     history,
     ...(!delegateWork ? [background] : []),
     ...(opts?.sessionTools === false ? [] : [subagentTool, sessionTool]),
+    ...(opts?.botsTool ? [botsTool(kit)] : []),
     sandboxManagement,
     ...(controlTools
       ? [

@@ -371,6 +371,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   function createTurnTools(ref: ToolContextRef, turn: AgentTurnInput): ToolDefinition[] {
     return createAgentTools(ref, {
       sessionTools: Boolean(turn.tools.sessionSyscalls),
+      ...(turn.tools.botExchange ? { botsTool: true } : {}),
       delegateWork: turn.delegateWork === true,
       ...(turn.mcpTools?.length ? { mcpTools: turn.mcpTools } : {}),
       controlTools,

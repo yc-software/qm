@@ -408,6 +408,7 @@ import { createPostgresAdminGrantStore } from "./admin/postgres-admin-grant-stor
 import { createProjectStore, type Project } from "./projects/project-store.ts";
 import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
+import { createBotExchange } from "./personas/bot-exchange.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
 import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
@@ -2159,6 +2160,8 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
+    canReceiveBotAsk: async (actorId, personaId, contextScope) =>
+      (await personas.role(actorId, personaId, contextScope)) !== null,
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
@@ -2200,6 +2203,19 @@ export function buildApp(
         .modelId;
     },
   });
+  const botExchange = createBotExchange({
+    mailbox: sessionMailbox,
+    sessions,
+    runs,
+    personas,
+    deliveries,
+    advisoryLock,
+    maxAttempts,
+    prepareRequest: prepareSessionRequest,
+    roomAudience: (capability) => app.roomAudience(capability),
+    currentScopeMembers: (scope) => app.currentScopeMembers(scope),
+    classifyPrincipal: (id) => identity.classify(id),
+  });
   const uiState = artifactMap<PersistedUiState>("web_ui_state");
   const cachedMessages: Pick<SurfaceCache, "readMessages"> = {
     readMessages: (container, opts) => surfaceCache.readMessages(container, opts),
@@ -2229,6 +2245,7 @@ export function buildApp(
     uiState,
     externalSlackPolicies: config.externalSlackPolicies,
     sessionSyscalls,
+    botExchange,
     refreshModels,
     identity,
     users,

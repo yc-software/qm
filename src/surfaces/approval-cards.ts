@@ -19,6 +19,7 @@ export interface PendingApproval {
   reason: string;
   purpose?: string;
   summary?: string;
+  summaryDetail?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   originUrl?: string;

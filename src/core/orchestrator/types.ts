@@ -120,6 +120,7 @@ export interface OrchestratorDeps {
   sessionStateBus?: SessionStateBus;
   uiState?: UiStateStore;
   sessionSyscalls?: SessionSyscallsFactory;
+  botExchange?: ReturnType<typeof import("../../personas/bot-exchange.ts").createBotExchange>;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
   sandbox: Sandbox;
@@ -183,7 +184,8 @@ export interface OrchestratorDeps {
   deliveries: DeliveryStore;
   directory: DirectoryStore;
   projects?: Pick<ProjectStore, "recognizes" | "name">;
-  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries"> &
+    Partial<Pick<PersonaService, "enabledFor">>;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
   managedGroups?: Pick<

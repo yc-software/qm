@@ -175,6 +175,8 @@ export interface AgentTurnResult {
     kind?: "approval";
     matched?: string;
     purpose?: string;
+    summary?: string;
+    summaryDetail?: string;
     approvalKey?: string;
     grantModes?: { session: boolean; always: boolean };
     call?: ApprovedToolCallSpec;

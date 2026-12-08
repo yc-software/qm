@@ -226,7 +226,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
@@ -408,6 +408,7 @@ export interface SessionSyscallDeps {
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
+  canReceiveBotAsk?: (actorId: string, personaId: string, contextScope: ScopeId) => Promise<boolean>;
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
@@ -995,6 +996,18 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               let callerRoot: Promise<Session> | undefined;
               const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
               for (const message of messages) {
+                if (message.botAsk || message.botReply) {
+                  if (!audience) continue;
+                  if (
+                    message.botAsk &&
+                    (!deps.canReceiveBotAsk ||
+                      !(await deps.canReceiveBotAsk(caller.actor.id, message.botAsk.targetPersonaId, binding.scopeId)))
+                  )
+                    continue;
+                  visible.push(message);
+                  if (visible.length >= 4) break;
+                  continue;
+                }
                 let ok = senderAllowed.get(message.senderId);
                 if (ok === undefined) {
                   ok = false;

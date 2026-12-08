@@ -85,6 +85,7 @@ const RESOURCE_TOOL_NAMES = new Set([
   "goal",
   "cron",
   "admin",
+  "bots",
 ]);
 const TOOL_APPROVAL_EXEMPT = new Set(["finish_silently", "tool_search", "mcp_call", "withdraw_approval"]);
 const STRICT_TOOL_APPROVAL_REASON = "strict posture: this tool call requires human approval";
@@ -111,15 +112,29 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
   return { params: rest, ...(typeof label === "string" && label.trim() ? { label: label.trim() } : {}) };
 }
 
-interface ToolApprovalDeclaration {
-  needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
+interface ToolApprovalCardSpec {
+  reason: string;
+  purpose?: string;
+  summary?: string;
+  summaryDetail?: string;
+  untruncatedCommand?: boolean;
+}
+
+export interface ToolApprovalDeclaration {
+  needsApproval?:
+    | boolean
+    | ((params: unknown) => boolean | ToolApprovalCardSpec | null | Promise<boolean | ToolApprovalCardSpec | null>);
   approvalReason?: string;
 }
 
-async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {
+async function declaredApproval(
+  tool: ToolApprovalDeclaration,
+  params: unknown,
+): Promise<ToolApprovalCardSpec | undefined> {
   const needed =
     typeof tool.needsApproval === "function" ? await tool.needsApproval(params) : tool.needsApproval === true;
-  return needed ? (tool.approvalReason ?? DECLARED_TOOL_APPROVAL_REASON) : undefined;
+  if (!needed) return undefined;
+  return needed === true ? { reason: tool.approvalReason ?? DECLARED_TOOL_APPROVAL_REASON } : needed;
 }
 
 function keyedApprovalBlockedText(reason: string, callKey: string): string {
@@ -157,9 +172,9 @@ export function withToolApprovalGate(
         ? `${tool.name}:${resourceAction ?? "invalid"}`
         : tool.name;
       const commandLabel = resourceAction ? `${tool.name} ${resourceAction}` : tool.name;
-      let declaredReason: string | undefined;
+      let declared: ToolApprovalCardSpec | undefined;
       try {
-        declaredReason = await declaredApprovalReason(tool, params);
+        declared = await declaredApproval(tool, params);
       } catch (error) {
         reportFailure("tool approval: needsApproval check", error, tool.name);
         await recordCall(callId, { tool: tool.name, blocked: "approval_check_failed", error: errMessage(error) });
@@ -178,7 +193,7 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const callKey = declaredReason ? toolCallApprovalKey(approvalIdentity, params) : undefined;
+      const callKey = declared ? toolCallApprovalKey(approvalIdentity, params) : undefined;
       if (callKey && canonicalJson(params ?? {}).length > APPROVAL_ARGS_MAX_CHARS) {
         const reason = `the arguments are too long to show on an approval card (over ${APPROVAL_ARGS_MAX_CHARS} characters); split the work into smaller calls`;
         await recordCall(callId, { tool: tool.name, blocked: "approval_args_too_long" });
@@ -190,22 +205,28 @@ export function withToolApprovalGate(
         );
       }
       if (callKey ? !gate?.(approvalIdentity, callKey) : gate && !gate(approvalIdentity)) {
-        const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
+        const reason = declared?.reason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {
           const summary = { tool: tool.name, ...(resourceAction ? { action: resourceAction } : {}), reason };
           await recordCall(callId, { ...summary, blocked: "approval_unavailable" });
           return kit.approvalUnavailableResult(callId, summary, reason);
         }
+        const summary = declared?.summary ?? commandLabel;
+        const purpose = declared?.purpose ?? label;
+        const command = declared?.untruncatedCommand
+          ? `${summary} ${redactSecrets(canonicalJson(params ?? {}))}`
+          : approvalCallText(summary, params);
         ref.pendingApprovals?.push(
           callKey
             ? {
-                command: approvalCallText(commandLabel, params),
+                command,
                 reason,
                 kind: "approval",
                 approvalKey: callKey,
-                summary: commandLabel,
+                summary,
+                ...(declared?.summaryDetail ? { summaryDetail: declared.summaryDetail } : {}),
                 grantModes: { session: false, always: false },
-                ...(label ? { purpose: label } : {}),
+                ...(purpose ? { purpose } : {}),
                 ...(isObj(params) ? { call: { tool: tool.name, input: params } } : {}),
               }
             : {

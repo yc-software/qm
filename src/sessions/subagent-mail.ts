@@ -37,6 +37,12 @@ const MESSAGE_DISPLAY = "Subagent sent a message";
 const PEER_WAKE =
   "Another conversation handed you a task. Read it with subagents wait (timeoutMs: 0), then do it, or decline it and tell the sender with sessions send_message and wake:false.";
 const PEER_DISPLAY = "Another conversation handed over a task";
+const BOT_ASK_WAKE =
+  "Another bot sent this chat a question. Read it with bots list (or subagents wait timeoutMs: 0), look up what is needed with your tools, and answer with bots reply using its askId.";
+const BOT_ASK_DISPLAY = "Question from another bot";
+const BOT_REPLY_WAKE =
+  "Another bot replied to your question. Read the reply with subagents wait (timeoutMs: 0) and report what matters to the user with clear attribution.";
+const BOT_REPLY_DISPLAY = "Reply from another bot";
 const RESULT_MAIL = "subagent-mail-";
 const returnWakeKey = (runId: string) => `subagent-return:${runId}`;
 
@@ -93,6 +99,8 @@ interface ParentSource {
   runId?: string;
   delegatingRunId?: string;
   peerDepth?: number;
+  botMessage?: boolean;
+  personaId?: string;
 }
 
 interface ParentWake {
@@ -103,13 +111,25 @@ interface ParentWake {
 
 type ParentMail = Pick<
   SessionMessage,
-  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth"
+  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth" | "botAsk" | "botReply"
 >;
 
-const messageWake = (id: string, peer = false): ParentWake => ({
+function wakeKindOf(message: ParentMail, peer: boolean): "child" | "peer" | "bot_ask" | "bot_reply" {
+  if (message.botAsk) return "bot_ask";
+  if (message.botReply) return "bot_reply";
+  return peer ? "peer" : "child";
+}
+
+const WAKE_COPY: Record<"child" | "peer" | "bot_ask" | "bot_reply", { text: string; displayText: string }> = {
+  child: { text: MESSAGE_WAKE, displayText: MESSAGE_DISPLAY },
+  peer: { text: PEER_WAKE, displayText: PEER_DISPLAY },
+  bot_ask: { text: BOT_ASK_WAKE, displayText: BOT_ASK_DISPLAY },
+  bot_reply: { text: BOT_REPLY_WAKE, displayText: BOT_REPLY_DISPLAY },
+};
+
+const messageWake = (id: string, kind: "child" | "peer" | "bot_ask" | "bot_reply" = "child"): ParentWake => ({
   dedupKey: `subagent-followup:${id}`,
-  text: peer ? PEER_WAKE : MESSAGE_WAKE,
-  displayText: peer ? PEER_DISPLAY : MESSAGE_DISPLAY,
+  ...WAKE_COPY[kind],
 });
 
 export const isPeerMessage = (sender: Session, recipient: Session): boolean =>
@@ -173,8 +193,9 @@ async function parentTurn(
   displayText: string,
 ) {
   if (parent.threadRef.startsWith("swarm:")) throw new Error("subagent returns cannot enter swarm workers");
-  if (parent.scopeId !== child.scopeId) throw new Error("parent and child contexts no longer match");
-  const peer = source.peerDepth !== undefined;
+  if (!source.botMessage && parent.scopeId !== child.scopeId)
+    throw new Error("parent and child contexts no longer match");
+  const peer = source.peerDepth !== undefined || source.botMessage === true;
   const initiatingRun = peer ? undefined : await delegatingRun(deps.runs, child, source.delegatingRunId);
   const initiatingContext = initiatingRun?.request ?? child.spawnMeta;
   if (!peer && !initiatingContext) throw new Error("the subagent has no verified runtime context yet");
@@ -238,7 +259,8 @@ async function parentTurn(
   ] as const)
     delete request[key];
   if (!originalParent) request.addressed = false;
-  if (peer) request.sessionMessageDepth = source.peerDepth;
+  if ((peer || source.botMessage) && source.peerDepth !== undefined) request.sessionMessageDepth = source.peerDepth;
+  if (source.botMessage && source.personaId) request.personaId = source.personaId;
   const prepared = deps.prepareRequest ? await deps.prepareRequest(request) : request;
   return { meta, prepared, ...(originalParent && initiatingRun ? { delegatingRunId: initiatingRun.id } : {}) };
 }
@@ -329,7 +351,26 @@ export async function wakePeer(
     peerDepth: source.peerDepth,
     ...(source.runId ? { senderRunId: source.runId } : {}),
   };
-  return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, true));
+  return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, "peer"));
+}
+
+export async function wakeBotSession(
+  deps: ParentMailDeps,
+  sender: Session,
+  recipient: Session,
+  source: ParentSource & { peerDepth: number; personaId?: string },
+  mail: Pick<SessionMessage, "id" | "text" | "botAsk" | "botReply">,
+): Promise<"woken" | "busy" | "settled"> {
+  const kind = mail.botAsk ? "bot_ask" : "bot_reply";
+  const wake = messageWake(mail.id, kind);
+  const turn = await parentTurn(deps, sender, recipient, { ...source, botMessage: true }, mail.text, wake.displayText);
+  const marked: ParentMail = {
+    ...mail,
+    wake: true,
+    peerDepth: source.peerDepth,
+    ...(source.runId ? { senderRunId: source.runId } : {}),
+  };
+  return mailParent(deps, sender, recipient, turn, marked, wake);
 }
 
 type UnreadMailDeps = ParentMailDeps & {
@@ -368,14 +409,16 @@ async function wakeParentForMail(
   const runs = { get: deps.runs.get };
   for (const message of await deps.mailbox.wakesFor(parent.id)) {
     const child = await deps.sessions.get(message.senderId);
+    const botMsg = Boolean(message.botAsk || message.botReply);
     const peer = !!child && isPeerMessage(child, parent);
-    const wake = messageWake(message.id, peer);
+    const kind = wakeKindOf(message, peer);
+    const wake = messageWake(message.id, kind);
     const existing = await deps.runs.getByDedupKey(wake.dedupKey);
     const outcome =
       existing?.status === "done" ||
       existing?.status === "failed" ||
       !child ||
-      (!peer && (child.parentSessionId !== parent.id || !isSubagentThreadRef(child.threadRef)))
+      (!botMsg && !peer && (child.parentSessionId !== parent.id || !isSubagentThreadRef(child.threadRef)))
         ? "settled"
         : await deps.advisoryLock.withLock("session-tree-admission", async () => {
             if (await runStopped(runs, deps.signals, message.senderRunId ?? message.delegatingRunId)) return "settled";
@@ -383,7 +426,9 @@ async function wakeParentForMail(
               actor: message.actor,
               ...(message.botActor ? { botActor: true } : {}),
               ...(message.delegatingRunId ? { delegatingRunId: message.delegatingRunId } : {}),
-              ...(peer ? { peerDepth: message.peerDepth ?? 1 } : {}),
+              ...(peer || botMsg ? { peerDepth: message.peerDepth ?? 1 } : {}),
+              ...(botMsg ? { botMessage: true } : {}),
+              ...(message.botAsk ? { personaId: message.botAsk.targetPersonaId } : {}),
             };
             const turn = await parentTurn(deps, child, parent, source, message.text, wake.displayText).catch(
               swallowAs("sessions: unread mail wake", undefined),

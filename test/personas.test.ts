@@ -1714,3 +1714,108 @@ test("provisionPersonaSlackChannel enforces tenant/managed eligibility, fail-clo
   assert.match(String(refreshFailed.slackWarning), /invitations were skipped/);
   assert.ok(!refreshCalls.includes("conversations.invite"));
 });
+
+test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot be pinned, and fails closed", async () => {
+  const dbUrl = testMigratedDatabaseUrl();
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personas-ask-")), databaseUrl: dbUrl }));
+  const { app } = built;
+  const p = app.personas!;
+  const [DAN, EVA, ch, ps] = ["U_DAN", "U_EVA", "channel:C_ASK" as const, (u: string) => scopeId("personal", u)];
+  const on = (u: string) => built.featureFlags.setEnabled("personas", ps(u), true, "admin");
+  for (const u of [ALICE, CAROL, DAN, EVA]) await on(u);
+  await built.directory.replaceChannels(
+    [{ channelId: "C_ASK", name: "sales", isPrivate: false }],
+    [{ channelId: "C_ASK", principalId: CAROL }],
+  );
+  const ada = ok(await p.create(ALICE, { name: "Ada", description: "Finance", instructions: "Secret." }));
+  const priv = ok(await p.create(ALICE, { name: "Private", description: "Hidden" }));
+  const owner = { scopeId: ps(ALICE), role: "owner" as const };
+  const badPin = { scopeId: ch, role: "ask" as const, pinned: true };
+  await assert.rejects(
+    () => createPostgresPersonaStore(dbUrl).replaceAccess(ada.id, [owner, badPin], ALICE),
+    (e: { constraint?: string }) => e.constraint === "persona_access_ask_not_pinned",
+  );
+  const srv = createInsecureTestServer(app, testCore(built)).listen(0);
+  try {
+    const base = `http://localhost:${(srv.address() as AddressInfo).port}`;
+    const put = (access: unknown) =>
+      fetch(`${base}/v1/personas/${ada.id}/access`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ principalId: ALICE, access }),
+      }).then((r) => r.status);
+    assert.deepEqual(
+      [await put([owner, badPin]), await put([owner, { scopeId: ps(BOB), role: "ask", pinned: true }])],
+      [400, 400],
+    );
+    const grants = [
+      owner,
+      { scopeId: ps(EVA), role: "read" },
+      { scopeId: ps(BOB), role: "ask" },
+      { scopeId: ch, role: "ask" },
+    ];
+    assert.equal(await put(grants), 200);
+    const t = ambientTenant();
+    assert.deepEqual([await p.canAsk(t, BOB, ada.id), await p.askableFor(t, BOB)], [false, []]);
+    await on(BOB);
+    const can = await Promise.all([ALICE, BOB, CAROL, DAN].map((u) => p.canAsk(t, u, ada.id)));
+    assert.deepEqual(
+      [...can, await p.canAsk(t, BOB, priv.id), await p.canAsk(t, BOB, "x")],
+      [true, true, true, false, false, false],
+    );
+    const got = await p.askableFor(t, BOB);
+    assert.deepEqual(
+      [got, Object.keys(got[0]!).sort()],
+      [[{ id: ada.id, name: "Ada", description: "Finance" }], ["description", "id", "name"]],
+    );
+    assert.deepEqual([await p.askableFor(t, CAROL), await p.askableFor(t, DAN)], [got, []]);
+    const pScope = scopeId("persona", ada.id);
+    const bobSess = (await app.spawnSession(BOB, { scopeId: ps(BOB) }))!.session;
+    const get = (path: string) => fetch(`${base}${path}`).then((r) => r.status);
+    assert.deepEqual(
+      [
+        await p.role(BOB, ada.id),
+        await p.role(CAROL, ada.id, ch),
+        (await p.roles(BOB)).size,
+        ok(await p.list(BOB)).length,
+        (await p.summaries(t, BOB)).length,
+        (await p.summaries(t, CAROL, ch)).length,
+        (await p.detail(BOB, ada.id)).status,
+        (await p.assign(BOB, bobSess, ada.id)).status,
+        typeof (await p.forTurn(ada.id, BOB, ps(BOB))),
+        await get(`/v1/personas/${ada.id}?principalId=${BOB}`),
+        await get(`/v1/runtime-config?scopeId=${pScope}&principalId=${BOB}`),
+        await app.belongsToScope(BOB, pScope),
+        (await app.belongsToScopes(t, BOB, [pScope])).get(pScope),
+        await app.managesScope(BOB, pScope),
+      ],
+      [null, null, 0, 0, 0, 0, "not_found", "not_found", "string", 404, 403, false, false, false],
+    );
+    const shareFrom = async (who: string) => {
+      const s = (await app.spawnSession(who, { scopeId: ps(who) }))!.session;
+      await built.sessions.setPersona(s.id, ada.id);
+      const cron = await app.createCron({
+        ownerScopeId: ps(who),
+        owner: who,
+        createdBy: who,
+        sessionRef: s.threadRef,
+        schedule: { cron: "0 9 * * *", timezone: "UTC" },
+        action: "check",
+      });
+      return app.shareCron(cron.id, BOB, who);
+    };
+    assert.match((await shareFrom(EVA)).note ?? "", /runs without the persona Ada/);
+    assert.equal(await p.role(BOB, ada.id), null);
+    assert.match((await shareFrom(ALICE)).note ?? "", /now have read access/);
+    assert.equal(await p.role(BOB, ada.id), "read");
+    const cred = await built.keychain!.save({ ownerId: ALICE, service: "github", secret: "tok", envKey: "GH_TOKEN" });
+    ok(await p.attachCredential(ALICE, ada.id, cred.id));
+    const org = scopeId("org", orgId());
+    assert.equal(await put([owner, { scopeId: org, role: "ask" }]), 200);
+    assert.equal(await put([owner, { scopeId: org, role: "read" }]), 409);
+    assert.equal(await put([owner]), 200);
+    assert.deepEqual([await p.canAsk(t, CAROL, ada.id), await p.askableFor(t, CAROL)], [false, []]);
+  } finally {
+    srv.close();
+  }
+});

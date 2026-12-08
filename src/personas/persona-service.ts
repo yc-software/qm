@@ -64,8 +64,9 @@ export interface PersonaService {
   get(id: string): Promise<Persona | null>;
   list(principalId: string): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
-  canAsk(principalId: string, personaId: string, contextScope?: ScopeId, tenant?: Tenant): Promise<boolean>;
-  askableFor(principalId: string, contextScope?: ScopeId, tenant?: Tenant): Promise<PersonaSummary[]>;
+  canAsk(tenant: Tenant, principalId: string, personaId: string, contextScope?: ScopeId): Promise<boolean>;
+  askableFor(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
+  activeOwners(personaId: string): Promise<string[]>;
   detail(principalId: string, id: string): Promise<PersonaResult<PersonaDetail>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
   validateCreate(
@@ -306,14 +307,20 @@ export function createPersonaService(deps: {
       if (!(await enabledFor(principalId))) return [];
       return store.summariesFor(tenant, await granteeScopes(principalId, contextScope, tenant));
     },
-    async canAsk(principalId, personaId, contextScope, tenant = ambientTenant()) {
+    async canAsk(tenant, principalId, personaId, contextScope) {
       if (!(await enabledFor(principalId))) return false;
       const grantees = await granteeScopes(principalId, contextScope, tenant, personaId);
       return (await store.summariesFor(tenant, grantees, { includeAsk: true, id: personaId })).length > 0;
     },
-    async askableFor(principalId, contextScope, tenant = ambientTenant()) {
+    async askableFor(tenant, principalId, contextScope) {
       if (!(await enabledFor(principalId))) return [];
       return store.summariesFor(tenant, await granteeScopes(principalId, contextScope, tenant), { includeAsk: true });
+    },
+    async activeOwners(personaId) {
+      return (await store.access(personaId))
+        .filter((grant) => grant.role === "owner" && activeHolder(grant.scopeId, deps.isActive))
+        .map((grant) => parseScopeId(grant.scopeId).ref!)
+        .filter(Boolean);
     },
     detail(principalId, id) {
       return guarded<PersonaDetail>(principalId, id, "read", async (persona, held) => {
