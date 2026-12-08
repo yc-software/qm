@@ -97,13 +97,17 @@ export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: S
   const { unavailableReason: _, ...available } = snapshot;
   return {
     ...available,
-    effective: {
+    effective: effectiveChoice({
       ...snapshot.effective,
       modelId: route.model,
-      effortLevel: supportedEffortLevel(route.model, snapshot.effective.effortLevel ?? "auto") ?? "auto",
       fastMode: snapshot.effective.fastMode === true && fastModeModelIds().includes(route.model),
-    },
+    }),
   };
+}
+
+function effectiveChoice(choice: RuntimeChoice): RuntimeChoice {
+  const effortLevel = supportedEffortLevel(choice.modelId, choice.effortLevel ?? "auto") ?? "auto";
+  return { ...storedChoice(choice), ...(choice.effortLevel ? { effortLevel } : {}) };
 }
 
 function storedChoice(stored: RuntimeChoice): RuntimeChoice {
@@ -189,7 +193,7 @@ export async function runtimeConfigBody(
     modelCatalog,
     orgDefault,
     scopeOverride,
-    effective: storedChoice(effective),
+    effective: effectiveChoice(effective),
     ...(!models.includes(effective.modelId)
       ? {
           unavailableReason:

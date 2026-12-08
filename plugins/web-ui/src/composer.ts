@@ -84,6 +84,7 @@ import {
   reconcileLoadout,
   upsertLoadout,
   effortLevelsForModel,
+  offeredEffort,
   modelLoadoutOptions,
   type LoadoutEntry,
 } from "./composer-loadout";
@@ -344,8 +345,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         (restoredLoadout?.value === selected?.value ? restoredLoadout?.effort : undefined) ??
         (defaultRuntime()?.effortLevel as EffortLevel | undefined) ??
         defaultEffortForModel(selected?.model);
-      const levels = effortLevelsForModel(selected?.model);
-      return levels.some((level) => level.value === effort) ? effort : levels[0]!.value;
+      return offeredEffort(selected?.model, effort);
     },
     set effortLevel(value: EffortLevel) {
       ++effortSelectionRevision;
@@ -1238,12 +1238,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function normalizeLoadoutEntry(entry: LoadoutEntry, option: ModelOption): LoadoutEntry {
-    const levels = effortLevelsForModel(option.model);
-    const defaultEffort = defaultEffortForModel(option.model);
-    const fallbackEffort = levels.some((level) => level.value === defaultEffort) ? defaultEffort : levels[0]!.value;
     return {
       value: option.value,
-      effort: levels.some((level) => level.value === entry.effort) ? entry.effort : fallbackEffort,
+      effort: offeredEffort(option.model, entry.effort, defaultEffortForModel(option.model)),
       fast: entry.fast && modelSupportsFastMode(scopeKey(), option.model.id),
     };
   }

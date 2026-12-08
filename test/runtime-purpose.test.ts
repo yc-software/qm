@@ -5,6 +5,7 @@ import { resolveRuntimeChoice } from "../src/agent/runtime-choice.ts";
 import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { recoveredRuntime } from "../src/agent/runtime-recovery.ts";
 import { turnModelOptions } from "../src/agent/runtime-choice.ts";
+import { runtimeConfigBody, validateRuntimeChoice } from "../src/api/runtime-config.ts";
 import type { RuntimeChoice } from "../src/agent/agent.ts";
 import { randomUUID } from "node:crypto";
 import { storedItem } from "../src/sessions/items.ts";
@@ -136,6 +137,10 @@ test("configured purpose fails closed for unapproved or incompatible merged choi
       modelId: "claude-haiku-4-5",
       effortLevel: "high",
     });
+  assert.equal(validateRuntimeChoice({ modelId: "claude-haiku-4-5", effortLevel: "max" }), "effort_not_supported");
+  await config.setRuntimeSelection(SCOPE, { modelId: "claude-haiku-4-5", effortLevel: "max" });
+  const body = await runtimeConfigBody({ deps: { config, baseModelDefault: "claude-opus-5" } }, SCOPE);
+  assert.equal(body.effective.effortLevel, "high");
   await assert.rejects(
     async () =>
       await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { modelId: "no-such-model" }, undefined, "cron"),

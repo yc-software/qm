@@ -77,7 +77,9 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   if (anthropic) api = "anthropic-messages";
   else if (openai) api = "openai-responses";
   const reasoning = info.supports_reasoning === true;
-  const thinkingLevelMap = reasoning ? advertisedThinkingLevels(info.supported_reasoning_efforts) : undefined;
+  const adaptive = anthropic && info.supports_adaptive_thinking === true;
+  const thinkingLevelMap =
+    reasoning && (!anthropic || adaptive) ? advertisedThinkingLevels(info.supported_reasoning_efforts) : undefined;
   let documentInput: GatewayModel["documentInput"];
   if (openai) documentInput = "files";
   else if (pdf) documentInput = "pdf";
@@ -105,7 +107,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
       supportsStore: false,
       supportsStrictMode: false,
       supportsStrictTools: false,
-      forceAdaptiveThinking: anthropic && info.supports_adaptive_thinking === true,
+      forceAdaptiveThinking: adaptive,
       supportsLongCacheRetention: false,
       supportsReasoningEffort:
         Array.isArray(info.supported_openai_params) && info.supported_openai_params.includes("reasoning_effort"),
