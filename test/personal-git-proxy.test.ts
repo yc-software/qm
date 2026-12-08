@@ -122,6 +122,22 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
     resolve: async () => ({ env: [], files: { files: [{ path: "h", contentBase64: hosts }] } as never }),
   });
   await assert.rejects(guarded.resolve!(), /auto-pilot keeps raw GitHub tokens off this computer, and gh:1 holds one/);
+  const ghLogin = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "gh",
+      target: ".config/gh/hosts.yml",
+      secret: "github.com:\n  oauth_token: opaque\n",
+    }),
+  );
+  await built.app.turn({
+    surface: "test",
+    actor,
+    conversation: { kind: "dm", threadRef: "dm:U1:git" },
+    text: `!execute ${JSON.stringify({ command: "echo git", credentials: [ghLogin] })}`,
+  } as TurnRequest);
+  const refused = (await built.errors.list(testTenant)).map((error) => error.message).join("\n");
+  assert.ok(refused.includes(`keeps raw GitHub tokens off this computer, and ${ghLogin} holds one`), refused);
   const fetched: string[] = [];
   const deps = {
     ...testCore(),

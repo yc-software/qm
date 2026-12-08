@@ -14,7 +14,7 @@ import {
   type MaterializedCred,
   type PublicServiceCredential,
 } from "../../credentials/keychain.ts";
-import { carriesGitHubToken, personalGitRemote } from "../../credentials/personal-git.ts";
+import { carriesGitHubToken, isGitHubCredential, personalGitRemote } from "../../credentials/personal-git.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
 import { samePerson } from "../../directory/person.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
@@ -57,6 +57,15 @@ const githubTokenRefusal = (handle: string) =>
 
 export function withoutGitHubTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
+  if (credential.github) {
+    const { env: _env, ...rest } = credential;
+    return {
+      ...rest,
+      resolve: async () => {
+        throw new Error(githubTokenRefusal(credential.handle));
+      },
+    };
+  }
   if (!resolve) return credential;
   return {
     ...credential,
@@ -215,6 +224,7 @@ export async function registerKeychainCredentials(
       {
         handle: credentialHandle(credential),
         grantScope,
+        github: isGitHubCredential(credential),
         ...(credential.kind === "file" ? { scratchOnly: true } : {}),
         resolve: async () => {
           const prepared = await keychain.prepareMaterialize(grant.id, grantScope, actor.id);
@@ -238,6 +248,7 @@ export async function registerKeychainCredentials(
       addCredential(
         {
           handle: credentialHandle(credential),
+          github: !gitBroker && isGitHubCredential(credential),
           ...(credential.kind === "file" ? { scratchOnly: true } : {}),
           resolve: async () => {
             await authorizeOwnerCredentials();
@@ -285,6 +296,7 @@ export async function registerConnectorCredentials(
         addCredential(
           {
             handle: connectorHandle(host, accountType),
+            github: isGitHubCredential({ host }),
             resolve: async () => {
               await authorizeOwnerCredentials();
               const token = await tokens.connectorAccessToken(host, actor.id, accountType);
@@ -391,6 +403,7 @@ export async function registerServiceCredentials(
         {
           handle: credential.slug,
           ...lent,
+          github: isGitHubCredential({ service: credential.slug, host: credential.host }),
           resolve: async () => {
             await authorizeServiceCredential(credential.slug);
             const current = await deps.serviceCreds!.getServiceCredentialSecret(resolution.orgScopeId, credential.slug);

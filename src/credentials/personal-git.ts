@@ -84,6 +84,26 @@ export function brokerCredentialReader(
   return stores.keychain && personalGitHubReader(stores.keychain, actorId, use);
 }
 
+const isGitHubHost = (host: string): boolean => {
+  const name = host.trim().toLowerCase();
+  return name === "github.com" || name.endsWith(".github.com");
+};
+
+export function isGitHubCredential(credential: {
+  service?: string;
+  host?: string;
+  target?: string;
+  targets?: readonly string[];
+}): boolean {
+  const service = credential.service?.trim().toLowerCase();
+  return (
+    service === "github" ||
+    service === "gh" ||
+    (credential.host !== undefined && isGitHubHost(credential.host)) ||
+    [credential.target, ...(credential.targets ?? [])].some((path) => path?.includes(".config/gh/"))
+  );
+}
+
 const GITHUB_TOKEN_PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
 
 export const carriesGitHubToken = (text: string): boolean =>
