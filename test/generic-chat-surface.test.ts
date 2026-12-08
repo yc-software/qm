@@ -1459,6 +1459,17 @@ for (const enabled of [false, true]) {
       assert.equal(list.status, 200);
       const { sessions } = (await list.json()) as { sessions: { id: string; canContinue: boolean }[] };
       assert.equal(sessions.find((session) => session.id === source.id)?.canContinue, enabled);
+      const pin = await fetch(`${base}/api/scope-pins/${source.id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", origin: browserSessionDeps.portalUrl, cookie },
+        body: JSON.stringify({ scopeId: source.scopeId }),
+      });
+      assert.equal(pin.status, 200);
+      const pins = await fetch(`${base}/api/scope-pins?scope=${encodeURIComponent(source.scopeId)}`, {
+        headers: { cookie },
+      });
+      assert.equal(pins.status, 200);
+      assert.equal(((await pins.json()) as { sessions: { canContinue: boolean }[] }).sessions[0]?.canContinue, enabled);
       const text = "!preamble Continue here";
       const response = await fetch(`${base}/api/turn`, {
         method: "POST",

@@ -8,7 +8,8 @@ struct ComposerField: UIViewRepresentable {
   @Binding var focused: Bool
   let placeholder: String
   let maxLines: Int
-  let onPasteImages: (([AttachmentSource]) -> Void)?
+  let acceptsImagePaste: Bool
+  let onPasteImages: ([AttachmentSource]) -> Void
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -27,7 +28,7 @@ struct ComposerField: UIViewRepresentable {
 
   func updateUIView(_ view: PastingTextView, context: Context) {
     context.coordinator.parent = self
-    view.onPasteImages = onPasteImages
+    view.onPasteImages = acceptsImagePaste ? onPasteImages : nil
     if view.text != text { view.text = text }
     view.isEditable = context.environment.isEnabled
     view.accessibilityLabel = placeholder

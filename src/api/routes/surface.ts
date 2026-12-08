@@ -55,7 +55,7 @@ import {
 } from "../../surfaces/ui-state.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
-import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
 import {
@@ -271,6 +271,7 @@ async function webSession(
   if (
     ctx.tenant &&
     !ctx.actor?.imp &&
+    usesBrowserSession(ctx.req, { browser: true }) &&
     (await canContinueLinkedOnWeb(ctx.tenant, ctx.deps, principalId, session, decisions))
   )
     return { ...session, canContinue: true };
@@ -448,7 +449,11 @@ async function listScopePins(ctx: ApiCtx): Promise<void> {
   if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
   const result = await ctx.app.listScopePins(tenantOf(ctx), scope as ScopeId, viewer);
   if (!result) return sendJson(ctx.res, 404, { error: "not_found" });
-  return sendJson(ctx.res, 200, result);
+  const decisions = new Map<string, Promise<boolean>>();
+  const sessions = ctx.deps.linkedWebContinuation
+    ? await Promise.all(result.sessions.map((session) => webSession(ctx, viewer.actorId, session, decisions)))
+    : result.sessions;
+  return sendJson(ctx.res, 200, { ...result, sessions });
 }
 
 async function putScopePin(ctx: ApiCtx): Promise<void> {
