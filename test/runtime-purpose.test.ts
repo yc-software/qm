@@ -131,14 +131,11 @@ test("configured purpose fails closed for unapproved or incompatible merged choi
   const saved = await resolveRuntimeChoice(config, ORG, SCOPE, fallback, undefined, undefined, "cron");
   assert.deepEqual(saved, { modelId: "claude-opus-4-8", fastMode: false });
   await config.setPurposeRuntime("cron", { modelId: "claude-haiku-4-5", effortLevel: "xhigh" });
-  assert.deepEqual(await resolveRuntimeChoice(config, ORG, SCOPE, fallback, undefined, undefined, "cron"), {
-    modelId: "claude-haiku-4-5",
-    effortLevel: "high",
-  });
-  await assert.rejects(
-    async () => await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { effortLevel: "max" }, undefined, "cron"),
-    /max reasoning is not supported by claude-haiku-4-5/,
-  );
+  for (const requested of [undefined, { effortLevel: "max" }])
+    assert.deepEqual(await resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, "cron"), {
+      modelId: "claude-haiku-4-5",
+      effortLevel: "high",
+    });
   await assert.rejects(
     async () =>
       await resolveRuntimeChoice(config, ORG, SCOPE, fallback, { modelId: "no-such-model" }, undefined, "cron"),
