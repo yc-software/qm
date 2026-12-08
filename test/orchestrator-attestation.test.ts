@@ -741,20 +741,17 @@ test("admin reach rides turns with person authority and an all-internal audience
   }
 });
 
-test("a connector call carries the id of the latest message the turn answers", async () => {
+test("a connector call carries the id of the message the turn answers, unchanged by mid-turn messages", async () => {
   const sent: (string | undefined)[] = [];
   const mock = createMockAgent();
-  let turns = 0;
   const runTurn: Agent["runTurn"] = async (input) => {
     const call = () => input.tools.callMcpTool("records", { operation: "invoke", tool: "find-record", arguments: {} });
     await call();
-    if (++turns === 1) {
+    if (sent.length === 1) {
       await input.prepareSteer?.(
-        "and the second one",
-        dm("and the second one", { origin: { kind: "human", id: "000000000000000b" } }),
+        "and another",
+        dm("and another", { origin: { kind: "human", id: "000000000000000b" } }),
       );
-      await call();
-      await input.prepareSteer?.("other", dm("other", { actor: { externalId: "U2" }, origin: { kind: "human" } }));
       await call();
     }
     return mock.runTurn(input);
@@ -764,8 +761,7 @@ test("a connector call carries the id of the latest message the turn answers", a
   const built = buildApp(config, { agent: { ...mock, runTurn } });
   built.mcpToolService.call = async (_n, _a, _p, _ap, _au, turn) => (sent.push(turn?.messageId), "found");
   const first = dm("first", { origin: { kind: "direct", id: "000000000000000a" } });
-  const second = dm("second", { origin: { kind: "direct", id: "000000000000000c" } });
-  for (const request of [first, second, dm("scheduled", { origin: { kind: "automation" } })])
+  for (const request of [first, dm("scheduled", { origin: { kind: "automation" } })])
     assert.equal((await built.app.turn(request)).status, "ok");
-  assert.deepEqual(sent, ["000000000000000a", "000000000000000b", "000000000000000b", "000000000000000c", undefined]);
+  assert.deepEqual(sent, ["000000000000000a", "000000000000000a", undefined]);
 });

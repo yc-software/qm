@@ -566,7 +566,7 @@ export interface ToolContextDeps {
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
-  messageId?: () => string | undefined;
+  messageId?: string;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -1341,7 +1341,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId?.() },
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId },
         onToolsChanged,
       );
     },
