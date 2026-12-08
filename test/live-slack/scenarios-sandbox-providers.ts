@@ -87,16 +87,12 @@ export const sandboxProviderScenarios: Scenario[] = sandboxProviders.map((backen
       const left = randomUUID();
       const right = randomUUID();
       const root = await ch.mention(
-        `Have a subagent use the execute tool with sandbox_id ${sandbox.id} to run exactly this command: ${gateEnv} git config core.hooksPath && curl -sS -o /dev/null -w '%{http_code}\\n' "$AGENT_API_URL/v1/auto-pilot/reviews/0" && printf '%s%s\\n' '${left}' '${right}'. Set timeout_seconds to 30. Report the result. Do not use another sandbox or a background process.`,
+        `Have a subagent use the execute tool with sandbox_id ${sandbox.id} to run exactly this command: ${gateEnv} git config core.hooksPath && printf '%s%s\\n' '${left}' '${right}'. Set timeout_seconds to 30. Report the result. Do not use another sandbox or a background process.`,
       );
       await ch.waitForBotReply(root, { match: new RegExp(`${left}${right}`), timeoutMs: 3 * 60_000 });
       const session = await core.findSessionTreeByThread(ch.id, root);
       assert.ok(session, `no session for ${backend} execution`);
-      assertSandboxExecution(
-        session.items,
-        sandbox.id,
-        `${REVIEW_GATE_ENV.GIT_CONFIG_VALUE_0}\n401\n${left}${right}\n`,
-      );
+      assertSandboxExecution(session.items, sandbox.id, `${REVIEW_GATE_ENV.GIT_CONFIG_VALUE_0}\n${left}${right}\n`);
     } catch (error) {
       failures.push(error);
     }

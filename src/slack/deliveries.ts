@@ -95,6 +95,7 @@ export function createSlackDeliverer(deps: {
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
   webUiPublicUrl?: string;
+  chatWebUrl?: string;
   flow: TurnFlow;
   threads: ReturnType<typeof createThreadTracker>;
   clientForIdentity(identity: string): any;
@@ -127,7 +128,7 @@ export function createSlackDeliverer(deps: {
     const origin = originContext({
       ...(continues ? {} : { persona: d.destination.persona, project: d.destination.project }),
       appPersonaId: appPersonaOf(d),
-      webUiPublicUrl: deps.webUiPublicUrl,
+      chatWebUrl: deps.chatWebUrl,
       ...(source ? { source } : {}),
     });
     return origin ? [...attribution, origin] : attribution;
@@ -208,7 +209,7 @@ export function createSlackDeliverer(deps: {
           const postClient = d.destination.identity ? clientForIdentity(d.destination.identity) : client;
           const { channel, threadTs } = parseDeliveryTarget(d.destination.target);
           if (d.destination.keychainAskId) {
-            await deliverKeychainCard(core, client, d, channel, threadTs, appPersonaOf(d), deps.webUiPublicUrl);
+            await deliverKeychainCard(core, client, d, channel, threadTs, appPersonaOf(d), deps.chatWebUrl);
             return undefined;
           }
           if (d.destination.react) {
@@ -306,7 +307,7 @@ export function createSlackDeliverer(deps: {
                   slackPersonaReplyArgs(channel, uploadFailureNote(err), root, {
                     persona: d.destination.persona,
                     appPersonaId: appPersonaOf(d),
-                    webUiPublicUrl: deps.webUiPublicUrl,
+                    chatWebUrl: deps.chatWebUrl,
                   }),
                 )
                 .catch(swallowAs("slack: post upload-failure note", undefined));
@@ -407,15 +408,7 @@ export function createSlackDeliverer(deps: {
         try {
           if (d.destination.keychainAskId) {
             const dm = await openConversationFor(client, [d.destination.target]);
-            await deliverKeychainCard(
-              core,
-              client,
-              d,
-              dm,
-              d.destination.threadTs,
-              appPersonaOf(d),
-              deps.webUiPublicUrl,
-            );
+            await deliverKeychainCard(core, client, d, dm, d.destination.threadTs, appPersonaOf(d), deps.chatWebUrl);
             return undefined;
           }
           const commandApproval = d.destination.commandApprovalId
@@ -484,7 +477,7 @@ export function createSlackDeliverer(deps: {
                 slackPersonaReplyArgs(channel, uploadFailureNote(uploadError), threadTs, {
                   persona: d.destination.persona,
                   appPersonaId: appPersonaOf(d),
-                  webUiPublicUrl: deps.webUiPublicUrl,
+                  chatWebUrl: deps.chatWebUrl,
                 }),
               )
               .catch(swallowAs("slack: post principal upload-failure note", undefined));

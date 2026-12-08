@@ -1,5 +1,6 @@
 import { loadMessageTranscript, messageLinkSeq } from "./message-link.ts";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "./browser-errors";
+import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
 import { clearTranscriptCache } from "./transcript-cache";
@@ -1333,6 +1334,7 @@ export async function boot(): Promise<void> {
       .catch((e: unknown) => {
         reportHandledError("web-ui: app-share", e);
         renderAuthGate({ kind: "unreachable" });
+        showAppShare();
       });
     return;
   }
@@ -1410,7 +1412,7 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId, seq) => void openSessionAtMessage(sessionId, seq, undefined, "push"),
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();

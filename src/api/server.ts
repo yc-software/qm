@@ -31,6 +31,7 @@ import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } fro
 import { errMessage } from "../util/errors.ts";
 import { canonicalScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
+import { verificationKeys } from "../auth/signed-token.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
 import {
   armBodyDeadline,
@@ -103,7 +104,8 @@ interface GateResult {
 interface Wiring {
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   requirePortalIdentity: boolean;
   allowUnsignedSourceAuth: boolean;
@@ -123,7 +125,7 @@ const rawBodies = new WeakMap<IncomingMessage, string>();
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
-  { app, deps, secret }: Wiring,
+  { app, deps, capabilityKeys }: Wiring,
   method: string,
   pathname: string,
   required: { aud: string; bearer?: true } | null,
@@ -135,7 +137,7 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: `${requiredAud} capability token required` });
     return null;
   }
-  const capability = await requestCapability(req, capToken, deps.capabilitySecret ?? secret);
+  const capability = await requestCapability(req, capToken, capabilityKeys);
   if (!capability) {
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
@@ -212,7 +214,8 @@ async function gate(
   boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
-  const { deps, secret, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const { deps, signingKeys, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const secret = deps.signingSecret;
   const isPublicRoute = routeAuth === "public";
   const browser = !isPublicRoute && usesBrowserSession(req, route);
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
@@ -245,7 +248,7 @@ async function gate(
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      signingKeys,
       auth,
       canonicalPayload(method, pathname + new URL(req.url ?? "/", "http://localhost").search, raw),
       method !== "GET",
@@ -600,14 +603,18 @@ type Matched<C extends BaseCtx> = { route: Route<C>; params: Record<string, stri
 function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boolean): Server {
   const requirePortalIdentity = Boolean(deps.requireSignedPortalIdentity || deps.production);
   if (deps.signingSecret && !deps.replayDedupe) throw new Error("source auth requires a replay dedupe store");
+  const signingKeys = verificationKeys(deps.signingSecret, deps.signingSecretPrevious);
   const auth =
-    deps.signingSecret && deps.replayDedupe
-      ? createSourceAuth({ signingSecret: deps.signingSecret, dedupe: deps.replayDedupe })
+    signingKeys && deps.replayDedupe
+      ? createSourceAuth({ signingSecret: signingKeys, dedupe: deps.replayDedupe })
       : null;
   const wiring: Wiring = {
     app,
     deps: { ...deps, control: createControlService(app, deps.scheduler) },
-    secret: deps.signingSecret,
+    signingKeys,
+    capabilityKeys: deps.capabilitySecret
+      ? verificationKeys(deps.capabilitySecret, deps.capabilitySecretPrevious)
+      : signingKeys,
     auth,
     requirePortalIdentity,
     allowUnsignedSourceAuth,
@@ -632,7 +639,6 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   server.maxConnections = 1024;
   logUnansweredCloses(server, "core");
 
-  const capabilitySecret = deps.capabilitySecret ?? deps.signingSecret;
   async function upgradeFront(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const res = isWebSocketUpgrade(req) ? responseOnSocket(req, socket) : null;
     if (!res) return void socket.destroy();
@@ -685,7 +691,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
       req,
       res,
       route,
-      capabilitySecret,
+      wiring.capabilityKeys,
       boot,
       next,
       deps.portalIdentitySecret ?? deps.signingSecret,
@@ -722,7 +728,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     const routeAuth = matched?.route.auth;
     const acceptsSourceAuth = !matched || routeAuth === "source" || routeAuth === "either";
     if (
-      wiring.secret &&
+      wiring.deps.signingSecret &&
       !capabilityToken(req, false) &&
       routeAuth !== "public" &&
       acceptsSourceAuth &&

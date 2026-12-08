@@ -102,6 +102,7 @@ function fixture() {
       req: { headers: requestHeaders },
       method: "POST",
       deps,
+      signingKeys: deps.signingSecret ? [deps.signingSecret] : undefined,
       app,
       res,
       url,

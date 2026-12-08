@@ -117,6 +117,20 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     generate: MINT_LOCALLY,
   },
   {
+    name: "CORE_SIGNING_SECRET_PREVIOUS",
+    service: "core",
+    required: false,
+    description:
+      "Replaced CORE_SIGNING_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
+  },
+  {
+    name: "CAPABILITY_SECRET_PREVIOUS",
+    service: "core",
+    required: false,
+    description:
+      "Replaced CAPABILITY_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
+  },
+  {
     name: "DEPLOYMENT_CONTROL_SECRET",
     service: "core",
     required: { when: { kind: "background-work-control" } },
@@ -386,6 +400,13 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     required: true,
     description: "HMAC key shared by core and surface plugins.",
     generate: MINT_LOCALLY,
+  },
+  {
+    name: "CAPABILITY_SECRET_PREVIOUS",
+    service: "egress-proxy",
+    required: false,
+    description:
+      "Replaced CAPABILITY_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
   },
   {
     name: "AUTH_SIGNING_JWK",

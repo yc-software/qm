@@ -5,8 +5,10 @@ import {
   modelSupported,
   resolveModel,
   safeModelMetadata,
+  supportedEffortLevel,
   thinkingLevelsFor,
   modelUnavailableReason,
+  THINKING_LEVELS,
 } from "../model/pi-models.ts";
 import type { ScopeId } from "../types.ts";
 import type { Agent, AgentTurnInput, RuntimeChoice, SessionRoute } from "./agent.ts";
@@ -45,11 +47,10 @@ function normalizeRuntimeChoice(choice: RuntimeChoice): RuntimeChoice {
     !thinkingLevelsFor(choice.modelId).includes(choice.effortLevel)
   )
     throw new NonRetryableTurnError(`${choice.effortLevel} reasoning is not supported by ${choice.modelId}`);
+  const effortLevel = choice.effortLevel && supportedEffortLevel(choice.modelId, choice.effortLevel);
   return {
     modelId: choice.modelId,
-    ...(choice.effortLevel && thinkingLevelsFor(choice.modelId).includes(choice.effortLevel)
-      ? { effortLevel: choice.effortLevel }
-      : {}),
+    ...(effortLevel ? { effortLevel } : {}),
     ...(typeof choice.fastMode === "boolean"
       ? { fastMode: choice.fastMode && fastModeModelIds().includes(choice.modelId) }
       : {}),
@@ -102,11 +103,11 @@ export async function resolveRuntimeChoice(
     if (!modelSupported(choice.modelId)) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
     const unavailable = modelUnavailableReason(choice.modelId);
     if (unavailable) throw new NonRetryableTurnError(`${choice.modelId}: ${unavailable}`);
-    if (choice.effortLevel !== undefined && !thinkingLevelsFor(choice.modelId).includes(choice.effortLevel))
+    if (choice.effortLevel !== undefined && !THINKING_LEVELS.includes(choice.effortLevel as never))
       throw new NonRetryableTurnError(`${choice.effortLevel} reasoning is not supported by ${choice.modelId}`);
     if (choice.fastMode && !fastModeModelIds().includes(choice.modelId))
       throw new NonRetryableTurnError(`fast mode is not supported by ${choice.modelId}`);
-    return choice;
+    return normalizeRuntimeChoice(choice);
   }
   if (purpose === "cron")
     requested = { effortLevel: NON_INTERACTIVE_THINKING_LEVEL, fastMode: NON_INTERACTIVE_FAST_MODE, ...requested };
