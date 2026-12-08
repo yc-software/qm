@@ -11,13 +11,8 @@ async function reviewStatus(ctx: ApiCtx): Promise<void> {
   const id = params.id!;
   const record = await deps.autoPilotReviews.get(id);
   if (!record) return sendJson(res, 404, { id, reviewed: false });
-  const range = record.subject.kind === "commit" ? { from: record.subject.from } : {};
-  return sendJson(res, cleared(record) ? 200 : 409, {
-    id,
-    reviewed: cleared(record),
-    verdict: record.verdict,
-    ...range,
-  });
+  if (record.subject.kind === "commit") res.setHeader("x-auto-pilot-from", record.subject.from ?? "whole-tree");
+  return sendJson(res, cleared(record) ? 200 : 409, { id, reviewed: cleared(record), verdict: record.verdict });
 }
 
 export const autoPilotRoutes: ReadonlyArray<Route<ApiCtx>> = [

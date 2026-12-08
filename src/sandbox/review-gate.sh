@@ -12,10 +12,18 @@ refuse() {
   exit 1
 }
 
+header() {
+  printf '%s\n' "$1" | tr -d '\r' | while IFS=: read -r key value; do
+    [ "$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')" = "$2" ] && printf '%s' "${value# }" && break
+  done
+}
+
 covered() {
-  printf '%s' "$2" | grep -q '"from":[[:space:]]*null' && return 0
-  from=$(printf '%s' "$2" | sed -n 's/.*"from":[[:space:]]*"\([0-9a-f]*\)".*/\1/p')
-  [ -n "$from" ] || refuse "QM's review of commit $1 names no starting commit, so the push is held."
+  from=$2
+  case "$from" in
+    whole-tree) return 0 ;;
+    "") refuse "QM's review of commit $1 names no starting commit, so the push is held." ;;
+  esac
   ahead=$(git rev-list --max-count=1 "$from" --not --remotes="$3" 2>/dev/null) || refuse "QM reviewed commit $1 from $from, which this computer does not have, so the push is held."
   [ -z "$ahead" ] || refuse "QM reviewed commit $1 only from $from, which $3 does not have yet, so earlier commits were never reviewed. Review again against the branch this change merges into."
 }
@@ -23,13 +31,13 @@ covered() {
 reviewed() {
   if [ -z "${AGENT_API_URL-}" ] || [ -z "${AUTO_PILOT_REVIEW_TOKEN-}" ]; then
     status="no QM address or review token on this computer"
-  elif answer=$(curl -sS -w ' %{http_code}' -H "x-agent-capability: $AUTO_PILOT_REVIEW_TOKEN" "$AGENT_API_URL/v1/auto-pilot/reviews/$1"); then
-    status=${answer##* }
+  elif answer=$(curl -sS -o /dev/null -D - -w '%{http_code}' -H "x-agent-capability: $AUTO_PILOT_REVIEW_TOKEN" "$AGENT_API_URL/v1/auto-pilot/reviews/$1"); then
+    status=$(printf '%s\n' "$answer" | tail -n 1)
   else
     status="no answer"
   fi
   case "$status" in
-    200) covered "$1" "${answer% *}" "$2" ;;
+    200) covered "$1" "$(header "$answer" x-auto-pilot-from)" "$2" ;;
     404) refuse "commit $1 has no review recorded by QM. Read the auto-pilot skill and run its review before this leaves the sandbox." ;;
     409) refuse "QM's review of commit $1 has findings that are neither fixed nor waived, so the push is held." ;;
     *) refuse "could not ask QM whether commit $1 was reviewed ($status), so the push is held." ;;

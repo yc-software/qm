@@ -19,7 +19,8 @@ async function core() {
     const id = req.url!.split("/").at(-1)!;
     asked.push(`${req.headers["x-agent-capability"]} ${id}`);
     const status = [reviewed.has(id) && 200, rejected.has(id) && 409].find(Boolean) || 404;
-    res.writeHead(status).end(status === 200 ? JSON.stringify({ id, reviewed: true, from: reviewed.get(id) }) : "");
+    const from = reviewed.get(id);
+    res.writeHead(status, from === undefined ? {} : { "X-Auto-Pilot-From": from ?? "whole-tree" }).end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   server.unref();
