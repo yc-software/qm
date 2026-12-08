@@ -634,11 +634,12 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     {
       ...card,
       purpose: "Send to <!here> & <https://evil.example|link>",
-      summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(110)}`,
+      summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(240)}`,
       command: JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" }),
     },
   ]);
   assert.match(JSON.stringify(longSourcesCard.blocks), /SHORT_ANSWER_VISIBLE/);
+  assert.match(JSON.stringify(longSourcesCard.blocks), /Flagged as:/);
   assert.doesNotMatch(JSON.stringify(longSourcesCard.blocks), /<!here>/);
 
   let depthErr = "";

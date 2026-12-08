@@ -27,6 +27,8 @@ export interface BotReplyMeta {
   fromPersonaId: string;
   fromPersonaName: string;
   approvedBy?: string;
+  approvedAudienceIds?: string[];
+  approvedPublicRoom?: boolean;
 }
 
 export interface SessionMessage {

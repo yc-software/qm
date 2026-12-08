@@ -166,6 +166,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
       const resolveLiveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
 
       async function visiblePendingAsks(): Promise<BotAskMeta[]> {
+        if (!(await resolveLiveAudience())) return [];
         const rows = await deps.mailbox.unansweredBotAsks(binding.session.id);
         const visible: BotAskMeta[] = [];
         const roles = new Map<string, Awaited<ReturnType<BotExchangeDeps["personas"]["role"]>>>();
@@ -262,6 +263,8 @@ export function createBotExchange(deps: BotExchangeDeps) {
           if (!controlled) effectivePublicRoom = true;
           for (const member of members) liveIds.push(member.id);
         }
+        if (!ask.callerPublicRoom && effectivePublicRoom)
+          return { ok: false, message: "Reply blocked: the asking channel became public since the question was sent." };
         const audienceErr = verifyAudienceIds(liveIds, ask.callerAudienceIds);
         if (audienceErr) return { ok: false, message: audienceErr };
         const stillShared =
@@ -278,11 +281,11 @@ export function createBotExchange(deps: BotExchangeDeps) {
       }
 
       async function resolveTargetPinnedSession(personaId: string, owners: readonly string[]): Promise<Session | null> {
+        if (!owners.length) return null;
         const pinnedIds = await deps.sessions.pinnedSessionIds(binding.tenant, scopeId("persona", personaId));
         for (const id of pinnedIds) {
           const session = await deps.sessions.get(id);
           if (!session || session.threadRef.startsWith("swarm:")) continue;
-          if (!owners.length) return session;
           const participants = await deps.sessions.participantsOf(session.id);
           if (owners.some((ownerId) => participants.some((participant) => samePerson(participant, ownerId))))
             return session;
@@ -343,6 +346,8 @@ export function createBotExchange(deps: BotExchangeDeps) {
               message: `No askable bot matched "${targetQuery}". Call bots list to see bots you can ask.`,
             };
           const owners = await deps.personas.activeOwners(binding.tenant, target.id);
+          if (!owners.length)
+            return { ok: false, message: `${target.name} has no active owners to receive or approve questions.` };
           const targetSession = await resolveTargetPinnedSession(target.id, owners);
           if (!targetSession)
             return {
@@ -493,6 +498,8 @@ export function createBotExchange(deps: BotExchangeDeps) {
               fromPersonaId: checked.ask.targetPersonaId,
               fromPersonaName: checked.ask.targetPersonaName,
               ...(approver ? { approvedBy: approver } : {}),
+              approvedAudienceIds: checked.ask.callerAudienceIds,
+              ...(checked.effectivePublicRoom ? { approvedPublicRoom: true } : {}),
             };
             const replyXml = renderBotReply(botReply, checked.replyText);
             const nextDepth = Math.min(SESSION_MESSAGE_DEPTH_CAP, (checked.askMsg.peerDepth ?? 0) + 1);

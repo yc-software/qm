@@ -1027,6 +1027,18 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                       )))
                   )
                     continue;
+                  if (message.botReply) {
+                    if (audience.publicRoom && !message.botReply.approvedPublicRoom) continue;
+                    const allowed = message.botReply.approvedAudienceIds;
+                    if (
+                      allowed &&
+                      !hasAllPeople(
+                        allowed,
+                        audience.members.map((person) => person.id),
+                      )
+                    )
+                      continue;
+                  }
                   visible.push(message);
                   if (visible.length >= 4) break;
                   continue;

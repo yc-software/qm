@@ -125,13 +125,10 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     const lines = [heading];
     if (p.summary && !view) lines.push(clip(p.summary, 400));
     if (p.purpose) lines.push(`*Why:* ${escapeSlackText(clip(p.purpose, 400))}`);
-    if (p.summaryDetail) lines.push(escapeSlackText(p.summaryDetail));
+    if (p.summaryDetail) lines.push(escapeSlackText(clip(p.summaryDetail, 400)));
     const argOverflow =
       view !== null && Object.values(view.args).some((value) => argText(value).length > ARG_VALUE_MAX);
-    const inlineArgsLen = viewArgs.join("\n").length;
-    const headerLen = lines.join("\n").length;
-    const shownArgs =
-      view !== null && !argOverflow && inlineArgsLen <= INLINE_COMMAND_MAX && headerLen + inlineArgsLen <= 2_500;
+    const shownArgs = view !== null && !argOverflow && viewArgs.join("\n").length <= INLINE_COMMAND_MAX;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
     const longCommand = p.kind !== "input" && !shownArgs && (argOverflow || p.command.length > INLINE_COMMAND_MAX);
     const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];

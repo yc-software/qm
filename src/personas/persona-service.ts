@@ -328,7 +328,7 @@ export function createPersonaService(deps: {
         const { kind, ref } = parseScopeId(grant.scopeId);
         if (kind === "personal" && ref) personal.push(ref);
         else if (kind === "team" && ref) teamIds.push(ref);
-        else if (kind === "org") hasOrg = true;
+        else if (grant.scopeId === deps.orgScope) hasOrg = true;
       }
       const [teamMembers, orgPeople] = await Promise.all([
         teamIds.length && deps.teams ? deps.teams.memberPrincipalIds(tenant, teamIds) : [],
