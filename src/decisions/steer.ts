@@ -76,10 +76,32 @@ const question = (g: Guardrail): DecisionQuestion => ({
   },
 });
 
-const render = (picks: readonly Guardrail[]) =>
+const packRead = (messages: readonly unknown[]) =>
+  messages.some((m) => {
+    const content = (m as { role?: string; content?: unknown }).content;
+    return (
+      Array.isArray(content) &&
+      content.some((c: { type?: string; name?: string; arguments?: Record<string, unknown> }) => {
+        const args = c.arguments ?? {};
+        return (
+          c.type === "toolCall" &&
+          c.name === "skills" &&
+          args.action === "read" &&
+          args.name === PACK.skill &&
+          args.path === PACK.file
+        );
+      })
+    );
+  });
+
+const render = (picks: readonly Guardrail[], read: boolean) =>
   [
-    `[guardrails for this work, chosen by QM from ${[...new Set(picks.map((g) => g.source))].join("; ")}; check what you already changed in this turn against them, and hold every later change to them]`,
-    ...picks.map((g) => `${g.id} (${g.severity}) ${g.title}\nDo: ${g.do}\nNever: ${g.never}`),
+    `[guardrails for this work, chosen by QM from ${[...new Set(picks.map((g) => g.source))].join("; ")}${read ? ", which you read earlier" : ""}; check what you already changed in this turn against them, and hold every later change to them]`,
+    ...picks.map((g) =>
+      read
+        ? `${g.id} (${g.severity}) ${g.title}`
+        : `${g.id} (${g.severity}) ${g.title}\nDo: ${g.do}\nNever: ${g.never}`,
+    ),
   ].join("\n");
 
 export function createSteering(
@@ -126,14 +148,15 @@ export function createSteering(
           const answers = await backend.choose({
             tenant: turn.tenant,
             questions: Object.fromEntries(open.map((g, i) => [`g${i}`, question(g)])),
-            state: piGoalWork(messages.slice(-RECENT_MESSAGES), MAX_STATE_CHARS),
+            state: piGoalWork(messages.slice(-RECENT_MESSAGES), MAX_STATE_CHARS).toWellFormed(),
             model: (rules.find((r) => r.mode === "enforce") ?? rules[0]!).model,
             signal: hookSignal(turn, SELECT_TIMEOUT_MS),
           });
           open.forEach((g, i) => {
             const answer = answers[`g${i}`];
-            if (answer instanceof Error) failed.push(`${g.id}: ${errorChain(answer)}`);
-            else yes[g.id] = answer?.yes ?? 0;
+            if (answer instanceof Error || answer === undefined)
+              failed.push(`${g.id}: ${answer ? errorChain(answer) : "no answer"}`);
+            else yes[g.id] = answer.yes ?? 0;
           });
         } catch (e) {
           failed.push(errorChain(e));
@@ -159,7 +182,7 @@ export function createSteering(
         }),
       });
       return enforce && picks.length
-        ? { text: render(picks), guides: [CHOSEN, ...picks.map(guideId)] }
+        ? { text: render(picks, packRead(messages)), guides: [CHOSEN, ...picks.map(guideId)] }
         : { text: "", guides: [CHOSEN] };
     };
   };

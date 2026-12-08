@@ -108,6 +108,22 @@ test("later checkpoints ask whether the work changed and only offer guardrails n
   assert.equal(note?.guides.includes(`guardrail ${rules[0]!.id}`), false);
 });
 
+test("guardrails the agent already read in the skill are named, not repeated", async () => {
+  const h = harness("enforce", yesFor([rules[0]!.id]));
+  const read = {
+    role: "assistant",
+    content: [
+      {
+        type: "toolCall",
+        name: "skills",
+        arguments: { action: "read", name: "auto-pilot", path: "generic-guardrails.md" },
+      },
+    ],
+  };
+  const note = await (await h.start())!([user("add an export endpoint"), read]);
+  assert.ok(note!.text.endsWith(`\n${rules[0]!.id} (${rules[0]!.severity}) ${rules[0]!.title}`));
+});
+
 test("observe mode records a choice without showing the agent anything", async () => {
   const h = harness("observe", yesFor([rules[0]!.id]));
   assert.deepEqual(await (await h.start())!([user("add an export endpoint")]), {
