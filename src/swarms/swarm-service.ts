@@ -186,12 +186,8 @@ function assertCallerMayDirect(caller: SwarmCaller, auth: Authority, swarm: Swar
     throw new Error("a Slack bot's turn cannot direct a person's swarm");
 }
 
-function ownerDirected(swarm: Swarm, actorId: string): boolean {
-  return swarm.template.botActor === true || actorId === swarm.ownerId;
-}
-
 function assertOwnerDirects(auth: Authority, swarm: Swarm): void {
-  if (!ownerDirected(swarm, auth.actorId))
+  if (!swarm.template.botActor && auth.actorId !== swarm.ownerId)
     throw new Error("only the person who started this swarm can send or spawn work; its workers run as them");
 }
 
@@ -488,11 +484,7 @@ export function createSwarmService(deps: {
         const recipient = memberById(swarm, recipientId);
         if (!recipient || recipient.state === "reserved") continue;
         const control = controlState(swarm, recipient.id);
-        const failed =
-          recipient.state === "failed" ||
-          control === "stopped" ||
-          swarmExpired(swarm) ||
-          !ownerDirected(swarm, message.actorId);
+        const failed = recipient.state === "failed" || control === "stopped" || swarmExpired(swarm);
         if (!failed && control === "paused") continue;
         if (failed || botLostSwarm(swarm) || (rootHidden && recipientId === swarm.id)) {
           await step(() =>
@@ -936,12 +928,7 @@ export function createSwarmService(deps: {
       const deadline = Date.now() + waitMs;
       const pick = (current: Swarm) =>
         current.messages
-          .filter(
-            (message) =>
-              message.seq > after &&
-              (!options.replyTo || message.replyTo === options.replyTo) &&
-              (auth.memberId === current.id || ownerDirected(current, message.actorId)),
-          )
+          .filter((message) => message.seq > after && (!options.replyTo || message.replyTo === options.replyTo))
           .slice(0, 32);
       for (;;) {
         assertCallerMayDirect(caller, auth, swarm);
@@ -1039,7 +1026,6 @@ export function createSwarmService(deps: {
       const swarm = await store.get(target.swarmId);
       if (!swarm || (input.botActor && !botMayDirect(swarm, input.actor.id))) return [];
       const mine = swarm.messages.filter((message) => {
-        if (target.recipientId !== swarm.id && !ownerDirected(swarm, message.actorId)) return false;
         const state = message.notifications[target.recipientId]?.state;
         return state === "mailbox" || (state === "queued" && !options.mailboxOnly);
       });
@@ -1171,7 +1157,6 @@ export function createSwarmService(deps: {
         dedup.id !== input.runId ||
         input.origin.kind !== "automation" ||
         input.actor.id !== swarm.ownerId ||
-        !ownerDirected(swarm, message.actorId) ||
         input.surface !== "swarm" ||
         input.deliveryTarget ||
         input.surfaceTools ||

@@ -2,7 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { swarmFixture } from "./support/swarm-fixture.ts";
-import { testTenant } from "./support/test-tenant.ts";
+import { readFileSync } from "node:fs";
+import { ownerUrl } from "./support/test-tenant.ts";
+import { testMigratedDatabaseUrl } from "./support/test-database.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createSwarmStore } from "../src/swarms/swarm-store.ts";
+import { withoutTenant } from "../src/tenants/context.ts";
 import { errMessage } from "../src/util/errors.ts";
 
 const outcome = (work: Promise<unknown>) =>
@@ -12,8 +20,8 @@ const outcome = (work: Promise<unknown>) =>
   );
 const refused = "only the person who started this swarm can send or spawn work; its workers run as them";
 
-async function sharedSwarm() {
-  const f = await swarmFixture({ channel: "C1" });
+async function sharedSwarm(options: Parameters<typeof swarmFixture>[0] = {}) {
+  const f = await swarmFixture({ channel: "C1", ...options });
   if (f.caller.kind !== "agent") throw new Error("wrong caller");
   await f.sessions.addParticipant(f.root.id, "bob");
   const [worker] = await f.service.spawn(f.caller, { requestId: "initial", text: "alice's work" });
@@ -95,13 +103,33 @@ test("the owner's turns and the owner's workers still direct the swarm", async (
   );
 });
 
-test("work another participant left in a person's swarm before this check never runs as the owner", async () => {
-  const f = await sharedSwarm();
-  const ids = { woken: randomUUID(), parked: randomUUID() };
+test("migration withdraws work another participant left in a person's swarm before this check", async () => {
+  const url = testMigratedDatabaseUrl();
+  const runs = createPostgresRunStore(url).runs;
+  const sessions = createPostgresSessionStore(url);
+  const f = await sharedSwarm({
+    runs,
+    sessions,
+    store: createSwarmStore(createPostgresMapFactory(url).map("swarms", ["pending"]), { runs, sessions }),
+  });
+  const worker = (await f.store.get(f.root.id))!.members.find((member) => member.id === f.worker.id)!;
+  const initial = (await f.store.get(f.root.id))!.messages[0]!;
+  const workerInput = (await f.runs.getByDedupKey(`swarm:${initial.id}:${worker.id}`))!.request;
+  const ids = { woken: randomUUID(), parked: randomUUID(), queued: randomUUID() };
+  const queued = await f.runs.enqueue({
+    sessionId: worker.threadRef,
+    dedupKey: `swarm:${ids.queued}:${worker.id}`,
+    request: {
+      ...workerInput,
+      text: "bob's queued work",
+      swarm: { swarmId: f.root.id, messageId: ids.queued, recipientId: worker.id },
+    },
+  });
   await f.store.update(f.root.id, (swarm) => {
-    for (const [id, state] of [
-      [ids.woken, "pending"],
-      [ids.parked, "mailbox"],
+    for (const [id, notification] of [
+      [ids.woken, { state: "pending" }],
+      [ids.parked, { state: "mailbox" }],
+      [ids.queued, { state: "queued", runId: queued.run.id }],
     ] as const)
       swarm.messages.push({
         id,
@@ -110,44 +138,32 @@ test("work another participant left in a person's swarm before this check never 
         senderSessionId: swarm.id,
         author: "agent",
         actorId: "bob",
-        text: `bob's ${state} work`,
-        audience: [f.worker.id],
+        text: `bob's ${notification.state} work`,
+        audience: [worker.id],
         createdAt: Date.now(),
-        notifications: { [f.worker.id]: { state } },
+        notifications: { [worker.id]: notification },
       });
   });
+  const owner = createPgPool(ownerUrl(url).toString());
+  await withoutTenant(() => owner.q(readFileSync("db/migrations/0030-withdraw-non-owner-swarm-work.sql", "utf8")));
+  await owner.close();
   await f.service.sweep();
   const swarm = (await f.store.get(f.root.id))!;
-  const worker = swarm.members.find((member) => member.id === f.worker.id)!;
-  const initial = swarm.messages.find((message) => message.text === "alice's work")!;
-  const workerInput = {
-    ...(await f.runs.getByDedupKey(`swarm:${initial.id}:${worker.id}`))!.request,
-  };
-  const queued = await f.service.queuedMessages({
+  const queuedForWorker = await f.service.queuedMessages({
     ...workerInput,
     swarm: { swarmId: swarm.id, messageId: initial.id, recipientId: worker.id },
   });
+  const read = await f.service.read(await f.workerCaller(worker.id), {});
   assert.deepEqual(
     {
-      woken: swarm.messages.find((message) => message.id === ids.woken)!.notifications[worker.id]!.state,
+      states: swarm.messages
+        .filter((message) => message.actorId === "bob")
+        .map((m) => m.notifications[worker.id]!.state),
+      queuedRun: await f.runs.get(queued.run.id),
       runs: await runsWith(f, "bob's"),
-      handed: queued.map((message) => message.text),
-      read: (await f.service.read(await f.workerCaller(worker.id), {})).map((message) => message.text),
+      handed: queuedForWorker.map((message) => message.text),
+      read: read.filter((message) => message.text.includes("bob's")).length,
     },
-    { woken: "failed", runs: [], handed: ["alice's work"], read: ["alice's work"] },
-  );
-  const forged = await f.runs.enqueue({
-    sessionId: worker.threadRef,
-    dedupKey: `swarm:${ids.woken}:${worker.id}`,
-    request: {
-      ...workerInput,
-      origin: { kind: "automation", screenData: "bob's pending work" },
-      text: "bob's pending work",
-      swarm: { swarmId: swarm.id, messageId: ids.woken, recipientId: worker.id },
-    },
-  });
-  await assert.rejects(
-    f.service.binding(testTenant, { ...forged.run.request, runId: forged.run.id }),
-    /forged swarm provenance/,
+    { states: ["failed", "failed", "failed"], queuedRun: null, runs: [], handed: ["alice's work"], read: 0 },
   );
 });
