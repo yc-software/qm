@@ -1151,13 +1151,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         attributes: countSkills,
       });
       void skillSources.catch(() => undefined);
-      const [configuredProviders, reviewGate] = await Promise.all([
+      const [configuredProviders, reviewGate, steering] = await Promise.all([
         !external && deps.resolveConnectorClient
           ? configuredConnectorProviders(deps.resolveConnectorClient).catch(
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
         deps.featureFlags?.enabled("auto_pilot", personalScope(actor.id)) ?? false,
+        deps.featureFlags?.enabled("steering", personalScope(actor.id)) ?? false,
       ]);
       const {
         aclGrantedServiceCredSlugs,
@@ -2496,19 +2497,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
-        const steer = await deps
-          .steer?.(
-            {
-              tenant,
-              actorId: actor.id,
-              scopeLabel: scopeId,
-              sessionId: session.id,
-              ...(input.runId ? { runId: input.runId } : {}),
-              cancel: turnAbort.signal,
-            },
-            async () => skillGuardrails(await visibleSkillsForTurn()),
-          )
-          .catch(swallowAs("orchestrator: steering setup", undefined));
+        const steer = await (steering ? deps.steer : undefined)?.(
+          {
+            tenant,
+            actorId: actor.id,
+            scopeLabel: scopeId,
+            sessionId: session.id,
+            ...(input.runId ? { runId: input.runId } : {}),
+            cancel: turnAbort.signal,
+          },
+          async () => skillGuardrails(await visibleSkillsForTurn()),
+        ).catch(swallowAs("orchestrator: steering setup", undefined));
         const runAgentSegment = async (
           agentInput: string,
           extras: {

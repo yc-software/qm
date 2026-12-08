@@ -19,6 +19,11 @@ export const FEATURES = {
     label: "Auto-pilot",
     hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
   },
+  steering: {
+    label: "Steering (guardrails chosen for the current work)",
+    personalOnly: true,
+    hint: "Lets a steer decision rule add the auto-pilot guardrails that fit the selected people's current work to their agent's tool results. Nothing happens without a steer rule in Decisions, and their agent must also see the auto-pilot skill. Applies on their next turn. Temporary, for rollout: by 2026-12-21 the flag is deleted and the steer rule alone turns steering on.",
+  },
   team_scopes: { label: "Team scopes" },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
