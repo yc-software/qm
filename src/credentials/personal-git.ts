@@ -1,4 +1,6 @@
-import type { KeychainCredential } from "./keychain.ts";
+import { samePerson } from "../directory/person.ts";
+import { personalScope } from "../types.ts";
+import { credentialHandle, type Keychain, type KeychainCredential, type ServiceCredentialReader } from "./keychain.ts";
 
 interface PersonalGitRemote {
   host: string;
@@ -15,7 +17,7 @@ export function personalGitRemote(
   return credential.service === "github" ? GITHUB : undefined;
 }
 
-export function personalGitBasicCredential(remote: PersonalGitRemote, secret: string): string {
+function personalGitBasicCredential(remote: PersonalGitRemote, secret: string): string {
   return Buffer.from(`${remote.username}:${secret}`).toString("base64");
 }
 
@@ -23,3 +25,50 @@ export function personalCredentialId(handle: string): string | undefined {
   const separator = handle.lastIndexOf(":");
   return separator > 0 ? handle.slice(separator + 1) : undefined;
 }
+
+export function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | "api"): ServiceCredentialReader {
+  return {
+    async getServiceCredentialSecret(_orgScopeId, handle) {
+      const id = personalCredentialId(handle);
+      const credential = id ? await keychain.getCredential(id) : null;
+      const remote =
+        credential && samePerson(credential.ownerId, actorId) && credentialHandle(credential) === handle
+          ? personalGitRemote(credential)
+          : undefined;
+      if (!credential || !remote) return null;
+      const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
+      const secret =
+        materialized.kind === "env"
+          ? materialized.env.find((entry) => entry.key === credential.envKey)?.value
+          : undefined;
+      if (!secret) return null;
+      const common = {
+        slug: handle,
+        name: credential.service,
+        delivery: "broker" as const,
+        deployments: false,
+        enabled: true,
+      };
+      return use === "git"
+        ? {
+            ...common,
+            secret: personalGitBasicCredential(remote, secret),
+            host: remote.host,
+            injection: { scheme: "Basic " },
+            allowedMethods: ["GET", "POST"],
+          }
+        : {
+            ...common,
+            secret,
+            host: `api.${remote.host}`,
+            injection: { scheme: "Bearer " },
+            allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+          };
+    },
+  };
+}
+
+const GITHUB_TOKEN_PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+
+export const carriesGitHubToken = (text: string): boolean =>
+  GITHUB_TOKEN_PREFIXES.some((prefix) => text.includes(prefix));

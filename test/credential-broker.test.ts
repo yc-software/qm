@@ -789,6 +789,8 @@ test("an armed turn merges through the broker only the head core cleared", async
     ["PUT", "https://api.github.com/repos/o/r/pulls/7/merge", "{}"],
     ["POST", "https://api.github.com/repos/o/r/merges", JSON.stringify({ base: "main", head: "x" })],
     ["POST", "https://api.github.com/graphql", graphql],
+    ["PUT", "https://api.github.com/repos/o/r/contents/a.md", JSON.stringify({ message: "m", content: "" })],
+    ["POST", "https://api.github.com/repos/o/r/git/refs", JSON.stringify({ ref: "refs/heads/x", sha: cleared })],
   ] as const)
     assert.deepEqual(await call("github", method, url, body), held, `${url} ${body}`);
   const gitlab = `https://gitlab.com/api/v4/projects/1/merge_requests/2/merge?sha=${cleared}`;

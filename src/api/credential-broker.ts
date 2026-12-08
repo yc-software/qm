@@ -1,5 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
-import { isComposioHost } from "../credentials/keychain.ts";
+import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
 import { errMessage } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
@@ -248,7 +248,13 @@ export async function grantedCredential(
 ): Promise<CredentialGrant> {
   if (!Array.isArray(claims.credentials) || !claims.credentials.includes(slug))
     return { status: 403, code: "not_entitled", message: "this session is not entitled to that credential", host: "" };
-  const rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
+  let rec: DecryptedServiceCredential | null;
+  try {
+    rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
+  } catch (error) {
+    if (!(error instanceof KeychainError)) throw error;
+    return { status: error.status, code: "credential_unavailable", message: error.message, host: "" };
+  }
   if (!rec || !rec.enabled || rec.delivery === "env")
     return {
       status: 404,

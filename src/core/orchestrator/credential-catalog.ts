@@ -14,7 +14,7 @@ import {
   type MaterializedCred,
   type PublicServiceCredential,
 } from "../../credentials/keychain.ts";
-import { personalGitRemote } from "../../credentials/personal-git.ts";
+import { carriesGitHubToken, personalGitRemote } from "../../credentials/personal-git.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
 import { samePerson } from "../../directory/person.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
@@ -51,6 +51,26 @@ export interface CredentialCatalogTurn {
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
+
+const githubTokenRefusal = (handle: string) =>
+  `auto-pilot keeps raw GitHub tokens off this computer, and ${handle} holds one. Reach GitHub through the credential broker with a personal github token (the auto-pilot skill's approve.md), or turn auto-pilot off for this conversation.`;
+
+export function withoutGitHubTokens(credential: CommandCredential): CommandCredential {
+  const { resolve } = credential;
+  if (!resolve) return credential;
+  return {
+    ...credential,
+    resolve: async () => {
+      const resolved = await resolve();
+      const raw = [
+        ...resolved.env.filter((entry) => !entry.key.startsWith("AGENT_")).map((entry) => entry.value),
+        ...(resolved.files?.files ?? []).map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
+      ];
+      if (raw.some(carriesGitHubToken)) throw new Error(githubTokenRefusal(credential.handle));
+      return resolved;
+    },
+  };
+}
 export type CredentialCatalog = Awaited<ReturnType<typeof createCredentialCatalog>>;
 export type AddCredential = CredentialCatalog["addCredentialToCatalog"];
 
@@ -125,7 +145,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     };
   };
   const placeCredential = (credential: CommandCredential): CommandCredential => ({
-    ...credential,
+    ...(turn.reviewGate ? withoutGitHubTokens(credential) : credential),
     scratchOnly: credential.scratchOnly ?? sharedScope,
   });
   const addCredentialToCatalog = (
@@ -226,7 +246,8 @@ export async function registerKeychainCredentials(
               true,
             );
             if (!gitBroker) return resolved;
-            return { ...resolved, env: [...resolved.env, { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() }] };
+            const broker = { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() };
+            return { ...resolved, env: catalog.reviewGate ? [broker] : [...resolved.env, broker] };
           },
         },
         credential.service,

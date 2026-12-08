@@ -60,6 +60,12 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
       : null;
   if (m === "POST" && segs.length >= 4 && segs.at(-1) === "merges" && segs.slice(0, -3).includes("repos"))
     return { refused: "a branch merge skips the pull request and its review" };
+  const repo = segs.indexOf("repos");
+  if (m !== "GET" && repo >= 0 && ["contents", "git"].includes(segs[repo + 3] ?? ""))
+    return {
+      refused:
+        "code leaves this computer only by git push, past the review gate, never by writing commits through the API",
+    };
   if (m === "PUT" && endsWith(segs, "repos", "pulls")) return { heads: bodyField(body, "sha").map(String) };
   return null;
 }

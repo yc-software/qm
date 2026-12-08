@@ -14,7 +14,16 @@ QM's core tiers every commit its review accepts, from git facts alone and then, 
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
-Merge with `gh pr merge <number> --match-head-commit <reviewed commit>` and the merge method the repository uses; on a computer without `gh`, leave it open for a human. The gate on this computer changes only merges: `gh pr merge` without that guard, with `--admin`, or of a commit QM did not clear, a `PUT` through `gh api` to a pull request's merge endpoint, a GraphQL merge mutation, and a GraphQL query read from a file. Every other `gh` command passes through unchanged. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
+Merge through the credential broker with the person's own `github` credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:
+
+```bash
+jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pulls/<number>/merge' \
+  --arg b '{"sha":"<reviewed commit>","merge_method":"squash"}' '{credential:$c,method:"PUT",url:$u,body:$b}' |
+  curl -sS -X POST "$AGENT_API_URL/v1/credentials/broker" -H "x-agent-capability: $AGENT_CREDENTIAL_TOKEN" \
+    -H 'content-type: application/json' --data-binary @-
+```
+
+Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, a GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 
 ## 3. Otherwise, leave it open
 

@@ -6,6 +6,8 @@ import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
+import { isValidCredentialSlug } from "../../credentials/keychain.ts";
+import { personalGitHubReader } from "../../credentials/personal-git.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -37,12 +39,18 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     return sendJson(res, result.status, result.json);
   }
   const orgScope = makeScopeId("org", configOrgId());
+  const slug = (body as { credential?: unknown }).credential;
+  const reader =
+    typeof slug === "string" && !isValidCredentialSlug(slug)
+      ? deps.keychain && personalGitHubReader(deps.keychain, capability!.actorId, "api")
+      : deps.serviceCreds;
+  if (!reader) return sendJson(res, 404, { error: "not_found" });
   const result = await brokerCredentialCall({
     tenant: tenantOf(ctx),
     claims: capability!,
     body: body as Record<string, unknown>,
     orgScopeId: orgScope,
-    reader: deps.serviceCreds,
+    reader,
     appBorrows: appBorrows(ctx),
     fetchImpl: deps.brokerFetch ?? realBrokerFetch,
     usage: deps.credentialUsage,
