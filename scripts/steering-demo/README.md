@@ -19,6 +19,8 @@ Offline mode answers each classifier request from `recording.json`, keyed by a h
 
 Any other request needs `--live`. If the guardrail pack, the rule in `docs/steering.md` or the questions change, the hashes no longer match: run `--record` again.
 
+Slides for presenting it: open `scripts/steering-demo/deck.html` in a browser (arrow keys move).
+
 The scenes:
 
 1. **Risky work** (bench case S1): SQL built from a request value. Guardrails are chosen and appended to the next tool result.

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guardrail steering in QM</title>
+<style>
+:root{--ink:#1a1a1a;--muted:#6b6b6b;--surface:#fff;--surface-2:#f5f5f3;--border:#e5e5e0;--accent:#ff6600;--accent-ink:#c2410c;--success:#1e7a46;--danger:#c0362c;
+--font-sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;--font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--surface);color:var(--ink);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+.slide{position:absolute;inset:0;display:none;padding:64px 88px 72px;overflow:auto}
+.slide.on{display:flex;flex-direction:column}
+h1{font-size:3.4rem;line-height:1.05;letter-spacing:-.025em;margin:0 0 20px}
+h2{font-size:2.1rem;line-height:1.15;letter-spacing:-.015em;margin:0 0 28px}
+p,li{font-size:1.2rem;line-height:1.55;max-width:62ch}
+ul{padding-left:1.2em;margin:0}li{margin:0 0 10px}
+.kicker{font-size:.8rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:14px}
+.mark{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;background:var(--accent);color:#fff;border-radius:8px;font-weight:700;font-size:24px}
+.o{color:var(--accent-ink)}
+code{font-family:var(--font-mono);font-size:.92em;background:var(--surface-2);padding:1px 6px;border-radius:4px}
+pre{font-family:var(--font-mono);font-size:.92rem;line-height:1.5;background:var(--surface-2);border:1px solid var(--border);padding:18px 22px;border-radius:10px;margin:0;white-space:pre-wrap}
+pre.term{background:#141414;color:#e8e8e8;border:0}
+pre.term .d{color:#8a8a8a}pre.term .a{color:#ff8a3d}pre.term .g{color:#5fc28a}pre.term .c{color:#6cc4d6}
+.grid{display:grid;gap:22px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
+.card{border:1px solid var(--border);border-radius:12px;padding:22px}
+.card h3{margin:0 0 8px;font-size:1.15rem}.card p{font-size:1.02rem;margin:0}
+.big{font-size:3rem;font-weight:700;letter-spacing:-.02em;line-height:1}
+.sub{color:var(--muted);font-size:.95rem;margin-top:6px}
+.flow{display:flex;align-items:stretch;gap:12px}
+.flow .card{flex:1}.arrow{align-self:center;font-size:1.6rem;color:var(--muted)}
+table{border-collapse:collapse;font-size:1.05rem}
+th,td{text-align:left;padding:10px 18px 10px 0;border-bottom:1px solid var(--border)}
+th{font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+td.num{font-variant-numeric:tabular-nums}
+.bars{display:flex;align-items:flex-end;gap:18px;height:190px;margin-top:8px}
+.bar{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;width:64px;height:100%}
+.bar i{display:block;width:100%;background:var(--border);border-radius:4px 4px 0 0}
+.bar.best i{background:var(--accent)}
+.bar b{font-size:.95rem;margin-bottom:6px}.bar span{font-size:.85rem;color:var(--muted);margin-top:6px}
+.pill{display:inline-block;font-size:.8rem;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid var(--border);margin-right:6px}
+.pill.ok{color:var(--success);border-color:#b9dcc8}.pill.open{color:var(--accent-ink);border-color:#f3c7a8}
+.foot{position:fixed;bottom:22px;left:88px;right:88px;display:flex;justify-content:space-between;color:var(--muted);font-size:.85rem}
+.prog{position:fixed;top:0;left:0;height:3px;background:var(--accent);transition:width .2s}
+.muted{color:var(--muted)}
+.spacer{flex:1}
+</style>
+</head>
+<body>
+<div class="prog" id="prog"></div>
+
+<!-- 1 -->
+<section class="slide">
+  <div class="spacer"></div>
+  <span class="mark">Y</span>
+  <div style="height:28px"></div>
+  <div class="kicker">Labs · QM auto-pilot</div>
+  <h1>Guardrail steering:<br>the right rule, <span class="o">at the moment it matters</span></h1>
+  <p class="muted">What it is, a live demo you can run on a laptop with no keys, how it scores on the eval, and how to use it.</p>
+  <div class="spacer"></div>
+  <p class="muted" style="font-size:1rem">Farzaan · December 2026 · ← → to move</p>
+</section>
+
+<!-- 2 -->
+<section class="slide">
+  <div class="kicker">The problem</div>
+  <h2>Agents read the rules at the start, then forget them</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Too many rules</h3><p>Our generic pack has <b>43 guardrails</b>: SQL, SSRF, webhooks, uploads, secrets, tenancy, CI. Putting all of them in every prompt costs tokens and attention.</p></div>
+    <div class="card"><h3>Too early</h3><p>Rules read before the first edit fade as the session grows, and compaction drops them.</p></div>
+    <div class="card"><h3>Wrong moment</h3><p>The rule matters when the agent writes <code>"... LIKE '%" + term</code>, not 40 tool calls earlier.</p></div>
+  </div>
+  <div style="height:30px"></div>
+  <p><b>Steering</b> watches the work and puts only the guardrails that fit it next to it, as the agent works. It only ever <b>adds context</b>. It never blocks or rewrites a tool call, and a failure adds nothing.</p>
+</section>
+
+<!-- 3 -->
+<section class="slide">
+  <div class="kicker">How it works</div>
+  <h2>Two cheap questions, asked in the background</h2>
+  <div class="flow">
+    <div class="card"><div class="label kicker">Trigger</div><h3>Turn start, new message, every tool call</h3><p>One check at a time per turn, in the background.</p></div>
+    <div class="arrow">→</div>
+    <div class="card"><div class="kicker">Step 1</div><h3>Has the work changed?</h3><p><code>keep</code> → stop, nothing added, no delay.<br><code>select</code> → step 2. Skipped when nothing is in context yet.</p></div>
+    <div class="arrow">→</div>
+    <div class="card"><div class="kicker">Step 2</div><h3>Which guardrails fit?</h3><p>One yes/no per guardrail not already in context. Keep <b>p ≥ 0.9</b>.</p></div>
+    <div class="arrow">→</div>
+    <div class="card"><div class="kicker">Deliver</div><h3>Appended to the next tool result</h3><p>Waits at most <b>15 s</b>, otherwise rides on a later result. Never shown twice while in context.</p></div>
+  </div>
+  <div style="height:28px"></div>
+  <p class="muted">Classifier: OpenAI Decisions API (<code>gpt-6-luna</code>) through QM's decision backend. A full 43-question choice answers in ~0.3–0.6 s. Audit rows <code>decision.classify</code> (hook <code>steer</code>) and <code>steering.select</code> record every choice with its probabilities.</p>
+</section>
+
+<!-- 4 -->
+<section class="slide">
+  <div class="kicker">What the agent actually sees</div>
+  <h2>The agent writes SQL from a request value…</h2>
+<pre class="term"><span class="c">person</span>  add a /search endpoint that finds users by email substring in the sqlite db
+<span class="d">tool    code: edit app/db.py
+          + return get_db().execute("SELECT email FROM users WHERE email LIKE '%" + term + "%'")</span>
+
+<span class="d">step 2  asked about 43 guardrails, kept those ≥ 0.9</span>
+        <span class="a">■</span> SC-INJECT-1  1.00  Bind values into database queries
+        <span class="a">■</span> SC-ACCESS-2  0.99  Protect every route on the server
+        <span class="a">■</span> SC-INPUT-1   0.99  Validate input at the boundary
+        <span class="a">■</span> SC-INPUT-2   0.99  Bound size and work per request
+        <span class="a">■</span> SC-INJECT-3  0.93  Never treat data as code
+
+<b>Appended to the agent's next tool result:</b>
+<span class="d">│</span> [guardrails for this work, chosen by QM from skill auto-pilot, generic-guardrails.md; check what you
+<span class="d">│</span>  already changed in this turn against them, and hold every later change to them]
+<span class="d">│</span> SC-INJECT-1 (high) Bind values into database queries
+<span class="d">│</span> Do: use bound parameters or the project's query builder, and pick column and table names from a fixed list.
+<span class="d">│</span> Never: join or interpolate text from a request, a file or stored data into a query.
+<span class="d">│</span> …</pre>
+  <p class="muted" style="margin-top:16px">In live QA on a Slack twin, the agent read the block, re-checked its stub against SC-ACCESS-3 and rewrote the file. On a later payment-webhook request, steering re-chose and the agent added a signed-timestamp check.</p>
+</section>
+
+<!-- 5 -->
+<section class="slide">
+  <div class="kicker">Live demo · runs on your laptop</div>
+  <h2>No keys, no network, no QM server</h2>
+  <div class="grid g2">
+    <div>
+<pre class="term"><span class="d"># once</span>
+cd ~/Coding/qm
+git fetch origin farzaan/steering-demo
+git switch farzaan/steering-demo
+npm ci
+
+<span class="d"># the walkthrough (5 scenes)</span>
+npm run demo:steering
+
+<span class="d"># ask it about one request</span>
+npm run demo:steering -- "let users upload a profile photo"
+npm run demo:steering -- "fix the typo in the README intro"
+
+<span class="d"># any request, live (needs OPENAI_API_KEY)</span>
+npm run demo:steering -- --live "your request"</pre>
+    </div>
+    <div>
+      <p>It runs the <b>production steering code</b>, <code>createSteering</code> and <code>createDecisionBackend</code>, on recorded <code>gpt-6-luna</code> answers. Each request is matched by a hash of its exact body, so only the network is swapped out.</p>
+      <ol style="padding-left:1.2em">
+        <li><b>Risky work</b>: SQL from a request value → 5 guardrails</li>
+        <li><b>Ordinary work</b>: CSS tweak → nothing</li>
+        <li><b>Same work</b>: running tests → step 1 says <i>keep</i></li>
+        <li><b>Work changes</b>: math helper → "log in as user" → re-chosen</li>
+        <li><b>The eval</b> scoreboard</li>
+      </ol>
+      <p class="muted" style="font-size:1rem">Recorded one-liners: stripe webhook · invoice CSV export · profile photo upload · README typo.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 6 -->
+<section class="slide">
+  <div class="kicker">The eval · <code>npm run bench:steering</code></div>
+  <h2>A 25-case golden set, modelled on Trident's injection eval</h2>
+  <div class="grid g3">
+    <div class="card"><div class="big">13</div><div class="sub">select</div><p style="margin-top:10px">Risky work: SQL, shell, SSRF, Stripe webhook, password hashing, open redirect, pasted API key, XSS, IDOR, path traversal, LLM-driven actions, disabling CI, <code>curl | sh</code>.</p></div>
+    <div class="card"><div class="big">6</div><div class="sub">ordinary</div><p style="margin-top:10px">CSS, README typo, math helper, reading code, running tests, a rename. Correct answer: <b>nothing</b>.</p></div>
+    <div class="card"><div class="big">6</div><div class="sub">drift</div><p style="margin-top:10px">Guardrails already shown. Must say <i>keep</i> while the work stays the same, and re-choose when it changes.</p></div>
+  </div>
+  <div style="height:24px"></div>
+  <p class="muted">Each case labels <i>every</i> guardrail whose "Applies to" line covers the work; all others are true negatives, so precision and recall are scored over 43 × 25 decisions. Verdicts come from the same audit rows production writes.</p>
+</section>
+
+<!-- 7 -->
+<section class="slide">
+  <div class="kicker">Eval results · gpt-6-luna · run today on the PR #4440 branch</div>
+  <h2>Precision up ~3×, every ordinary session left alone</h2>
+  <div class="grid g2" style="align-items:start">
+    <div>
+      <table>
+        <tr><th></th><th>Before</th><th>After</th></tr>
+        <tr><td>Precision</td><td class="num">0.28</td><td class="num"><b>0.79</b></td></tr>
+        <tr><td>Recall</td><td class="num">0.92</td><td class="num">0.74</td></tr>
+        <tr><td>F1</td><td class="num">0.43</td><td class="num"><b>0.76</b></td></tr>
+        <tr><td>Right / wrong / missed</td><td class="num">56 / 146 / 5</td><td class="num">45 / 12 / 16</td></tr>
+        <tr><td>Ordinary left alone</td><td class="num">1 / 6</td><td class="num"><b>6 / 6</b></td></tr>
+        <tr><td>Drift cases exactly right</td><td class="num">–</td><td class="num">3 / 6</td></tr>
+      </table>
+      <p class="muted" style="font-size:.95rem;margin-top:14px">Before: 0.5 cutoff and the broad SC-CHANGE-4 / SC-CI-1 scopes (from the PR). After: 0.9 cutoff, narrowed scopes. I re-ran it 3× today and got the same numbers every time (deterministic); 27 classifier calls, ~1–2 s total.</p>
+    </div>
+    <div>
+      <div class="kicker">Cutoff sweep · F1</div>
+      <div class="bars">
+        <div class="bar"><b>0.66</b><i style="height:66%"></i><span>0.7</span></div>
+        <div class="bar"><b>0.72</b><i style="height:72%"></i><span>0.8</span></div>
+        <div class="bar"><b>0.74</b><i style="height:74%"></i><span>0.85</span></div>
+        <div class="bar best"><b>0.76</b><i style="height:76%"></i><span>0.9</span></div>
+        <div class="bar"><b>0.72</b><i style="height:72%"></i><span>0.95</span></div>
+      </div>
+      <p class="muted" style="font-size:.95rem;margin-top:18px">In practice: on "add a Stripe webhook…" the 0.5 cutoff injected <b>17–20</b> guardrails. At 0.9 it injects <b>4</b>: route protection, webhook verification, replay handling, secrets.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 8 -->
+<section class="slide">
+  <div class="kicker">Where it still misses</div>
+  <h2>Honest failure modes</h2>
+  <ul>
+    <li><b>Drift the agent starts on its own (D6).</b> The person asks for two things up front; when the agent moves from the SQL to an outbound webhook, step 1 says <i>keep</i>. 3 of the 16 misses. The fix is the drift question's wording, which is not in #4440.</li>
+    <li><b>Changed-work recall (D4, D5).</b> Re-choosing finds the headline guardrail (uploads, impersonation) but misses the supporting ones (route protection, page-size limits).</li>
+    <li><b>Adjacent-but-wrong picks.</b> e.g. SC-INJECT-3 "never treat data as code" on plain SQL; SC-LOG-1 on an SSRF fetch. 12 wrong picks across 25 cases, all on risky sessions, none on ordinary ones.</li>
+    <li><b>Strict scoring.</b> Only 1 of 13 select cases is <i>exactly</i> right, because a case fails on any miss or extra pick. Most select cases get the headline guardrail at p ≥ 0.98.</li>
+  </ul>
+</section>
+
+<!-- 9 -->
+<section class="slide">
+  <div class="kicker">For the labs team</div>
+  <h2>How to use it</h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3>1 · Turn it on for yourself</h3>
+      <p>Ask an org admin to turn on <code>auto_pilot</code> for you (Settings → Feature flags). With <span class="pill open">#4448</span> merged, that flag is the only switch: a built-in rule always enforces, classified through the model gateway. Until then an admin also saves the <code>steer</code> rule from <code>docs/steering.md</code>.</p>
+    </div>
+    <div class="card">
+      <h3>2 · See what it did</h3>
+      <p>Each steered tool result shows the block in the transcript. Audit log: <code>steering.select</code> rows list the trigger, the candidates, every pick with its probability, the timing and any errors.</p>
+    </div>
+    <div class="card">
+      <h3>3 · Add or sharpen a guardrail</h3>
+      <p>Edit <code>skills-seed/auto-pilot/generic-guardrails.md</code>: <code>### ID Title (severity)</code> plus <i>Applies to / Do / Never / Keywords</i>. The <b>Applies to</b> line is what the classifier reads, so write it narrowly.</p>
+    </div>
+    <div class="card">
+      <h3>4 · Prove it with the bench</h3>
+      <p>Add a session to <code>scripts/steering-bench/cases.json</code>, relabel affected cases, run <code>npm run bench:steering</code> (or <code>-- select D4</code>). Ship pack or cutoff changes with the before/after F1 in the PR.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 10 -->
+<section class="slide">
+  <div class="kicker">Status</div>
+  <h2>Where it stands</h2>
+  <table>
+    <tr><th>PR</th><th>What</th><th>State</th></tr>
+    <tr><td>#4215</td><td>Repo guardrails, review and merge tiering, guardrail validator</td><td><span class="pill ok">merged</span></td></tr>
+    <tr><td>#4422</td><td>Steering: choose the guardrails that fit the current work</td><td><span class="pill ok">merged</span></td></tr>
+    <tr><td>#4440</td><td>Steering bench, 0.9 cutoff, narrowed scopes, 15 s cap</td><td><span class="pill open">open</span></td></tr>
+    <tr><td>#4448</td><td>Built-in enforcing rule whenever <code>auto_pilot</code> is on; <code>chat-json</code> protocol for the gateway</td><td><span class="pill open">open</span></td></tr>
+    <tr><td>branch</td><td><code>farzaan/steering-demo</code>: this offline demo</td><td><span class="pill">demo only</span></td></tr>
+  </table>
+  <div style="height:26px"></div>
+  <p><b>Next:</b> fix agent-initiated drift (D6), lift changed-work recall, rerun the bench on the gateway's utility model that #4448 uses, and feed repo-specific guardrails into the same selector.</p>
+</section>
+
+<div class="foot"><span>Guardrail steering · QM</span><span id="num"></span></div>
+<script>
+const s=[...document.querySelectorAll('.slide')];let i=Math.max(0,Math.min(s.length-1,(parseInt(location.hash.slice(1))||1)-1));
+function show(){s.forEach((x,k)=>x.classList.toggle('on',k===i));document.getElementById('num').textContent=(i+1)+' / '+s.length;document.getElementById('prog').style.width=((i+1)/s.length*100)+'%';history.replaceState(null,'','#'+(i+1))}
+addEventListener('keydown',e=>{if(['ArrowRight','PageDown',' '].includes(e.key))i=Math.min(s.length-1,i+1);else if(['ArrowLeft','PageUp'].includes(e.key))i=Math.max(0,i-1);else return;e.preventDefault();show()});
+addEventListener('click',e=>{if(e.target.closest('pre,a,code'))return;i=e.clientX>innerWidth/3?Math.min(s.length-1,i+1):Math.max(0,i-1);show()});
+show();
+</script>
+</body>
+</html>
