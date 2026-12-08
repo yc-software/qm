@@ -134,12 +134,13 @@ Helpful KPIs here are: how many env vars do we have? how large is the database s
 - **[qm#876](https://github.com/yc-software/qm/pull/876)** (2026-09-02): Porter added as yet another SANDBOX_BACKEND and DEPLOY_PROVIDER (plus a Helm chart), shortly after Modal and E2B.
 - **[qm#478](https://github.com/yc-software/qm/pull/478)** (2026-08-13): Added smolmachines as yet another sandbox backend, then SMOLMACHINES_CPUS/MEMORY_MB/DISK_GB env knobs ([qm#507](https://github.com/yc-software/qm/pull/507)).
 
-### Provider drift (2 examples)
+### Provider drift (3 examples)
 
 Every sandbox provider should give the agent the same machine. When one provider's image or behavior quietly differs, the agent hits failures that only reproduce there.
 
 - **Adding a provider that subtly deviates from the general sandbox contract (this has been done several times).** For example, ordinary teardown parks E2B, AWS, and local Docker computers, while Modal needs different handling. [qm#1748](https://github.com/yc-software/qm/pull/1748) removes a `backend !== "modal"` locking exception and introduces a `parksOnTeardown` profile property; the distinct lifecycle behaviors remain part of the matrix.
 - **AWS CLI v1 on E2B and Modal** (2026-10-09): The E2B and Modal sandbox images came with no AWS CLI at all. When the agent needed `aws`, it ran `pip install awscli`, and pip only has version 1. Version 1 can't do device-code sign-in. The Fly, Porter and Superserve images already included version 2, so only these two were missing it.
+- **Provider sandbox id on two providers only** (2026-12-08): `SandboxHandle.providerSandboxId` was set only by Superserve and Render. Modal, E2B, managed agents, Agent37 and smolmachines left it empty even though each knows its own machine id. An incident review then could not trace a credential use to the provider machine that received it on most backends, and the triage for [qm#4446](https://github.com/yc-software/qm/pull/4446) marked this lens not relevant because the diff only read the field. A handle field one provider fills is part of the contract every provider must fill.
 
 ### God files (4 examples)
 
