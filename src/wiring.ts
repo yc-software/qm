@@ -627,6 +627,8 @@ export function buildApp(
     ["CORE_SIGNING_SECRET", config.signingSecret],
     ["CAPABILITY_SECRET", config.capabilitySecret],
     ["PORTAL_IDENTITY_SECRET", config.portalIdentitySecret],
+    ["CORE_SIGNING_SECRET_PREVIOUS", config.signingSecretPrevious],
+    ["CAPABILITY_SECRET_PREVIOUS", config.capabilitySecretPrevious],
   ].find(([, value]) => config.connectorSecretKey && config.connectorSecretKey === value)?.[0];
   if (reusedConnectorKey) {
     throw new Error(`CONNECTOR_SECRET_KEY must differ from ${reusedConnectorKey}`);

@@ -94,6 +94,9 @@ test("accepts a registered previous secret for verification only", async () => {
   acceptPreviousSecret(current, previous);
   assert.deepEqual(await verifySignedPayload(oldToken, current), { ok: true });
   assert.equal(await verifySignedPayload(oldToken, "unrelated-secret"), null);
+  acceptPreviousSecret(current, "rotation-other-previous");
+  assert.deepEqual(await verifySignedPayload(await mintSignedPayload(1, "rotation-other-previous"), current), 1);
+  assert.deepEqual(await verifySignedPayload(oldToken, current), { ok: true });
   assert.equal(decodeProtectedHeader(await mintSignedPayload({}, current)).kid, signingKeyId(current));
   const t = Math.floor(Date.now() / 1000);
   const signature = signRequest(previous, t, "body");

@@ -5,10 +5,12 @@ import { constantTimeEqual } from "../util/crypto.ts";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-const previousSecrets = new Map<string, string>();
+const previousSecrets = new Map<string, string[]>();
 
 export function acceptPreviousSecret(current: string | undefined, previous: string | undefined): void {
-  if (current && previous?.trim() && previous !== current) previousSecrets.set(current, previous);
+  if (!current || !previous?.trim() || previous === current) return;
+  const known = previousSecrets.get(current) ?? [];
+  if (!known.includes(previous)) previousSecrets.set(current, [...known, previous]);
 }
 
 export function verificationSecrets(secret: string | readonly string[]): string[] {
