@@ -1,4 +1,4 @@
-import { app, Menu, Notification, systemPreferences } from "electron";
+import { app, Menu, Notification, powerMonitor, systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -598,6 +598,7 @@ export async function startMeeting() {
 export function configureMeetings(options) {
   ({ request, openNotes, publish } = options);
   registerRecorder();
+  powerMonitor.on("suspend", () => void stopRecording());
   registerPill({
     open: () => recording?.path && openNotes(recording.path),
     stop: () => void stopRecording(),
