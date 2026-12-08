@@ -1610,7 +1610,8 @@ BEGIN
         INSERT INTO _pm_live_thread
         SELECT tr.own_pid, tr.fallback_ref, o.next_json->>'ownerScopeId'
         FROM _pm_trig tr JOIN _pm_trig_out o USING (id)
-        WHERE tr.own_pid IS NOT NULL AND tr.orig_json @> '{"enabled":true}';
+        WHERE tr.own_pid IS NOT NULL AND tr.orig_json @> '{"enabled":true}'
+          AND CASE WHEN jsonb_typeof(tr.orig_json->'expiresAt') = 'number' THEN (tr.orig_json->>'expiresAt')::numeric > now_ms ELSE false END;
       END IF;
 
       IF v_tbl = 'crons' THEN

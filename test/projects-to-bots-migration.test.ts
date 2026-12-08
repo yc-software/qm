@@ -1485,9 +1485,10 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         await assert.rejects(h.migrate(), refused);
         await t.assertSql(`SELECT scope_id FROM public.sessions WHERE tenant_id=$1 AND id='s-item' => ${old}`);
       }
-      await t.tx(
-        `UPDATE public.loops SET json=jsonb_set(json,'{destination}','{"type":"slack","target":"C_TRIG","audienceScopeId":"${old}"}') WHERE id='l-prj'`,
-      );
+      await t.tx(`
+        UPDATE public.loops SET json=jsonb_set(json,'{destination}','{"type":"slack","target":"C_TRIG","audienceScopeId":"${old}"}') WHERE id='l-prj';
+        INSERT INTO public.monitors(id,json) VALUES ('m-dead','{"id":"m-dead","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"processId":"pm2","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${PAST},"destination":{"type":"principal","target":"${B}","audienceScopeId":"${old}","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}');
+      `);
       await h.migrate();
       await t.assertSql(
         `SELECT json->>'owner' FROM public.loop_ingress WHERE tenant_id=$1 AND id='input' => system:persona:${pid}`,
