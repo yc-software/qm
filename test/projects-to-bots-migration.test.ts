@@ -1026,7 +1026,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
           ('c-sys','{"id":"c-sys","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"system:${old}","enabled":true,"schedule":{"everyMs":60000},"action":"upkeep","createdAt":${PAST}}'),
           ('c-web','{"id":"c-web","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"web","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
           ('c-slk','{"id":"c-slk","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"slk","destination":{"type":"slack","target":"C_TRIG","audienceScopeId":"channel:C_TRIG","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
-          ('c-prj','{"id":"c-prj","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"chk","createdAt":${PAST}}');
+          ('c-prj','{"id":"c-prj","ownerScopeId":"${old}","owner":"${A}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"chk","createdAt":${PAST}}');
         INSERT INTO public.webhooks(id,json) VALUES
           ('w-slk','{"id":"w-slk","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"action":"post","verification":{"scheme":"token","secret":"s1"},"destination":{"type":"slack","target":"C_TRIG","audienceScopeId":"channel:C_TRIG","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
           ('w-prj','{"id":"w-prj","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"action":"triage","verification":{"scheme":"token","secret":"s2"},"createdAt":${PAST}}');
@@ -1082,7 +1082,7 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
         ["crons", "c-sys", "cron", `persona:${pid}`, `system:persona:${pid}`, `system:persona:${pid}`],
         ["crons", "c-web", "cron", `group:${wRef}`, A, A],
         ["crons", "c-slk", "cron", "channel:C_TRIG", A, A],
-        ["crons", "c-prj", "cron", `persona:${pid}`, `system:persona:${pid}`, A],
+        ["crons", "c-prj", "cron", `persona:${pid}`, B, B],
         ["webhooks", "w-slk", "webhook", "channel:C_TRIG", A, A],
         ["webhooks", "w-prj", "webhook", `persona:${pid}`, `system:persona:${pid}`, A],
         ["loops", "l-prj", "loop", "channel:C_TRIG", A, A],
@@ -1112,18 +1112,18 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
             [expSc, expOw, expBy, undefined],
             id,
           );
-          if (rec.ownerScopeId.startsWith("persona:")) assert.equal(actsAsScope(rec.owner, rec.ownerScopeId), true, id);
           let cap: TurnRequest | undefined;
+          let delivered = false;
           const seen = new Set<string>();
           const deps = {
-            deliveries: { enqueue: async () => ({ id: "d1", deduped: false }) } as never,
+            deliveries: { enqueue: async () => ((delivered = true), { id: "d1", deduped: false }) } as never,
             idempotency: {
               once: async (k: string, fn: () => Promise<void>) =>
                 seen.has(k) ? false : (seen.add(k), await fn(), true),
               committed: async (k: string) => seen.has(k),
             } as never,
             identity: idSvc,
-            run: async (r: TurnRequest) => ((cap = r), { status: "silent" as const }),
+            run: async (r: TurnRequest) => ((cap = r), { status: "ok" as const, reply: "Done." }),
           };
           const out = await runTrigger(deps, {
             owner: rec.owner,
@@ -1135,7 +1135,13 @@ describe("public.qm_migrate_projects_to_bots(uuid default null)", () => {
             ...(rec.destination ? { destination: rec.destination as never } : {}),
           });
           assert.ok(!out.authzFailed && cap, id);
+          if (!rec.destination) assert.equal(delivered, false, id);
           const convSc = conversationScope(cap.conversation, cap.actor.externalId);
+          if (id === "c-prj")
+            assert.deepEqual(
+              [cap.actor.externalId, convSc, cap.personaId, rec.destination, delivered],
+              [B, personalScope(B), pid, undefined, false],
+            );
           const pSc = cap.personaId ? (`persona:${cap.personaId}` as ScopeId) : undefined;
           const gs = (
             await Promise.all(

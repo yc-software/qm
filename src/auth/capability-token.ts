@@ -156,6 +156,7 @@ export interface CapabilityClaims {
   threadRef?: string;
   surface?: string;
   liveReplies?: boolean;
+  autoPilot?: true;
   exp: number;
 }
 
@@ -247,6 +248,7 @@ export async function verifyCapabilityToken(
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
+  if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;
   if (claims.blob !== undefined && claims.blob?.dir !== "read" && claims.blob?.dir !== "write") return null;

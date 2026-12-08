@@ -2627,6 +2627,12 @@ BEGIN
       homes AS (
         SELECT
           pa.*,
+          CASE
+            WHEN pa.cb_bot IS NOT NULL THEN 'system:persona:' || pa.cb_bot
+            WHEN NULLIF(pa.orig_json->>'createdBy', '') IS NOT NULL THEN pa.orig_json->>'createdBy'
+            WHEN pa.is_sys THEN 'system:' || pa.bot_scope
+            WHEN pa.own_pid IS NOT NULL THEN pa.raw_owner
+          END AS creator,
           pg_temp._pm_home(t_id, pa.dest, pa.eff_old, pa.eff_chan, 'group:' || chat.root_ref) AS home_scope
         FROM parsed pa
         LEFT JOIN LATERAL (
@@ -2650,23 +2656,18 @@ BEGIN
           END AS new_scope,
           CASE
             WHEN h.own_pid IS NULL THEN h.raw_owner
-            WHEN v_tbl = 'crons' AND NOT h.is_sys THEN h.raw_owner
+            WHEN v_tbl = 'crons' THEN h.creator
             WHEN h.bound_owner IS NOT NULL THEN h.bound_owner
             WHEN h.is_sys THEN 'system:' || h.bot_scope
             WHEN h.home_scope IS NOT NULL THEN h.raw_owner
             ELSE 'system:' || h.bot_scope
           END AS new_owner,
           CASE
-            WHEN h.own_pid IS NULL OR (v_tbl = 'crons' AND NOT h.is_sys) THEN false
+            WHEN h.own_pid IS NULL OR v_tbl = 'crons' THEN false
             WHEN h.bound_owner IS NOT NULL THEN (NOT h.is_sys AND h.bound_owner = 'system:' || h.bot_scope)
             ELSE (NOT h.is_sys AND h.home_scope IS NULL)
           END AS converted,
-          CASE
-            WHEN h.cb_bot IS NOT NULL THEN 'system:persona:' || h.cb_bot
-            WHEN h.own_pid IS NOT NULL AND NULLIF(h.orig_json->>'createdBy', '') IS NULL THEN
-              CASE WHEN h.is_sys THEN 'system:' || h.bot_scope ELSE h.raw_owner END
-            ELSE h.orig_json->>'createdBy'
-          END AS new_created_by,
+          h.creator AS new_created_by,
           CASE
             WHEN h.dest IS NULL OR (h.own_pid IS NULL AND h.dest_pid IS NULL) THEN NULL
             WHEN h.dest->>'audienceScopeId' = h.eff_old THEN
@@ -7479,4 +7480,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-migrate-projects-to-bots', '30fb9b6b664159b4fdb57ef212c0f20da7e278eef3476655c3b65d8d4b630951');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-migrate-projects-to-bots', '32c38ded5f026560cf1c6f93b8918537d061d56a79bd5e2c4cd27081b7419047');

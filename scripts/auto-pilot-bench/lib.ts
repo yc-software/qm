@@ -1,3 +1,4 @@
+import { tierOf } from "../../src/auto-pilot/tier.ts";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -46,8 +47,6 @@ export function git(dir: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...IDENTITY } });
 }
 
-export const skillFile = (name: string) => readFileSync(join(SKILL, name), "utf8");
-
 const skillScript = (name: string, ...args: string[]) =>
   JSON.parse(execFileSync(process.execPath, [join(SKILL, "scripts", name), ...args], { encoding: "utf8" }));
 
@@ -92,7 +91,7 @@ export function checkOut(dir: string, c: BenchCase): string {
 }
 
 export function tier(dir: string, base: string): { label: Label } {
-  return skillScript("tier.mjs", "--repo", dir, "--base", base);
+  return tierOf(git(dir, "diff", "--raw", "-z", "--find-renames", `${base}...HEAD`));
 }
 
 export function acceptedRules(dir: string, plan: ReplayPlan): string[] {

@@ -286,11 +286,9 @@ export function environmentNote(text: string): string {
   return `<environment>\n${text.trim()}\n</environment>`;
 }
 
-export function senderNote(name: string | undefined, messageId?: string): string {
+export function senderNote(name: string | undefined): string {
   const n = name?.trim();
-  return [n ? `This message is from @${n}.` : "", messageId ? `QM message id: ${messageId}.` : ""]
-    .filter(Boolean)
-    .join(" ");
+  return n ? `This message is from @${n}.` : "";
 }
 
 export function deliveryMenu(candidates: CandidateDestination[], defaultKey: string | undefined): string {

@@ -22,6 +22,8 @@ Migration 0030 retains the empty Projects table and records the tenant, project 
 
 After the drain, verify both `SELECT count(*) FROM public.projects;` and `SELECT count(*) FROM public.sessions WHERE starts_with(scope_id, 'group:web-project-');` return zero across tenants. If old workers overlapped the migration, find and reconcile live assets, jobs and grants still using retired scopes. Historical execution evidence and immutable computer backing handles intentionally retain their original identifiers. Do not remove the Projects table, its write fence, either claim function, the map or the migration function until **after a published QM release ships 0030** and these checks pass. Old web bookmarks open the Bots list; the current iOS client no longer needs the Projects API.
 
+Project credentials and memory follow the Bot. Each linked channel receives read access, including public and Slack Connect channels. Its members can use that access outside the channel too. Review those audiences before cutover. An existing Bot that already holds assets is reused only when its audience matches the project's; otherwise a separate Bot is created. Scheduled tasks run as their creator. A missing delivery destination stays missing: neither the normal reply nor an error notice is sent to a new recipient.
+
 The migration stops without changing application data if it finds any of these conditions. Its error identifies the tenant and the affected project or input record:
 
 - **A project has a daily or monthly spend cap.** The cap covered all its chats together. Clear or move it on the previous version before retrying; copying it to every chat would multiply the allowance.

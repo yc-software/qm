@@ -119,7 +119,8 @@ ${SHARE_JS}
     if (event.source === chat.contentWindow && event.data?.type === "qm:app-page-request") return void tellPage(true);
     if (event.source === share.contentWindow) {
       if (event.data?.type === "qm:app-share-closed") closeShare();
-      if (event.data?.type === "qm:app-share-ready") share.focus();
+      if (event.data?.type === "qm:app-share-ready") shareShown();
+      if (event.data?.type === "qm:app-share-warm") askShare();
       return;
     }
     const theme = event.data;
@@ -244,7 +245,10 @@ ${SHARE_JS}
       const d = await r.json();
       if (mine !== polls || typeof d.version !== "number") return;
       verEl.textContent = "v" + d.version;
-      if (d.access) showAccess(d.access);
+      if (d.access) {
+        showAccess(d.access);
+        if (d.access.canEdit) warmShare();
+      }
       const served = d.version + ":" + (d.live ?? "");
       if (base === null) {
         base = served;
