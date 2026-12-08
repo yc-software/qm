@@ -136,9 +136,9 @@ function callManage(
     capability: capability && { ...liveRunClaims(capability.actorId), sessionId: "dm:live", ...capability },
     actor: person ? { p: person, exp: Date.now() + 60_000 } : null,
     tenant,
-    secret: "test-secret",
     deps: {
       ...testCore(),
+      signingSecret: "test-secret",
       featureFlags,
       control: createControlService(app),
       runs: liveRunStore(),

@@ -567,7 +567,9 @@ function coreSettings(config: Config, sandbox: Sandbox, drain: DrainController) 
     allowUnauthenticatedCore: config.allowUnauthenticatedCore,
     spendExportToken: config.spendExportToken,
     signingSecret: config.signingSecret,
+    signingSecretPrevious: config.signingSecretPrevious,
     capabilitySecret: config.capabilitySecret,
+    capabilitySecretPrevious: config.capabilitySecretPrevious,
     capabilityTokenCompression: config.capabilityTokenCompression,
     portalIdentitySecret: config.portalIdentitySecret,
     trustedOidcIssuer: config.trustedOidcAdminIssuer,
@@ -632,6 +634,8 @@ export function buildApp(
     ["CORE_SIGNING_SECRET", config.signingSecret],
     ["CAPABILITY_SECRET", config.capabilitySecret],
     ["PORTAL_IDENTITY_SECRET", config.portalIdentitySecret],
+    ["CORE_SIGNING_SECRET_PREVIOUS", config.signingSecretPrevious],
+    ["CAPABILITY_SECRET_PREVIOUS", config.capabilitySecretPrevious],
   ].find(([, value]) => config.connectorSecretKey && config.connectorSecretKey === value)?.[0];
   if (reusedConnectorKey) {
     throw new Error(`CONNECTOR_SECRET_KEY must differ from ${reusedConnectorKey}`);
