@@ -64,7 +64,7 @@ export interface RoutingSandboxOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local"]);
+const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local", "aws"]);
 
 export function tenantMayUse(name: SandboxBackendName): boolean {
   if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return true;
