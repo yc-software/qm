@@ -594,16 +594,18 @@ export function createAgent(opts?: AgentOptions): Agent {
         entry.ref.emit = steps.emit;
         const onMessageEnd = async (message: unknown): Promise<void> => {
           const role = (message as { role?: string }).role;
-          if (role === "user") entry.ref.steering?.start();
           if (role === "assistant") steps.assistant(message as AssistantMessage);
           else if (role === "toolResult") steps.toolResult(message as ToolResultMessage);
-          else if (role === "user" && !triggerSeen) triggerSeen = true;
-          else if (role === "user") {
+          else if (role === "user" && !triggerSeen) {
+            triggerSeen = true;
+            entry.ref.steering?.start();
+          } else if (role === "user") {
             steps.flush();
             const text = textFromContent((message as { content?: unknown }).content);
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
+            if (steer) entry.ref.steering?.start();
             if (steer?.documents?.length) {
               entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
             }

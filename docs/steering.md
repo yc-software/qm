@@ -43,7 +43,8 @@ and `onError` must name the `keep` option.
 The guardrails are the rules in the `auto-pilot` skill's `generic-guardrails.md`, so a turn that
 cannot see that skill is never steered.
 
-When a message from the person arrives and each time a tool call starts, QM checks the session in
+When a turn starts, when a message the person sends mid-turn arrives, and each time a tool call
+starts, QM checks the session in
 the background, one check at a time:
 
 1. If no guardrails have been chosen in the agent's current context (a new session, a subagent's
