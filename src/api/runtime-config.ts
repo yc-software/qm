@@ -18,6 +18,7 @@ import {
   modelCatalogFor,
   modelOfferedInWebui,
   modelUnavailableReason,
+  supportedEffortLevel,
   thinkingLevelsFor,
   codexProviderModelId,
   codexSubscriptionModelId,
@@ -99,9 +100,7 @@ export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: S
     effective: {
       ...snapshot.effective,
       modelId: route.model,
-      effortLevel: thinkingLevelsFor(route.model).includes(snapshot.effective.effortLevel ?? "auto")
-        ? snapshot.effective.effortLevel
-        : "auto",
+      effortLevel: supportedEffortLevel(route.model, snapshot.effective.effortLevel ?? "auto") ?? "auto",
       fastMode: snapshot.effective.fastMode === true && fastModeModelIds().includes(route.model),
     },
   };

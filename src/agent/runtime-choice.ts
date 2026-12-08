@@ -5,6 +5,7 @@ import {
   modelSupported,
   resolveModel,
   safeModelMetadata,
+  supportedEffortLevel,
   thinkingLevelsFor,
   modelUnavailableReason,
 } from "../model/pi-models.ts";
@@ -45,11 +46,10 @@ function normalizeRuntimeChoice(choice: RuntimeChoice): RuntimeChoice {
     !thinkingLevelsFor(choice.modelId).includes(choice.effortLevel)
   )
     throw new NonRetryableTurnError(`${choice.effortLevel} reasoning is not supported by ${choice.modelId}`);
+  const effortLevel = choice.effortLevel && supportedEffortLevel(choice.modelId, choice.effortLevel);
   return {
     modelId: choice.modelId,
-    ...(choice.effortLevel && thinkingLevelsFor(choice.modelId).includes(choice.effortLevel)
-      ? { effortLevel: choice.effortLevel }
-      : {}),
+    ...(effortLevel ? { effortLevel } : {}),
     ...(typeof choice.fastMode === "boolean"
       ? { fastMode: choice.fastMode && fastModeModelIds().includes(choice.modelId) }
       : {}),
@@ -94,11 +94,11 @@ export async function resolveRuntimeChoice(
   }
   if (purposeRuntime) {
     const explicit = Object.fromEntries(Object.entries(requested ?? {}).filter(([, value]) => value !== undefined));
-    const stored =
-      purposeRuntime.fastMode && !fastModeModelIds().includes(purposeRuntime.modelId)
-        ? { ...purposeRuntime, fastMode: false }
-        : purposeRuntime;
-    const choice: RuntimeChoice = { ...stored, ...explicit };
+    const { effortLevel: storedEffort, ...stored } = purposeRuntime;
+    if (stored.fastMode && !fastModeModelIds().includes(stored.modelId)) stored.fastMode = false;
+    const merged: RuntimeChoice = { ...stored, ...explicit };
+    const effortLevel = merged.effortLevel ?? (storedEffort && supportedEffortLevel(merged.modelId, storedEffort));
+    const choice = effortLevel ? { ...merged, effortLevel } : merged;
     if (!modelSupported(choice.modelId)) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
     const unavailable = modelUnavailableReason(choice.modelId);
     if (unavailable) throw new NonRetryableTurnError(`${choice.modelId}: ${unavailable}`);

@@ -6,7 +6,7 @@ import {
   resolveGatewayModel,
 } from "./gateway-models.ts";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 import {
   isEmbeddingModel,
   overlayModel,
@@ -82,11 +82,25 @@ export function modelSupportsProviderDefault(model: Pick<Model<Api>, "api" | "co
 
 export function thinkingLevelsFor(modelId?: string): readonly string[] {
   const model = modelId ? resolveModel(modelId) : undefined;
+  const supported: readonly string[] | undefined = model && getSupportedThinkingLevels(model);
   return THINKING_LEVELS.filter((level) => {
     if (level === "adaptive") return !modelId || (!!model && modelSupportsAdaptiveThinking(model));
     if (level === "default") return !modelId || (!!model && modelSupportsProviderDefault(model));
-    return true;
+    if (level === "auto" || !supported) return true;
+    return supported.includes(level === "ultracode" ? "max" : level);
   });
+}
+
+const GRADED_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultracode"];
+
+export function supportedEffortLevel(modelId: string, level: string): string | undefined {
+  const levels = thinkingLevelsFor(modelId);
+  if (levels.includes(level)) return level;
+  const index = GRADED_EFFORT_LEVELS.indexOf(level);
+  if (index < 0) return undefined;
+  return [...GRADED_EFFORT_LEVELS.slice(index + 1), ...GRADED_EFFORT_LEVELS.slice(0, index).reverse()].find(
+    (candidate) => levels.includes(candidate),
+  );
 }
 type PiModel = Model<Api>;
 
