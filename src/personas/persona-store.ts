@@ -8,6 +8,7 @@ import type { ProjectIcon } from "../projects/project-store.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallowAs } from "../util/errors.ts";
+import { PERSONA_ROLES } from "./persona-schema.ts";
 
 export interface Persona {
   id: string;
@@ -94,7 +95,7 @@ export interface PersonaStore {
   fillIcon(tenant: Tenant, id: string, icon: ProjectIcon): Promise<boolean>;
 }
 
-const USE_ROLE_LIST = `'read', 'write', 'owner'`;
+const USE_ROLE_LIST = PERSONA_ROLES.map((role) => `'${role}'`).join(", ");
 const USE_ROLES = `role IN (${USE_ROLE_LIST})`;
 const BEST_ROLE = `(ARRAY[${USE_ROLE_LIST}])[MAX(array_position(ARRAY[${USE_ROLE_LIST}], role))]`;
 
