@@ -35,10 +35,11 @@ jobs:
       - env:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
-      - name: Import distribution certificate
+      - name: Import distribution certificate and profile
         env:
           P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_DIST_PROFILE_BASE64 }}
         run: |
           keychain="$RUNNER_TEMP/signing.keychain-db"
           security create-keychain -p "" "$keychain"
@@ -49,6 +50,13 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
           rm "$RUNNER_TEMP/dist.p12"
+          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/dist.mobileprovision" > "$RUNNER_TEMP/dist-profile.plist"
+          uuid=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$RUNNER_TEMP/dist-profile.plist")
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          mv "$RUNNER_TEMP/dist.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$uuid.mobileprovision"
+          rm "$RUNNER_TEMP/dist-profile.plist"
+          echo "PROFILE_UUID=$uuid" >> "$GITHUB_ENV"
       - name: Archive
         run: |
           xcodebuild -project QM.xcodeproj -scheme QM -configuration Release \
@@ -61,13 +69,14 @@ jobs:
             archive
       - name: Export
         run: |
-          plutil -create xml1 "$RUNNER_TEMP/export.plist"
-          plutil -insert method -string app-store-connect "$RUNNER_TEMP/export.plist"
-          plutil -insert teamID -string "$TEAM_ID" "$RUNNER_TEMP/export.plist"
+          plist="$RUNNER_TEMP/export.plist"
+          /usr/libexec/PlistBuddy -c "Add :method string app-store-connect" \
+            -c "Add :teamID string $TEAM_ID" -c "Add :signingStyle string manual" \
+            -c "Add :signingCertificate string Apple Distribution" \
+            -c "Add :provisioningProfiles dict" \
+            -c "Add :provisioningProfiles:${{ vars.QM_BUNDLE_ID }} string $PROFILE_UUID" "$plist"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/QM.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+            -exportOptionsPlist "$plist" -exportPath "$RUNNER_TEMP/export"
       - name: Upload to TestFlight
         env:
           GROUPS: ${{ vars.TESTFLIGHT_GROUPS }}
