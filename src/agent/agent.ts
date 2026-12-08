@@ -143,6 +143,7 @@ export interface AgentTurnInput {
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
+  steer?: import("../decisions/steer.ts").Steer;
   onInterimReply?(text: string): boolean | Promise<boolean>;
   surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;

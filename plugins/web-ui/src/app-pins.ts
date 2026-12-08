@@ -305,22 +305,44 @@ async function togglePin(id: string, title: string): Promise<void> {
   }
 }
 
-export function pinButton(id: string, title: string): TemplateResult {
-  const pinned = Boolean(findPin(id));
+export function pinToggleButton(opts: {
+  pinned: boolean;
+  busy?: boolean;
+  ariaLabel: string;
+  tooltip: string;
+  onClick: () => void;
+}): TemplateResult {
   return html`<button
-    class="pin-btn ${pinned ? "pinned" : ""}"
+    class="pin-btn ${opts.pinned ? "pinned" : ""}"
     type="button"
     draggable="false"
-    aria-label=${pinned ? `Unpin ${title}` : `Pin ${title} to sidebar`}
-    ${tip(pinned ? "Unpin" : "Pin to sidebar")}
+    aria-label=${opts.ariaLabel}
+    aria-pressed=${opts.pinned ? "true" : "false"}
+    ?disabled=${Boolean(opts.busy)}
+    ${tip(opts.tooltip)}
     @click=${(event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      void togglePin(id, title);
+      hideTooltip();
+      opts.onClick();
     }}
   >
-    ${pinned ? html`<span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>` : icon(Pin, 14)}
+    ${
+      opts.pinned
+        ? html`<span class="pin-on">${icon(Pin, 14)}</span><span class="pin-off">${icon(PinOff, 14)}</span>`
+        : icon(Pin, 14)
+    }
   </button>`;
+}
+
+export function pinButton(id: string, title: string): TemplateResult {
+  const pinned = Boolean(findPin(id));
+  return pinToggleButton({
+    pinned,
+    ariaLabel: pinned ? `Unpin ${title}` : `Pin ${title} to sidebar`,
+    tooltip: pinned ? "Unpin" : "Pin to sidebar",
+    onClick: () => void togglePin(id, title),
+  });
 }
 
 function draggingApp(event: DragEvent): boolean {

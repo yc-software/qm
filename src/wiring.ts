@@ -1,3 +1,4 @@
+import type { ReviewRecord } from "./auto-pilot/review.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -8,6 +9,7 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
+import { createSteering } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
@@ -1364,6 +1366,7 @@ export function buildApp(
   const consentLinks: ConsentLinkStore = createConsentLinkStore(artifactMap<ConsentLinkRecord>("consent_links"));
   const oauthFlows: OAuthFlowStore = createOAuthFlowStore(artifactMap<OAuthState>("oauth_flows"));
   const secretDrops: SecretDropStore = createSecretDropStore(artifactMap("secret_drops"));
+  const autoPilotReviews = artifactMap<ReviewRecord>("auto_pilot_reviews");
 
   const sessions: SessionStore = createPostgresSessionStore(databaseUrl);
   memorySessions.store = sessions;
@@ -1518,6 +1521,18 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
+  const autoPilot = {
+    store: autoPilotReviews,
+    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
+      const route = await modelRoutes.route(modelRoutes.baseModelId());
+      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+        ...(route.gateway ? { modelGateway: route.gateway } : {}),
+        purpose: "judge",
+        ...(signal ? { signal } : {}),
+      });
+      return answer === undefined ? undefined : { answer, model: route.modelId };
+    },
+  };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -1534,21 +1549,20 @@ export function buildApp(
       return deploymentDefaultModel();
     },
   };
-  const decide = createDecisionHooks(
-    decisions,
+  const decisionBackend =
     overrides.decisionBackend ??
-      createDecisionBackend({
-        providers: (tenant, ids) => decisions.providers(tenant, ids),
-        ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
-        credential: async (slug) => {
-          const rec = keychain
-            ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
-            : null;
-          return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
-        },
-      }),
-    auditLog,
-    (tenant, actorId, scope) => personas.summaries(tenant, actorId, scope),
+    createDecisionBackend({
+      providers: (tenant, ids) => decisions.providers(tenant, ids),
+      ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
+      credential: async (slug) => {
+        const rec = keychain
+          ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
+          : null;
+        return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
+      },
+    });
+  const decide = createDecisionHooks(decisions, decisionBackend, auditLog, (tenant, actorId, scope) =>
+    personas.summaries(tenant, actorId, scope),
   );
   const utilityModelId = (): string => modelRoutes.utilityModelId();
   const judgeModelId = (): string => modelRoutes.utilityModelId(config.judgeModelId);
@@ -2164,6 +2178,9 @@ export function buildApp(
       list: (viewer) => app.listSessions(viewer),
       canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
+      listPins: (tenant, scope, viewer, opts) => app.listScopePins(tenant, scope, viewer, opts),
+      pin: (tenant, scope, sessionId, viewer) => app.pinScopeSession(tenant, scope, sessionId, viewer),
+      unpin: (tenant, scope, sessionId, viewer) => app.unpinScopeSession(tenant, scope, sessionId, viewer),
     },
     async validateRuntime(input, scope) {
       const requested = {
@@ -2238,6 +2255,7 @@ export function buildApp(
     sessions,
     files,
     toolOutput,
+    autoPilot,
     sandbox,
     sandboxResources,
     swarms,
@@ -2298,7 +2316,13 @@ export function buildApp(
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
-    ...(decisions ? { replyCheck: createReplyCheck(decisions, decide), decide } : {}),
+    ...(decisions
+      ? {
+          replyCheck: createReplyCheck(decisions, decide),
+          decide,
+          steer: createSteering(decisions, decisionBackend, auditLog),
+        }
+      : {}),
     environments,
     brokeredTools,
     deploymentLayer,
@@ -3275,6 +3299,7 @@ export function buildApp(
     consentLinks,
     oauthFlows,
     secretDrops,
+    autoPilotReviews,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,
     budget,

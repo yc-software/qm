@@ -1,3 +1,4 @@
+import type { ReviewStore } from "../auto-pilot/review.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -308,6 +309,17 @@ interface TranscriptWindow {
   beforeSeq?: number;
 }
 
+export type ScopePinResult =
+  | { status: "ok"; scopeId: ScopeId; sessionId: string; pinned: boolean }
+  | { status: "invalid"; message: string }
+  | { status: "forbidden" | "not_found" };
+
+export interface ScopePinsView {
+  scopeId: ScopeId;
+  canPin: boolean;
+  sessions: Session[];
+}
+
 export interface SessionPinView {
   id: string;
   text?: string;
@@ -474,7 +486,26 @@ export interface App {
       color?: string | null;
       readAt?: number;
     },
+    tenant: Tenant,
   ): Promise<Session | null>;
+  listScopePins(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    viewer: SessionViewer,
+    opts?: { limit?: number },
+  ): Promise<ScopePinsView | null>;
+  listScopePinsBatch(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    viewer: SessionViewer,
+  ): Promise<Map<ScopeId, Session[]>>;
+  pinScopeSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, viewer: SessionViewer): Promise<ScopePinResult>;
+  unpinScopeSession(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    sessionId: string,
+    viewer: SessionViewer,
+  ): Promise<ScopePinResult>;
   regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
   suggestNextPrompt(
     tenant: Tenant,
@@ -733,7 +764,7 @@ export interface App {
   summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;
-  directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  directoryChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
   channelMemberships(
     channelIds: readonly string[],
@@ -882,6 +913,7 @@ interface AppGitPrincipals {
 }
 
 export interface AppDeps {
+  autoPilotReviews?: ReviewStore;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;

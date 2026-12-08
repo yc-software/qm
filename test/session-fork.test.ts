@@ -16,6 +16,7 @@ import { isUserItem, type Item } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-fork-"));
@@ -119,7 +120,7 @@ test("the fork inherits a marked title and the original keeps its own history", 
   const { app } = freshApp();
   const r = await app.turn(dm("Plan the database migration", "web:U1:f3"));
   const sid = r.sessionId!;
-  await app.updateSession(sid, { actorId: "U1" }, { title: "Migration plan" });
+  await app.updateSession(sid, { actorId: "U1" }, { title: "Migration plan" }, testTenant);
 
   const fork = (await app.forkSession(sid, "U1"))!;
   const before = (await app.getSession(sid))!.items.length;

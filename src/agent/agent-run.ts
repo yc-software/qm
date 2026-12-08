@@ -112,6 +112,7 @@ import {
   renderDetectPrompt,
 } from "./utility-prompts.ts";
 import {
+  guidesOf,
   messagesSince,
   piAssistantFailure,
   piGoalWork,
@@ -139,6 +140,7 @@ import {
 } from "./turn-wall-clock.ts";
 
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
+import { steeringCheckpoints } from "../decisions/steer.ts";
 
 export interface AgentOptions {
   routes?: ModelRoutes;
@@ -594,13 +596,16 @@ export function createAgent(opts?: AgentOptions): Agent {
           const role = (message as { role?: string }).role;
           if (role === "assistant") steps.assistant(message as AssistantMessage);
           else if (role === "toolResult") steps.toolResult(message as ToolResultMessage);
-          else if (role === "user" && !triggerSeen) triggerSeen = true;
-          else if (role === "user") {
+          else if (role === "user" && !triggerSeen) {
+            triggerSeen = true;
+            entry.ref.steering?.start();
+          } else if (role === "user") {
             steps.flush();
             const text = textFromContent((message as { content?: unknown }).content);
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
+            if (steer) entry.ref.steering?.start();
             if (steer?.documents?.length) {
               entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
             }
@@ -634,11 +639,10 @@ export function createAgent(opts?: AgentOptions): Agent {
         };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
-        entry.ref.guideInContext = (id) =>
-          entry.agentSession.messages.some((m) => {
-            const guides = (m as { details?: { guides?: unknown } }).details?.guides;
-            return Array.isArray(guides) && guides.includes(id);
-          });
+        entry.ref.steering = turn.steer
+          ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages)
+          : undefined;
+        entry.ref.guideInContext = (id) => entry.agentSession.messages.some((m) => guidesOf(m).includes(id));
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(roundStartMessages);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as

@@ -34,7 +34,7 @@ const absentServices = {
   mcpServers: { list: empty },
   mcpToolService: { appConnections: empty },
   loopIngress: { list: empty },
-  slackInstallation: { get: none },
+  slackInstallation: { get: none, status: async () => ({ configured: false, managed: false }) },
   slackAccounts: { get: none },
   connectorTokens: { connectorDerivedAuth: none },
 } as unknown as Partial<Core>;

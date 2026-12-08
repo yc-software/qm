@@ -616,7 +616,7 @@ test("Project routes use ordinary group sessions with the durable roster as auth
   );
   assert.equal((await built.app.listSessions(asOwner)).find((session) => session.id === first.id)?.title, globalTitle);
   assert.equal(await built.app.regenerateTitle(first.id, "outsider"), null);
-  assert.ok(await built.app.updateSession(first.id, asOwner, { title: "Owner-only project title" }));
+  assert.ok(await built.app.updateSession(first.id, asOwner, { title: "Owner-only project title" }, tenant));
   assert.equal((await built.sessions.get(first.id))?.title ?? null, globalTitle);
   assert.equal(
     (await built.app.listSessions(asMember)).find((session) => session.id === first.id)?.title,
