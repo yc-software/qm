@@ -157,8 +157,11 @@ identity authorization is rechecked before access and execution.
 Workers in a swarm a person started run as that person, so only that person's own
 turns, and the swarm's own workers, may `send` or `spawn` into it, goals included.
 Another participant's turn in the same session can still inspect and read the swarm
-but cannot hand its workers work. A swarm a Slack bot started keeps its own rules,
-described below.
+but cannot hand its workers work. The swarm record is shared by every core that serves
+it, including older cores still running during a blue-green deploy, so the rule also holds
+where workers take work: delivery and run binding refuse any message another person wrote
+into such a swarm, and workers' mailboxes and reads skip it. The root still reads every
+message. A swarm a Slack bot started keeps its own rules, described below.
 
 Notification state is persisted as `pending`, `mailbox`, `queued` with a durable
 `runId`, `handed`, or `failed`. In a swarm a bot started, once anyone else has posted or a person's turn has worked on its computers,
