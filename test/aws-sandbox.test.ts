@@ -112,6 +112,13 @@ test("durable $HOME: state survives the body dying via the S3 snapshot", async (
   assert.equal(await sb.readFile(h2, "notes/todo.txt"), "buy milk");
 });
 
+test("a home over half the configured disk is not snapshotted", async () => {
+  const fake = installFakeMicrovm();
+  const sb = makeSandbox(fake, { snapshotIntervalMs: 0, diskGb: 1e-9 });
+  await sb.teardown(await sb.provision(scopeId("personal", "U-disk")));
+  assert.equal(fake.s3store.size, 0);
+});
+
 test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehydrate", async () => {
   const fake = installFakeMicrovm();
   const sb = makeSandbox(fake, { rotateAfterSeconds: 0, snapshotIntervalMs: 0 });

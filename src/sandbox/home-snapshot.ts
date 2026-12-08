@@ -253,7 +253,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
   const timeoutMs = opts.timeoutMs ?? SNAPSHOT_TIMEOUT_MS;
   const scratchInHome = homeTarPath.startsWith(`${homeDir}/`);
   const prunePaths = scratchInHome ? [...opts.prunePaths, `./${basename(homeTarPath)}*`] : opts.prunePaths;
-  const partPath = (i: number): string => `${homeTarPath}.${i}.part`;
+  const part = `${homeTarPath}.part`;
   const listPath = `${homeTarPath}.list`;
 
   const startClock = (): (() => number) => {
@@ -288,7 +288,6 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
   }
 
   async function readPart(session: S, i: number, expected: number, left: () => number): Promise<Uint8Array> {
-    const part = partPath(i);
     let detail = "";
     for (let attempt = 0; attempt < 2; attempt++) {
       const cut = await run(
@@ -310,7 +309,6 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
   }
 
   async function writePart(session: S, i: number, bytes: Uint8Array, left: () => number): Promise<void> {
-    const part = partPath(i);
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -331,7 +329,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
   return {
     async snapshotHome(scope, session): Promise<void> {
       if (isJobComputerScope(scope)) return;
-      const left = startClock();
+      let left = startClock();
       const prune = prunePaths.length
         ? `\\( ${prunePaths.map((p) => `-path ${shq(p)}`).join(" -o ")} \\) -prune -o `
         : "";
@@ -344,6 +342,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
         const upload = await withTimeout(() => store.createUpload(scope), left(), `${label} snapshot upload start`);
         try {
           for (let i = 0, offset = 0; offset < size; i++, offset += partBytes) {
+            left = startClock();
             const bytes = await readPart(session, i, Math.min(partBytes, size - offset), left);
             await withTimeout(() => upload.addPart(bytes), left(), `${label} snapshot part ${i} upload`);
           }
@@ -359,7 +358,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
 
     async hydrateHome(scope, session): Promise<boolean> {
       if (isJobComputerScope(scope)) return false;
-      const left = startClock();
+      let left = startClock();
       const stored = await withTimeout(() => store.open(scope), left(), `${label} hydrate open`);
       if (!stored) return false;
       if (!Number.isSafeInteger(stored.size) || stored.size <= 0)
@@ -374,6 +373,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
           total += piece.length;
           if (total > stored.size)
             throw new Error(`${label} hydrate: received ${total} bytes, expected ${stored.size}`);
+          left = startClock();
           await writePart(session, i++, piece, left);
         }
         if (total !== stored.size)
