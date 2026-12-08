@@ -1,6 +1,6 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
-import { randomBytes } from "node:crypto";
+import { hkdfSync, randomBytes } from "node:crypto";
 import { actingScope, scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SurfaceUser } from "../surfaces/contract.ts";
@@ -592,7 +592,8 @@ export function createKeychain(deps: {
   const secrets = (deps.secrets ?? createEncryptedSecretStore)(deps.key);
   const secretName = (id: string, slot: "secret" | "refresh-token" | "id-token") => `keychain/${id}/${slot}`;
   const fingerprintKey = deriveConnectorKey(deps.key.current, "keychain-credential-fingerprint").current;
-  const fingerprintOf = (secret: string) => hashId([fingerprintKey.toString("hex"), secret]);
+  const fingerprintOf = (secret: string) =>
+    Buffer.from(hkdfSync("sha256", secret, fingerprintKey, "", 8)).toString("hex");
 
   const secretRefs = (rec: KeychainCredential | null | undefined) =>
     rec ? [rec.secretEnc, rec.refresh?.refreshTokenEnc, rec.refresh?.idTokenEnc] : [];
