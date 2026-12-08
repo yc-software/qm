@@ -128,6 +128,25 @@ test("speech heard in a meeting keeps the face in the name line and the viewer's
   }
 });
 
+test("a chat that is read-only here keeps its header labels when someone else typed", async () => {
+  const session = { ...SESSION, type: "group" as const, createdAt: 1000, canContinue: false };
+  const items = [said(0, tess, "Mine"), said(1, maya, "Theirs")];
+  const h = await harness({ path: `/s/${session.id}`, session, listSessions: [session], items });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    await settle(() => document.querySelector(".readonly-scroll .user-row") !== null);
+    const labels = [...document.querySelectorAll(".readonly-scroll .speaker-label > span[title]")];
+    assert.deepEqual(
+      [document.querySelector(".group-chat"), labels.map((el) => el.textContent)],
+      [null, ["Tess Ter", "Maya Chen"]],
+    );
+  } finally {
+    await h.close();
+  }
+});
+
 test("a roster change made while the chat is open shows its line without a reload", async () => {
   const heard: Array<(event: { data: string }) => void> = [];
   class Stream {

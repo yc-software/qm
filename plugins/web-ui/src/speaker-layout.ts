@@ -20,7 +20,7 @@ function someoneElseTyped(messages: readonly AgentMessage[], viewer: string | un
 export function speakerLayout(
   messages: readonly AgentMessage[],
   viewer: { user?: string; displayName?: string | null } | null | undefined,
-  surface: { inbox: boolean; sideChat: boolean; slackMirror: boolean },
+  surface: { inbox: boolean; sideChat: boolean; slackMirror: boolean; readOnly: boolean },
 ): { labelSpeakers: boolean; groupLayout: boolean } {
   const names = new Set<string>();
   for (const m of messages) {
@@ -31,7 +31,7 @@ export function speakerLayout(
   const typed = someoneElseTyped(messages, viewer?.user);
   const viewerName = viewer?.displayName?.trim().toLowerCase();
   return {
-    groupLayout: typed && !surface.inbox && !surface.sideChat && !surface.slackMirror,
+    groupLayout: typed && !surface.inbox && !surface.sideChat && !surface.readOnly,
     labelSpeakers:
       surface.sideChat ||
       surface.slackMirror ||

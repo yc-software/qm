@@ -417,6 +417,7 @@ export function createChatSurface(
         inbox: Boolean(ctx.inbox),
         sideChat: isSideChatSurface(),
         slackMirror: isReadOnlySlackView(),
+        readOnly: readOnly.active(),
       }),
     );
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
@@ -1820,7 +1821,7 @@ export function createChatSurface(
           ${approvals.length ? ctx.composer.composerApprovalPanel(approvals) : nothing}
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
-            <div class="message-stack ${chatState.groupLayout ? "group-chat" : ""}">
+            <div class="message-stack">
               ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
