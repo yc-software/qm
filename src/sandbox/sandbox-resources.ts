@@ -131,6 +131,8 @@ export class BotComputerRefusedError extends SandboxAccessError {
   }
 }
 
+const MOVING_MESSAGE = "this computer is being moved to another provider; try again in a few minutes";
+
 const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
@@ -275,6 +277,7 @@ export function createSandboxResources(opts: {
     const guarded = async (): Promise<T> => {
       const current = await get(id);
       if (current.state === "retired") throw new Error("sandbox has been retired");
+      if (current.migrating) throw new SandboxAccessError(MOVING_MESSAGE);
       return action();
     };
     if (!lock) return guarded();
@@ -345,8 +348,7 @@ export function createSandboxResources(opts: {
     load: (id) => opts.loads.get(id),
     async hold(id, runId) {
       await opts.records.update(id, (current) => {
-        if (current.migrating)
-          throw new SandboxAccessError("this computer is being moved to another provider; try again in a few minutes");
+        if (current.migrating) throw new SandboxAccessError(MOVING_MESSAGE);
         return current.holders?.includes(runId)
           ? current
           : { ...current, holders: [...(current.holders ?? []), runId] };
@@ -388,39 +390,39 @@ export function createSandboxResources(opts: {
       await initialize();
       const target = provider(to);
       if (!target) throw new Error(`sandbox backend unavailable: ${to}`);
-      return use(
-        id,
-        async () => {
-          const record = await get(id);
-          if (record.backend === to) return record;
-          if (record.jobOnly) throw new Error("job computers are retired, not moved");
-          if (record.image) throw new Error(`computers started from image ${record.image} are not moved`);
-          const source = provider(record.backend);
-          if (!source) throw new Error(`sandbox backend unavailable: ${record.backend}`);
-          await opts.assertNoJobs?.(record);
-          const frozen = await opts.records.update(id, (current) =>
-            current.holders?.length ? current : { ...current, migrating: to as SandboxBackendName },
-          );
-          if (frozen?.migrating !== to) throw new Error("this computer is in use; move it once its turns end");
-          try {
-            await moveHome(source, target, record.backingScopeId, {
-              ...(await opts.provisionOptions?.(record.ownerScopeId)),
-              ...(record.memoryGb && target.profile.sizesMemory ? { memoryGb: record.memoryGb } : {}),
-            });
-            await target.persistHomeSnapshot?.(record.backingScopeId);
-          } catch (error) {
-            await opts.records.update(id, (current) => ({ ...current, migrating: undefined }));
-            throw error;
-          }
-          return (await opts.records.update(id, (current) => ({
-            ...current,
-            backend: to as SandboxBackendName,
-            spec: target.profile.spec,
-            migrating: undefined,
-          })))!;
-        },
-        "exclusive",
-      );
+      if (!target.persistHomeSnapshot) throw new Error(`${to} cannot save a moved home; configure its snapshot bucket`);
+      return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
+        const record = await get(id);
+        if (record.state === "retired") throw new Error("sandbox has been retired");
+        if (record.backend === to) return record;
+        if (record.jobOnly) throw new Error("job computers are retired, not moved");
+        if (record.image) throw new Error(`computers started from image ${record.image} are not moved`);
+        const source = provider(record.backend);
+        if (!source) throw new Error(`sandbox backend unavailable: ${record.backend}`);
+        await opts.assertNoJobs?.(record);
+        const frozen = await opts.records.update(id, (current) =>
+          current.holders?.length || (current.migrating && current.migrating !== to)
+            ? current
+            : { ...current, migrating: to as SandboxBackendName },
+        );
+        if (frozen?.migrating !== to) throw new Error("this computer is in use; move it once its turns end");
+        try {
+          await moveHome(source, target, record.backingScopeId, {
+            ...(await opts.provisionOptions?.(record.ownerScopeId)),
+            ...(record.memoryGb && target.profile.sizesMemory ? { memoryGb: record.memoryGb } : {}),
+          });
+          await target.persistHomeSnapshot!(record.backingScopeId);
+        } catch (error) {
+          await opts.records.update(id, (current) => ({ ...current, migrating: undefined }));
+          throw error;
+        }
+        return (await opts.records.update(id, (current) => ({
+          ...current,
+          backend: to as SandboxBackendName,
+          spec: target.profile.spec,
+          migrating: undefined,
+        })))!;
+      });
     },
     async notePersonUse(id) {
       const record = await get(id);

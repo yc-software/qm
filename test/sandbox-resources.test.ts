@@ -1401,6 +1401,7 @@ function diskBackend(name: "sprites" | "modal", blobs: Map<string, Buffer>) {
       writeFileSync(join(handle.rootDir, rel), blobs.get(blobId)!);
     },
     importFiles: async () => {},
+    persistHomeSnapshot: async () => {},
     readFile: async () => null,
     writeFile: async () => {},
     readFileBytes: async () => null,
