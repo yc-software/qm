@@ -9,7 +9,7 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
-import { renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
+import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
@@ -95,7 +95,7 @@ export function personaEditable(personaId: string): boolean {
 
 export async function chatWithPersonaId(personaId: string): Promise<void> {
   const persona = personaById(personaId);
-  if (persona) await chatWithPersona(persona);
+  if (persona) await startNewPersonaChat(persona);
 }
 
 function personaIconTpl(value: ProjectIcon | null | undefined, size = 18): TemplateResult {
@@ -219,9 +219,9 @@ function drawPersonasPage(): void {
               onClick: () =>
                 showNewPersonaForm(paneHost(), {
                   onBack: backToList,
-                  onCreated: (created) => {
+                  onCreated: (created, flash = "") => {
                     setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, "");
+                    void openPersona(created.id, flash, { push: true });
                   },
                 }),
             },
@@ -372,12 +372,18 @@ async function busy(persona: PersonaView, work: () => Promise<void>, fallback: s
   }
 }
 
-function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
+function startNewPersonaChat(persona: PersonaView, prompt = ""): Promise<void> {
   return busy(
     persona,
     async () => void (await openPersonaChat(persona.id, prompt)),
     `Couldn't start a chat with ${persona.name}.`,
   );
+}
+
+function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
+  const pinned = !prompt ? persona.pinnedSessions?.[0] : undefined;
+  if (pinned) return busy(persona, () => openSession(pinned), `Couldn't open that chat with ${persona.name}.`);
+  return startNewPersonaChat(persona, prompt);
 }
 
 function forkPersona(persona: PersonaView): void {
@@ -511,16 +517,23 @@ async function openPersona(
         host: paneHost(persona.id, "chat"),
         canEdit: canEditPersona(persona.role),
         actionError: () => actionError,
+        setActionError: (msg) => {
+          actionError = msg;
+        },
         clearActionError: () => {
           actionError = "";
         },
         syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
         onBack: backToList,
+        onChat: (target) => void chatWithPersona(target),
         onManage: (personaId, field) =>
           void openPersona(personaId, "", { push: true, manage: true }).then(() => {
             if (field) focusManageField(field);
           }),
         onOpenCron: openPersonaCron,
+        updatePins: (personaId, pinnedSessions) => {
+          setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
+        },
         statusOf,
         statusTextOf,
         presenceKeyOf,

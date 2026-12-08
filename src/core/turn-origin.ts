@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Destination, TurnOrigin, TurnRequest } from "../types.ts";
+import { personalScope, type Destination, type ScopeId, type TurnOrigin, type TurnRequest } from "../types.ts";
 export type { TurnOrigin } from "../types.ts";
 
 export function isPersonAuthored(kind: TurnOrigin["kind"]): boolean {
@@ -8,6 +8,16 @@ export function isPersonAuthored(kind: TurnOrigin["kind"]): boolean {
 
 export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
+}
+
+export function isOwnWork(turn: {
+  actorId: string;
+  scopeId: ScopeId;
+  typed: boolean;
+  botActor?: boolean;
+  personaId?: string;
+}): boolean {
+  return !turn.botActor && (turn.typed || (!turn.personaId && turn.scopeId === personalScope(turn.actorId)));
 }
 
 export function withMessageId(origin: TurnOrigin, sessionTurn: boolean, fresh = false): TurnOrigin {
