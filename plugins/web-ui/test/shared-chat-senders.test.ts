@@ -92,3 +92,39 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
     await h.close();
   }
 });
+
+test("speech heard in a meeting keeps the face in the name line and the viewer's own name", async () => {
+  const heard = (seq: number, speakerId: string, name: string) =>
+    item("UserMessage", {
+      seq,
+      createdAt: 1000 + seq,
+      text: `Line ${seq}`,
+      body: { overheard: true, speakerId, name },
+    });
+  const session = { ...SESSION, type: "dm" as const, createdAt: 1000 };
+  const h = await harness({
+    path: `/s/${session.id}`,
+    session,
+    listSessions: [session],
+    items: [said(0, tess, "Typed"), heard(1, "me", tess.name), heard(2, "others", "Others")],
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    assert.deepEqual(
+      [...document.querySelectorAll(".message-stack .user-row")].map((row) => [
+        row.querySelector(".speaker-label > span[title]")?.textContent,
+        row.querySelector(".speaker-label > .inbox-avatar")?.textContent?.trim(),
+        row.querySelector(":scope > .inbox-avatar"),
+      ]),
+      [
+        ["Tess Ter", "TT", null],
+        ["Tess Ter", "TT", null],
+        ["Others", "OT", null],
+      ],
+    );
+  } finally {
+    await h.close();
+  }
+});

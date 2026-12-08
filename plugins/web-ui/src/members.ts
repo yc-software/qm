@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Search, UserPlus, X } from "lucide";
 import { reportHandledError } from "./browser-errors";
-import { api, ApiError, type CoreSession } from "./core-bridge";
+import { api, ApiError, type CoreSession, type HistorySystemNote } from "./core-bridge";
 import { contextsState, ensureContexts, scopeTitle } from "./contexts";
 import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
@@ -20,6 +20,7 @@ import {
   type DirectoryMatch,
 } from "./people-results";
 import { appState } from "./shell-state";
+import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
 
@@ -118,6 +119,25 @@ async function removeChatMember(sessionId: string, memberId: string): Promise<Ch
 
 export function peopleNames(people: readonly { displayName: string }[]): string {
   return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
+}
+
+export function membersChangedNoteTpl(note: Extract<HistorySystemNote, { note: "members_changed" }>): TemplateResult {
+  const viewer = appState.me?.user;
+  const left = note.action === "removed" && note.members.every((member) => member.id === note.by.id);
+  const actor = note.by.id === viewer ? "You" : note.by.name;
+  const named = note.members
+    .toSorted((a, b) => Number(b.id === viewer) - Number(a.id === viewer))
+    .map((member) => ({ displayName: member.id === viewer ? "you" : member.name }));
+  const faces = (left ? [note.by] : note.members).map((person) => ({
+    principalId: person.id,
+    displayName: person.name,
+    avatarUrl: speakerAvatar(person.id),
+  }));
+  return html`<div class="system-note members-note">
+    ${groupAvatarStackTpl(faces)}<span dir="auto"
+      >${left ? `${actor} left` : `${actor} ${note.action} ${peopleNames(named)}`}</span
+    >
+  </div>`;
 }
 
 export function readsWholeChat(who: string): string {

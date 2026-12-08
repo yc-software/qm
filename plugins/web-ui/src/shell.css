@@ -1784,7 +1784,7 @@ a.navrow {
   max-width: 72%;
   margin-right: 12px;
 }
-.named-assistant-row:has(> .assistant-body > .inline-steer:first-child) > .speaker-label,
+.group-chat .named-assistant-row:has(> .assistant-body > .inline-steer:first-child) > .speaker-label,
 .assistant-body > .speaker-label:is(:last-child, :has(+ :is(.inline-steer, .message-meta))) {
   display: none;
 }
@@ -1801,10 +1801,6 @@ a.navrow {
 .group-chat {
   --face-gutter: 34px;
 }
-.group-chat .user-row {
-  --row-foot: calc(var(--meta-lane) + var(--meta-gap));
-  padding-bottom: var(--row-foot);
-}
 .group-chat .user-row > .user-bubble {
   padding: 7px 12px;
 }
@@ -1818,7 +1814,7 @@ a.navrow {
 .group-chat .others-row > .inbox-avatar {
   position: absolute;
   left: 0;
-  bottom: var(--row-foot);
+  bottom: calc(var(--meta-lane) + var(--meta-gap));
   width: 26px;
   height: 26px;
   border-radius: 7px;
@@ -1827,6 +1823,10 @@ a.navrow {
 }
 .group-chat .others-row:has(+ .continued-row) > .inbox-avatar {
   display: none;
+}
+.group-chat .others-row.stuck:not(.pin-expanded) > .inbox-avatar {
+  top: 8px;
+  bottom: auto;
 }
 .group-chat :is(.user-row, .assistant-row, .assistant-body) > .speaker-label {
   min-height: 0;
@@ -1842,61 +1842,44 @@ a.navrow {
 .group-chat :is(.assistant-row, .assistant-body) > .speaker-label {
   margin-top: 6px;
 }
-@media (hover: hover) {
-  .group-chat .user-row {
-    --row-foot: 10px;
-  }
-  .group-chat .user-row:has(+ .continued-row) {
-    --row-foot: 2px;
-  }
-  .group-chat .user-row > .message-meta {
-    bottom: calc(var(--row-foot) - var(--meta-lane) - var(--meta-gap));
-    background: var(--background);
-  }
-  .group-chat .user-row:has(+ .continued-row) > .user-bubble {
-    border-bottom-right-radius: 6px;
-  }
-  .group-chat .continued-row > .user-bubble {
-    border-top-right-radius: 6px;
-  }
-  .group-chat .others-row:has(+ .continued-row) > .user-bubble {
-    border-bottom-right-radius: 18px;
-    border-bottom-left-radius: 6px;
-  }
-  .group-chat .others-row.continued-row > .user-bubble {
-    border-top-right-radius: 18px;
-    border-top-left-radius: 6px;
-  }
-}
 @media (min-width: 861px) and (hover: hover) {
   .group-chat .others-row > .user-bubble {
     max-width: calc(min(72%, 620px) - var(--face-gutter));
   }
-  .group-chat .others-row:has(+ .continued-row) > .message-meta {
-    margin-left: 0;
-  }
-  .user-row:has(+ .continued-row) {
+  .user-row:has(+ .continued-row),
+  .group-chat > .user-row:not(.latest-prompt) {
     align-self: flex-end;
     width: fit-content;
     max-width: min(72%, 620px);
     padding-bottom: 2px;
   }
-  .user-row.others-row:has(+ .continued-row) {
+  .user-row.others-row:has(+ .continued-row),
+  .group-chat > .others-row:not(.latest-prompt) {
     align-self: flex-start;
   }
-  .user-row:has(+ .continued-row) > :is(.user-bubble, .speaker-label) {
+  .user-row:has(+ .continued-row) > :is(.user-bubble, .speaker-label),
+  .group-chat > .user-row:not(.latest-prompt) > :is(.user-bubble, .speaker-label) {
     max-width: none;
   }
-  .user-row:has(+ .continued-row) > .message-meta {
+  .user-row:has(+ .continued-row) > .message-meta,
+  .group-chat > .user-row:not(.latest-prompt) > .message-meta {
     bottom: 2px;
     left: auto;
     right: 100%;
     padding-right: 8px;
   }
-  .user-row.others-row:has(+ .continued-row) > .message-meta {
+  .user-row.others-row:has(+ .continued-row) > .message-meta,
+  .group-chat > .others-row:not(.latest-prompt) > .message-meta {
     left: 100%;
     right: auto;
+    margin-left: 0;
     padding-left: 8px;
+  }
+  .group-chat > .user-row:not(.latest-prompt, :has(+ .continued-row)) {
+    padding-bottom: 10px;
+  }
+  .group-chat > .user-row:not(.latest-prompt, :has(+ .continued-row)) > :is(.message-meta, .inbox-avatar) {
+    bottom: 10px;
   }
   .user-row:has(+ .continued-row) > .user-bubble {
     border-bottom-right-radius: 6px;
@@ -2003,7 +1986,6 @@ a.navrow {
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  font-size: 11px;
   text-align: start;
 }
 .members-note > .group-avatar-stack > .inbox-avatar {

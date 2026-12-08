@@ -199,8 +199,7 @@ import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
-import { membersButtonTpl, peopleNames as listedNames } from "./members";
-import { groupAvatarStackTpl } from "./group-avatars";
+import { membersButtonTpl, membersChangedNoteTpl } from "./members";
 import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import {
@@ -416,21 +415,28 @@ export function createChatSurface(
     return Boolean(ctx.container()?.closest(".side-chat-panel"));
   }
 
+  let anotherPersonWrote = false;
+
   function updateSpeakerLabels(messages: AgentMessage[]): void {
     const names = new Set<string>();
     const viewerId = appState.me?.user;
-    let someoneElse = false;
+    anotherPersonWrote = false;
     for (const m of messages) {
-      const { role, speaker, speakerId } = m as { role?: string; speaker?: string; speakerId?: string };
-      if (role !== "user" || (viewerId && speakerId === viewerId)) continue;
+      const { role, speaker, speakerId, overheard } = m as {
+        role?: string;
+        speaker?: string;
+        speakerId?: string;
+        overheard?: boolean;
+      };
+      if ((role !== "user" && role !== "user-with-attachments") || (viewerId && speakerId === viewerId)) continue;
       if (typeof speaker === "string" && speaker.trim()) names.add(speaker.trim());
-      if (speakerId && viewerId) someoneElse = true;
+      if (speakerId && viewerId && !overheard) anotherPersonWrote = true;
     }
     const viewer = appState.me?.displayName?.trim().toLowerCase();
     chatState.labelSpeakers =
       isSideChatSurface() ||
       isReadOnlySlackView() ||
-      someoneElse ||
+      anotherPersonWrote ||
       names.size > 1 ||
       (Boolean(viewer) && [...names].some((n) => n.toLowerCase() !== viewer));
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
@@ -446,14 +452,13 @@ export function createChatSurface(
 
   function speakerLabelFor(message: AgentMessage): string | undefined {
     if (!chatState.labelSpeakers) return undefined;
-    const { speaker, speakerId } = message as { speaker?: string; speakerId?: string };
+    const speaker = (message as { speaker?: string }).speaker;
     if (typeof speaker === "string" && speaker.trim()) return speaker.trim();
-    if (isSideChatSurface()) return appState.me?.displayName || "You";
-    return speakerId && speakerId !== appState.me?.user ? speakerId.split("@")[0] : undefined;
+    return isSideChatSurface() ? appState.me?.displayName || "You" : undefined;
   }
 
   function namesWebChatSenders(): boolean {
-    return chatState.labelSpeakers && !ctx.inbox && !isSideChatSurface() && !isReadOnlySlackView();
+    return anotherPersonWrote && !ctx.inbox && !isSideChatSurface() && !isReadOnlySlackView();
   }
 
   function sentByViewer(message: AgentMessage): boolean {
@@ -504,24 +509,6 @@ export function createChatSurface(
     </div>`;
   }
 
-  function membersChangedNote(note: Extract<HistorySystemNote, { note: "members_changed" }>): TemplateResult {
-    const viewer = appState.me?.user;
-    const left = note.action === "removed" && note.members.every((member) => member.id === note.by.id);
-    const actor = note.by.id === viewer ? "You" : note.by.name;
-    const named = note.members
-      .toSorted((a, b) => Number(b.id === viewer) - Number(a.id === viewer))
-      .map((member) => ({ displayName: member.id === viewer ? "you" : member.name }));
-    const faces = (left ? [note.by] : note.members).map((person) => ({
-      principalId: person.id,
-      displayName: person.name,
-      avatarUrl: speakerAvatar(person.id),
-    }));
-    return html`<div class="system-note members-note">
-      ${groupAvatarStackTpl(faces)}<span dir="auto"
-        >${left ? `${actor} left` : `${actor} ${note.action} ${listedNames(named)}`}</span
-      >
-    </div>`;
-  }
   let transcriptRefreshGeneration = 0;
   let approvalsEpoch = 0;
   const forkOriginController = createForkOriginController({
@@ -2108,21 +2095,21 @@ export function createChatSurface(
     const work = msg.work;
     const cacheable =
       !isStreaming &&
+      (message as { note?: string }).note !== "members_changed" &&
       !(message as { subagentMail?: SubagentMailRef }).subagentMail &&
       !versions.earlier.has(message) &&
       !activityItems(work?.activity ?? []).some(
         (item) => item.kind === "SteeringMessage" || ["session", "sessions", "subagents"].includes(item.tool ?? ""),
       ) &&
       (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length));
-    if (!cacheable || (message as { note?: string }).note === "members_changed")
-      return chatMessage(message, index, isStreaming);
+    if (!cacheable) return chatMessage(message, index, isStreaming);
     const forkable = Boolean(!readOnly.active() && chatState.threadRef && chatState.sessionId && chatState.agent);
     const forking = pendingFork !== null;
     const speaker = speakerLabelFor(message);
     const speakerLabel =
       message.role === "assistant" && chatState.labelSpeakers
         ? Object.values(assistantSpeaker(message)).join("\n")
-        : `${chatState.labelSpeakers}\n${speaker ?? ""}\n${speakerMember(message)?.avatarUrl ?? ""}\n${continuedSpeakerRows.has(message)}`;
+        : `${chatState.labelSpeakers}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
@@ -2268,7 +2255,7 @@ export function createChatSurface(
       const note = message as unknown as HistorySystemNote;
       if (note.note === "members_changed")
         return html`<article class="message-row system-note-row" data-index=${index}>
-          ${membersChangedNote(note)}
+          ${membersChangedNoteTpl(note)}
         </article>`;
       const row = (body: TemplateResult) => html`
         <article
