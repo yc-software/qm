@@ -2,6 +2,7 @@ import { marked } from "marked";
 import { guidesOf, piGoalWork } from "../agent/pi-messages.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
+import { withTimeout } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
 import { errorChain, MAX_STATE_CHARS, runHook, type DecisionBackend, type DecisionQuestion } from "./decisions.ts";
 import { auditDecision, hookSignal, type DecisionTurn } from "./hooks.ts";
@@ -26,8 +27,9 @@ export type Steer = (messages: readonly unknown[], selecting?: () => void) => Pr
 
 const PACK = { skill: "auto-pilot", file: "generic-guardrails.md" };
 const CHOSEN = "guardrails chosen";
-const PICK_AT = 0.5;
+const PICK_AT = 0.9;
 const SELECT_TIMEOUT_MS = 30_000;
+const WAIT_MS = 15_000;
 const RECENT_MESSAGES = 80;
 const BASIS_CHARS = 2_500;
 const SINCE_CHARS = MAX_STATE_CHARS - BASIS_CHARS - 500;
@@ -188,7 +190,7 @@ export function createSteering(
   };
 }
 
-export function steeringCheckpoints(steer: Steer, messages: () => readonly unknown[]) {
+export function steeringCheckpoints(steer: Steer, messages: () => readonly unknown[], wait = WAIT_MS) {
   let running: Promise<void> | undefined;
   let selecting = false;
   let ready: SteerNote | undefined;
@@ -210,7 +212,11 @@ export function steeringCheckpoints(steer: Steer, messages: () => readonly unkno
         });
     },
     async take(): Promise<SteerNote | undefined> {
-      if (selecting) await running;
+      const choosing = selecting ? running : undefined;
+      if (choosing)
+        await withTimeout(() => choosing, wait, "steering: waiting for guardrails").catch(
+          swallowAs("steering: waiting for guardrails", undefined),
+        );
       const note = ready;
       ready = undefined;
       return note;
