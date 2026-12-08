@@ -22,12 +22,31 @@ export function mentionedUserIds(text: string): string[] {
   return [...text.matchAll(SLACK_MENTION)].map((m) => m[1]!);
 }
 
-export function resolveMentions(text: string, nameById: ReadonlyMap<string, string> | undefined): string {
+export function resolveMentions(
+  text: string,
+  nameById: ReadonlyMap<string, string> | undefined,
+  opts?: { includeIds?: boolean; omitId?: string },
+): string {
   if (!nameById || !text.includes("<@")) return text;
   return text.replace(SLACK_MENTION, (m, id) => {
     const name = nameById.get(id);
-    return name ? `@${name}` : m;
+    if (!name) return m;
+    return opts?.includeIds && id !== opts.omitId ? `@${name} (<@${id}>)` : `@${name}`;
   });
+}
+
+export function stripMentionIds(text: string): string {
+  if (!text.includes(" (<@")) return text;
+  let out = "";
+  let pos = 0;
+  for (const m of text.matchAll(SLACK_MENTION)) {
+    const i = m.index!;
+    if (i >= 2 && text[i - 2] === " " && text[i - 1] === "(" && text[i + m[0].length] === ")") {
+      out += text.slice(pos, i - 2);
+      pos = i + m[0].length + 1;
+    }
+  }
+  return pos === 0 ? text : out + text.slice(pos);
 }
 
 const BOLD_SENTINEL = String.fromCharCode(1);
@@ -38,22 +57,15 @@ export function neutralizeMassMentions(text: string): string {
   return text.replace(MASS_MENTION, (_m, word: string) => `@\u200b${word.toLowerCase()}`);
 }
 
-const RESERVED_MENTION_NAMES = new Set(["here", "channel", "everyone"]);
-
-const mentionIndex = perTenant(() => ({
-  idByName: new Map<string, string>() as ReadonlyMap<string, string>,
-  nameById: new Map<string, string>() as ReadonlyMap<string, string>,
-}));
-export function setMentionIndex(index: ReadonlyMap<string, string>): void {
-  const byId = new Map<string, string>();
-  for (const [name, id] of index) if (!byId.has(id)) byId.set(id, name);
-  Object.assign(mentionIndex(), { idByName: index, nameById: byId });
+const mentionNames = perTenant(() => ({ byId: new Map<string, string>() as ReadonlyMap<string, string> }));
+export function setMentionNames(byId: ReadonlyMap<string, string>): void {
+  mentionNames().byId = byId;
 }
 const WIRE_MENTION = /(?<!<)<+(@[UW]\w+|!(?:here|channel|everyone|subteam\^\w+))(?:\|([^<>]*))?(?:>|(?=<))/gi;
 
 function neutralizedMention(kind: string, label: string | undefined): string {
   const name = label?.trim().replace(/^@/, "") || "";
-  if (kind.startsWith("@")) return `@${name || mentionIndex().nameById.get(kind.slice(1)) || kind.slice(1)}`;
+  if (kind.startsWith("@")) return `@${name || mentionNames().byId.get(kind.slice(1)) || kind.slice(1)}`;
   const command = kind.slice(1);
   if (command.toLowerCase().startsWith("subteam^")) return `@${name || command.slice("subteam^".length)}`;
   return `@\u200b${command.toLowerCase()}`;
@@ -67,35 +79,6 @@ export function neutralizeMentions(text: string, only?: ReadonlySet<string>): st
   return text.replace(WIRE_MENTION, (m, kind: string, label?: string) =>
     only && !only.has(kind.toLowerCase()) ? m : neutralizedMention(kind, label),
   );
-}
-
-export function isReservedMentionName(name: string): boolean {
-  return RESERVED_MENTION_NAMES.has(name);
-}
-
-const MENTION_SEGMENT = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}_'-]*[\p{L}\p{N}])?`;
-const MENTION_WORD = String.raw`${MENTION_SEGMENT}(?:\.${MENTION_SEGMENT})*`;
-const PLAIN_MENTION = new RegExp(
-  String.raw`(?<![\p{L}\p{N}<@])@(${MENTION_WORD}(?: ${MENTION_WORD}){0,2})(?![/@])`,
-  "gu",
-);
-
-function armUserMentions(text: string, wrap: (armed: string) => string = (s) => s): string {
-  const { idByName } = mentionIndex();
-  if (!idByName.size || !text.includes("@")) return text;
-  return text.replace(PLAIN_MENTION, (match, name: string) => {
-    const words = name.split(" ");
-    for (let n = words.length; n >= 1; n--) {
-      const candidate = words.slice(0, n).join(" ");
-      const key = candidate.toLowerCase();
-      if (RESERVED_MENTION_NAMES.has(key)) continue;
-      const id = idByName.get(key);
-      if (!id) continue;
-      if (n < words.length && /^\p{Lu}/u.test(words[n] ?? "")) return match;
-      return `${wrap(`<@${id}>`)}${name.slice(candidate.length)}`;
-    }
-    return match;
-  });
 }
 
 const TILDE_OPENER = /^[ \t]*~{3,}[^\n]*$/m;
@@ -144,15 +127,34 @@ function stashFencedBlocks(text: string, keep: (s: string) => string): string {
   return out + text.slice(i);
 }
 
+const stashCode = (md: string, keep: (s: string) => string): string =>
+  stashFencedBlocks(md.replaceAll("\r\n", "\n"), keep).replace(/`[^`\n]+`/g, keep);
+
+const BEFORE_TYPED_AT = " \t\n([{\"'*_~>";
+const AFTER_TYPED_NAME = " \t\n,;:!?)]}\"'’”—–…";
+const CLOSING_MARKS = "._*~";
+
+export function typedMentions<T extends { name: string }>(text: string, people: readonly T[]): T[] {
+  const prose = stashCode(text, () => " ").toLowerCase();
+  const names = people.map((p) => p.name.toLowerCase());
+  const ends = (i: number): boolean =>
+    i >= prose.length || AFTER_TYPED_NAME.includes(prose[i]!) || (CLOSING_MARKS.includes(prose[i]!) && ends(i + 1));
+  const found = new Set<T>();
+  for (let at = prose.indexOf("@"); at >= 0; at = prose.indexOf("@", at + 1)) {
+    if (at > 0 && !BEFORE_TYPED_AT.includes(prose[at - 1]!)) continue;
+    const named = names.flatMap((n, i) => (prose.startsWith(n, at + 1) && ends(at + 1 + n.length) ? [i] : []));
+    const length = Math.max(...named.map((i) => names[i]!.length));
+    for (const i of named) if (names[i]!.length === length) found.add(people[i]!);
+  }
+  return [...found];
+}
+
 export function toSlackMrkdwn(md: string): string {
   if (!md) return md;
   const stash: string[] = [];
   const keep = (s: string): string => `${STASH_OPEN}${stash.push(s) - 1}${STASH_OPEN}`;
 
-  let text = md.replace(/\r\n/g, "\n");
-
-  text = stashFencedBlocks(text, keep);
-  text = text.replace(/`[^`\n]+`/g, keep);
+  let text = stashCode(md, keep);
   text = neutralizeMassMentions(text);
 
   text = reformatTables(text, keep);
@@ -166,8 +168,6 @@ export function toSlackMrkdwn(md: string): string {
     const kept = trimUrlTail(url);
     return keep(`<${kept}>`) + url.slice(kept.length);
   });
-
-  text = armUserMentions(text, keep);
 
   text = text.replace(/^[ \t]*([-*_])\1{2,}[ \t]*$/gm, "──────────");
 

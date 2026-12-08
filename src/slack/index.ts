@@ -477,6 +477,7 @@ export async function startSlackPlugin(
     historyRateLimitOptions,
     core,
     directory,
+    ids,
     serializer,
     externalParticipantsEnabled,
     externalAccess: !!cfg.externalAccess,

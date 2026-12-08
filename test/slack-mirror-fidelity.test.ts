@@ -205,7 +205,7 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
   assert.equal(shaped[1]![0]!.text, "Hi <@U1> and <@U2> & welcome");
   assert.equal(shaped[1]![0]!.name, "New name");
   const context = buildContextWindow(shaped[1]!, { count: 20, nameById: new Map([["U1", "New name"]]) });
-  assert.equal(context.messages[0]!.text, "Hi @New name and <@U2> & welcome");
+  assert.equal(context.messages[0]!.text, "Hi @New name (<@U1>) and <@U2> & welcome");
 });
 
 for (const postgres of [false, true]) {

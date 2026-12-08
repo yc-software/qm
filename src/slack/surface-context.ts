@@ -32,6 +32,7 @@ export function createSurfaceContextFulfiller(deps: {
   rateLimitNotice?: SlackRateLimitNotice;
   core: SlackCoreClient;
   directory: Directory;
+  ids?: { botUserId?: string };
   serializer: ConversationSerializer;
   externalParticipantsEnabled(): Promise<boolean>;
   externalAccess?: boolean;
@@ -363,6 +364,7 @@ export function createSurfaceContextFulfiller(deps: {
           ...(typeof q.match === "string" && q.match ? { match: q.match } : {}),
           scanHasMore: hasMore,
           nameById: people.names,
+          ...(deps.ids?.botUserId ? { botUserId: deps.ids.botUserId } : {}),
         }),
         ...(note ? { note } : {}),
       });

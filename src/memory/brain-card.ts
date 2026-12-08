@@ -1,5 +1,5 @@
 import type { DirectoryStore } from "../directory/directory-store.ts";
-import { mentionedUserIds, resolveMentions } from "../slack/mrkdwn.ts";
+import { mentionedUserIds, resolveMentions, stripMentionIds } from "../slack/mrkdwn.ts";
 import type { ScopeId } from "../types.ts";
 import { withTimeout } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -27,16 +27,17 @@ export async function brainCards(input: {
 }): Promise<BrainCard[]> {
   const { memory, scopeId, message, by, context } = input;
   const brains = input.brains.filter(({ tools }) => tools.some(({ name }) => name === "volunteer_context"));
-  const mentioned = [...new Set(mentionedUserIds(message))];
+  const plain = stripMentionIds(message);
+  const mentioned = [...new Set(mentionedUserIds(plain))];
   const named =
     brains.length && mentioned.length && input.directory
       ? input.directory
           .getBySlackIds(mentioned)
           .then((members) =>
-            resolveMentions(message, new Map([...members].map(([id, { displayName }]) => [id, displayName]))),
+            resolveMentions(plain, new Map([...members].map(([id, { displayName }]) => [id, displayName]))),
           )
-          .catch(swallowAs("brain card: mentioned names", message))
-      : Promise.resolve(message);
+          .catch(swallowAs("brain card: mentioned names", plain))
+      : Promise.resolve(plain);
   const cardsOf = async (brain: BoundBrain): Promise<BrainCard[]> => {
     const prior = input.delivered
       .filter(({ provider, endpoint }) => provider === brain.id && endpoint === brain.endpoint)

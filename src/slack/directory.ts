@@ -12,10 +12,9 @@ import {
   createUserCache,
   externalMarker,
   isExternallyShared,
-  isReservedMentionName,
   probeIdentityMode,
   resolveChannelMembership,
-  setMentionIndex,
+  setMentionNames,
   slackUserTimezone,
   sleep,
 } from "./lib.ts";
@@ -184,19 +183,7 @@ export function createDirectory(deps: {
   async function refreshUserSnapshot(client: any): Promise<UserSnapshot> {
     const fetchedAt = Date.now();
     const byId = new Map<string, CachedUser>();
-    const mentionIndex = new Map<string, string>();
-    const ambiguousNames = new Set<string>();
-    const indexName = (name: string | undefined, id: string): void => {
-      const key = (name ?? "").trim().toLowerCase();
-      if (!key || isReservedMentionName(key) || ambiguousNames.has(key)) return;
-      const existing = mentionIndex.get(key);
-      if (existing && existing !== id) {
-        mentionIndex.delete(key);
-        ambiguousNames.add(key);
-        return;
-      }
-      mentionIndex.set(key, id);
-    };
+    const mentionNames = new Map<string, string>();
     let missingEmails = 0;
     for await (const res of client.paginate("users.list", { limit: 1000 }) as AsyncIterable<any>) {
       for (const u of (res.members ?? []) as SlackUser[]) {
@@ -206,14 +193,11 @@ export function createDirectory(deps: {
         if (ids.identityMode === "email" && !u.is_bot && actor.externalId === u.id && u.team_id === ids.ownTeamId)
           missingEmails++;
         byId.set(u.id, classified);
-        if (!u.deleted) {
-          indexName(u.name, u.id);
-          indexName(u.profile?.display_name, u.id);
-          indexName(u.real_name, u.id);
-        }
+        const name = u.name ?? u.profile?.display_name ?? u.real_name;
+        if (!u.deleted && name) mentionNames.set(u.id, name);
       }
     }
-    if (CORE_SINGLETON) setMentionIndex(mentionIndex);
+    if (CORE_SINGLETON) setMentionNames(mentionNames);
     if (missingEmails > 0) {
       console.warn(
         `[slack] email identity mode: ${missingEmails} own-team member(s) have no visible email (missing users:read.email scope?) — they fail closed to guest`,

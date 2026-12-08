@@ -248,6 +248,7 @@ export function createConversationSerializer(deps: {
       messages,
       here,
       nameById: people.names,
+      ...(ids.botUserId ? { botUserId: ids.botUserId } : {}),
       ...("note" in page && page.note ? { contextNote: page.note } : {}),
     };
     const threadFiles = unansweredThreadFiles(raw, inc);

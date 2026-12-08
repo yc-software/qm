@@ -15,12 +15,18 @@ export { MAX_RECENT_MESSAGES } from "../surfaces/context-window.ts";
 
 export function buildContextWindow(
   scanned: readonly RecentMessage[],
-  opts: { count: number; match?: string; scanHasMore?: boolean; nameById?: ReadonlyMap<string, string> },
+  opts: {
+    count: number;
+    match?: string;
+    scanHasMore?: boolean;
+    nameById?: ReadonlyMap<string, string>;
+    botUserId?: string;
+  },
 ): ReturnType<typeof buildSurfaceContextWindow> {
-  const { nameById, ...rest } = opts;
+  const { nameById, botUserId, ...rest } = opts;
   return buildSurfaceContextWindow(scanned, {
     ...rest,
-    renderText: (text) => resolveMentions(text, nameById),
+    renderText: (text) => resolveMentions(text, nameById, { includeIds: true, omitId: botUserId }),
     clipChars: MAX_CONTEXT_MESSAGE_CHARS,
   });
 }
@@ -87,6 +93,7 @@ export interface ConversationView {
   messages: readonly RecentMessage[];
   here: { kind: "thread"; youOpenedIt: boolean; openerText?: string } | { kind: "top-level" };
   nameById?: ReadonlyMap<string, string>;
+  botUserId?: string;
 }
 
 export interface ConversationTurn {
@@ -114,11 +121,15 @@ function messageTurnText(
   m: RecentMessage,
   isReply: boolean,
   nameById: ReadonlyMap<string, string> | undefined,
+  botUserId?: string,
 ): string {
   const id = encodeTs(m.ts);
   const idTag = id ? `[${id}] ` : "";
   const replyTag = isReply ? "(reply) " : "";
-  const body = clipMessage(resolveMentions(m.text ?? "", nameById), MAX_TURN_MESSAGE_CHARS);
+  const body = clipMessage(
+    resolveMentions(m.text ?? "", nameById, { includeIds: true, omitId: botUserId }),
+    MAX_TURN_MESSAGE_CHARS,
+  );
   const fileNote = m.files?.length ? ` (files: ${m.files.join(", ")})` : "";
   const reacted = summarizeReactions(m.reactions);
   const reactNote = reacted ? ` — reactions: ${reacted}` : "";
@@ -131,7 +142,7 @@ export function renderConversationView(view: ConversationView): RenderedConversa
 
   const display = arrangeForDisplay(msgs).filter(({ message: m }) => !m.isTrigger);
   const rawTurns: ConversationTurn[] = display.map(({ message: m, isReply }) => {
-    const text = messageTurnText(m, isReply, view.nameById);
+    const text = messageTurnText(m, isReply, view.nameById, view.botUserId);
     if (m.isSelf) return { role: "assistant", ...(m.name ? { name: m.name } : {}), text };
     return { role: m.isBot ? "bot" : "user", name: m.name || "someone", text };
   });
@@ -139,7 +150,10 @@ export function renderConversationView(view: ConversationView): RenderedConversa
 
   const overheard: OverheardMessage[] = display
     .map(({ message: m }) => {
-      const text = clipMessage(resolveMentions(m.text ?? "", view.nameById), MAX_TURN_MESSAGE_CHARS);
+      const text = clipMessage(
+        resolveMentions(m.text ?? "", view.nameById, { includeIds: true, omitId: view.botUserId }),
+        MAX_TURN_MESSAGE_CHARS,
+      );
       if (!text && !m.files?.length) return undefined;
       let role: OverheardMessage["role"] = m.isBot ? "bot" : "user";
       if (m.isSelf) role = "self";
