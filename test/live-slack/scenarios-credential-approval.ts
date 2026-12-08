@@ -8,7 +8,7 @@ const EVENTS_URL = () =>
   process.env.SLACK_EVENTS_TARGET_URL ?? `http://127.0.0.1:${process.env.SLACK_EVENTS_PORT ?? "8182"}/slack/events`;
 const LEAK = /\b[0-9a-f]{12}\b|mention me|paused|keychain ask/i;
 
-async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
+export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const v = await fn().catch(() => undefined);
@@ -18,13 +18,19 @@ async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeo
   throw new Error(`timed out waiting for ${label}`);
 }
 
-const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
+export const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
   const block = (m.blocks ?? []).find((b) => b.type === "actions") as
     { block_id?: string; elements?: Array<{ action_id: string; value: string }> } | undefined;
   return (block?.elements ?? []).map((e) => ({ ...e, block_id: block?.block_id }));
 };
 
-async function click(env: Env, clicker: Actor, channel: string, card: SlackMessage, actionId: string): Promise<void> {
+export async function click(
+  env: Env,
+  clicker: Actor,
+  channel: string,
+  card: SlackMessage,
+  actionId: string,
+): Promise<void> {
   const action = buttons(card).find((a) => a.action_id === actionId);
   assert.ok(action, `card has no ${actionId} button`);
   const body = `payload=${encodeURIComponent(

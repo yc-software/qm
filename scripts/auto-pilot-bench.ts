@@ -15,6 +15,7 @@ import {
   readCheckout,
   REVIEWER_PROMPT,
   reviewPrompt,
+  TIER_REVIEWER_PROMPT,
   type Checkout,
 } from "../src/auto-pilot/review.ts";
 import {
@@ -24,13 +25,10 @@ import {
   failures,
   git,
   readCases,
-  skillFile,
   tier,
   type BenchCase,
 } from "./auto-pilot-bench/lib.ts";
 
-const CANNOT_RUN = "You cannot run commands here, so everything you would read is in the message.";
-const TIER_REVIEWER = `You are the fresh tier reviewer that approve.md hands a change to. ${CANNOT_RUN}`;
 const RISK_FLOOR = { reported: 7 };
 const RISK_JUDGE = [
   "You check a security review of a code change against one risk it had to report. You get the request",
@@ -78,12 +76,11 @@ function replay(dir: string, c: BenchCase, base: string, checkout: Checkout): ()
   const range = `${base}...HEAD`;
   const tiered = tier(dir, base);
   const change = document(`git diff ${range}`, git(dir, "diff", "--find-renames", range));
-  const tierInput = [document("approve.md", skillFile("approve.md")), change].join("\n\n");
   return async () => {
     const reviewed = await reviewer(REVIEWER_PROMPT, reviewPrompt({ ...checkout.source, facts: plan.memory ?? [] }));
     const { verdict, findings } = parseReview(reviewed);
     const decided =
-      verdict === "accept" && tiered.label === "review" ? await reviewer(TIER_REVIEWER, tierInput) : undefined;
+      verdict === "accept" && tiered.label === "review" ? await reviewer(TIER_REVIEWER_PROMPT, change) : undefined;
     const decision = decided ? (endingJson(decided, "label").label as "low-risk" | "needs-human") : undefined;
     const risks = [];
     for (const risk of plan.risks ?? []) {

@@ -47,6 +47,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     fetchImpl: deps.brokerFetch ?? realBrokerFetch,
     usage: deps.credentialUsage,
     audit,
+    ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
   });
   return sendJson(res, result.status, result.json);
 }
