@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { personalScope } from "../src/types.ts";
 import {
   slackReplyArgs,
   botIdentityArgs,
@@ -743,7 +744,7 @@ test("surface header ensurer writes the header once, then goes quiet", async () 
   assert.equal(h.calls.set, 1);
   assert.equal(
     h.read()?.value,
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=personal%3Ajosh%40acme.dev|More settings>",
+    `Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("josh@acme.dev"))}|More settings>`,
   );
   h.ensure(h.client, "D1");
   await h.flush();
@@ -1042,15 +1043,15 @@ test("scopeSurfaceUrl deep-links each context to its own context page", () => {
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:user.one@acme.dev"),
-    "https://claw.acme.dev/contexts?scope=personal%3Auser.one%40acme.dev",
+    `https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("user.one@acme.dev"))}`,
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:User.Two@acme.dev"),
-    "https://claw.acme.dev/contexts?scope=personal%3AUser.Two%40acme.dev",
+    `https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("user.two@acme.dev"))}`,
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:unsafe+slug@acme.dev"),
-    "https://claw.acme.dev/contexts?scope=personal%3Aunsafe%2Bslug%40acme.dev",
+    `https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("unsafe+slug@acme.dev"))}`,
   );
   assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "group:G1"), "https://claw.acme.dev/contexts?scope=group%3AG1");
   assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "team:T1"), "https://claw.acme.dev/contexts?scope=team%3AT1");

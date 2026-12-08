@@ -1735,6 +1735,12 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
     action: "y",
   });
   const rTurn = await sysprompt(ALICE, { kind: "channel", channelRef: "C_ROOM", threadRef: "channel:C_ROOM:t1" });
+  const botScope = scopeId("persona", roomB.id);
+  const botActorId = scopeActor(botScope);
+  const botDmScope = scopeId("personal", botActorId);
+  const sysDmSession = await built.sessions.getOrCreateByThread("bot-sys:dm", "dm", botDmScope);
+  const sysBotSession = await built.sessions.getOrCreateByThread("bot-sys:scope", "dm", botScope);
+  await built.sessions.addParticipants([sysDmSession.id, sysBotSession.id], [botActorId]);
 
   const srv = createInsecureTestServer(built.app, {
     ...testCore(built),
@@ -1761,10 +1767,19 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
   ];
   const mint = (x: Record<string, unknown>) =>
     mintCapabilityToken({ ...liveRunClaims(ALICE), actorId: ALICE, exp, ...x } as never, TEST_CAPABILITY_SECRET);
-  const [roomCap, dmCap, botCap] = await Promise.all([
+  const [roomCap, dmCap, botCap, noAudDm, noAudRoom, sysDmCap, sysBotCap, sysOtherCap] = await Promise.all([
     mint({ scopeId: room, audienceScopeId: room, sessionId: rTurn.sessionId, members }),
     mint({ scopeId: me, audienceScopeId: me, sessionId: dm.sessionId }),
     mint({ scopeId: me, audienceScopeId: me, botActor: true }),
+    mint({ scopeId: me, sessionId: dm.sessionId }),
+    mint({ scopeId: room, sessionId: rTurn.sessionId, members }),
+    mint({ actorId: botActorId, scopeId: botDmScope, audienceScopeId: botDmScope, sessionId: sysDmSession.id }),
+    mint({ actorId: botActorId, scopeId: botScope, audienceScopeId: botScope, sessionId: sysBotSession.id }),
+    mint({
+      actorId: botActorId,
+      scopeId: scopeId("persona", priv.id),
+      audienceScopeId: scopeId("persona", priv.id),
+    }),
   ]);
   const check = async (tok: string | undefined, rows: ReadonlyArray<readonly [string, string, unknown, number]>) => {
     for (const [m, p, b, st] of rows) assert.equal((await call(m, p, tok, b)).status, st, `${m} ${p}`);
@@ -1807,12 +1822,60 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
       guestItems.map((p) => [p.id, p.crons.length]),
       [[roomB.id, 0]],
     );
+    const guestDetail = (await call("GET", rPath, roomCap)).json.persona as {
+      access: Array<{ scopeId: string; label?: string }>;
+    };
+    assert.equal(guestDetail.access.find((g) => g.scopeId === me)?.label, "Alice");
     await check(roomCap, [
-      ["GET", rPath, undefined, 200],
       ["GET", `/v1/personas/${orgB.id}`, undefined, 404],
       ["PUT", sPath, { personaId: roomB.id }, 200],
       ["PUT", sPath, { personaId: orgB.id }, 404],
     ]);
+    for (const [tok, sid] of [
+      [noAudDm, dm.sessionId],
+      [noAudRoom, rTurn.sessionId],
+    ] as const) {
+      assert.deepEqual((await call("GET", "/v1/personas", tok)).json.personas, []);
+      await check(tok, [
+        ["GET", rPath, undefined, 404],
+        ["GET", `/v1/personas/${priv.id}`, undefined, 404],
+        ["GET", `/v1/personas/${priv.id}/versions`, undefined, 404],
+        ["PUT", `/v1/sessions/${sid}/persona`, { personaId: roomB.id }, 404],
+        ["PATCH", `/v1/personas/${priv.id}`, { description: "no-aud" }, 403],
+      ]);
+    }
+    for (const [tok, sid] of [
+      [sysDmCap, sysDmSession.id],
+      [sysBotCap, sysBotSession.id],
+    ] as const) {
+      const ownItems = (await call("GET", "/v1/personas", tok)).json.personas as Array<{ id: string }>;
+      assert.deepEqual(
+        ownItems.map((p) => p.id),
+        [roomB.id],
+      );
+      await check(tok, [
+        ["GET", rPath, undefined, 200],
+        ["GET", `${rPath}/versions`, undefined, 200],
+        ["PUT", `/v1/sessions/${sid}/persona`, { personaId: roomB.id }, 200],
+        ["GET", `/v1/personas/${priv.id}`, undefined, 404],
+        ["GET", `/v1/personas/${orgB.id}`, undefined, 404],
+        ["GET", `/v1/personas/${priv.id}/versions`, undefined, 404],
+        ["PUT", `/v1/sessions/${sid}/persona`, { personaId: priv.id }, 404],
+        ["PUT", `/v1/sessions/${sid}/persona`, { personaId: orgB.id }, 404],
+        ["PATCH", rPath, { description: "sys" }, 403],
+      ]);
+    }
+    assert.deepEqual((await call("GET", "/v1/personas", sysOtherCap)).json.personas, []);
+    await check(sysOtherCap, [
+      ["GET", `/v1/personas/${priv.id}`, undefined, 404],
+      ["GET", rPath, undefined, 404],
+    ]);
+    await built.identity.deactivate(botActorId);
+    await check(sysDmCap, [
+      ["GET", "/v1/personas", undefined, 401],
+      ["GET", rPath, undefined, 401],
+    ]);
+    await built.identity.reactivate(botActorId);
     assert.deepEqual((await call("GET", "/v1/personas", botCap)).json.personas, []);
     await check(botCap, [
       ["PATCH", `/v1/personas/${priv.id}`, { description: "bot" }, 403],

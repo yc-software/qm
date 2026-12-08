@@ -4,10 +4,9 @@ import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./sh
 import { viewerScopeLabels } from "./directory.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
-import { attestableAudience, samePerson } from "../../directory/person.ts";
-import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
-import type { PersonaResult } from "../../personas/persona-service.ts";
+import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
 import type { Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
@@ -55,19 +54,10 @@ interface PersonaReadScope {
   onlyScopes?: ScopeId[];
 }
 
-function hasPersonalTurnScope(capability: CapabilityClaims, principalId: string): boolean {
-  if (capability.internalAudience !== true) return false;
-  if (capability.members?.some((member) => member.type !== "internal")) return false;
-  if (!attestableAudience(principalId, capability.scopeId)) return false;
-  const deliveryAudience = capability.audienceScopeId ?? capability.destination?.audienceScopeId;
-  if (deliveryAudience !== undefined) return attestableAudience(principalId, deliveryAudience);
-  return capability.destination === undefined;
-}
-
 function requirePersonaManagement(ctx: ApiCtx, principalId: string): boolean {
   if (!ctx.capability) return true;
   if (!requirePersonAuthority(ctx)) return false;
-  if (!hasPersonalTurnScope(ctx.capability, principalId)) {
+  if (!selfReadAudience(ctx.capability, principalId).inOwnPrivate) {
     sendJson(ctx.res, 403, {
       error: "forbidden",
       message: "managing personas requires your own private conversation or the web app",
@@ -80,12 +70,25 @@ function requirePersonaManagement(ctx: ApiCtx, principalId: string): boolean {
 async function resolvePersonaReadScope(ctx: ApiCtx, principalId: string): Promise<PersonaReadScope> {
   if (!ctx.capability) return { inOwnPrivate: true, internalRoom: false };
   const audience = selfReadAudience(ctx.capability, principalId);
-  if ((audience.inOwnPrivate || hasPersonalTurnScope(ctx.capability, principalId)) && ctx.capability.botActor !== true)
-    return { inOwnPrivate: true, internalRoom: false };
-  const roomScope = audience.roomScope ?? (isSharedScope(ctx.capability.scopeId) ? ctx.capability.scopeId : undefined);
-  if (!roomScope || !isSharedScope(roomScope)) {
-    return { inOwnPrivate: false, internalRoom: false, onlyScopes: [] };
+  if (audience.inOwnPrivate && ctx.capability.botActor !== true) return { inOwnPrivate: true, internalRoom: false };
+  const roomScope = audience.roomScope;
+  if (!roomScope) return { inOwnPrivate: false, internalRoom: false, onlyScopes: [] };
+  const ownId = ownPersonaId(principalId);
+  const ownBot = ownId ? scopeId("persona", ownId) : undefined;
+  const ownSystem = ownBot && scopeId("personal", principalId);
+  if (ownBot && (roomScope === ownBot || roomScope === ownSystem)) {
+    const ownTurnScope = ctx.capability.scopeId === ownBot || ctx.capability.scopeId === ownSystem;
+    if (!ownTurnScope || !(await ctx.app.authorizesAudienceScope(ctx.capability, ctx.capability.scopeId))) {
+      return { inOwnPrivate: false, internalRoom: false, roomScope, onlyScopes: [] };
+    }
+    return {
+      inOwnPrivate: false,
+      internalRoom: audience.internalRoom || roomScope === ownSystem,
+      roomScope: ownBot,
+      onlyScopes: [ownBot],
+    };
   }
+  if (!isSharedScope(roomScope)) return { inOwnPrivate: false, internalRoom: false, onlyScopes: [] };
   if (!(await ctx.app.authorizesAudienceScope(ctx.capability, roomScope))) {
     return { inOwnPrivate: false, internalRoom: false, roomScope, onlyScopes: [] };
   }
@@ -129,12 +132,7 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   const scope = await resolvePersonaReadScope(ctx, principalId);
   const result = await personas.detail(principalId, ctx.params.id!, scope.onlyScopes);
   if (result.status !== "ok") return respond(ctx, result, "persona");
-  const labels = await granteeLabelsForAccess(
-    ctx,
-    principalId,
-    result.value.access,
-    scope.inOwnPrivate || scope.internalRoom,
-  );
+  const labels = await granteeLabelsForAccess(ctx, principalId, result.value.access);
   const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
@@ -207,7 +205,6 @@ async function granteeLabelsForAccess(
   ctx: ApiCtx,
   principalId: string,
   access: ReadonlyArray<{ scopeId: string }>,
-  includePersonalDirectory = true,
 ): Promise<Map<string, string>> {
   const sharedScopes: string[] = [];
   const personalGrants: Array<{ scopeId: string; ref: string }> = [];
@@ -215,7 +212,7 @@ async function granteeLabelsForAccess(
     const { kind, ref } = parseScopeId(grant.scopeId);
     if (!ref) continue;
     if (kind === "team" || kind === "channel") sharedScopes.push(grant.scopeId);
-    else if (includePersonalDirectory && kind === "personal") personalGrants.push({ scopeId: grant.scopeId, ref });
+    else if (kind === "personal") personalGrants.push({ scopeId: grant.scopeId, ref });
   }
   const [sharedLabels, members] = await Promise.all([
     sharedScopes.length ? viewerScopeLabels(ctx, principalId, sharedScopes) : Promise.resolve({}),

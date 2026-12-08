@@ -4,6 +4,7 @@ import { ICON_HINT, validIcon } from "../util/icon.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
 import {
+  actingScope,
   actsAsScope,
   canonicalScopeId,
   isSharedScope,
@@ -34,6 +35,13 @@ import { MAX_BRIEF_CHARS, suggestPersona, type PersonaSuggestion, type SuggestMo
 import { routePersona } from "./persona-route.ts";
 
 const personaScope = (id: string): ScopeId => scopeId("persona", id);
+
+export function ownPersonaId(principalId: string): string | undefined {
+  const scope = actingScope(principalId);
+  if (!scope) return undefined;
+  const { kind, ref } = parseScopeId(scope);
+  return kind === "persona" && ref ? ref : undefined;
+}
 
 export interface PersonaView extends Persona {
   role: PersonaRole;
@@ -231,6 +239,20 @@ export function createPersonaService(deps: {
     ];
   }
 
+  function allowedOwnPersonaId(principalId: string, onlyScopes?: readonly ScopeId[]): string | undefined {
+    const id = ownPersonaId(principalId);
+    return id && (!onlyScopes || onlyScopes.includes(personaScope(id))) ? id : undefined;
+  }
+
+  async function listVisible(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaView[]> {
+    const grantees = await granteeScopes(principalId, undefined, undefined, undefined, onlyScopes);
+    const rows = grantees.length ? await store.listFor(grantees) : [];
+    const ownId = allowedOwnPersonaId(principalId, onlyScopes);
+    if (!ownId || rows.some((row) => row.id === ownId)) return rows;
+    const own = await store.get(ownId);
+    return own ? [...rows, { ...own, role: "read" }] : rows;
+  }
+
   async function role(
     principalId: string,
     personaId: string,
@@ -240,7 +262,7 @@ export function createPersonaService(deps: {
     const grantees = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
     const held = grantees.length ? ((await store.roles(grantees, personaId)).get(personaId) ?? null) : null;
     if (held) return held;
-    return !onlyScopes && actsAsScope(principalId, personaScope(personaId)) ? "read" : null;
+    return allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null;
   }
 
   async function guarded<T>(
@@ -311,11 +333,13 @@ export function createPersonaService(deps: {
     role,
     roles: async (principalId) => {
       const grantees = await granteeScopes(principalId);
-      return grantees.length ? store.roles(grantees) : new Map();
+      const held = grantees.length ? await store.roles(grantees) : new Map<string, PersonaRole>();
+      const ownId = allowedOwnPersonaId(principalId);
+      if (ownId && !held.has(ownId) && (await store.get(ownId))) held.set(ownId, "read");
+      return held;
     },
     async list(principalId, onlyScopes) {
-      const grantees = await granteeScopes(principalId, undefined, undefined, undefined, onlyScopes);
-      return { status: "ok", value: grantees.length ? await store.listFor(grantees) : [] };
+      return { status: "ok", value: await listVisible(principalId, onlyScopes) };
     },
     async summaries(tenant, principalId, contextScope) {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
@@ -357,9 +381,8 @@ export function createPersonaService(deps: {
       if (typeof brief !== "string" || !brief.trim()) return { status: "invalid", message: "brief required" };
       if (brief.length > MAX_BRIEF_CHARS)
         return { status: "invalid", message: `brief must be at most ${MAX_BRIEF_CHARS} characters` };
-      const grantees = await granteeScopes(principalId, undefined, undefined, undefined, onlyScopes);
       const [bots, branding] = await Promise.all([
-        grantees.length ? store.listFor(grantees) : Promise.resolve([]),
+        listVisible(principalId, onlyScopes),
         resolveBranding(deps.config, deps.orgScope),
       ]);
       return {

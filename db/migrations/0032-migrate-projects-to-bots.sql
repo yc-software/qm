@@ -34,6 +34,7 @@ DECLARE
   v_changed boolean;
   v_tbl text;
   v_conflict text;
+  v_org_scope text;
   capped_projects text;
   unadopted_computers text;
   live_swarms text;
@@ -71,6 +72,7 @@ BEGIN
   CREATE TEMP TABLE _pm_identity (
     alias_id text PRIMARY KEY, alias text NOT NULL, user_id uuid NOT NULL, active boolean NOT NULL
   ) ON COMMIT DROP;
+  CREATE TEMP TABLE _pm_org_member (grantee text PRIMARY KEY) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_member (
     project_id text NOT NULL, alias text NOT NULL, user_id uuid NOT NULL, position bigint NOT NULL,
     PRIMARY KEY (project_id, alias)
@@ -153,17 +155,28 @@ BEGIN
       ELSE (d - ARRAY['project','audienceScopeId']) || jsonb_strip_nulls(jsonb_build_object('audienceScopeId',
         coalesce(pg_temp._pm_home(p_tenant, d, old_scope, p_channel, web_home), 'persona:' || bot))) END
   $dest$;
-  CREATE FUNCTION pg_temp._pm_team_covered(t_id uuid, p_persona text, p_grantee text)
-  RETURNS boolean LANGUAGE sql STABLE AS $team$
-    SELECT EXISTS (
-      SELECT FROM public.persona_access ta
-      JOIN public.team_members tm ON tm.tenant_id = t_id AND tm.team_id = substr(ta.grantee_scope_id, 6)
-      JOIN _pm_identity m ON m.active
-        AND m.alias_id = CASE WHEN strpos(tm.principal_id, '@') > 0 THEN lower(btrim(tm.principal_id)) ELSE btrim(tm.principal_id) END
-      WHERE ta.tenant_id = t_id AND ta.persona_id = p_persona
-        AND starts_with(ta.grantee_scope_id, 'team:') AND p_grantee = 'personal:' || m.user_id::text
-    )
-  $team$;
+  CREATE FUNCTION pg_temp._pm_effective_access(t_id uuid, p_persona text, p_org_scope text)
+  RETURNS TABLE(grantee_scope_id text, grantee text, active boolean) LANGUAGE sql STABLE AS $eff$
+    SELECT a.grantee_scope_id,
+      CASE
+        WHEN starts_with(a.grantee_scope_id, 'team:') THEN 'personal:' || m.user_id::text
+        WHEN starts_with(a.grantee_scope_id, 'org:') THEN om.grantee
+        ELSE a.grantee_scope_id
+      END AS grantee,
+      CASE
+        WHEN starts_with(a.grantee_scope_id, 'team:') THEN coalesce(m.active, false)
+        WHEN starts_with(a.grantee_scope_id, 'org:') THEN om.grantee IS NOT NULL
+        ELSE true
+      END AS active
+    FROM public.persona_access a
+    LEFT JOIN public.team_members t
+      ON t.tenant_id = t_id AND starts_with(a.grantee_scope_id, 'team:') AND t.team_id = substr(a.grantee_scope_id, 6)
+    LEFT JOIN _pm_identity m
+      ON m.alias_id = CASE WHEN strpos(t.principal_id, '@') > 0 THEN lower(btrim(t.principal_id)) ELSE btrim(t.principal_id) END
+    LEFT JOIN _pm_org_member om
+      ON p_org_scope IS NOT NULL AND a.grantee_scope_id = p_org_scope
+    WHERE a.tenant_id = t_id AND a.persona_id = p_persona
+  $eff$;
 
   FOR t_id IN SELECT DISTINCT tenant_id FROM public.projects ORDER BY tenant_id
   LOOP
@@ -177,6 +190,8 @@ BEGIN
     WITH fields(tbl, row_id, field, valid) AS (
       SELECT 'projects', id, 'memberIds', pg_temp._pm_strings(project->'memberIds')
       FROM _pm_seed WHERE tenant_id = t_id
+      UNION ALL SELECT 'projects', id, 'channelMemberIds', pg_temp._pm_strings(project->'channelMemberIds')
+      FROM _pm_seed WHERE tenant_id = t_id AND project ? 'channelMemberIds'
       UNION ALL SELECT 'projects', id, 'slackChannel.channelId', jsonb_typeof(project #> '{slackChannel,channelId}') = 'string'
         AND nullif(btrim(project #>> '{slackChannel,channelId}'), '') IS NOT NULL
       FROM _pm_seed WHERE tenant_id = t_id AND project ? 'slackChannel'
@@ -313,7 +328,7 @@ BEGIN
 
   FOR t_id IN SELECT DISTINCT tenant_id FROM _pm_seed ORDER BY tenant_id LOOP
     PERFORM set_config('qm.tenant_id', t_id::text, true);
-    TRUNCATE _pm_web_roster, _pm_tidy_archive, _pm_project, _pm_blocked_bot, _pm_chat, _pm_live_thread, _pm_alias, _pm_identity, _pm_member, _pm_audience;
+    TRUNCATE _pm_web_roster, _pm_tidy_archive, _pm_project, _pm_blocked_bot, _pm_chat, _pm_live_thread, _pm_alias, _pm_identity, _pm_org_member, _pm_member, _pm_audience;
     v_mutated := ARRAY[]::text[];
     INSERT INTO _pm_project(id, old_scope, project, channel, has_assets)
     SELECT id, old_scope, project, nullif(project #>> '{slackChannel,channelId}', ''), has_assets FROM _pm_seed WHERE tenant_id = t_id;
@@ -382,6 +397,40 @@ BEGIN
     IF EXISTS (SELECT FROM _pm_alias a LEFT JOIN _pm_identity i ON i.alias_id = a.raw
       WHERE i.user_id IS NULL OR pg_input_is_valid(i.alias, 'uuid')) THEN
       RAISE EXCEPTION 'Cannot resolve a project principal to a canonical alias';
+    END IF;
+    SELECT 'org:' || org_id INTO v_org_scope FROM (
+      SELECT nullif(btrim(min(org_id)), '') AS org_id FROM (
+        SELECT org_id FROM public.directory_members WHERE tenant_id = t_id
+        UNION ALL
+        SELECT coalesce(project->>'orgId', '') FROM _pm_project
+          WHERE NOT EXISTS (SELECT FROM public.directory_members WHERE tenant_id = t_id)
+      ) s HAVING count(DISTINCT org_id) = 1
+    ) o WHERE org_id IS NOT NULL;
+    IF v_org_scope IS NOT NULL THEN
+      INSERT INTO _pm_org_member(grantee)
+      SELECT DISTINCT 'personal:' || m.user_id::text FROM _pm_identity m WHERE m.active
+      UNION
+      SELECT 'org-member:' || dm.folded
+      FROM (
+        SELECT CASE WHEN strpos(principal_id, '@') > 0 THEN lower(btrim(principal_id)) ELSE btrim(principal_id) END AS folded,
+          nullif(CASE WHEN strpos(slack_id, '@') > 0 THEN lower(btrim(slack_id)) ELSE btrim(slack_id) END, '') AS slack_id
+        FROM public.directory_members
+        WHERE tenant_id = t_id AND org_id = substr(v_org_scope, 5)
+          AND type = 'internal' AND is_bot IS NOT TRUE
+      ) dm
+      WHERE nullif(dm.folded, '') IS NOT NULL AND NOT starts_with(dm.folded, 'system:')
+        AND NOT EXISTS (SELECT FROM _pm_inactive i WHERE i.tenant_id = t_id AND (i.alias = dm.folded OR (dm.slack_id IS NOT NULL AND i.alias = dm.slack_id)))
+        AND NOT EXISTS (SELECT FROM _pm_identity m WHERE m.alias_id = dm.folded OR m.alias = dm.folded OR (dm.slack_id IS NOT NULL AND (m.alias_id = dm.slack_id OR m.alias = dm.slack_id)))
+      UNION
+      SELECT 'org-member:' || lower(btrim(em.json->>'email'))
+      FROM public.external_members em
+      WHERE em.tenant_id = t_id
+        AND em.json->>'kind' = 'teammate'
+        AND pg_temp._pm_live_invite(em.json, now_ms)
+        AND nullif(btrim(em.json->>'email'), '') IS NOT NULL
+        AND NOT starts_with(btrim(em.json->>'email'), 'system:')
+        AND NOT EXISTS (SELECT FROM _pm_inactive i WHERE i.tenant_id = t_id AND i.alias = lower(btrim(em.json->>'email')))
+        AND NOT EXISTS (SELECT FROM _pm_identity m WHERE m.alias_id = lower(btrim(em.json->>'email')) OR m.alias = lower(btrim(em.json->>'email')));
     END IF;
 
     UPDATE _pm_project x SET owner_id = i.user_id, owner_alias = i.alias, owner_active = i.active
@@ -469,17 +518,9 @@ BEGIN
     ), bot_assets AS MATERIALIZED (
       SELECT persona_id FROM cand_bots WHERE 'persona:' || persona_id IN (SELECT * FROM pg_temp._pm_owned_scopes(t_id, now_ms))
     ), effective AS MATERIALIZED (
-      SELECT a.persona_id, a.grantee_scope_id,
-        CASE WHEN starts_with(a.grantee_scope_id, 'team:') THEN 'personal:' || m.user_id::text
-             ELSE a.grantee_scope_id END AS grantee,
-        CASE WHEN starts_with(a.grantee_scope_id, 'team:') THEN coalesce(m.active, false)
-             ELSE true END AS active
-      FROM public.persona_access a
-      LEFT JOIN public.team_members t
-        ON t.tenant_id = t_id AND starts_with(a.grantee_scope_id, 'team:') AND t.team_id = substr(a.grantee_scope_id, 6)
-      LEFT JOIN _pm_identity m
-        ON m.alias_id = CASE WHEN strpos(t.principal_id, '@') > 0 THEN lower(btrim(t.principal_id)) ELSE btrim(t.principal_id) END
-      WHERE a.tenant_id = t_id AND a.persona_id IN (SELECT persona_id FROM cand_bots)
+      SELECT cb.persona_id, e.grantee_scope_id, e.grantee, e.active
+      FROM cand_bots cb
+      CROSS JOIN LATERAL pg_temp._pm_effective_access(t_id, cb.persona_id, v_org_scope) e
     ), mismatch AS MATERIALIZED (
       SELECT p.project_id, p.persona_id, p.persona_id IN (SELECT persona_id FROM bot_assets) AND EXISTS (
         SELECT a.grantee FROM _pm_audience a WHERE a.project_id = p.project_id
@@ -568,7 +609,10 @@ BEGIN
       INSERT INTO public.persona_access(tenant_id, persona_id, grantee_scope_id, role, granted_by)
       SELECT t_id, target_project.bot, a.grantee, CASE WHEN starts_with(a.grantee, 'channel:') THEN 'read' ELSE target_project.member_role END, target_project.owner_id
       FROM _pm_audience a WHERE a.project_id = target_project.id
-        AND (target_project.action = 'create' OR starts_with(a.grantee, 'channel:') OR NOT pg_temp._pm_team_covered(t_id, target_project.bot, a.grantee))
+        AND (target_project.action = 'create' OR starts_with(a.grantee, 'channel:') OR NOT EXISTS (
+          SELECT FROM pg_temp._pm_effective_access(t_id, target_project.bot, v_org_scope) e
+          WHERE e.active AND e.grantee = a.grantee
+        ))
       ON CONFLICT DO NOTHING;
     END LOOP;
 
@@ -581,7 +625,10 @@ BEGIN
       AND NOT EXISTS (
         SELECT FROM _pm_blocked_bot b WHERE b.project_id = x.id AND b.persona_id = access.persona_id
       )
-      AND (starts_with(audience.grantee, 'channel:') OR NOT pg_temp._pm_team_covered(t_id, access.persona_id, audience.grantee))
+      AND (starts_with(audience.grantee, 'channel:') OR NOT EXISTS (
+        SELECT FROM pg_temp._pm_effective_access(t_id, access.persona_id, v_org_scope) e
+        WHERE e.active AND e.grantee = audience.grantee
+      ))
     ON CONFLICT DO NOTHING;
     DELETE FROM public.persona_access access USING _pm_project x
     WHERE access.tenant_id = t_id AND access.grantee_scope_id = x.old_scope;
@@ -596,10 +643,20 @@ BEGIN
 
 
     WITH web_chats AS (
-      SELECT c.session_id, c.project_id, c.root_ref
+      SELECT c.session_id, c.project_id, c.root_ref, c.thread_ref
       FROM _pm_chat c
       JOIN _pm_project p ON p.id = c.project_id
       WHERE c.is_web AND p.bot IS NOT NULL
+    ), current_access(project_id, root_ref, alias) AS (
+      SELECT c.project_id, c.root_ref, pt.principal_id FROM web_chats c
+      JOIN public.participants pt ON pt.tenant_id = t_id AND pt.session_id = c.session_id
+      WHERE c.thread_ref = c.root_ref
+      UNION ALL
+      SELECT p.id, NULL::text, jsonb_array_elements_text(p.project->'channelMemberIds')
+      FROM _pm_project p WHERE p.channel IS NOT NULL
+    ), authorized AS (
+      SELECT a.project_id, a.root_ref, u.user_id FROM current_access a
+      JOIN _pm_identity u ON u.alias_id = CASE WHEN strpos(a.alias, '@') > 0 THEN lower(btrim(a.alias)) ELSE btrim(a.alias) END
     )
     INSERT INTO _pm_web_roster (project_id, root_ref, alias)
     SELECT DISTINCT chat.project_id, chat.root_ref, m.alias
@@ -619,6 +676,8 @@ BEGIN
     JOIN _pm_identity id
       ON id.active
      AND id.alias_id = CASE WHEN strpos(btrim(i.author), '@') > 0 THEN lower(btrim(i.author)) ELSE btrim(i.author) END
+    WHERE EXISTS (SELECT FROM authorized a WHERE a.project_id = chat.project_id AND a.user_id = id.user_id
+      AND (a.root_ref IS NULL OR a.root_ref = chat.root_ref))
     ON CONFLICT (project_id, root_ref, alias) DO NOTHING;
 
     WITH existing_mapped AS (
@@ -1872,14 +1931,14 @@ BEGIN
     ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = public.durable_map_versions.v + 1;
   END LOOP;
   PERFORM set_config('qm.tenant_id', coalesce(previous_tenant, ''), true);
-  DROP FUNCTION pg_temp._pm_team_covered(uuid,text,text);
+  DROP FUNCTION pg_temp._pm_effective_access(uuid,text,text);
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
   DROP FUNCTION pg_temp._pm_strings(jsonb);
   DROP FUNCTION pg_temp._pm_owned_scopes(uuid,bigint);
   DROP FUNCTION pg_temp._pm_active_grant(jsonb,bigint);
   DROP FUNCTION pg_temp._pm_live_invite(jsonb,bigint);
-  DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_blocked_bot, _pm_project;
+  DROP TABLE _pm_trig_out, _pm_trig, _pm_tidy_archive, _pm_web_roster, _pm_seed, _pm_inactive, _pm_audience, _pm_member, _pm_org_member, _pm_identity, _pm_alias, _pm_chat, _pm_live_thread, _pm_blocked_bot, _pm_project;
 END
 $migration$;
 

@@ -350,7 +350,7 @@ test("removing a connection, a saved login or a persona needs a person's authori
       method === "DELETE" ? undefined : { provider: "google", principalId, access };
     const send = async (method: string, path: string, claims: object = {}, principalId?: string, signed = false) => {
       const cap = await mintCapabilityToken(
-        { ...run, actorId: "U1", scopeId: personalScope("U1"), exp, ...claims },
+        { ...run, actorId: "U1", scopeId: personalScope("U1"), audienceScopeId: personalScope("U1"), exp, ...claims },
         SECRET,
       );
       const approval = signed

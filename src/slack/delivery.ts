@@ -2,7 +2,7 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import type { WornPersona } from "../types.ts";
+import { canonicalScopeId, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
@@ -122,7 +122,7 @@ export function slackReplyArgs(
 export function scopeSurfaceUrl(chatWebUrl: string | undefined, scopeId: string): string | undefined {
   const base = trimTrailingSlashes((chatWebUrl ?? "").trim());
   if (!base || !scopeId) return undefined;
-  return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
+  return `${base}/contexts?scope=${encodeURIComponent(canonicalScopeId(scopeId))}`;
 }
 
 export function slackPersonaReplyArgs(
