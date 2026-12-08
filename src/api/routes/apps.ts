@@ -1248,9 +1248,9 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
   if (isPush && !ctx.secret)
     return sendJson(ctx.res, 503, { error: "unavailable", message: "app git push requires core signing" });
   let access: Awaited<ReturnType<typeof verifyDeployGitAccess>> = null;
-  if (ctx.secret) {
+  if (ctx.signingKeys) {
     const token = gitTokenFrom(ctx);
-    access = token ? await verifyDeployGitAccess(ctx.signingKeys!, token) : null;
+    access = token ? await verifyDeployGitAccess(ctx.signingKeys, token) : null;
     if (!access) return rejectGitAuth(ctx.res);
     if (access.deploymentId !== parts.id)
       return sendJson(ctx.res, 403, { error: "forbidden", message: "token is for a different app" });

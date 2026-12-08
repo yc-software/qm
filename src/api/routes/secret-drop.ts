@@ -388,7 +388,7 @@ async function saveBrainSecret(
 }
 
 async function mintDrop(ctx: ApiCtx): Promise<void> {
-  const { res, deps, body, secret } = ctx;
+  const { res, deps, body } = ctx;
   const capability = personalCapability(ctx);
   if (!deps.keychain) return sendJson(res, 404, { error: "not_found" });
   if (!capability)
@@ -396,7 +396,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
       error: "unauthorized",
       message: "secret-drop mint requires an agent capability token",
     });
-  const capSecret = deps.capabilitySecret ?? secret;
+  const capSecret = ctx.capabilityKeys?.[0];
   if (!capSecret)
     return sendJson(res, 500, { error: "misconfigured", message: "no capability secret to bind the drop link with" });
   if (await botWorkInPersonsName(ctx.deps.admin.users, capability))

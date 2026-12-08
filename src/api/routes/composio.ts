@@ -672,12 +672,12 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx);
   if (!access) return;
   const { deps, res } = ctx;
-  if (!deps.signingSecret || ctx.actor?.imp)
+  if (!ctx.signingKeys || ctx.actor?.imp)
     return sendJson(res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
   const ticket = (ctx.body as { ticket?: unknown } | null)?.ticket;
   const proof =
     typeof ticket === "string"
-      ? ((await verifySignedPayload(ticket, ctx.signingKeys!)) as Record<string, unknown> | null)
+      ? ((await verifySignedPayload(ticket, ctx.signingKeys)) as Record<string, unknown> | null)
       : null;
   if (
     !proof ||
