@@ -173,6 +173,7 @@ import {
 } from "../agent/replay.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { turnStartOnce } from "../decisions/hooks.ts";
+import { skillGuardrails } from "../decisions/steer.ts";
 import { pgTextSafe } from "../util/text.ts";
 import { absoluteAppLinks } from "../util/markdown.ts";
 import {
@@ -1156,7 +1157,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.featureFlags?.enabled("auto_pilot", personalScope(actor.id)) ?? false,
+        deps.autoPilot && deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+          ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
+          : false,
       ]);
       const {
         aclGrantedServiceCredSlugs,
@@ -1404,6 +1407,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         aclGrantedServiceCredSlugs,
         grantedServiceCredSlugs,
         orgWideAudience,
+        reviewGate,
       });
       const {
         connectorEnv,
@@ -1485,6 +1489,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessionAuth,
         connectorEnv,
         turnContextBlocks,
+        reviewGate,
       });
       const egressTokenForTurn = await egressTokenForPolicy(resolution.egress);
       await tracePhase("turn.credentials", () =>
@@ -1905,7 +1910,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          reviewGate,
+          ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
@@ -2011,6 +2016,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
@@ -2496,6 +2502,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        const steer = await (reviewGate ? deps.steer : undefined)?.(
+          {
+            tenant,
+            actorId: actor.id,
+            scopeLabel: scopeId,
+            sessionId: session.id,
+            ...(input.runId ? { runId: input.runId } : {}),
+            cancel: turnAbort.signal,
+          },
+          async () => skillGuardrails(await visibleSkillsForTurn()),
+        ).catch(swallowAs("orchestrator: steering setup", undefined));
         const runAgentSegment = async (
           agentInput: string,
           extras: {
@@ -2817,6 +2834,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             saveGoal,
             ...(goalInbox ? { goalInbox } : {}),
             ...(checkReply ? { checkReply } : {}),
+            ...(steer ? { steer } : {}),
             onInterimReply: interimReplyDelivery({
               surfaceName,
               spineTurn: input.surfaceTools === true,

@@ -30,7 +30,7 @@ export async function continueInPrivate(
         personaId?: string;
       }
     | undefined,
-  webUiPublicUrl?: string,
+  chatWebUrl?: string,
 ): Promise<void> {
   const source = await core.privateContinuationSource?.(runId);
   const origin = source?.surfaceOrigin;
@@ -112,7 +112,7 @@ export async function continueInPrivate(
             unfurlLinks: false,
             persona: outcome.persona,
             appPersonaId: current.personaId,
-            webUiPublicUrl,
+            chatWebUrl,
           }),
           `run:${dmRunId}`,
           { verifyFirst: true, verifyOldest: sourceTs },

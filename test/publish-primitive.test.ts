@@ -1,3 +1,5 @@
+import type { AutoPilotTurn } from "../src/auto-pilot/service.ts";
+import type { ReviewRecord } from "../src/auto-pilot/review.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync } from "node:fs";
@@ -51,7 +53,7 @@ interface CtxOpts {
   provision?: () => Promise<SandboxHandle>;
   runId?: string;
   splitEnv?: Record<string, string>;
-  reviewGate?: boolean;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
 }
 
 function fileSandbox(files: Array<{ path: string; data: Uint8Array }>): Sandbox {
@@ -84,7 +86,7 @@ function ctx(deploy: DeployService, opts: CtxOpts = {}) {
     deploy,
     acl: {} as never,
     createdBy: "U1",
-    ...(opts.reviewGate ? { reviewGate: true } : {}),
+    ...(opts.autoPilot ? { autoPilot: opts.autoPilot } : {}),
     ...(opts.runId ? { runId: opts.runId } : {}),
     ...(opts.splitEnv
       ? { actingSlackUserId: "U1", layerAuth: { credentialPaths: [], splitEnvTemplates: [opts.splitEnv] } }
@@ -700,21 +702,26 @@ test("publish drops git metadata on the per-file fallback path too", async () =>
   );
 });
 
-test("with the review gate on, publish ships a directory only once the computer reports it reviewed", async () => {
+test("with auto-pilot on, publish ships a directory only once QM's own review of that content cleared it", async () => {
   const s = svc();
-  let reviewed = false;
-  const sandbox = {
-    ...fileSandbox(appFile()),
-    run: async () =>
-      reviewed
-        ? { stdout: "", stderr: "", code: 0, timedOut: false }
-        : { stdout: "", stderr: "", code: 1, timedOut: false },
-  } as unknown as Sandbox;
-  const tc = ctx(s.deploy, { sandbox, reviewGate: true });
+  const records = new Map<string, ReviewRecord>();
+  const store = {
+    get: async (id: string) => records.get(id) ?? null,
+    put: async (id: string, value: ReviewRecord) => void records.set(id, value),
+    update: async () => null,
+  };
+  const prompts: string[] = [];
+  const ask = async (_system: string, prompt: string) => {
+    prompts.push(prompt);
+    return { answer: '{"verdict": "accept", "findings": []}', model: "m" };
+  };
+  const tc = ctx(s.deploy, { files: appFile(), autoPilot: { store, ask } });
   const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
 
-  await assert.rejects(publish(), (error: Error) => error.message.includes("has no recorded review"));
+  await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by QM"));
   assert.equal(await s.deployStore.getByName("gated-app"), null);
-  reviewed = true;
+  const outcome = await tc.autoPilot!.review({ publishDir: "." });
+  assert.equal(outcome.record.verdict, "accept");
+  assert.ok(prompts[0]!.includes('<document name="app: server.js">'));
   assert.equal((await publish()).version, 1);
 });

@@ -1,3 +1,4 @@
+import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
@@ -122,6 +123,7 @@ export interface OrchestratorDeps {
   sessionSyscalls?: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -141,6 +143,7 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;
@@ -199,6 +202,7 @@ export interface OrchestratorDeps {
   channelPolicy?: ChannelPolicyStore;
   replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
   decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 

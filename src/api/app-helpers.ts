@@ -92,7 +92,7 @@ function once<T>(decided: Map<string, Promise<T>>, key: string, decide: () => Pr
 }
 
 export function createAppHelpers(deps: AppDeps, app: App) {
-  const adminBase = deps.publicWebUrl?.replace(/\/$/, "");
+  const adminBase = deps.chatWebUrl?.replace(/\/$/, "");
   const adminLink = (sessionId: string): string | undefined =>
     adminBase ? adminSessionUrl(adminBase, sessionId) : undefined;
 

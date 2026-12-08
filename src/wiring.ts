@@ -1,3 +1,5 @@
+import type { ReviewRecord } from "./auto-pilot/review.ts";
+import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
@@ -8,6 +10,7 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
+import { createSteering } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
@@ -1364,6 +1367,7 @@ export function buildApp(
   const consentLinks: ConsentLinkStore = createConsentLinkStore(artifactMap<ConsentLinkRecord>("consent_links"));
   const oauthFlows: OAuthFlowStore = createOAuthFlowStore(artifactMap<OAuthState>("oauth_flows"));
   const secretDrops: SecretDropStore = createSecretDropStore(artifactMap("secret_drops"));
+  const autoPilotReviews = artifactMap<ReviewRecord>("auto_pilot_reviews");
 
   const sessions: SessionStore = createPostgresSessionStore(databaseUrl);
   memorySessions.store = sessions;
@@ -1518,6 +1522,19 @@ export function buildApp(
     companyModelId: (id: string) => companyModelId(id, directProviderAvailability),
     resolveFallbackRuntime: () => configStore.getPurposeRuntime("fallback"),
   });
+  const autoPilot = {
+    store: autoPilotReviews,
+    ask: async (system: string, prompt: string, signal?: AbortSignal) => {
+      const route = await modelRoutes.route(modelRoutes.baseModelId());
+      assertReviewFits(system, prompt, route.model.contextWindow);
+      const answer = await oneShot("auto-pilot-review", route.model, route.keys, system, prompt, {
+        ...(route.gateway ? { modelGateway: route.gateway } : {}),
+        purpose: "judge",
+        ...(signal ? { signal } : {}),
+      });
+      return answer === undefined ? undefined : { answer, model: route.modelId };
+    },
+  };
   const baseAgent =
     overrides.agent ??
     createAgent({
@@ -1534,21 +1551,20 @@ export function buildApp(
       return deploymentDefaultModel();
     },
   };
-  const decide = createDecisionHooks(
-    decisions,
+  const decisionBackend =
     overrides.decisionBackend ??
-      createDecisionBackend({
-        providers: (tenant, ids) => decisions.providers(tenant, ids),
-        ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
-        credential: async (slug) => {
-          const rec = keychain
-            ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
-            : null;
-          return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
-        },
-      }),
-    auditLog,
-    (tenant, actorId, scope) => personas.summaries(tenant, actorId, scope),
+    createDecisionBackend({
+      providers: (tenant, ids) => decisions.providers(tenant, ids),
+      ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
+      credential: async (slug) => {
+        const rec = keychain
+          ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
+          : null;
+        return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
+      },
+    });
+  const decide = createDecisionHooks(decisions, decisionBackend, auditLog, (tenant, actorId, scope) =>
+    personas.summaries(tenant, actorId, scope),
   );
   const utilityModelId = (): string => modelRoutes.utilityModelId();
   const judgeModelId = (): string => modelRoutes.utilityModelId(config.judgeModelId);
@@ -2241,6 +2257,7 @@ export function buildApp(
     sessions,
     files,
     toolOutput,
+    autoPilot,
     sandbox,
     sandboxResources,
     swarms,
@@ -2266,6 +2283,7 @@ export function buildApp(
     capabilityTokenCompression: config.capabilityTokenCompression,
     apiBaseUrl: config.apiBaseUrl,
     publicWebUrl: config.publicWebUrl,
+    chatWebUrl: config.chatWebUrl,
     webhookPublicUrl: config.publicUrl,
     memoryPolicy: { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard },
     memoryStrategy,
@@ -2301,7 +2319,13 @@ export function buildApp(
     projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
-    ...(decisions ? { replyCheck: createReplyCheck(decisions, decide), decide } : {}),
+    ...(decisions
+      ? {
+          replyCheck: createReplyCheck(decisions, decide),
+          decide,
+          steer: createSteering(decisions, decisionBackend, auditLog),
+        }
+      : {}),
     environments,
     brokeredTools,
     deploymentLayer,
@@ -2309,7 +2333,7 @@ export function buildApp(
   };
   const orchestrator = createOrchestrator(orchestratorDeps);
 
-  const recoveryAdminBase = config.publicWebUrl?.replace(/\/$/, "");
+  const recoveryAdminBase = config.chatWebUrl?.replace(/\/$/, "");
   const recoveryAdminUrlFor = recoveryAdminBase
     ? (sessionId: string): string | undefined =>
         uuidSchema.safeParse(sessionId).success ? adminSessionUrl(recoveryAdminBase, sessionId) : undefined
@@ -2431,6 +2455,7 @@ export function buildApp(
     identity,
     users,
     publicWebUrl: config.publicWebUrl,
+    chatWebUrl: config.chatWebUrl,
     sessions,
     orchestrator,
     surfaces,
@@ -2530,7 +2555,7 @@ export function buildApp(
     sessionStatus: artifactMap<SlackSessionStatusState>("slack_session_status"),
     statusActivity: {
       work: createSessionWork({ runs, sessions, ...(processes ? { processes } : {}), monitors, deliveries }),
-      publicWebUrl: config.publicWebUrl,
+      chatWebUrl: config.chatWebUrl,
     },
     inboxEvent: (event) => inboxRealtime.onConversationEvent(event),
     app,
@@ -3278,6 +3303,7 @@ export function buildApp(
     consentLinks,
     oauthFlows,
     secretDrops,
+    autoPilotReviews,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,
     budget,

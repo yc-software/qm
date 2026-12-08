@@ -74,7 +74,7 @@ test("a client surface is kept on turns of other surfaces, as approval replays i
   assert.equal((await built.runs.get(runId))?.request.clientSurface, "browser");
 });
 
-test("each message a person sends gets its own QM id on any surface, kept on its run and shown to the agent", async () => {
+test("each message a person sends gets its own QM id on any surface, kept on its run and not shown to the agent", async () => {
   const seen: string[] = [];
   const mock = createMockAgent();
   const { app, runs } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "turn-message-id-")) }), {
@@ -97,7 +97,7 @@ test("each message a person sends gets its own QM id on any surface, kept on its
     const stored = (await runs.list({ threadRef, limit: 1 }))[0]!.request.origin;
     assert.deepEqual({ ...stored, id: undefined }, { ...origin, id: undefined }, "the surface's own id is untouched");
     ids.push("id" in stored ? stored.id : undefined);
-    if (ids.at(-1)) assert.ok(seen.at(-1)!.includes(ids.at(-1)!), "the agent is shown the id its run stores");
+    if (ids.at(-1)) assert.ok(!seen.at(-1)!.includes(ids.at(-1)!), "the agent is not shown the id its run stores");
   }
   assert.equal(ids[3], undefined, "scheduled work is not a person's message");
   assert.equal(new Set(ids.slice(0, 3).filter(Boolean)).size, 3);

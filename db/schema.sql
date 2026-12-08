@@ -140,6 +140,16 @@ CREATE FUNCTION public.claim_approvals_tenants_by_sessionid(value text) RETURNS 
     AS $$ SELECT DISTINCT tenant_id, 'approvals'::text FROM approvals
                 WHERE lower(json->>'sessionId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_auto_pilot_reviews() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM auto_pilot_reviews WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_auto_pilot_reviews_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'auto_pilot_reviews'::text FROM auto_pilot_reviews WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_available_runs(now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2073,6 +2083,12 @@ CREATE TABLE public.auth_broker_sessions (
     idle_seconds integer NOT NULL
 );
 
+CREATE TABLE public.auto_pilot_reviews (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.aws_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3559,6 +3575,9 @@ ALTER TABLE ONLY public.audit_log
 ALTER TABLE ONLY public.auth_broker_sessions
     ADD CONSTRAINT auth_broker_sessions_pkey PRIMARY KEY (token_hash);
 
+ALTER TABLE ONLY public.auto_pilot_reviews
+    ADD CONSTRAINT auto_pilot_reviews_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.aws_deploy_bodies
     ADD CONSTRAINT aws_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4467,6 +4486,9 @@ ALTER TABLE ONLY public.approvals
 ALTER TABLE ONLY public.audit_log
     ADD CONSTRAINT audit_log_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.auto_pilot_reviews
+    ADD CONSTRAINT auto_pilot_reviews_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.aws_deploy_bodies
     ADD CONSTRAINT aws_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4986,6 +5008,8 @@ ALTER TABLE public.approvals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.auto_pilot_reviews ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.aws_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.aws_sandbox_bodies ENABLE ROW LEVEL SECURITY;
@@ -5285,6 +5309,8 @@ CREATE POLICY tenant_isolation ON public.approval_grants USING ((tenant_id = pub
 CREATE POLICY tenant_isolation ON public.approvals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.audit_log USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.auto_pilot_reviews USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.aws_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5625,3 +5651,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-i
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');

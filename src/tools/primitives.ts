@@ -58,7 +58,7 @@ import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } fr
 import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
 import { appUrlOf } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
-import { assertContentReviewed } from "../sandbox/review-gate.ts";
+import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
@@ -80,6 +80,7 @@ import {
 import { brainRefused, providerRef } from "../memory/provider-router.ts";
 import {
   forgetFacts,
+  problemLine,
   withProviders,
   writeFacts,
   type MemoryForget,
@@ -197,6 +198,7 @@ export interface CommandCredential {
   handle: string;
   grantScope?: ScopeId;
   scratchOnly?: boolean;
+  github?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
     commit?: () => Promise<void>;
@@ -218,6 +220,7 @@ export type AttachResult = { ok: true; files: AttachedFileMeta[]; staged: number
 export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) => Promise<AttachResult>;
 
 export interface ToolContext extends SurfaceToolDeps {
+  autoPilot?: AutoPilot;
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
   editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
@@ -564,6 +567,7 @@ export interface ToolContextDeps {
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
+  messageId?: string;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -590,7 +594,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
-  reviewGate?: boolean;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -805,7 +809,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const stageCredentials = (...args: Parameters<typeof materializeCredentials>) =>
     tracePhase("exec.credentials", () => materializeCredentials(...args));
 
-  return {
+  const context: ToolContext = {
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
@@ -1171,7 +1175,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
-      if (source && deps.reviewGate) await assertContentReviewed(deps.sandbox, source, files);
+      const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
+      if (reviewed && !reviewed.reviewed)
+        throw new Error(
+          `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
+        );
       const authEnv = effectiveEntrypoint
         ? Object.assign(
             {},
@@ -1334,7 +1342,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor },
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId },
         onToolsChanged,
       );
     },
@@ -1526,6 +1534,25 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ? deps.attach(files, sandboxId)
         : Promise.resolve({ ok: false as const, message: ATTACH_UNAVAILABLE_MESSAGE }),
   };
+  if (deps.autoPilot)
+    context.autoPilot = createAutoPilot({
+      ...deps.autoPilot,
+      actorId: deps.createdBy,
+      run: async (sandboxId) => {
+        const { handle } = await machine(sandboxId);
+        return (command) => deps.sandbox.run(handle, command);
+      },
+      collect: async (dir, sandboxId) =>
+        filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
+      ownNotebook: async () => (await context.memoryRead()) ?? "",
+      searchMemory: async (query, limit) => {
+        const found = await context.memorySearch(query, limit);
+        if (!found) throw new Error("memory is not available on this turn");
+        if (found.problems.length) throw new Error(found.problems.map(problemLine).join("; "));
+        return found.hits;
+      },
+    });
+  return context;
 }
 
 const ATTACH_UNAVAILABLE_MESSAGE =
