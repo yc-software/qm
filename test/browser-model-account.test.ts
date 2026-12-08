@@ -112,7 +112,11 @@ const toolRequest = {
 };
 
 test("browser requests run on the person's own Claude key, as their session does", async (t) => {
-  const { built, calls, post } = await browserEndpoint(t, () => anthropicToolResult({ done: true }));
+  const { built, calls, post } = await browserEndpoint(t, ({ body }) =>
+    body.model === "claude-opus-5-5" && (body.tool_choice as { type: string }).type !== "auto"
+      ? Response.json({ type: "error", error: { type: "invalid_request_error" } }, { status: 400 })
+      : anthropicToolResult({ done: true }),
+  );
   await built.config.setPersonalModelAuth("U1", true, "anthropic");
   const claims = { browserAccount: "anthropic" as const, browserModel: "claude-opus-5" };
 
@@ -132,6 +136,13 @@ test("browser requests run on the person's own Claude key, as their session does
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "any", disable_parallel_tool_use: true });
   await post(claims, { ...toolRequest, model: "claude-opus-5", tool_choice: "none" });
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "none" });
+  const latest = { ...claims, browserModel: "claude-opus-5-5" };
+  assert.equal((await post(latest, { ...structuredRequest, model: "claude-opus-5-5" })).status, 200);
+  assert.deepEqual(calls.pop()?.body.tool_choice, { type: "auto" });
+  const lookup = { type: "function", function: { name: "lookup" } };
+  const missed = await post(latest, { ...toolRequest, model: "claude-opus-5-5", tool_choice: lookup });
+  assert.equal(missed.status, 502);
+  assert.match(JSON.stringify(calls.pop()?.body.system), /calling the lookup tool/);
 
   await built.userModelCredentials.delete("U1", "anthropic");
   await built.userModelCredentials.setOAuth("U1", "anthropic", {

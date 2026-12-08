@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
-import type { Context, ImageContent, TextContent } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type Context, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
@@ -17,12 +17,13 @@ export class ChatCompletionError extends Error {
   }
 }
 
-function toolOptions(api: string, choice: unknown, parallel: unknown): Record<string, unknown> {
+function toolOptions(api: string, choice: unknown, parallel: unknown, canForce: boolean): Record<string, unknown> {
   const name = object(object(choice)?.function)?.name;
   if (api === "anthropic-messages") {
-    const type = choice === "required" ? "any" : (choice ?? "auto");
+    const forced = name ? "tool" : choice === "required" ? "any" : undefined;
+    const type = forced ? (canForce ? forced : "auto") : (choice ?? "auto");
     const serial = parallel === false && type !== "none" ? true : undefined;
-    return { tool_choice: { type: name ? "tool" : type, name, disable_parallel_tool_use: serial } };
+    return { tool_choice: { type, name: type === "tool" ? name : undefined, disable_parallel_tool_use: serial } };
   }
   const named = name && api !== "openai-completions" ? { type: "function", name } : choice;
   return {
@@ -134,6 +135,11 @@ export async function completeChatRequest(
   }
   const structuredChoice = { type: "function", function: { name: "structured_result" } };
   const choice = schema && !tools.length ? structuredChoice : body.tool_choice;
+  const named = object(object(choice)?.function)?.name;
+  const wanted = typeof named === "string" ? `the ${named} tool` : "one of the tools";
+  const forced = choice === "required" || typeof named === "string";
+  const canForce = model.api !== "anthropic-messages" || getSupportedThinkingLevels(model).includes("off");
+  if (forced && !canForce && choice !== structuredChoice) systems.push(`Answer by calling ${wanted}.`);
   context.systemPrompt = systems.join("\n\n");
   const limit = body.max_completion_tokens ?? body.max_tokens ?? model.maxTokens;
   if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit <= 0)
@@ -150,7 +156,7 @@ export async function completeChatRequest(
         : (raw) => {
             const payload = object(raw);
             if (!payload) throw new ChatCompletionError("Invalid model request");
-            return { ...payload, ...toolOptions(modelApi, choice, body.parallel_tool_calls) };
+            return { ...payload, ...toolOptions(modelApi, choice, body.parallel_tool_calls, canForce) };
           },
   });
   if (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "length")
@@ -166,8 +172,9 @@ export async function completeChatRequest(
       ? [{ id: part.id, type: "function", function: { name: part.name, arguments: JSON.stringify(part.arguments) } }]
       : [],
   );
-  if (schema && !structured && !toolCalls.length)
-    throw new ChatCompletionError(`${routeLabel(route)} did not return a structured result`, 502);
+  const calls = result.content.filter((part) => part.type === "toolCall");
+  if ((forced || schema) && !calls.some((part) => typeof named !== "string" || part.name === named))
+    throw new ChatCompletionError(`${routeLabel(route)} did not call ${wanted}`, 502);
   const text =
     structured?.type === "toolCall"
       ? JSON.stringify(structured.arguments)
