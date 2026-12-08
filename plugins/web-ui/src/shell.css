@@ -5056,6 +5056,12 @@ a.connector-widget:focus-visible {
   color: var(--muted-foreground);
   margin-bottom: 4px;
 }
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
 .field .value {
   font-size: var(--font-13);
 }
