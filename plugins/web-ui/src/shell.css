@@ -1865,7 +1865,15 @@ a.navrow {
   margin-bottom: 0;
 }
 .message-stack .named-user-row.stuck > .speaker-label {
+  padding-right: 6px;
+  border-radius: 6px;
   background: var(--background);
+  box-shadow:
+    0 0 0 3px var(--background),
+    var(--chat-surface-shadow);
+}
+.named-assistant-row > .assistant-body > .inline-steer:first-child > .user-row:not(.latest-prompt) {
+  margin-top: 0;
 }
 
 .revision-badge {
