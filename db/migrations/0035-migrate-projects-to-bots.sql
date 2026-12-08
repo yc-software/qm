@@ -916,7 +916,7 @@ BEGIN
         OR (starts_with(coalesce(btrim(h.new_owner), ''), 'system:') AND (
           h.new_owner IS DISTINCT FROM 'system:' || h.new_scope
           OR (NOT h.is_sys AND NOT h.is_loop_bound)
-          OR (h.scope_kind = 'persona' AND h.has_destination)
+          OR (h.scope_kind = 'persona' AND NOT h.is_loop_bound AND h.has_destination)
         ))
         OR (NOT starts_with(coalesce(btrim(h.new_owner), ''), 'system:') AND CASE h.scope_kind
           WHEN 'persona' THEN
