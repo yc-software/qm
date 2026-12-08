@@ -8,7 +8,7 @@ import { onSpeakerAvatars, speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
 import { toSlackWire } from "./mention-wire";
-import type { ReplySending } from "./reply-outbox";
+import type { SlackSending } from "./slack-outbox";
 
 const FOCUS_REFRESH_MS = 60_000;
 const KNOWN_KEY = "qm-slack-reply-known";
@@ -149,14 +149,14 @@ export class SlackReply extends LitElement {
       const text = toSlackWire(draft, this.wires);
       const id = crypto.randomUUID();
       this.error = "";
-      const sending: ReplySending = {
+      const sending: SlackSending = {
         id,
         sessionId: this.sessionId,
         text: text || options.attachments?.map((a) => a.name).join(", ") || "",
         speaker: this.label || this.user,
         speakerId: this.user,
       };
-      this.dispatchEvent(new CustomEvent("reply-sending", { bubbles: true, detail: sending }));
+      this.dispatchEvent(new CustomEvent("slack-sending", { bubbles: true, detail: sending }));
       let message = "The send outcome is unknown. Check Slack before trying again.";
       try {
         const response = await this.request("reply", {
@@ -166,7 +166,7 @@ export class SlackReply extends LitElement {
         });
         const result = await response.json();
         if (response.ok && result.sent) {
-          this.dispatchEvent(new CustomEvent("reply-sent", { bubbles: true, detail: { id, ts: result.ts } }));
+          this.dispatchEvent(new CustomEvent("slack-sent", { bubbles: true, detail: { id, ts: result.ts } }));
           return;
         }
         if (result.connected === false) {
@@ -178,7 +178,7 @@ export class SlackReply extends LitElement {
       } catch (error) {
         reportHandledError("web:slack_reply_send", error);
       }
-      this.dispatchEvent(new CustomEvent("reply-failed", { bubbles: true, detail: { id } }));
+      this.dispatchEvent(new CustomEvent("slack-failed", { bubbles: true, detail: { id } }));
       throw new Error(message);
     };
 

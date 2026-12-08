@@ -49,7 +49,6 @@ interface HarnessOptions {
   savedCanvas?: boolean;
   welcome?: boolean;
   permissions?: string[];
-  personalScope?: string;
   connectionReturn?: boolean;
   slackReturn?: "success" | "expired" | "cancelled" | "wrong-account";
   returnWidget?: string;
@@ -167,7 +166,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     if (path === "/me")
       return Response.json({
         user: "tester",
-        personalScope: opts.personalScope ?? "personal:tester",
+        personalScope: "personal:tester",
         org: "test",
         permissions: opts.permissions ?? [],
         chatSurfaces: [

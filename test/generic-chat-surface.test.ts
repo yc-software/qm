@@ -53,18 +53,20 @@ interface Received {
   signed: boolean;
 }
 
-async function fakeGenericChat(status = 200) {
+async function fakeGenericChat(defaultStatus = 200) {
   const received: Received[] = [];
   const messages = new Map<
     string,
     Record<"chat_id" | "thread_id" | "body", unknown> & { actions?: unknown; to?: unknown }
   >();
   let next = 41;
+  let replyStatus = defaultStatus;
   const keyed = new Map<string, string>();
   const server = createServer((req: IncomingMessage, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
+      const status = req.url === "/agent_app/conversations/messages" ? replyStatus : defaultStatus;
       const body = JSON.parse(raw) as Record<string, unknown>;
       received.push({
         path: req.url ?? "",
@@ -105,22 +107,21 @@ async function fakeGenericChat(status = 200) {
       let code = change && !target ? 404 : status;
       if (privateReply) code = 422;
       res.writeHead(code, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify(
-          code === 200
-            ? {
-                message_id: id,
-                ...(req.url === "/agent_app/conversations/messages" ? { created_at: "2026-11-02T20:00:00Z" } : {}),
-              }
-            : { error: change ? "message not found" : "nope" },
-        ),
-      );
+      res.end(JSON.stringify(code === 200 ? { message_id: id } : { error: change ? "message not found" : "nope" }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const shown = () => [...messages.entries()].map(([id, m]) => ({ id, ...m }));
-  return { url, received, shown, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+  return {
+    url,
+    received,
+    shown,
+    setReplyStatus: (status: number) => {
+      replyStatus = status;
+    },
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
 }
 
 function event(
@@ -1428,9 +1429,8 @@ test("a browser reply is saved at the host and its event continues the original 
     assert.equal((await send("grace@example.com")).status, 404);
     const response = await send();
     assert.equal(response.status, 200, await response.clone().text());
-    const accepted = (await response.json()) as { sent: boolean; ts: string };
-    assert.equal(accepted.sent, true);
-    assert.deepEqual(await (await send()).json(), accepted);
+    assert.deepEqual(await response.json(), { sent: true });
+    assert.deepEqual(await (await send()).json(), { sent: true });
     const sent = genericChat.received.filter((request) => request.path === "/agent_app/conversations/messages");
     assert.equal(sent.length, 2);
     assert.ok(sent.every((request) => request.signed));
@@ -1452,6 +1452,13 @@ test("a browser reply is saved at the host and its event continues the original 
     const turns = await built.runs.list({ threadRef });
     assert.equal(turns.filter((run) => run.request.text === body.text).length, 1);
     assert.ok(genericChat.shown().every((message) => message.chat_id === "88" && !message.thread_id));
+    genericChat.setReplyStatus(401);
+    const refused = await send();
+    assert.equal(refused.status, 502);
+    assert.deepEqual(await refused.json(), {
+      error: "reply_failed",
+      message: "Could not send your message. Please try again.",
+    });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await genericChat.close();

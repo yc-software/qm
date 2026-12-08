@@ -1,25 +1,25 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
-export type ReplySending = { id: string; sessionId: string; text: string; speaker: string; speakerId: string };
+export type SlackSending = { id: string; sessionId: string; text: string; speaker: string; speakerId: string };
 
 type Outgoing = { id: string; sessionId: string; ts?: string; message: AgentMessage };
 
-export class ReplyOutbox {
+export class SlackOutbox {
   private entries: Outgoing[] = [];
 
   listen(reply: EventTarget, on: { queued: () => void; sent: () => void; dropped: () => void }): void {
-    reply.addEventListener("reply-sending", (e) => {
-      const { id, sessionId, text, speaker, speakerId } = (e as CustomEvent<ReplySending>).detail;
+    reply.addEventListener("slack-sending", (e) => {
+      const { id, sessionId, text, speaker, speakerId } = (e as CustomEvent<SlackSending>).detail;
       const message = { role: "user", content: text, timestamp: Date.now(), speaker, speakerId } as AgentMessage;
       this.entries = [...this.entries, { id, sessionId, message }];
       on.queued();
     });
-    reply.addEventListener("reply-sent", (e) => {
+    reply.addEventListener("slack-sent", (e) => {
       const { id, ts } = (e as CustomEvent<{ id: string; ts: string }>).detail;
       this.entries = this.entries.map((entry) => (entry.id === id ? { ...entry, ts } : entry));
       on.sent();
     });
-    reply.addEventListener("reply-failed", (e) => {
+    reply.addEventListener("slack-failed", (e) => {
       const { id } = (e as CustomEvent<{ id: string }>).detail;
       this.entries = this.entries.filter((entry) => entry.id !== id);
       on.dropped();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { ReplyOutbox } from "../src/reply-outbox.ts";
+import { SlackOutbox } from "../src/slack-outbox.ts";
 import { collectReactions, continuedSpeakers } from "../src/slack-view.ts";
 
 const said = (speaker: string, content: string, ts?: string) =>
@@ -10,11 +10,11 @@ const text = (m: AgentMessage) => (m as { content: string }).content;
 
 test("a pending Slack reply clears only when its own Slack message arrives", () => {
   const reply = new EventTarget();
-  const outbox = new ReplyOutbox();
+  const outbox = new SlackOutbox();
   outbox.listen(reply, { queued() {}, sent() {}, dropped() {} });
   const send = (type: string, detail: object) => reply.dispatchEvent(new CustomEvent(type, { detail }));
-  send("reply-sending", { id: "a", sessionId: "s", text: "a & b", speaker: "Ann", speakerId: "ann" });
-  send("reply-sent", { id: "a", ts: "1.2" });
+  send("slack-sending", { id: "a", sessionId: "s", text: "a & b", speaker: "Ann", speakerId: "ann" });
+  send("slack-sent", { id: "a", ts: "1.2" });
   outbox.confirm("s", [said("Bob", "a & b", "1.1")]);
   assert.equal(outbox.pending("s").length, 1);
   outbox.confirm("s", [said("Ann", "a &amp; b", "1.2")]);

@@ -2,7 +2,7 @@ import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import "./slack-reply";
 import type { SlackReply } from "./slack-reply";
 import { GenericChatReply } from "./generic-chat-reply";
-import { ReplyOutbox } from "./reply-outbox";
+import { SlackOutbox } from "./slack-outbox";
 import {
   fetchSessionApprovals,
   runApprovalTurn,
@@ -17,7 +17,7 @@ import { chatSurfaceOf, repliesAsViewer } from "./session-list";
 import { appState } from "./shell";
 
 export type ReadOnlySessionDeps = {
-  slackOutbox: ReplyOutbox;
+  slackOutbox: SlackOutbox;
   resolvingApprovals: Set<string>;
   onRedraw: () => void;
   onDelivery: (threadRef: string) => void;
@@ -57,21 +57,35 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     generation++;
     currentSession = s;
     pendingApprovals = [];
-    const tag = s.surface === "partner-chat" ? "qm-generic-chat-reply" : "qm-slack-reply";
+    const me = appState.me;
+    const host = s.surface === "partner-chat" ? chatSurfaceOf(s) : null;
+    const hostReply =
+      host &&
+      me &&
+      !me.impersonatedBy &&
+      s.type === "dm" &&
+      s.scopeId === me.personalScope &&
+      s.threadRef.split(":").length === 4;
+    const tag = hostReply ? "qm-generic-chat-reply" : "qm-slack-reply";
     const priorReply = sameSession ? container.querySelector<SlackReply | GenericChatReply>(tag) : null;
-    replyEl = repliesAsViewer(s)
-      ? (priorReply ?? (document.createElement(tag) as SlackReply | GenericChatReply))
-      : null;
+    replyEl =
+      hostReply || repliesAsViewer(s)
+        ? (priorReply ?? (document.createElement(tag) as SlackReply | GenericChatReply))
+        : null;
     if (replyEl) {
       replyEl.sessionId = s.id;
-      replyEl.user = appState.me?.user ?? "";
+      replyEl.user = me?.user ?? "";
+    }
+    if (replyEl instanceof GenericChatReply) {
+      replyEl.label = host?.label ?? "chat";
+      replyEl.onSent = () => deps.onDelivery(s.threadRef);
+    } else if (replyEl) {
       const seen = new Map<string, string>();
       for (const m of messages) {
         const { speaker, speakerId } = m as { speaker?: string; speakerId?: string };
         if (speaker && speakerId && speakerId !== replyEl.user) seen.set(speakerId, speaker);
       }
-      if (replyEl instanceof GenericChatReply) replyEl.label = chatSurfaceOf(s)?.label ?? "chat";
-      else replyEl.participants = [...seen].map(([id, name]) => ({ id, name }));
+      replyEl.participants = [...seen].map(([id, name]) => ({ id, name }));
       if (!priorReply) {
         deps.slackOutbox.listen(replyEl, {
           queued: () => {

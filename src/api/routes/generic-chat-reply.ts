@@ -1,7 +1,7 @@
 import { GenericChatHttpError } from "../../surfaces/generic-chat/client.ts";
 import {
   GENERIC_CHAT,
-  genericChatTs,
+  genericChatMessageIdSchema,
   parseGenericChatAccount,
   parseGenericChatRef,
 } from "../../surfaces/generic-chat/protocol.ts";
@@ -27,9 +27,7 @@ async function genericChatReply(ctx: ApiCtx): Promise<void> {
     !uuidSchema.safeParse(body.clientMessageId).success
   )
     return sendJson(ctx.res, 400, { error: "invalid_message" });
-  if (!(await ctx.app.canViewSessionSnapshot(body.sessionId, ctx.actor.p)))
-    return sendJson(ctx.res, 404, { error: "not_found" });
-  const source = await ctx.deps.sessions.get(body.sessionId);
+  const source = await ctx.deps.sessions.getForParticipant(body.sessionId, ctx.actor.p);
   const target = source && parseGenericChatRef(source.threadRef);
   const scope = source && parseScopeId(source.scopeId);
   if (
@@ -55,12 +53,14 @@ async function genericChatReply(ctx: ApiCtx): Promise<void> {
       body: body.text,
       client_message_id: body.clientMessageId,
     });
-    if (typeof result.message_id !== "string" || typeof result.created_at !== "string")
+    if (!genericChatMessageIdSchema.safeParse(result.message_id).success)
       throw new Error("Conversation reply response missing message identity");
-    return sendJson(ctx.res, 200, { sent: true, ts: genericChatTs(result.created_at, result.message_id) });
+    return sendJson(ctx.res, 200, { sent: true });
   } catch (error) {
     reportFailure("generic-chat reply", error, `session=${body.sessionId}`);
-    return sendJson(ctx.res, error instanceof GenericChatHttpError && error.status < 500 ? error.status : 502, {
+    const status =
+      error instanceof GenericChatHttpError && error.status !== 401 && error.status < 500 ? error.status : 502;
+    return sendJson(ctx.res, status, {
       error: "reply_failed",
       message: "Could not send your message. Please try again.",
     });

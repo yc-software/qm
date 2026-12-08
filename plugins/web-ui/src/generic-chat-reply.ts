@@ -20,25 +20,14 @@ export class GenericChatReply extends LitElement {
   sessionId = "";
   user = "";
   label = "";
+  onSent?: () => void;
   private text = "";
+  private pending?: { text: string; clientMessageId: string };
   private sending = false;
   private error = "";
 
   protected createRenderRoot(): HTMLElement {
     return this;
-  }
-
-  private storageKey(): string {
-    return `generic-chat-reply:${this.user}:${this.sessionId}`;
-  }
-
-  protected firstUpdated(): void {
-    try {
-      const saved = JSON.parse(localStorage.getItem(this.storageKey()) ?? "null");
-      if (typeof saved?.text === "string") this.text = saved.text;
-    } catch (error) {
-      reportHandledError("web:generic_chat_reply_draft", error);
-    }
   }
 
   protected updated(): void {
@@ -49,47 +38,27 @@ export class GenericChatReply extends LitElement {
   private submit = async (event: Event): Promise<void> => {
     event.preventDefault();
     if (this.sending || !this.text.trim()) return;
-    const text = this.text;
-    let id: string;
-    try {
-      const previous = JSON.parse(localStorage.getItem(this.storageKey()) ?? "null");
-      id = previous?.text === text && typeof previous.id === "string" ? previous.id : crypto.randomUUID();
-      localStorage.setItem(this.storageKey(), JSON.stringify({ id, text }));
-    } catch (error) {
-      reportHandledError("web:generic_chat_reply_draft", error);
-      this.error = "Could not save your message for retry. Please check your browser storage.";
-      return;
-    }
+    if (this.pending?.text !== this.text) this.pending = { text: this.text, clientMessageId: crypto.randomUUID() };
     this.error = "";
     this.sending = true;
-    this.dispatchEvent(
-      new CustomEvent("reply-sending", {
-        bubbles: true,
-        detail: { id, sessionId: this.sessionId, text, speaker: this.user, speakerId: this.user },
-      }),
-    );
     try {
-      const result = await api<{ sent: boolean; ts: string }>("/api/generic-chat/reply", {
+      const result = await api<{ sent: boolean }>("/api/generic-chat/reply", {
         method: "POST",
-        body: JSON.stringify({ sessionId: this.sessionId, text, clientMessageId: id }),
+        body: JSON.stringify({ sessionId: this.sessionId, ...this.pending }),
       });
       if (!result.sent) throw new Error("Could not send your message. Please try again.");
-      try {
-        localStorage.removeItem(this.storageKey());
-      } catch (error) {
-        reportHandledError("web:generic_chat_reply_draft_clear", error);
-      }
+      this.pending = undefined;
       this.text = "";
-      this.dispatchEvent(new CustomEvent("reply-sent", { bubbles: true, detail: { id, ts: result.ts } }));
     } catch (error) {
       reportHandledError("web:generic_chat_reply", error);
       this.error = errMessage(error, "Could not send your message. Please try again.");
-      this.dispatchEvent(new CustomEvent("reply-failed", { bubbles: true, detail: { id } }));
+      return;
     } finally {
       this.sending = false;
       await this.updateComplete;
       this.querySelector("textarea")?.focus();
     }
+    this.onSent?.();
   };
 
   protected render() {
