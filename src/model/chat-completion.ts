@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
-import { getSupportedThinkingLevels, type Context, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
+import type { Context, ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
@@ -152,7 +152,7 @@ export async function completeChatRequest(
   const named = object(object(choice)?.function)?.name;
   const wanted = typeof named === "string" ? `the ${named} tool` : "one of the tools";
   const forced = choice === "required" || typeof named === "string";
-  const canForce = model.api !== "anthropic-messages" || getSupportedThinkingLevels(model).includes("off");
+  const canForce = model.api !== "anthropic-messages" || model.thinkingLevelMap?.off !== null;
   if (forced && !canForce && choice !== structuredChoice) systems.push(`Answer by calling ${wanted}.`);
   context.systemPrompt = systems.join("\n\n");
   const limit = body.max_completion_tokens ?? body.max_tokens ?? model.maxTokens;
