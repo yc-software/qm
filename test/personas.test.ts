@@ -1073,6 +1073,64 @@ test("the icon backfill fills only personas that never had an icon, once", async
   assert.equal(await store.fillIcon(testTenant, bare.id, { kind: "emoji", value: "🎨" }), false);
 });
 
+test("GET /v1/personas/:id resolves UUID personal scopes from directory and stored user names in one batch", async () => {
+  const { built, personas } = setup();
+  await built.app.upsertDirectory(
+    [{ principalId: "ada@example.com", slackId: ALICE, displayName: "Ada Lovelace", type: "internal" }],
+    Date.now(),
+  );
+  await built.app.upsertChannels([{ channelId: "C_DES", name: "design" }], [], Date.now());
+  await built.users.setDisplayName(BOB, "Blair Reeves");
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  ok(
+    await personas.setAccess(ALICE, ada.id, [
+      { scopeId: scopeId("personal", ALICE), role: "owner" },
+      { scopeId: scopeId("personal", BOB), role: "write" },
+      { scopeId: scopeId("personal", CAROL), role: "read" },
+      { scopeId: "channel:C_DES", role: "read" },
+    ]),
+  );
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  try {
+    const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+    const r = await fetch(`${base}/v1/personas/${ada.id}?principalId=${ALICE}`);
+    const { persona } = (await r.json()) as { persona: { access: Array<{ scopeId: string; label?: string }> } };
+    const byScope = new Map(persona.access.map((entry) => [entry.scopeId, entry.label]));
+    assert.equal(byScope.get(scopeId("personal", ALICE)), "Ada Lovelace");
+    assert.equal(byScope.get(scopeId("personal", BOB)), "Blair Reeves");
+    assert.equal(byScope.get(scopeId("personal", CAROL)), undefined);
+    assert.equal(byScope.get("channel:C_DES"), "#design");
+    const putRes = await fetch(`${base}/v1/personas/${ada.id}/access`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        principalId: ALICE,
+        access: [
+          { scopeId: scopeId("personal", ALICE), role: "owner" },
+          { scopeId: scopeId("personal", BOB), role: "write" },
+          { scopeId: "channel:C_DES", role: "read" },
+        ],
+      }),
+    });
+    const putBody = (await putRes.json()) as { access: Array<{ scopeId: string; label?: string }> };
+    const putMap = new Map(putBody.access.map((entry) => [entry.scopeId, entry.label]));
+    assert.equal(putMap.get(scopeId("personal", ALICE)), "Ada Lovelace");
+    assert.equal(putMap.get(scopeId("personal", BOB)), "Blair Reeves");
+    assert.equal(putMap.get("channel:C_DES"), "#design");
+    const slRes = await fetch(
+      `${base}/v1/scope-labels?principalId=${ALICE}&scope=personal:Ada@Example.com&scope=personal:${ALICE}&scope=personal:ghost-never-seen`,
+    );
+    assert.equal(slRes.status, 200);
+    const slBody = (await slRes.json()) as { labels: Record<string, string>; names: Record<string, string> };
+    assert.equal(slBody.names["personal:Ada@Example.com"], "Ada Lovelace");
+    assert.equal(slBody.names[`personal:${ALICE}`], "Ada Lovelace");
+    assert.equal(await built.users.get("ghost-never-seen"), null);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("POST /v1/personas creates access + private Slack channel + team invites + pin atomically, and directory lists teams", async () => {
   const { built } = setup();
   await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");

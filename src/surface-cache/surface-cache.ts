@@ -1,6 +1,7 @@
 import { orgId as configOrgId } from "../config.ts";
 import { ftsAnyWordSql } from "../persistence/full-text.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { claimRows } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { fold } from "../identity/user-tenancy.ts";
@@ -84,22 +85,35 @@ const MESSAGE_COLUMN_LIST = [
   "deleted_at",
   "handled",
   "ambient_claimed",
+  "memory_claimed",
   "created_at",
   "surface",
   "account",
 ] as const;
 const MESSAGE_COLUMNS = MESSAGE_COLUMN_LIST.join(", ");
 const ALIASED_MESSAGE_COLUMNS = MESSAGE_COLUMN_LIST.map((col) => `m.${col}`).join(", ");
+const PASSIVE_MEMORY_PREDICATE = [
+  "memory_claimed = FALSE",
+  "deleted = FALSE",
+  "handled = FALSE",
+  "self = FALSE",
+  "bot = FALSE",
+  "bot_id IS NULL",
+  "mentions_self = FALSE",
+  "COALESCE(subtype, '') IN ('', 'file_share', 'thread_broadcast')",
+  "length(btrim(text)) > 0",
+].join(" AND ");
 
 export function createPostgresSurfaceCache(
   connectionString: string,
-  opts: { liveFallback?: LiveFallback } = {},
+  opts: { liveFallback?: LiveFallback; claimMemoryOnIngest?: boolean } = {},
 ): SurfaceCache {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
   const { q, pool, close } = pg;
 
   const liveFallback = opts.liveFallback;
+  const claimMemoryOnIngest = opts.claimMemoryOnIngest === true;
 
   function rowToMessage(r: Record<string, unknown>): CachedMessage {
     return {
@@ -124,13 +138,14 @@ export function createPostgresSurfaceCache(
       ...(r.deleted_at != null ? { deletedAt: Number(r.deleted_at) } : {}),
       ...(r.handled ? { handled: true } : {}),
       ...(r.ambient_claimed ? { ambientClaimed: true } : {}),
+      ...(r.memory_claimed ? { memoryClaimed: true } : {}),
       ...(Array.isArray(r.files) && r.files.length ? { files: r.files as CachedMessage["files"] } : {}),
       createdAt: Number(r.created_at),
     };
   }
 
   return {
-    async ingest(events, { rooms = [] } = {}) {
+    async ingest(events, { rooms = [], backfill = false } = {}) {
       if (!events.length && !rooms.length) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
@@ -148,8 +163,8 @@ export function createPostgresSurfaceCache(
           if (!e.container || !e.ts) continue;
           const [surface, account] = keyOf(e);
           const res = await client.query(
-            `INSERT INTO channel_messages(org_id, container, ts, sub, author_id, author_name, text, mentions, self, bot, mentions_self, edited_at, deleted, handled, created_at, deleted_at, broadcast, subtype, bot_id, raw, surface, account, ambient_claimed)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($18::boolean, FALSE),$19,$20,$21::jsonb,$22,$23,FALSE)
+            `INSERT INTO channel_messages(org_id, container, ts, sub, author_id, author_name, text, mentions, self, bot, mentions_self, edited_at, deleted, handled, created_at, deleted_at, broadcast, subtype, bot_id, raw, surface, account, ambient_claimed, memory_claimed)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($18::boolean, FALSE),$19,$20,$21::jsonb,$22,$23,FALSE,$24::boolean OR $25::boolean)
              ON CONFLICT (tenant_id, org_id, surface, account, container, ts) DO UPDATE SET
                sub = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) OR NOT $17 THEN channel_messages.sub ELSE EXCLUDED.sub END,
                subtype = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.subtype ELSE COALESCE(EXCLUDED.subtype, channel_messages.subtype) END,
@@ -166,10 +181,18 @@ export function createPostgresSurfaceCache(
                edited_at = CASE WHEN channel_messages.deleted OR EXCLUDED.deleted THEN channel_messages.edited_at ELSE GREATEST(COALESCE(EXCLUDED.edited_at, 0), COALESCE(channel_messages.edited_at, 0)) END,
                deleted = channel_messages.deleted OR EXCLUDED.deleted,
                deleted_at = COALESCE(channel_messages.deleted_at, EXCLUDED.deleted_at),
-               handled = channel_messages.handled OR EXCLUDED.handled
+               handled = CASE WHEN $25::boolean THEN channel_messages.handled ELSE channel_messages.handled OR EXCLUDED.handled END,
+               memory_claimed = CASE
+                 WHEN $24::boolean THEN TRUE
+                 WHEN $25::boolean THEN channel_messages.memory_claimed
+                 WHEN COALESCE(EXCLUDED.edited_at, 0) > COALESCE(channel_messages.edited_at, 0)
+                   AND EXCLUDED.text IS DISTINCT FROM channel_messages.text
+                 THEN FALSE
+                 ELSE channel_messages.memory_claimed
+               END
              WHERE EXCLUDED.deleted
                 OR COALESCE(EXCLUDED.edited_at, 0) >= COALESCE(channel_messages.edited_at, 0)
-                OR EXCLUDED.handled
+                OR (NOT $25::boolean AND EXCLUDED.handled)
              RETURNING NOT deleted AND COALESCE(edited_at, 0) = COALESCE($12::bigint, 0) AS content_accepted`,
             [
               orgId,
@@ -195,6 +218,8 @@ export function createPostgresSurfaceCache(
               e.raw ? JSON.stringify(e.raw) : null,
               surface,
               account,
+              claimMemoryOnIngest,
+              backfill,
             ],
           );
           upserted += res.rowCount ?? 0;
@@ -273,6 +298,188 @@ export function createPostgresSurfaceCache(
             AND ts = ANY($5::text[]) AND NOT ambient_claimed
           RETURNING ts`,
         [orgId, container, ...keyOf(key), timestamps],
+      );
+      return rows.map((r) => r.ts as string);
+    },
+
+    async claimPassiveMemoryTenants() {
+      return claimRows(pg, "claim_passive_memory_tenants", [orgId]);
+    },
+
+    async readPendingPassiveMemoryRooms(tenant, opts = {}) {
+      const after = opts.after;
+      const limit = opts.limit ?? DEFAULT_READ_LIMIT;
+      const rows = await pg.forTenant(tenant).q(
+        `WITH RECURSIVE pending_containers(surface, account, container, n) AS (
+           (
+             SELECT surface, account, container, 1
+             FROM channel_messages
+             WHERE tenant_id = $1 AND org_id = $2
+               AND ${PASSIVE_MEMORY_PREDICATE}
+               AND ($4::text IS NULL OR (surface, account, container) > ($4::text, $5::text, $6::text))
+             ORDER BY surface ASC, account ASC, container ASC
+             LIMIT 1
+           )
+           UNION ALL
+           SELECT next_room.surface, next_room.account, next_room.container, p.n + 1
+           FROM pending_containers p
+           CROSS JOIN LATERAL (
+             SELECT surface, account, container
+             FROM channel_messages
+             WHERE tenant_id = $1 AND org_id = $2
+               AND ${PASSIVE_MEMORY_PREDICATE}
+               AND (surface, account, container) > (p.surface, p.account, p.container)
+             ORDER BY surface ASC, account ASC, container ASC
+             LIMIT 1
+           ) AS next_room
+           WHERE p.n < $3
+         )
+         SELECT p.surface, p.account, p.container, latest.latest_at, s.kind
+         FROM pending_containers p
+         CROSS JOIN LATERAL (
+           SELECT GREATEST(COALESCE(edited_at, 0), created_at) AS latest_at
+           FROM channel_messages
+           WHERE tenant_id = $1 AND org_id = $2
+             AND surface = p.surface AND account = p.account AND container = p.container
+             AND ${PASSIVE_MEMORY_PREDICATE}
+           ORDER BY GREATEST(COALESCE(edited_at, 0), created_at) DESC
+           LIMIT 1
+         ) latest
+         LEFT JOIN channel_state s
+           ON s.tenant_id = $1 AND s.org_id = $2
+          AND s.surface = p.surface AND s.account = p.account AND s.container = p.container
+         ORDER BY p.surface ASC, p.account ASC, p.container ASC`,
+        [tenant.id, orgId, limit, after?.surface ?? null, after?.account ?? null, after?.container ?? null],
+      );
+      return rows.map((r) => ({
+        surface: r.surface as string,
+        account: r.account as string,
+        container: r.container as string,
+        latestAt: Number(r.latest_at),
+        ...(r.kind === "channel" || r.kind === "dm" || r.kind === "group"
+          ? { kind: r.kind as "channel" | "dm" | "group" }
+          : {}),
+      }));
+    },
+
+    async readPendingPassiveMemoryMessages(tenant, rooms) {
+      const grouped = new Map<string, CachedMessage[]>();
+      if (!rooms.length) return grouped;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT r.surface AS batch_surface,
+                r.account AS batch_account,
+                r.container AS batch_container,
+                ${ALIASED_MESSAGE_COLUMNS}
+         FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+         CROSS JOIN LATERAL (
+           SELECT ${MESSAGE_COLUMNS}
+           FROM channel_messages
+           WHERE tenant_id = $1 AND org_id = $2
+             AND surface = r.surface AND account = r.account AND container = r.container
+             AND ${PASSIVE_MEMORY_PREDICATE}
+           ORDER BY ts ASC
+           LIMIT $6
+         ) m
+         ORDER BY r.surface ASC, r.account ASC, r.container ASC, m.ts ASC`,
+        [
+          tenant.id,
+          orgId,
+          rooms.map((r) => r.surface),
+          rooms.map((r) => r.account),
+          rooms.map((r) => r.container),
+          DEFAULT_SEARCH_LIMIT,
+        ],
+      );
+      for (const r of rows) {
+        const key = `${r.batch_surface as string}\0${r.batch_account as string}\0${r.batch_container as string}`;
+        let list = grouped.get(key);
+        if (!list) {
+          list = [];
+          grouped.set(key, list);
+        }
+        list.push(rowToMessage(r));
+      }
+      return grouped;
+    },
+
+    async claimPendingMemoryRooms(tenant, rooms) {
+      if (!rooms.length) return;
+      await pg.forTenant(tenant).q(
+        `WITH batch AS (
+           SELECT r.surface, r.account, r.container, m.ts
+           FROM unnest($3::text[], $4::text[], $5::text[]) AS r(surface, account, container)
+           CROSS JOIN LATERAL (
+             SELECT ts
+             FROM channel_messages
+             WHERE tenant_id = $1 AND org_id = $2
+               AND surface = r.surface AND account = r.account AND container = r.container
+               AND ${PASSIVE_MEMORY_PREDICATE}
+             ORDER BY ts ASC
+             LIMIT $6
+           ) m
+         )
+         UPDATE channel_messages m
+         SET memory_claimed = TRUE
+         FROM batch b
+         WHERE m.tenant_id = $1 AND m.org_id = $2
+           AND m.surface = b.surface
+           AND m.account = b.account
+           AND m.container = b.container
+           AND m.ts = b.ts`,
+        [
+          tenant.id,
+          orgId,
+          rooms.map((r) => r.surface),
+          rooms.map((r) => r.account),
+          rooms.map((r) => r.container),
+          DEFAULT_SEARCH_LIMIT,
+        ],
+      );
+    },
+
+    async claimMemoryBatch(tenant, targets, opts = {}) {
+      if (!targets.length) return [];
+      const query = opts.client
+        ? async (sql: string, params: unknown[]) => (await opts.client!.query(sql, params)).rows
+        : pg.forTenant(tenant).q;
+      const rows = await query(
+        `WITH requested AS (
+           SELECT DISTINCT surface, account, container, ts, edited_at
+           FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[])
+             AS target(surface, account, container, ts, edited_at)
+         ),
+         matched AS (
+           SELECT m.surface, m.account, m.container, m.ts
+           FROM channel_messages m
+           JOIN requested r
+             ON m.tenant_id = $1 AND m.org_id = $2
+            AND m.surface = r.surface AND m.account = r.account
+            AND m.container = r.container AND m.ts = r.ts
+           WHERE ${PASSIVE_MEMORY_PREDICATE}
+             AND COALESCE(m.edited_at, 0) = r.edited_at
+           ORDER BY m.surface ASC, m.account ASC, m.container ASC, m.ts ASC
+           FOR UPDATE OF m
+         )
+         UPDATE channel_messages m
+         SET memory_claimed = TRUE
+         FROM matched
+         WHERE m.tenant_id = $1 AND m.org_id = $2
+           AND m.surface = matched.surface
+           AND m.account = matched.account
+           AND m.container = matched.container
+           AND m.ts = matched.ts
+           AND (NOT $8::boolean OR (SELECT count(*) FROM matched) = (SELECT count(*) FROM requested))
+         RETURNING m.ts`,
+        [
+          tenant.id,
+          orgId,
+          targets.map((t) => t.surface),
+          targets.map((t) => t.account),
+          targets.map((t) => t.container),
+          targets.map((t) => t.ts),
+          targets.map((t) => t.editedAt ?? 0),
+          opts.allOrNothing === true,
+        ],
       );
       return rows.map((r) => r.ts as string);
     },

@@ -25,14 +25,14 @@ export async function updatePersonaAccess<T extends PersonaAccessInput>(
   const { access } = await fetchPersona(personaId);
   const next = transform(access);
   if (!next) return null;
-  await api(`/api/personas/${encodeURIComponent(personaId)}/access`, {
+  const response = await api<{ access?: T[] }>(`/api/personas/${encodeURIComponent(personaId)}/access`, {
     method: "PUT",
     body: JSON.stringify({
       access: next.map(({ scopeId, role, pinned }) => ({ scopeId, role, ...(pinned ? { pinned } : {}) })),
       ...(confirmPublicCredentialAccess ? { confirmPublicCredentialAccess: true } : {}),
     }),
   });
-  return next;
+  return response.access?.length ? response.access : next;
 }
 
 export function personaAccessRowTpl(opts: {

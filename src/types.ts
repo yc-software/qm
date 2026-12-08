@@ -4,7 +4,7 @@ import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
 import type { SessionOrigin } from "./sessions/session-store.ts";
 import type { Icon } from "./util/icon.ts";
-import { personUserId, userPerson } from "./directory/person-refs.ts";
+import { knownUserId, personUserId, userPerson } from "./directory/person-refs.ts";
 
 export type PrincipalType = "internal" | "guest";
 
@@ -104,6 +104,13 @@ export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string
 export function canonicalScopeId(id: ScopeId): ScopeId {
   const { kind, ref } = parseScopeId(id);
   return kind === "personal" ? scopeId(kind, ref) : id;
+}
+
+export function knownScopeId(id: ScopeId): ScopeId {
+  const { kind, ref } = parseScopeId(id);
+  if (kind !== "personal") return id;
+  const known = knownUserId(ref);
+  return known ? `personal:${known}` : id;
 }
 
 export function scopeLabel(id: ScopeId): string {

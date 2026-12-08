@@ -271,14 +271,6 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaOwnerScope(persona: PersonaView): string {
-  const detail = persona as Partial<PersonaDetail>;
-  const ownerGrant = detail.access?.find((g) => g.role === "owner");
-  if (ownerGrant) return ownerGrant.scopeId;
-  if (persona.createdBy) return `personal:${persona.createdBy}`;
-  return appState.me?.personalScope ?? "";
-}
-
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
@@ -288,7 +280,7 @@ function personaActions(persona: PersonaView): TemplateResult {
 
 function sharePersona(persona: PersonaView): Promise<void> {
   return openShare(
-    { type: "bot", id: persona.id, title: persona.name, owner: personaOwnerScope(persona) },
+    { type: "bot", id: persona.id, title: persona.name },
     {
       onChange: () => {
         const host = appState.mainEl?.firstElementChild as HTMLElement | null;
@@ -457,7 +449,6 @@ function manageDeps(): ManageDeps {
     openSkill: openPersonaSkill,
     openCron: openPersonaCron,
     backToList,
-    ownerScope: personaOwnerScope,
     iconNotice,
     setNotice: (msg) => {
       notice = msg;

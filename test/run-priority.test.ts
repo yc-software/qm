@@ -129,7 +129,7 @@ function scripted(log: string[]): Orchestrator {
           input.shutdown?.addEventListener("abort", () => clearInterval(step), { once: true });
         });
         if (mode === "slow") await sleep(150);
-        return { status: "silent", sessionId: "x", stopped: true };
+        return { status: "queued", sessionId: "x", runId: input.runId, stopped: true };
       }
       log.push(`finish ${input.text}`);
       return { status: "ok", sessionId: "x", reply: input.text };

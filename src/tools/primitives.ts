@@ -291,7 +291,13 @@ export interface ToolContext extends SurfaceToolDeps {
     onToolsChanged?: () => void,
   ): Promise<string>;
   mcpTools(): Promise<McpToolDescriptor[] | undefined>;
-  lookupBrain(brain: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+  lookupBrain(
+    brain: string,
+    tool: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    shared?: { scope: ScopeId; sourceId: string; endpoint: string },
+  ): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
     callId: string,
@@ -1356,16 +1362,22 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       tool: string,
       args: Record<string, unknown>,
       signal?: AbortSignal,
+      shared?: { scope: ScopeId; sourceId: string; endpoint: string },
     ): Promise<string> {
-      if (!memory?.lookup || !deps.memoryScopeId || !deps.memoryAccess?.read.includes(deps.memoryScopeId))
+      const scopeId = shared?.scope ?? deps.memoryScopeId;
+      if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
         throw brainRefused("No brain is connected to this conversation.");
       return lookupText(
         await memory.lookup(
-          deps.memoryScopeId,
+          scopeId,
           providerRef(brain, tool),
           args,
           turnAuthority(deps.createdBy, deps.memoryAccess, deps.personAuthority),
-          { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), ...(signal ? { signal } : {}) },
+          {
+            ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+            ...(signal ? { signal } : {}),
+            ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
+          },
         ),
       );
     },

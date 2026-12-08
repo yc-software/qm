@@ -16,6 +16,7 @@ import {
   type SpawnMeta,
 } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
+import type { NewItem } from "./items.ts";
 import { attachmentIds } from "./session-share.ts";
 import { isWebThread, type SessionStore } from "./session-store.ts";
 
@@ -36,6 +37,16 @@ export function isSharedChat(session: Pick<Session, "type" | "scopeId" | "thread
 }
 
 export { isSharedChatScope };
+
+type NamedPerson = { id: string; name: string };
+
+export function membersChangedItem(
+  action: "added" | "removed",
+  by: NamedPerson,
+  members: readonly NamedPerson[],
+): NewItem<"Wake"> {
+  return { kind: "Wake", wakeCause: "system", body: { kind: "members_changed", action, by, members: [...members] } };
+}
 
 function sharedConversation<C extends { isPrivate?: boolean; isMpim?: boolean; teamIds?: string[] }, A>(
   conversation: C,

@@ -9,7 +9,8 @@ import {
 } from "../src/core/orchestrator/prompt-blocks.ts";
 import { type Item, storedItem } from "../src/sessions/items.ts";
 import type { Cron } from "../src/triggers/types.ts";
-import { personalScope } from "../src/types.ts";
+import { addConversationBlocks } from "../src/core/orchestrator/turn-prompt.ts";
+import { personalScope, scopeId } from "../src/types.ts";
 
 const member = (principalId: string, displayName = principalId.toLowerCase(), slackId?: string) => ({
   principalId,
@@ -18,7 +19,7 @@ const member = (principalId: string, displayName = principalId.toLowerCase(), sl
 });
 
 function entry(seq: number, members: ReturnType<typeof member>[], history: Item[]): Item {
-  const event = membershipEvent(members, history, "s", []);
+  const event = membershipEvent(members, history, "s");
   return storedItem(
     { kind: "UserMessage", text: "hello", body: { environment: event.text, rosterSnapshot: event.record } },
     { sessionId: "s", seq, createdAt: seq },
@@ -29,11 +30,11 @@ test("membership changes are reported once, after the turn that first saw the ro
   const first = entry(1, [member("U1"), member("U2")], []);
   assert.equal(first.body.environment, "");
   const history: Item[] = JSON.parse(JSON.stringify([first]));
-  assert.equal(membershipEvent([member("U2"), member("U1")], history, "s", []).text, "");
+  assert.equal(membershipEvent([member("U2"), member("U1")], history, "s").text, "");
   const second = entry(2, [member("U1"), member("u3@example.com", "Cy", "U3")], history);
   assert.equal(second.body.environment, "Joined: Cy (u3@example.com, U3). Left: u2.");
   assert.equal(
-    membershipEvent([member("U1"), member("u3@example.com", "Cy", "U3")], [...history, second], "s", []).text,
+    membershipEvent([member("U1"), member("u3@example.com", "Cy", "U3")], [...history, second], "s").text,
     "",
   );
 });
@@ -41,12 +42,12 @@ test("membership changes are reported once, after the turn that first saw the ro
 test("membership is compared with the last recorded roster, and turns without a roster record none", () => {
   const first = entry(1, [member("U1")], []);
   const joined = [member("U1"), member("U2")];
-  assert.equal(membershipEvent(joined, [first], "s", []).text, "Joined: u2 (U2).");
+  assert.equal(membershipEvent(joined, [first], "s").text, "Joined: u2 (U2).");
   assert.match(
-    membershipEvent(joined, [first, entry(2, [member("U3")], [first])], "s", []).text,
+    membershipEvent(joined, [first, entry(2, [member("U3")], [first])], "s").text,
     /^Joined: u1 \(U1\), u2 \(U2\)\. Left: u3\.$/,
   );
-  assert.deepEqual(membershipEvent(undefined, [first], "s", []), { text: "" });
+  assert.deepEqual(membershipEvent(undefined, [first], "s"), { text: "" });
 });
 
 test("sandbox providers render the default first, and point at sandbox list only where it exists", () => {
@@ -201,4 +202,78 @@ test("when the revision this session last saw has been pruned, the notice points
     "In a different session (other) the user updated their standing guidance; the current text is in your instructions. " +
       "Follow it moving forward but no need to directly mention you're doing so.",
   );
+});
+
+test("addConversationBlocks strips unscreened non-actor credential account labels while keeping handles and actor labels", async () => {
+  const scope = scopeId("channel", "C1");
+  const cred = (id: string, ownerId: string, service: string, accountLabel: string) => ({
+    id,
+    ownerId,
+    service,
+    accountLabel,
+    kind: "env" as const,
+    envKey: "T",
+    fingerprint: "",
+    createdAt: 0,
+    updatedAt: 0,
+  });
+  const [own, ok, late, edited] = [
+    cred("1", "U1", "github", "own-acct"),
+    cred("2", "U2", "linear", "team-ok"),
+    cred("3", "U2", "stripe", "unscreened-late"),
+    cred("4", "U2", "vercel", "edited-after"),
+  ];
+  const blocks: Record<string, string> = {};
+  const shared = [ok, late, edited];
+  const grants = shared.map((credential) => ({
+    grant: {
+      id: credential.id,
+      credentialId: credential.id,
+      ownerId: "U2",
+      audienceScopeId: scope,
+      mode: "standing" as const,
+      purpose: "t",
+      status: "active" as const,
+      createdAt: 0,
+    },
+    credential,
+  }));
+  await addConversationBlocks({
+    deps: {} as Parameters<typeof addConversationBlocks>[0]["deps"],
+    actor: { id: "U1", type: "internal", displayName: "Bob" },
+    conversation: { kind: "channel", threadRef: "ch:C1:t1", channelRef: "C1", audience: [] },
+    scopeId: scope,
+    external: false,
+    turnContextBlocks: blocks,
+    credentialDescriptions: [own, ...shared].map((c) => ({
+      handle: `${c.service}:${c.id}`,
+      ownerId: c.ownerId,
+      credentialId: c.id,
+      description: c.service,
+    })),
+    openOwnerKeychain: true,
+    scopeKeychainGrants: async () => grants,
+    rosterMembers: undefined,
+    keychain: {
+      members: [
+        { id: "U1", displayName: "Bob" },
+        { id: "U2", displayName: "Alice" },
+      ],
+      entriesByOwner: new Map([
+        ["U1", [own]],
+        ["U2", shared],
+      ]),
+      connectorsByOwner: new Map(),
+      asks: [],
+    },
+    keychainNames: [{ id: "U2" }],
+    screenedAccountLabels: new Map([
+      ["2", "team-ok"],
+      ["4", "before-edit"],
+    ]),
+  });
+  const text = blocks["Credentials"] ?? "";
+  assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
+  assert.ok(text.includes("`stripe:3` — stripe;") && text.includes("`vercel:4` — vercel;"));
+  assert.ok(!text.includes("unscreened-late") && !text.includes("edited-after"));
 });

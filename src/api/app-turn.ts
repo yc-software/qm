@@ -40,6 +40,7 @@ import {
   isOwnWork,
   isPersonAuthored,
   isSessionTurn,
+  personSpokeTurn,
   spokenByPerson,
   withMessageId,
 } from "../core/turn-origin.ts";
@@ -697,7 +698,7 @@ export function createTurnMethods(
         const queued = await deps.runs.enqueue({
           sessionId: conversation.threadRef,
           request,
-          maxAttempts: deps.maxAttempts,
+          maxAttempts: request.cronScriptTrial ? 1 : deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
         });
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
@@ -820,6 +821,10 @@ export function createTurnMethods(
                 seq: run.turnUserSeq,
                 text: run.request.displayText ?? run.request.text ?? "",
                 createdAt: run.createdAt,
+                ...(personSpokeTurn(run.request, run.request.conversation.kind)
+                  ? { speakerId: run.request.actor.id }
+                  : {}),
+                ...(run.request.actor.displayName?.trim() ? { speaker: run.request.actor.displayName.trim() } : {}),
                 ...(run.request.attachments?.length
                   ? {
                       attachments: run.request.attachments.map(({ name, mimetype, sizeBytes }) => ({

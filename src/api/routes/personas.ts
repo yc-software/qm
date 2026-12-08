@@ -1,7 +1,6 @@
 import { sendJson } from "../http.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { audit, isObj, isOrgAdmin, orgScope, requirePersonAuthority } from "./shared.ts";
-import { viewerScopeLabels } from "./directory.ts";
 import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
@@ -15,6 +14,7 @@ import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { isSharedScope, isSystemActor, parseScopeId, scopeId, type ScopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
+import { viewerScopeLabels } from "./directory.ts";
 
 function principalOf(ctx: ApiCtx, from: "query" | "body"): string | null {
   const body = isObj(ctx.body) && typeof ctx.body.principalId === "string" ? ctx.body.principalId : "";
@@ -132,11 +132,10 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   const scope = await resolvePersonaReadScope(ctx, principalId);
   const result = await personas.detail(principalId, ctx.params.id!, scope.onlyScopes);
   if (result.status !== "ok") return respond(ctx, result, "persona");
-  const labels = await granteeLabelsForAccess(ctx, principalId, result.value.access);
-  const access = result.value.access.map((grant) => ({ ...grant, label: labels.get(grant.scopeId) }));
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
-  const [visibleSkills, cronsMap, pinnedMap] = await Promise.all([
+  const [access, visibleSkills, cronsMap, pinnedMap] = await Promise.all([
+    labelPersonaAccess(ctx, principalId, result.value.access),
     ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
     cronsByPersona(ctx, personas, principalId, scope, new Set([result.value.id])),
     ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
@@ -201,33 +200,24 @@ type PersonaCron = Pick<
   | "lastFireNote"
 >;
 
-async function granteeLabelsForAccess(
+async function labelPersonaAccess<T extends { scopeId: string }>(
   ctx: ApiCtx,
-  principalId: string,
-  access: ReadonlyArray<{ scopeId: string }>,
-): Promise<Map<string, string>> {
-  const sharedScopes: string[] = [];
-  const personalGrants: Array<{ scopeId: string; ref: string }> = [];
-  for (const grant of access) {
-    const { kind, ref } = parseScopeId(grant.scopeId);
-    if (!ref) continue;
-    if (kind === "team" || kind === "channel") sharedScopes.push(grant.scopeId);
-    else if (kind === "personal") personalGrants.push({ scopeId: grant.scopeId, ref });
-  }
-  const [sharedLabels, members] = await Promise.all([
-    sharedScopes.length ? viewerScopeLabels(ctx, principalId, sharedScopes) : Promise.resolve({}),
-    personalGrants.length
-      ? ctx.app
-          .directoryMembersFor(personalGrants.map((grant) => grant.ref))
-          .catch(swallowAs("persona grantee labels: directory", new Map()))
-      : Promise.resolve(new Map()),
-  ]);
-  const labels = new Map<string, string>(Object.entries(sharedLabels));
-  for (const grant of personalGrants) {
-    const name = members.get(grant.ref)?.displayName;
-    if (name) labels.set(grant.scopeId, name);
-  }
-  return labels;
+  viewer: string,
+  grants: readonly T[],
+): Promise<Array<T & { label: string | undefined }>> {
+  const { labels, names } = await viewerScopeLabels(
+    ctx,
+    viewer,
+    grants.map((grant) => grant.scopeId),
+  );
+  return grants.map((grant) => {
+    const { kind } = parseScopeId(grant.scopeId);
+    if (kind === "channel") return { ...grant, label: labels[grant.scopeId] };
+    if (kind === "team")
+      return { ...grant, label: labels[grant.scopeId] !== grant.scopeId ? labels[grant.scopeId] : undefined };
+    if (kind === "personal") return { ...grant, label: names[grant.scopeId] };
+    return { ...grant, label: undefined };
+  });
 }
 
 async function requirePinnedScopeMembership(
@@ -523,7 +513,9 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
         }
       }
     }
-    respond(ctx, await personas.setAccess(principalId, id, access), "access");
+    const result = await personas.setAccess(principalId, id, access);
+    if (result.status !== "ok") return respond(ctx, result, "access");
+    respond(ctx, { status: "ok", value: await labelPersonaAccess(ctx, principalId, result.value) }, "access");
   });
 }
 

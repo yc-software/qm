@@ -4,6 +4,7 @@ import {
   desktopClientForTurn,
   introducesUser,
   mayDriveDesktop,
+  personSpokeTurn,
   runStarter,
   sessionTurnOrigin,
 } from "../src/core/turn-origin.ts";
@@ -70,4 +71,20 @@ test("a run says whether a person, its parent session or another session started
     "wake",
   );
   assert.equal(runStarter({ origin: { kind: "automation" } }, false), undefined);
+});
+
+test("a turn names its sender only when a person spoke it themselves", () => {
+  assert.equal(personSpokeTurn({ origin: { kind: "human" } }, "dm"), true);
+  assert.equal(personSpokeTurn({ origin: { kind: "human" } }, "group"), true);
+  assert.equal(
+    personSpokeTurn({ origin: { kind: "ambient", live: true } }, "channel"),
+    true,
+    "a live reply QM follows",
+  );
+  assert.equal(personSpokeTurn({ origin: { kind: "ambient", live: true } }, "dm"), false);
+  assert.equal(personSpokeTurn({ origin: { kind: "ambient" } }, "channel"), false);
+  for (const kind of ["direct", "automation"] as const)
+    assert.equal(personSpokeTurn({ origin: { kind } }, "group"), false);
+  assert.equal(personSpokeTurn({ origin: { kind: "human" }, sessionSenderId: "s1" }, "group"), false);
+  assert.equal(personSpokeTurn({ origin: { kind: "human" }, delegatingRunId: "r1" }, "group"), false);
 });

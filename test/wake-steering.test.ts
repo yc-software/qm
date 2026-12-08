@@ -1020,6 +1020,7 @@ test("run snapshots expose authorized durable web input with safe attachment met
     seq: null,
     text: "pending input",
     createdAt: run.createdAt,
+    speakerId: run.request.actor.id,
     attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 50 }],
   });
   assert.equal(await built.app.getRun(run.id, "internal:other"), null);
@@ -1032,6 +1033,16 @@ test("run snapshots expose authorized durable web input with safe attachment met
     request: { ...run.request, approval: { requestId: "approval-replay", approved: true } },
   });
   assert.equal((await built.app.getRun(replay.run.id, run.request.actor.id))?.input, undefined);
+  const sent = await built.runs.enqueue({
+    sessionId: run.sessionId,
+    request: {
+      ...run.request,
+      actor: { ...run.request.actor, displayName: "Pat Lee" },
+      sessionSenderId: run.sessionId,
+    },
+  });
+  const fromSession = (await built.app.getRun(sent.run.id, run.request.actor.id))?.input;
+  assert.deepEqual([fromSession?.speakerId, fromSession?.speaker], [undefined, "Pat Lee"]);
   for (const text of ["", "   "]) {
     const opener = await built.runs.enqueue({
       sessionId: run.sessionId,

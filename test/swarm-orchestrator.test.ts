@@ -39,7 +39,8 @@ mock.module("./support/mock-agent.ts", {
       const runTurn = agent.runTurn;
       agent.runTurn = async (turn) => {
         const outcome = await exerciseTurn?.(turn);
-        if (outcome?.stopped || turn.cancel?.aborted) return { reply: "", stopped: true };
+        if (outcome?.stopped || turn.cancel?.aborted)
+          return { reply: "", stopped: true, ...(turn.cancel?.aborted ? { interrupted: true } : {}) };
         return runTurn(
           turn.input.startsWith("Swarm ") && turn.input.includes("execute-isolation-command")
             ? { ...turn, input: "!run printf approval-isolation" }

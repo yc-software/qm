@@ -529,19 +529,20 @@ test("/keychain#notion scrolls to and flashes an account without a page", async 
   }
 });
 
-for (const path of ["/contexts?scope=group:web-project-p1", "/projects/group/web-project-p1", "/projects"])
-  test(`${path} redirects to the bots list at its canonical URL without fetching a guessed bot id`, async () => {
+for (const [path, view, pathname] of [
+  ["/projects/group/web-project-p1", "chats", "/"],
+  ["/contexts?scope=group:web-project-p1", "contexts", "/contexts"],
+] as const)
+  test(`${path} uses ordinary navigation without redirecting to bots`, async () => {
     const h = await harness({
       path,
       contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0, lastActivityAt: null }],
-      api: (reqPath) => (reqPath === "/api/personas" ? Response.json({ personas: [] }) : undefined),
     });
     try {
       h.releaseSessions();
       await h.boot();
-      await settle(() => location.pathname === "/bots" && location.search === "");
-      assert.equal(location.pathname, "/bots");
-      assert.equal(location.search, "");
+      assert.equal(h.appState.currentView, view);
+      assert.equal(location.pathname, pathname);
       assert.equal(
         h.requests.some((req) => req.startsWith("/api/personas/")),
         false,

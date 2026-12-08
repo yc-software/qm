@@ -922,7 +922,9 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     const prompt = resolution[0]!.text ?? "";
     const environment = String(resolution[0]!.body.environment);
     const listSystems = async () =>
-      (await built.sessions.listLlmRequests(session!.id)).map((r) => (r.promptEnvelope as { system: string }).system);
+      (await built.sessions.listLlmRequests(session!.id))
+        .filter((r) => r.model === "mock")
+        .map((r) => (r.promptEnvelope as { system: string }).system);
     await waitFor(async () => ((await listSystems()).length > 1 ? [true] : []));
     const systems = await listSystems();
     assert.ok(
