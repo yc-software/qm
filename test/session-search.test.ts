@@ -163,3 +163,21 @@ test("session store: message search still reaches chats beyond the recent window
     [old],
   );
 });
+
+test("session store: an edited reply is found by its current text at its own seq", async () => {
+  const store = createPostgresSessionStore(testDatabaseUrl());
+  const id = await seed(store, "web:U8:e", "U8", ["plan the offsite", "Venue is the boathouse"]);
+  const edit = (text: string, replaces: number) =>
+    store.appendEdit(
+      { sessionId: id },
+      { kind: "Retraction", targetSeq: 1, body: { action: "edited", text } },
+      replaces,
+    );
+  const first = await edit("Venue is the lighthouse", 1);
+  await edit("Venue is the observatory", first!.seq);
+  const found = (q: string) => store.searchEntries("U8", q).then((hits) => hits.map((h) => [h.seq, h.text]));
+  assert.deepEqual(await found("observatory"), [[1, "Venue is the observatory"]]);
+  assert.deepEqual(await found("boathouse"), []);
+  assert.deepEqual(await found("lighthouse"), []);
+  assert.deepEqual(await found("offsite"), [[0, "plan the offsite"]]);
+});

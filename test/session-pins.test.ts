@@ -176,7 +176,7 @@ describe("conversation pins self-API", async () => {
       const view = await built.app.getSessionForViewer(sessionId, { actorId: "U1" }, { sinceSeq: 999999 });
       assert.deepEqual(view?.items, []);
       assert.ok(view?.pins?.filter((pin) => pin.entrySeq !== undefined).every((pin) => pin.preview));
-      assert.equal(reads, 1);
+      assert.equal(reads, 2);
       assert.equal(await built.app.getSessionForViewer(sessionId, { actorId: "outsider" }), null);
     } finally {
       built.sessions.getItem = getItem;

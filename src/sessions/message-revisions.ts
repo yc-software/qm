@@ -41,6 +41,33 @@ function messageVersions(original: Item, edits: readonly Item[]): MessageVersion
   return versions;
 }
 
+export function withCurrentText<T extends Item>(items: readonly T[], edits: readonly Item[] = items): T[] {
+  const targets = new Set(
+    edits.flatMap((e) => {
+      const revision = messageRevision(e);
+      return revision?.action === "edited" && revision.targetSeq !== undefined ? [revision.targetSeq] : [];
+    }),
+  );
+  if (!targets.size) return [...items];
+  return items.map((item) => {
+    if (item.kind === "Retraction" || !targets.has(item.seq)) return item;
+    const current = messageVersions(item, edits).at(-1)!;
+    return current.seq === item.seq ? item : { ...item, text: current.text };
+  });
+}
+
+export const foldEdits = <T extends Item>(items: readonly T[]): T[] =>
+  withCurrentText(items).filter((item) => item.kind !== "Retraction" || item.targetSeq == null);
+
+export async function readCurrentText<T extends Item>(
+  sessions: Pick<SessionStore, "getItems">,
+  sessionId: string,
+  items: readonly T[],
+): Promise<T[]> {
+  const edits = await sessions.getItems(sessionId, { targetSeqs: items.map((item) => item.seq) });
+  return withCurrentText(items, edits);
+}
+
 export async function currentVersions(
   sessions: Pick<SessionStore, "getItems">,
   sessionId: string,

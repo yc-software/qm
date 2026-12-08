@@ -167,6 +167,7 @@ import { runCronScript, trialCronScript } from "../cron/script.ts";
 import { createToolContext, NeedsApproval, CommandDenied, type CommandCredential } from "../tools/primitives.ts";
 import { artifactImageLoader } from "../agent/replay-images.ts";
 import { openSessionItem, searchSessionItems } from "../sessions/history-search.ts";
+import { foldEdits } from "../sessions/message-revisions.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { createNextPromptSuggester } from "./orchestrator/next-prompt.ts";
 import {
@@ -2075,7 +2076,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               }
             : {}),
           sessionHistory: (() => {
-            const historyView = async () => filterHistory(forSearchView(await deps.sessions.getItems(session.id)));
+            const historyView = async () =>
+              filterHistory(forSearchView(foldEdits(await deps.sessions.getItems(session.id))));
             return {
               search: async (q: string, limit?: number) => searchSessionItems(await historyView(), q, limit),
               open: async (seq: number) => openSessionItem(await historyView(), seq),

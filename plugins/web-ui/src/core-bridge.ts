@@ -454,8 +454,8 @@ export async function fetchTranscript(
   if (window?.tailTurns !== undefined) qs.set("tailTurns", String(window.tailTurns));
   if (window?.sinceSeq !== undefined) qs.set("sinceSeq", String(window.sinceSeq));
   if (window?.beforeSeq !== undefined) qs.set("beforeSeq", String(window.beforeSeq));
-  const suffix = qs.size ? `?${qs.toString()}` : "";
-  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}${suffix}`, { signal }));
+  qs.set("asStored", "1");
+  return withItems(await api<TranscriptPage>(`/api/sessions/${encodeURIComponent(id)}?${qs.toString()}`, { signal }));
 }
 
 function withItems<T extends { items: Item[] }>(page: T): T {

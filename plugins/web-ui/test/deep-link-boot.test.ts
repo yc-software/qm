@@ -21,11 +21,11 @@ test("a share link paints its conversation from the transcript, without waiting 
       "boot must not stampede the expensive list route",
     );
     assert.equal(
-      h.requests.filter((p) => p === `/api/sessions/${SESSION.id}?tailTurns=25`).length,
+      h.requests.filter((p) => p === `/api/sessions/${SESSION.id}?tailTurns=25&asStored=1`).length,
       1,
       "the pane reuses the prefetched transcript",
     );
-    const transcript = h.requests.indexOf(`/api/sessions/${SESSION.id}?tailTurns=25`);
+    const transcript = h.requests.indexOf(`/api/sessions/${SESSION.id}?tailTurns=25&asStored=1`);
     assert.ok(transcript >= 0, "the transcript is fetched with the tail window");
     assert.ok(transcript < h.requests.indexOf("/me"), "and is in flight before /me is even asked");
     const approvals = h.requests.indexOf(`/api/sessions/${SESSION.id}/approvals`);

@@ -10,6 +10,7 @@ import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
+import { readCurrentText, withCurrentText } from "../sessions/message-revisions.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
@@ -63,6 +64,7 @@ interface TranscriptWindow {
   tailTurns?: number;
   sinceSeq?: number;
   beforeSeq?: number;
+  asStored?: boolean;
 }
 
 function tailWindowLimit(window?: TranscriptWindow): number | undefined {
@@ -423,7 +425,7 @@ export function createSessionMethods(
     resolveMissing: (seqs: number[]) => Promise<Item[]>,
   ): Promise<SessionPinView[]> => {
     if (!pins.length) return [];
-    const bySeq = new Map(visibleToReader.map((e) => [e.seq, e]));
+    const bySeq = new Map(withCurrentText(visibleToReader).map((e) => [e.seq, e]));
     const missing = [
       ...new Set(pins.flatMap((p) => (p.entrySeq !== undefined && !bySeq.has(p.entrySeq) ? [p.entrySeq] : []))),
     ];
@@ -431,7 +433,8 @@ export function createSessionMethods(
     return pins.map((p) => pinView(p, p.entrySeq !== undefined ? bySeq.get(p.entrySeq) : undefined));
   };
 
-  const storedItemsAt = (sessionId: string, seqs: number[]) => deps.sessions.getItems(sessionId, { seqs });
+  const storedItemsAt = async (sessionId: string, seqs: number[]) =>
+    readCurrentText(deps.sessions, sessionId, await deps.sessions.getItems(sessionId, { seqs }));
 
   const viewerStoredItemsAt = async (sessionId: string, principalId: string, seqs: number[]) => {
     if (!(await deps.sessions.participantsOf(sessionId)).some((id) => samePerson(id, principalId))) return [];
@@ -674,14 +677,23 @@ export function createSessionMethods(
       if (!session) return null;
       let limit = tailWindowLimit(window);
       const [initialRead, pinRecords] = await Promise.all([
-        transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq }),
+        transcripts.forRender(sessionId, {
+          limit,
+          beforeSeq: window?.beforeSeq,
+          sinceSeq: window?.sinceSeq,
+          asStored: window?.asStored,
+        }),
         deps.sessions.listPins(sessionId),
       ]);
       let read = initialRead;
       let all = read.items;
       while (limit !== undefined && read.earlier > 0 && !coversTailWindow(all, window!.tailTurns!)) {
         limit *= 2;
-        read = await transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq });
+        read = await transcripts.forRender(sessionId, {
+          limit,
+          beforeSeq: window?.beforeSeq,
+          asStored: window?.asStored,
+        });
         all = read.items;
       }
       const w = windowedTranscript(all, window);
@@ -714,8 +726,8 @@ export function createSessionMethods(
       if (!(await allowedInRoomAudience(found, audience))) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
-          ? transcripts.forViewer(sessionId, principalId, opts)
-          : transcripts.forRender(sessionId, opts);
+          ? transcripts.forViewer(sessionId, principalId, { ...opts, asStored: window?.asStored })
+          : transcripts.forRender(sessionId, { ...opts, asStored: window?.asStored });
       let limit = tailWindowLimit(window);
       const [initialRead, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTranscript({
@@ -1511,7 +1523,7 @@ export function createSessionMethods(
       if (!source || source.ephemeral) return null;
       const parsed = parseScopeId(source.scopeId);
       const fork = async (projectMembers?: readonly string[]) => {
-        const visible = (await transcripts.forViewer(sessionId, principalId)).items;
+        const visible = (await transcripts.forViewer(sessionId, principalId, { asStored: true })).items;
         const upToSeq = opts?.upToSeq;
         const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
         if (
@@ -1552,7 +1564,7 @@ export function createSessionMethods(
         });
         const stored = (await deps.sessions.get(forked.id)) ?? forked;
         const session = { ...stored, canContinue: await canContinueOnWeb(principalId, stored) };
-        return { session, items: (await transcripts.forRender(forked.id)).items };
+        return { session, items: (await transcripts.forRender(forked.id, { asStored: true })).items };
       };
       const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
       if (!projectId) return fork();
