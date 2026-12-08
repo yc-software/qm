@@ -201,6 +201,7 @@ export interface OrchestratorDeps {
   channelPolicy?: ChannelPolicyStore;
   replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
   decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 
