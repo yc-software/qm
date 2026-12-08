@@ -1,6 +1,10 @@
 import { samePerson, personKey } from "../../directory/person.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
-import { renderKeychainManifest } from "../../credentials/keychain.ts";
+import {
+  renderKeychainManifest,
+  visibleAccountLabel,
+  type KeychainCredentialMeta,
+} from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByPoll } from "../../triggers/run-trigger.ts";
@@ -258,6 +262,15 @@ export function keychainOwners(
   ];
 }
 
+export function keychainAccountLabels(
+  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
+): Array<{ id: string; ownerId: string; label: string }> {
+  return grants.flatMap(({ credential }) => {
+    const label = visibleAccountLabel(credential);
+    return label ? [{ id: credential.id, ownerId: credential.ownerId, label }] : [];
+  });
+}
+
 export async function addConversationBlocks(turn: {
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
@@ -271,6 +284,7 @@ export async function addConversationBlocks(turn: {
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
+  screenedAccountLabels: ReadonlyMap<string, string>;
 }): Promise<void> {
   const {
     deps,
@@ -285,23 +299,48 @@ export async function addConversationBlocks(turn: {
     rosterMembers,
     keychain,
     keychainNames,
+    screenedAccountLabels,
   } = turn;
   const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
   if (!keychain || !(deps.keychain || credentialDescriptions.length)) return;
   const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));
+  const stripUnscreenedLabel = <T extends KeychainCredentialMeta>(credential: T): T => {
+    const label = visibleAccountLabel(credential);
+    if (!label || samePerson(credential.ownerId, actor.id) || screenedAccountLabels.get(credential.id) === label)
+      return credential;
+    const { accountLabel: _accountLabel, ...rest } = credential;
+    return rest as T;
+  };
+  const scopeGrants = external
+    ? []
+    : (await scopeKeychainGrants()).map((row) => ({ ...row, credential: stripUnscreenedLabel(row.credential) }));
+  const entriesByOwner = new Map(
+    [...keychain.entriesByOwner].map(([ownerId, entries]) => [ownerId, entries.map(stripUnscreenedLabel)]),
+  );
   const keychainBlock = renderKeychainManifest({
     scopeId,
     conversationKind: conversation.kind,
     openOwnerKeychain,
     actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
-    entriesByOwner: keychain.entriesByOwner,
+    entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,
-    scopeGrants: external ? [] : await scopeKeychainGrants(),
+    scopeGrants,
     execution: credentialDescriptions,
   });
   if (keychainBlock) turnContextBlocks["Credentials"] = keychainBlock;
+}
+
+export function forkTurnEvent(
+  session: Pick<Session, "forkedFrom" | "forkBoundarySeq" | "sideChat">,
+  history: readonly Pick<Item, "seq" | "kind" | "variant">[],
+): string {
+  const source = session.forkedFrom?.sessionId;
+  const boundary = session.forkBoundarySeq;
+  if (!source || boundary === undefined || session.sideChat) return "";
+  if (history.some((item) => item.seq > boundary && isAgentReply(item))) return "";
+  return `This conversation is a fork of session ${source}, copied up to the fork point. The person may want a different task here, especially if their message departs from that session's subject or narrows in on one part of it. Before starting, glance at what the original is doing now (\`sessions\` read, target ${source}) so you don't duplicate its work.`;
 }
 
 export async function finishSystemPrompt(turn: {

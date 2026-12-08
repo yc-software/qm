@@ -29,6 +29,7 @@ export interface DurableMap<T> {
   mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
   deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
   delete(id: string): Promise<void>;
+  deleteMany(ids: readonly string[]): Promise<void>;
   take(id: string): Promise<T | null>;
   claimIds(): Promise<ClaimedRow[]>;
   claimTenants(): Promise<ClaimedRow[]>;
@@ -120,6 +121,10 @@ export function createPostgresMap<T>(
     }
     const rows = await pg.q(sql, params);
     return rows.map((row) => [row.id as string, row.json as Omit<T, K>]);
+  }
+  async function deleteMany(ids: readonly string[]): Promise<void> {
+    if (!ids.length) return;
+    await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]));
   }
   return {
     async all() {
@@ -245,8 +250,9 @@ export function createPostgresMap<T>(
       });
     },
     async delete(id) {
-      await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1`, [id]));
+      await deleteMany([id]);
     },
+    deleteMany,
     async take(id) {
       const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
       return res.rows.length ? (res.rows[0]!.json as T) : null;

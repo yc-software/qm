@@ -165,14 +165,8 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
-import {
-  collectReactions,
-  continuedSpeakers,
-  fromSomeoneElse,
-  hiddenMessage,
-  slackBranchStatus,
-  slackRows,
-} from "./slack-view";
+import { collectReactions, continuedSpeakers, hiddenMessage, slackBranchStatus, slackRows } from "./slack-view";
+import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
 import { charForName } from "./emoji-picker";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
@@ -194,11 +188,14 @@ import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
-import { appState, renderSidebarTop, switchView, syncUrlFromState } from "./shell";
+import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
-import { contextsState, scopeTitle } from "./contexts";
-import { openProjectPage, scopeToolCount, sessionTopbarTpl, setScopedSession } from "./session-scope";
+import { contextScope, contextsState, scopeCrumb } from "./contexts";
+import { openProjectPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
+import { membersButtonTpl, membersChangedNoteTpl } from "./members";
+import { mentionName } from "./mention-card";
+import { plainMentions } from "./mention-wire";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -361,6 +358,7 @@ export function createChatSurface(
     pins: [] as SessionPin[],
     pinsExpanded: false,
     labelSpeakers: false,
+    groupLayout: false,
     assistantSpeakerLabel: "",
   };
 
@@ -413,18 +411,15 @@ export function createChatSurface(
   }
 
   function updateSpeakerLabels(messages: AgentMessage[]): void {
-    const names = new Set<string>();
-    for (const m of messages) {
-      const speaker = (m as { role?: string; speaker?: string }).speaker;
-      if ((m as { role?: string }).role === "user" && typeof speaker === "string" && speaker.trim())
-        names.add(speaker.trim());
-    }
-    const viewer = appState.me?.displayName?.trim().toLowerCase();
-    chatState.labelSpeakers =
-      isSideChatSurface() ||
-      isReadOnlySlackView() ||
-      names.size > 1 ||
-      (Boolean(viewer) && [...names].some((n) => n.toLowerCase() !== viewer));
+    Object.assign(
+      chatState,
+      speakerLayout(messages, appState.me, {
+        inbox: Boolean(ctx.inbox),
+        sideChat: isSideChatSurface(),
+        slackMirror: isReadOnlySlackView(),
+        readOnly: readOnly.active(),
+      }),
+    );
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
   }
 
@@ -443,6 +438,11 @@ export function createChatSurface(
     return isSideChatSurface() ? appState.me?.displayName || "You" : undefined;
   }
 
+  function sentByViewer(message: AgentMessage): boolean {
+    const speakerId = (message as { speakerId?: string }).speakerId;
+    return chatState.groupLayout && samePrincipal(speakerId, appState.me?.user);
+  }
+
   function speakerMember(message: AgentMessage): { principalId: string; avatarUrl?: string } | undefined {
     const speakerId = (message as { speakerId?: string }).speakerId;
     if (!speakerId) return undefined;
@@ -459,16 +459,24 @@ export function createChatSurface(
       : nothing;
   }
 
-  function speakerLabelTpl(speaker: string | undefined, message: AgentMessage): TemplateResult | typeof nothing {
-    if (!speaker || continuedSpeakerRows.has(message)) return nothing;
+  function avatarBesideBubble(message: AgentMessage): boolean {
+    return chatState.groupLayout && fromSomeoneElse(message, appState.me?.user);
+  }
+
+  function speakerFaceTpl(speaker: string, message: AgentMessage): TemplateResult {
     const member = speakerMember(message);
+    return avatarTpl({ key: member?.principalId ?? speaker, name: speaker, avatarUrl: member?.avatarUrl });
+  }
+
+  function speakerLabelTpl(speaker: string | undefined, message: AgentMessage): TemplateResult | typeof nothing {
+    if (!speaker || continuedSpeakerRows.has(message) || sentByViewer(message)) return nothing;
     return html`<div class="speaker-label">
-      ${avatarTpl({ key: member?.principalId ?? speaker, name: speaker, avatarUrl: member?.avatarUrl })}<span
-        title=${speaker}
-        >${isSideChatSurface() || isReadOnlySlackView() ? speaker : speaker.split(/\s+/, 1)[0]!.toLowerCase()}</span
+      ${avatarBesideBubble(message) ? nothing : speakerFaceTpl(speaker, message)}<span title=${speaker} dir="auto"
+        >${speaker}</span
       >${speakerTime(message)}
     </div>`;
   }
+
   let transcriptRefreshGeneration = 0;
   let approvalsEpoch = 0;
   const forkOriginController = createForkOriginController({
@@ -1331,7 +1339,7 @@ export function createChatSurface(
     chatState.scopeId = match.scopeId;
     if (match.channelName) chatState.contextName = match.channelName;
     chatState.rememberedSessionId = match.id;
-    chatState.rememberedScopeId = match.scopeId;
+    chatState.rememberedScopeId = chatState.scopeId;
     chatState.rememberedContextName = chatState.contextName;
     syncLocation();
   }
@@ -1727,9 +1735,7 @@ export function createChatSurface(
     const editingApp = appEditSlug(chatState.threadRef, appState.me?.user);
     const welcome = welcomeLayout({
       me: appState.me,
-      sessions: sessionsState.list,
       threadRef: chatState.threadRef,
-      scopeId: chatState.scopeId,
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
@@ -1887,7 +1893,7 @@ export function createChatSurface(
             >
               ${pinnedStrip()}
               <div
-                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""}"
+                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
               >
                 ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
                 ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
@@ -1926,25 +1932,28 @@ export function createChatSurface(
     if (!roSession) postCurrentPaneState();
   }
 
-  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
-    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
-    const scope = chatState.scopeId;
-    const session = sessionsState.list.find((s) =>
+  function listedSession(): CoreSession | undefined {
+    return sessionsState.list.find((s) =>
       chatState.sessionId
         ? s.id === chatState.sessionId
         : Boolean(chatState.threadRef) && s.threadRef === chatState.threadRef,
     );
+  }
+
+  function sessionTopbar(emptyChat = false): TemplateResult | typeof nothing {
+    if (chatState.ephemeral) return ephemeralTopbarTpl(emptyChat, () => newTemporaryChat());
+    const scope = chatState.scopeId;
+    const session = listedSession();
     const currentSession = session ?? chatState.forkSession;
     const parentId = currentSession?.parentSessionId;
     const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
     const title = currentSession?.title?.trim() ?? "";
-    const crumb = scope && !scope.startsWith("personal:") ? scopeTitle(scope, chatState.contextName) : null;
+    const crumb = scopeCrumb(currentSession ? contextScope(currentSession) : scope, chatState.contextName);
     const forkedFrom =
       chatState.forkSession && chatState.sessionId === chatState.forkSession.id
         ? chatState.forkSession.forkedFrom
         : undefined;
     return sessionTopbarTpl({
-      sessionId: chatState.sessionId ?? session?.id,
       crumb,
       title,
       parent: parentId
@@ -1959,18 +1968,7 @@ export function createChatSurface(
       persona: sessionPersonaChip(currentSession),
       fireAndForget: Boolean(currentSession?.fireAndForget),
       onCrumb: crumb && scope ? () => openProjectPage(scope) : null,
-      toolCount: scope ? (t) => scopeToolCount(t, scope, () => drawActiveChat()) : null,
-      onTool: (tool) => {
-        setScopedSession({
-          scopeId: scope ?? "",
-          sessionId: chatState.sessionId,
-          threadRef: chatState.threadRef,
-          title: title || "New chat",
-          crumb,
-        });
-        if (scope && (tool === "crons" || tool === "files" || tool === "apps")) contextsState.selected = scope;
-        switchView(tool);
-      },
+      members: membersButtonTpl(scope, { sessionId: chatState.sessionId ?? session?.id ?? null, title }),
     });
   }
 
@@ -2063,8 +2061,10 @@ export function createChatSurface(
       sendFailure?: string;
     };
     const work = msg.work;
+    const facesResolveLater = (message as { note?: string }).note === "members_changed";
     const cacheable =
       !isStreaming &&
+      !facesResolveLater &&
       !(message as { subagentMail?: SubagentMailRef }).subagentMail &&
       !versions.earlier.has(message) &&
       !activityItems(work?.activity ?? []).some(
@@ -2078,7 +2078,7 @@ export function createChatSurface(
     const speakerLabel =
       message.role === "assistant" && chatState.labelSpeakers
         ? Object.values(assistantSpeaker(message)).join("\n")
-        : speaker && `${speaker}\n${speakerMember(message)?.avatarUrl ?? ""}\n${continuedSpeakerRows.has(message)}`;
+        : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
@@ -2177,10 +2177,11 @@ export function createChatSurface(
         });
       return html`
         <article
-          class="message-row user-row ${speaker ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
+          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
+          ${speaker && avatarBesideBubble(message) ? speakerFaceTpl(speaker, message) : nothing}
           ${speakerLabelTpl(speaker, message)}
           ${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}
           <div
@@ -2221,6 +2222,10 @@ export function createChatSurface(
     }
     if (role === "system-note") {
       const note = message as unknown as HistorySystemNote;
+      if (note.note === "members_changed")
+        return html`<article class="message-row system-note-row" data-index=${index}>
+          ${membersChangedNoteTpl(note, chatState.sessionId)}
+        </article>`;
       const row = (body: TemplateResult) => html`
         <article
           class="message-row system-note-row"
@@ -2339,7 +2344,7 @@ export function createChatSurface(
 
   function copyableText(message: AgentMessage): string {
     const raw = message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message);
-    if (!isReadOnlySlackView()) return raw;
+    if (!isReadOnlySlackView()) return plainMentions(raw, mentionName);
     const role = (message as { role?: string }).role;
     return role === "user" || role === "user-with-attachments" ? slackWireToPlain(raw) : stripSlackDirectives(raw);
   }
@@ -2412,7 +2417,9 @@ export function createChatSurface(
     const pendingRef = `web:fork:${crypto.randomUUID()}`;
     pendingFork = { index };
     ctx.composer.state.error = "";
-    addPendingSession(pendingRef, chatState.scopeId, chatState.contextName, true);
+    const source = listedSession();
+    const scope = source ? contextScope(source) : chatState.scopeId;
+    addPendingSession(pendingRef, scope, scope ? chatState.contextName : null, true);
     if (chatState.scopeId) sessionsState.collapsedProjectScopes.delete(chatState.scopeId);
     renderList();
     drawActiveChat();
@@ -2998,7 +3005,6 @@ export function createChatSurface(
     return html`<div class="subagent-row ${row.state}" style=${`--subagent-depth:${row.depth - 1}`}>
       <button type="button" class="subagent-row-head" @click=${() => void openSessionById(row.session.id)}>
         ${row.state === "working" ? workingMark() : nothing}
-        ${row.state === "waiting" ? html`<span class="awaiting-dot" aria-hidden="true"></span>` : nothing}
         ${row.state === "failed" ? html`<span class="subagent-failed-mark">${icon(TriangleAlert, 12)}</span>` : nothing}
         <span class="subagent-row-title" dir="auto">${title}</span>
         ${

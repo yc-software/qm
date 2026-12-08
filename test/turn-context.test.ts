@@ -113,12 +113,15 @@ test("one context recalls capped, source-labelled memory and shares authority wi
   assert.match(full ?? "", /SHARED_FACT[\s\S]*LAST_FACT/);
   assert.ok(full!.length > 12000, "explicit reads still return the whole notebook");
   assert.match(
-    (await context.searchMemory("SHARED_FACT", 20, "channel:eng"))![0]!,
+    (await context.searchMemory("SHARED_FACT", 20, "channel:eng"))!.hits[0]!,
     /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) SHARED_FACT$/,
   );
   assert.equal(await context.readMemory(personalScope("other")), null);
   assert.equal(await context.searchMemory("SHARED_FACT", 20, personalScope("other")), null);
-  assert.match((await context.searchMemory("LAST"))!.join(), /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) LAST_FACT$/);
+  assert.match(
+    (await context.searchMemory("LAST"))!.hits.join(),
+    /^\[channel:eng\] #\d+ \(\d{4}-\d\d-\d\d\) LAST_FACT$/,
+  );
   assert.deepEqual(context.memoryAccess?.read, [personalScope("alice"), "org:test"]);
   assert.deepEqual(
     context.baseRecallScopes,
@@ -164,7 +167,7 @@ for (const mode of [
       renderRecall(await context.recallMemory("LAST_FACT"), context.memoryLabels),
       /SHARED_FACT|LAST_FACT/,
     );
-    assert.deepEqual((await context.searchMemory("LAST_FACT")) ?? [], []);
+    assert.deepEqual((await context.searchMemory("LAST_FACT"))?.hits ?? [], []);
     assert.equal(await context.readMemory("channel:eng"), null);
     assert.equal(await context.searchMemory("LAST_FACT", 20, "channel:eng"), null);
     if (!mode.startsWith("memory-")) {
@@ -179,7 +182,7 @@ test("fresh turn re-resolves membership after an earlier successful read", async
   const first = await resolveTurnContext(input);
   assert.match(renderRecall(await first.recallMemory("LAST_FACT"), first.memoryLabels), /LAST_FACT/);
   removeMember();
-  assert.deepEqual(await first.searchMemory("LAST_FACT"), []);
+  assert.deepEqual((await first.searchMemory("LAST_FACT"))?.hits, []);
   assert.equal(await first.readMemory("channel:eng"), null);
   const next = await resolveTurnContext(input);
   assert.doesNotMatch(renderRecall(await next.recallMemory("LAST_FACT"), next.memoryLabels), /LAST_FACT/);
@@ -220,7 +223,7 @@ test("Open room turns exclude the owner's personal copy of a room fact", async (
       resolution: { ...input.resolution, writableScopeId: targetScope },
     });
     assert.equal(await room.readMemory(input.targetScope), null);
-    assert.deepEqual(await room.searchMemory("SHARED_FACT"), []);
+    assert.deepEqual((await room.searchMemory("SHARED_FACT"))?.hits, []);
   }
 });
 

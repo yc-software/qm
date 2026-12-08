@@ -70,7 +70,7 @@ export function liveTurnOf(run: Run, handlesThisMessage = false): LiveTurn {
     kind: "run",
     origin: run.request.origin.kind,
     actorId: run.request.actor.id,
-    ...(run.request.modelAccount ? { modelAccount: run.request.modelAccount } : {}),
+    modelAccount: run.request.modelAccount ?? "company",
     dedupKey: run.dedupKey ?? null,
     handlesThisMessage,
     ...(run.request.botActor ? { bot: true } : {}),

@@ -68,6 +68,30 @@ function corePrincipalTenants(
   return coreTenants(coreApiUrl, signingSecret, `principal-tenants?principal=${encodeURIComponent(principal)}`);
 }
 
+export interface WorkspaceLink {
+  kind: "secret_drop" | "consent_link";
+  id: string;
+}
+
+export async function linkWorkspace(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  link: WorkspaceLink,
+  signedIn: { sub: string; t?: string },
+): Promise<string | null | undefined> {
+  if (!signedIn.t) return undefined;
+  const path = withSourceAuthNonce(`/v1/auth/broker/link-tenant?${new URLSearchParams({ ...link })}`, signingSecret);
+  const r = await fetch(`${coreApiUrl}${path}`, {
+    headers: signedHeaders(signingSecret, "GET", path),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (!r.ok) throw new Error(`link workspace lookup failed: HTTP ${r.status}`);
+  const { tenant } = (await r.json()) as { tenant?: unknown };
+  if (!isTenantId(tenant) || tenant === signedIn.t) return undefined;
+  const { tenants } = await corePrincipalTenants(coreApiUrl, signingSecret, signedIn.sub);
+  return tenants.some(({ id }) => id === tenant) ? tenant : null;
+}
+
 async function coreSignInTenants(
   coreApiUrl: string,
   signingSecret: string | undefined,

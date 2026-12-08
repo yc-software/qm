@@ -1,3 +1,4 @@
+import type { ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 export interface SurfaceKey {
@@ -32,6 +33,7 @@ export interface CachedMessage extends SurfaceKey {
   deletedAt?: number;
   handled?: boolean;
   ambientClaimed?: boolean;
+  memoryClaimed?: boolean;
   createdAt: number;
 }
 
@@ -79,6 +81,12 @@ export interface IngestEvent extends SurfaceKey {
   source?: SurfaceSource;
 }
 
+interface RoomHold {
+  container: string;
+  source: SurfaceSource;
+  left?: string;
+}
+
 export interface ContainerSummary extends ContainerState {
   members: string[];
   messageCount: number;
@@ -103,8 +111,15 @@ interface RevisedSinceOpts extends SurfaceKey {
   thread?: string;
 }
 
+interface SearchVisibilityFilter {
+  channels: readonly string[];
+  groups: readonly string[];
+  dmMemberRosters?: readonly (readonly string[])[];
+}
+
 export interface SearchOpts extends SurfaceKey {
   container?: string;
+  visibility?: SearchVisibilityFilter;
   limit?: number;
 }
 
@@ -122,12 +137,59 @@ export interface RecalledRoomMessage {
   matched: boolean;
 }
 
+export interface PassiveMemoryCursor {
+  surface: string;
+  account: string;
+  container: string;
+}
+
+export interface PassiveMemoryRoom {
+  surface: string;
+  account: string;
+  container: string;
+  latestAt: number;
+  kind?: "channel" | "dm" | "group";
+}
+
+export interface PassiveMemoryBatch extends PassiveMemoryRoom {
+  messages: CachedMessage[];
+}
+
+export interface MemoryClaimTarget {
+  surface: string;
+  account: string;
+  container: string;
+  ts: string;
+  editedAt?: number;
+}
+
 export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export interface SurfaceCache {
-  ingest(events: IngestEvent[]): Promise<{ upserted: number }>;
+  ingest(
+    events: IngestEvent[],
+    opts?: { rooms?: readonly RoomHold[]; backfill?: boolean },
+  ): Promise<{ upserted: number }>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
+  claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;
+  readPendingPassiveMemoryRooms(
+    tenant: Tenant,
+    opts?: { after?: PassiveMemoryCursor; limit?: number },
+  ): Promise<PassiveMemoryRoom[]>;
+  readPendingPassiveMemoryMessages(
+    tenant: Tenant,
+    rooms: readonly PassiveMemoryCursor[],
+  ): Promise<Map<string, CachedMessage[]>>;
+  claimPendingMemoryRooms(tenant: Tenant, rooms: readonly PassiveMemoryCursor[]): Promise<void>;
+  claimMemoryBatch(
+    tenant: Tenant,
+    targets: readonly MemoryClaimTarget[],
+    opts?: {
+      allOrNothing?: boolean;
+      client?: { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
+    },
+  ): Promise<string[]>;
   readMessages(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   revisedSince(container: string, since: number, opts?: RevisedSinceOpts): Promise<CachedMessage[]>;
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;

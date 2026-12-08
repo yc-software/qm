@@ -15,6 +15,10 @@ export const FEATURES = {
   },
   external_app_sharing: { label: "External app sharing (public links, outside emails)" },
   loop_triage: { label: "Loop triage (prioritize and consolidate)" },
+  auto_pilot: {
+    label: "Auto-pilot",
+    hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
+  },
   team_scopes: { label: "Team scopes" },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
@@ -22,9 +26,9 @@ export const FEATURES = {
     hint: "Lets the agent read the selected people's whole web UI and place live HTML/CSS/JS panels in their conversations. Canvas code runs unsandboxed in their page with their full session: it can do anything they can, including answering approvals. Personal scopes only. Turning it off stops canvases from loading on the next page load.",
   },
   web_notifications: {
-    label: "Reply notifications (experimental)",
+    label: "Desktop notifications (experimental)",
     personalOnly: true,
-    hint: "Offers the selected people desktop app and iPhone app notifications for replies in web conversations they aren't viewing. Turning it off stops their notifications at the next reply; the prompt and setting disappear on their next page load.",
+    hint: "Offers the selected people desktop app notifications in web conversations they aren't viewing: mentions, approvals, and replies after long work. iPhone app notifications don't need this flag. Turning it off stops their desktop notifications at the next one; the prompt and setting disappear on their next page load.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

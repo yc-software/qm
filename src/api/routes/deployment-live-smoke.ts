@@ -12,11 +12,11 @@ function requireDeploymentControl(ctx: ApiCtx): boolean {
   const secret = ctx.deps.deploymentControlSecret;
   if (
     !ctx.deps.deploymentLiveSmoke ||
-    !ctx.secret ||
+    !ctx.deps.signingSecret ||
     !ctx.auth ||
     !isStrongSigningSecret(secret) ||
     !isBearerSecret(secret) ||
-    secret === ctx.secret
+    secret === ctx.deps.signingSecret
   ) {
     sendJson(ctx.res, 503, { error: "background_control_unavailable" });
     return false;

@@ -103,7 +103,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/personas",
-        summary: "{name,description?,instructions?,icon?} creates one you own; without an icon it picks an emoji",
+        summary:
+          "{name,description?,instructions?,icon?,access?,slack?} creates one you own with optional initial access grants and Slack channel create/pin",
       },
       {
         method: "POST",
@@ -445,6 +446,22 @@ const FAMILIES: AgentApiFamily[] = [
         path: "/v1/conversations/:id",
         summary: `${CONVERSATION_UPDATE} 404 for a conversation not on their list`,
       },
+      {
+        method: "GET",
+        path: "/v1/scope-pins?scope=<scopeId>",
+        summary:
+          "list viewer-accessible chats pinned to any scope (personal:, persona:, group:, team:, channel:, org:)",
+      },
+      {
+        method: "PUT",
+        path: "/v1/scope-pins/:id",
+        summary: "pin an accessible top-level chat to a writable scope — body { scopeId }",
+      },
+      {
+        method: "DELETE",
+        path: "/v1/scope-pins/:id?scope=<scopeId>",
+        summary: "unpin a chat from a writable scope",
+      },
     ],
   },
   {
@@ -595,6 +612,12 @@ const FAMILIES: AgentApiFamily[] = [
           "the asking person's pinned sidebar apps (web) — {limit, pins:[{id, title, state: ok|archived|no_access|seed_pending}]}",
       },
       {
+        method: "PUT",
+        path: "/v1/app-pins",
+        summary:
+          "reorder the asking person's sidebar pins — {order:[pinId, …]} puts those pins first in that order; returns {limit, pins}",
+      },
+      {
         method: "PUT|DELETE",
         path: "/v1/app-pins/:id",
         summary:
@@ -676,7 +699,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/keychain/drops",
         summary:
-          "mint a single-use, expiring link for someone to enter a new credential into their keychain, or (body {memoryBrain, purpose}, for an org admin, org owner for org brains, or the brain's own member) a memory brain's client secret, which QM's core keeps and never puts in a keychain — follow the `secret-drop` skill",
+          "mint a single-use, expiring link for someone to enter a new credential into their keychain (pass `host` whenever the key's host is known, and `grantMode` once or standing in shared conversations), or (body {memoryBrain, purpose}, for an org admin, org owner for org brains, or the brain's own member) a memory brain's client secret, which QM's core keeps and never puts in a keychain — follow the `secret-drop` skill",
       },
     ],
   },
@@ -1034,7 +1057,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/admin/keychain/grants",
         summary:
-          "grant any person's keychain credential to a scope so admin work can use it — {credentialId, purpose, scope? (default: this conversation)}; audited",
+          "grant any person's keychain credential to a scope so admin work can use it — {credentialId, purpose, scope? (default: this conversation)}; audited. Raises an approval card",
       },
     ],
   },

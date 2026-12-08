@@ -38,6 +38,7 @@ struct ChatView: View {
   @State private var showingWorkers = false
   @State private var swarm: SwarmModel?
   @State private var composerFocused = false
+  @State private var micPressed = false
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -219,10 +220,14 @@ struct ChatView: View {
       }
     }
     .onChange(of: phase) { _, phase in
-      if phase == .background {
-        showingAgents = false
-        dictation.cancel()
+      if phase != .active {
+        micPressed = false
+        dictation.hold = nil
       }
+      if phase == .background { showingAgents = false }
+    }
+    .task(id: phase == .active) {
+      if phase == .active, model.conversation.canReply { dictation.prepare() }
     }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
       notification in
@@ -873,24 +878,19 @@ struct ChatView: View {
           }
         }
         Spacer(minLength: 0)
-        if dictation.busy {
+        if dictation.busy, !micPressed {
           NativeDictationSendButton(model: dictation)
             .transition(.opacity)
         } else {
-          Button {
+          NativeDictationMicButton(model: dictation, pressed: $micPressed) {
             composerFocused = false
             liftsTranscript = followsLatest
             dictationLift = expectedDictationLift
             dictation.start()
-          } label: {
-            Image(systemName: "mic")
-              .font(.system(size: 18)).frame(width: 44, height: 44)
-              .foregroundStyle(QMTheme.ink)
           }
-          .accessibilityLabel("Dictate message")
           .disabled(model.sending)
           .transition(.opacity)
-          if model.activeRunID != nil,
+          if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty
           {
@@ -906,7 +906,7 @@ struct ChatView: View {
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
             .transition(.opacity)
-          } else if hasDraft || model.sending {
+          } else if !dictation.busy, hasDraft || model.sending {
             // Hidden until there is something to send, so an empty composer shows no dead button.
             Button {
               send(proxy)

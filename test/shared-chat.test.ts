@@ -1,0 +1,291 @@
+import "./support/auto-fake-sprites.ts";
+
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
+import { createControlService } from "../src/api/control-service.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { personalScope } from "../src/types.ts";
+import { buildApp } from "./support/build-app.ts";
+import { testConfig } from "./support/test-config.ts";
+import { testTenant as tenant } from "./support/test-tenant.ts";
+
+const threadRef = "web:owner:6f0a9c1e-3b52-4c8e-9a41-7d2f5e8b1c03";
+const solo = { kind: "dm" as const, threadRef, audience: [] };
+const shared = { kind: "group" as const, channelRef: threadRef, threadRef, audience: [] };
+
+async function chatWith(name: string) {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), name)) }));
+  await built.app.upsertDirectory(
+    ["owner", "member", "outsider"].map((principalId) => ({
+      principalId,
+      displayName: principalId,
+      type: "internal" as const,
+    })),
+  );
+  const say = (who: string, conversation: typeof solo | typeof shared, text: string, async = false) =>
+    built.app.turn({
+      surface: "web",
+      actor: { externalId: who },
+      conversation,
+      text,
+      origin: { kind: "human" },
+      ...(async ? { async, midTurn: "queue" as const } : {}),
+    });
+  assert.equal((await say("owner", solo, "SOLO_TOPIC")).status, "ok");
+  const session = (await built.sessions.getByThread(threadRef))!;
+  return { built, say, session, current: async () => (await built.sessions.get(session.id))! };
+}
+
+test("adding a colleague turns a private chat into a group chat in place, after confirmation", async () => {
+  const { built, say, session, current } = await chatWith("shared-chat-add-");
+
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, session.id, "member", ["outsider"])).status,
+    "not_found",
+  );
+  assert.deepEqual(await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"]), {
+    status: "confirm_audience",
+    gains: [{ principalId: "member", displayName: "member" }],
+  });
+  assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  const fired = { ...solo, threadRef: "web:owner:0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f" };
+  await built.app.turn({
+    surface: "web",
+    actor: { externalId: "owner" },
+    conversation: fired,
+    text: "GO",
+    fireAndForget: true,
+  });
+  const forgotten = (await built.sessions.getByThread(fired.threadRef))!;
+  const refused = await built.app.addSessionParticipants(tenant, forgotten.id, "owner", ["member"], ["member"]);
+  assert.equal(refused.status, "forbidden");
+  await built.sessions.shareChat(
+    tenant,
+    forgotten.id,
+    [forgotten.id],
+    ["member"],
+    sharedChatScope(fired.threadRef),
+    new Map(),
+  );
+  assert.equal((await built.sessions.get(forgotten.id))!.fireAndForget, undefined);
+
+  const added = await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"]);
+  assert.equal(added.status, "ok");
+  assert.deepEqual(
+    added.status === "ok" && added.chat?.members.map((member) => [member.principalId, member.owner ?? false]),
+    [
+      ["owner", true],
+      ["member", false],
+    ],
+  );
+  assert.deepEqual([(await current()).id, (await current()).scopeId], [session.id, sharedChatScope(threadRef)]);
+  const view = await built.app.getSessionForViewer(session.id, { actorId: "member" });
+  assert.match(JSON.stringify(view?.items), /SOLO_TOPIC/);
+  assert.equal(view?.session.canContinue, true);
+  const late = { surface: "web", actor: { externalId: "owner" }, conversation: solo, text: "LATE" } as const;
+  assert.equal((await built.app.turn({ ...late, fireAndForget: true })).status, "ok");
+  assert.equal((await current()).fireAndForget, undefined);
+
+  assert.equal(await built.app.entersSharedChat(threadRef), true);
+  assert.equal((await say("member", shared, "hello from the newcomer")).status, "ok");
+  const request = (await built.sessions.listLlmRequests(session.id)).at(-1)!.promptEnvelope as { messages?: unknown[] };
+  assert.match(JSON.stringify(request.messages), /SOLO_TOPIC/);
+  assert.equal((await say("owner", shared, "and the owner again")).status, "ok");
+  assert.equal((await say("outsider", shared, "let me in")).status, "refused");
+  const second = { ...shared, threadRef: "web:member:0b6d2f4a-8c1e-4f73-a5d9-3e7c1b2a9f60" };
+  assert.equal((await say("member", second, "a second chat in this one's scope")).status, "refused");
+  assert.equal((await say("owner", solo, "a send built before the switch")).status, "ok");
+  assert.equal((await built.sessions.listLlmRequests(session.id)).at(-1)!.scopeLabel, sharedChatScope(threadRef));
+  const fork = await built.app.forkSession(session.id, "member");
+  assert.deepEqual([fork?.session.type, fork?.session.scopeId], ["dm", personalScope("member")]);
+
+  const fire = await built.sessions.getOrCreateByThread("cron:fire", "group", sharedChatScope(threadRef));
+  const cron = await built.app.createCron({
+    ownerScopeId: sharedChatScope(threadRef),
+    owner: "member",
+    createdBy: "member",
+    action: "check in",
+    schedule: { everyMs: 60_000 },
+  });
+  await built.sessions.addParticipant(fire.id, "member");
+  assert.equal((await built.app.getSessionForViewer(fire.id, { actorId: "member" }))?.session.id, fire.id);
+
+  assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "member", "owner")).status, "forbidden");
+  assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
+  assert.equal(await built.app.getSessionForViewer(session.id, { actorId: "member" }), null);
+  assert.equal((await built.app.removeSessionParticipant(tenant, session.id, "owner", "member")).status, "ok");
+  const people = { by: { id: "owner", name: "owner" }, members: [{ id: "member", name: "member" }] };
+  const saved = await built.sessions.getItems(session.id);
+  assert.deepEqual(
+    saved.flatMap((item) => (item.kind === "Wake" ? [item.body] : [])),
+    ["added", "removed"].map((action) => ({ kind: "members_changed", action, ...people })),
+  );
+  assert.doesNotMatch(JSON.stringify(reconstructMessagesFromHistory(saved)), /members_changed/);
+  const control = createControlService(built.app, built.scheduler);
+  const removed = {
+    actorId: "member",
+    scopeId: personalScope("member"),
+    audienceScopeId: personalScope("member"),
+    internalAudience: true,
+    exp: Date.now() + 60_000,
+  };
+  assert.equal((await control.patchCron(cron.id, { title: "renamed" }, removed)).ok, false);
+  assert.equal((await control.setCronEnabled(cron.id, false, removed)).ok, true);
+  assert.equal((await control.setCronEnabled(cron.id, true, removed)).ok, false);
+  assert.equal((await control.deleteCron(cron.id, removed)).ok, true);
+  assert.deepEqual(await built.sessions.participantsOf(fire.id), []);
+  await built.sessions.addParticipant(fire.id, "member");
+  assert.equal(await built.app.getSessionForViewer(fire.id, { actorId: "member" }), null);
+  assert.equal(await built.app.forkSession(fire.id, "member"), null);
+  assert.equal((await say("member", shared, "after removal")).status, "refused");
+  assert.equal((await say("owner", shared, "alone again")).status, "ok");
+});
+
+test("a colleague added while the agent replies reads at once and their message waits its turn", async () => {
+  const { built, say, session, current } = await chatWith("shared-chat-mid-run-");
+  const record = built.sessions.recordLlmRequest.bind(built.sessions);
+  let resume!: () => void;
+  const mayResume = new Promise<void>((resolve) => (resume = resolve));
+  let paused!: () => void;
+  const isPaused = new Promise<void>((resolve) => (paused = resolve));
+  built.sessions.recordLlmRequest = async (sessionId, rec) => {
+    const stored = await record(sessionId, rec);
+    paused();
+    await mayResume;
+    return stored;
+  };
+  const replying = say("owner", solo, "a long private question");
+  try {
+    await isPaused;
+    assert.equal(
+      (await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"])).status,
+      "ok",
+    );
+    assert.equal((await current()).scopeId, sharedChatScope(threadRef));
+    const live = (await built.runs.activeForThread(threadRef))!;
+    assert.equal(live.request.conversation.kind, "group");
+    assert.equal((await built.app.getRun(live.id, "member"))?.status, "running");
+    const view = await built.app.getSessionForViewer(session.id, { actorId: "member" });
+    assert.match(JSON.stringify(view?.items), /a long private question/);
+
+    built.runtime.start();
+    const queued = await say("member", shared, "can I jump in?", true);
+    assert.deepEqual([queued.status, queued.steered], ["queued", undefined]);
+    assert.equal((await built.app.getRun(queued.runId!, "owner"))?.input?.speakerId, "member");
+    assert.notEqual(queued.runId, (await built.runs.activeForThread(threadRef))?.id);
+    const next = await say("member", shared, "and one more thing", true);
+    const earlier = await say("owner", solo, "a follow-up queued before the switch", true);
+
+    resume();
+    assert.equal((await replying).status, "ok");
+    for (const run of [queued, next, earlier])
+      assert.equal((await built.runs.waitFor(run.runId!)).result?.status, "ok");
+    assert.equal((await built.sessions.listLlmRequests(session.id)).at(-1)!.scopeLabel, sharedChatScope(threadRef));
+    assert.equal((await built.runs.get(earlier.runId!))?.request.conversation.kind, "group");
+    assert.equal((await built.app.getRun(earlier.runId!, "member"))?.status, "done");
+    await built.app.addSessionParticipants(tenant, session.id, "owner", ["outsider"], ["outsider"]);
+    assert.equal((await built.app.getRun(earlier.runId!, "owner"))?.status, "done");
+    assert.equal(await built.app.getRun(queued.runId!, "owner"), null);
+  } finally {
+    resume();
+    built.sessions.recordLlmRequest = record;
+  }
+});
+
+test("a subagent's pending approval moves with the chat, and sessions started from a shared chat are private", async () => {
+  const { built, say, session, current } = await chatWith("shared-chat-approval-");
+  const child = await built.sessions.getOrCreateByThread(
+    "subagent:held",
+    "group",
+    personalScope("owner"),
+    undefined,
+    "web",
+  );
+  await built.sessions.setParentSession(child.id, session.id);
+  await built.sessions.addParticipant(child.id, "owner");
+  const request = { surface: "web", actor: { externalId: "owner" }, conversation: solo, text: "run it" };
+  await built.approvals.put("HELD", { sessionId: child.id, command: "echo hi", createdAt: Date.now(), request });
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"])).status,
+    "ok",
+  );
+  assert.deepEqual(
+    [(await current()).scopeId, (await built.sessions.get(child.id))!.scopeId],
+    [sharedChatScope(threadRef), sharedChatScope(threadRef)],
+  );
+  assert.deepEqual(
+    [
+      (await built.app.listSessionApprovals(child.id, "owner")).map((approval) => approval.requestId),
+      (await built.app.listSessionApprovals(child.id, "member")).length,
+    ],
+    [["HELD"], 0],
+  );
+  assert.equal((await say("member", shared, "hello?")).status, "ok");
+  const fork = await built.app.forkSession(child.id, "owner");
+  const spawned = await built.app.spawnSession("member", { scopeId: sharedChatScope(threadRef) });
+  assert.deepEqual(
+    [fork?.session.type, fork?.session.scopeId, spawned?.session.type, spawned?.session.scopeId],
+    ["dm", personalScope("owner"), "dm", personalScope("member")],
+  );
+});
+
+test("members open files attached in the chat, before and after it was shared", async () => {
+  const { built, session } = await chatWith("shared-chat-files-");
+  const attach = async (who: string, conversation: typeof solo | typeof shared, name: string) => {
+    const blob = await built.blobTransfer.put(Buffer.from(name));
+    const attachments = [{ name, mimetype: "text/plain", sizeBytes: blob.sizeBytes, blobId: blob.blobId }];
+    assert.equal(
+      (await built.app.turn({ surface: "web", actor: { externalId: who }, conversation, text: name, attachments }))
+        .status,
+      "ok",
+    );
+    const sent = (await built.sessions.getItems(session.id)).flatMap((item) =>
+      Array.isArray(item.body.attachments) ? (item.body.attachments as Array<{ artifactId: string }>) : [],
+    );
+    return sent.at(-1)!.artifactId;
+  };
+  const opens = async (who: string, id: string) => (await built.app.fileForViewer(tenant, id, who, false)) !== null;
+  const before = await attach("owner", solo, "before.txt");
+  assert.equal(await opens("member", before), false);
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"])).status,
+    "ok",
+  );
+  assert.equal(await opens("member", before), true);
+  const after = await attach("member", shared, "after.txt");
+  assert.equal(await opens("owner", after), true);
+  assert.equal(await opens("outsider", before), false);
+});
+
+test("people suggested for a mention are those the person shares the most chats with, then the rest of the directory", async () => {
+  const { built, say, session } = await chatWith("shared-chat-suggest-");
+  const suggested = async (who: string, limit = 8) =>
+    (await built.app.suggestedPeople(tenant, who, limit)).map((person) => person.principalId);
+  await built.app.upsertDirectory([
+    ...["owner", "member", "outsider"].map((principalId) => ({
+      principalId,
+      displayName: principalId,
+      type: "internal" as const,
+    })),
+    { principalId: "helper", displayName: "a helper bot", type: "internal", isBot: true },
+    { principalId: "guest", displayName: "a guest", type: "guest" },
+  ]);
+  assert.deepEqual(await suggested("owner"), ["member", "outsider"]);
+
+  const second = { ...solo, threadRef: "web:owner:1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a" };
+  assert.equal((await say("owner", second, "SECOND_TOPIC")).status, "ok");
+  const other = (await built.sessions.getByThread(second.threadRef))!;
+  for (const [chat, people] of [
+    [session.id, ["member", "outsider"]],
+    [other.id, ["outsider"]],
+  ] as const)
+    assert.equal((await built.app.addSessionParticipants(tenant, chat, "owner", people, people)).status, "ok");
+
+  assert.deepEqual(await suggested("owner"), ["outsider", "member"]);
+  assert.deepEqual(await suggested("owner", 1), ["outsider"]);
+  assert.deepEqual(await suggested("member"), ["outsider", "owner"]);
+});

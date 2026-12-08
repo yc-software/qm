@@ -35,9 +35,9 @@ export const conv: Conversation = { kind: "dm", threadRef: "dm:U1:t1", audience:
 
 export const PERSONAL = scopeId("personal", "U1");
 
-function fakeSandbox(): Sandbox {
+export function fakeSandbox(): Sandbox {
   const unreached = () => {
-    throw new Error("fakeSandbox: a conversational compaction turn must not touch the sandbox");
+    throw new Error("fakeSandbox: this turn must not touch the sandbox");
   };
   return {
     profile: {

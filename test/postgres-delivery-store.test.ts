@@ -7,6 +7,7 @@ import {
   exerciseDeliveryExpiry,
   exerciseDeliveryExpiryRevive,
   exerciseDeliveryFail,
+  exerciseDeliveryPosted,
   exerciseDeliveryStore,
 } from "./delivery-store-contract.ts";
 
@@ -103,6 +104,14 @@ test("pg delivery store: one target's same-millisecond rows are claimed in creat
   for (let rows; (rows = await store.claimDue("webhook", 60_000)).length;) for (const d of rows) await send(d);
   assert.deepEqual(new Set([...sent.values()].map(String)), new Set(["first,second"]));
 });
+
+test(
+  "pg delivery store: a delivery is found by the message it posted, with the app its destination named",
+  { skip },
+  async () => {
+    await exerciseDeliveryPosted(createPostgresDeliveryStore(URL!));
+  },
+);
 
 test("pg delivery store: undelivered rows expire after the TTL instead of clogging the queue", { skip }, async () => {
   await exerciseDeliveryExpiry((opts) => createPostgresDeliveryStore(URL!, opts));

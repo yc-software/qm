@@ -1,7 +1,16 @@
 import { html, nothing, render } from "lit";
 import { formatBytes, relTime } from "../ui.ts";
 import { cronScheduleDetail, cronScheduleSummary } from "../cron-format.ts";
-import { bareCard, card, denseList as dense, empty, pageHeader, type Header } from "./shared.ts";
+import {
+  bareCard,
+  card,
+  denseList as dense,
+  empty,
+  pageHeader,
+  skeleton,
+  skeletonList,
+  type Header,
+} from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { load, orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
@@ -37,7 +46,12 @@ export async function mount(page: AdminPage) {
   const header: Header = { actions: scopeSelect(page, rows) };
   if (page.view === "memory") return memory(page);
   const id = page.view === "crons" ? page.params.get("cron") : null;
-  const data = await load(page, scoped(page, page.view), id ? { back: back(page) } : header);
+  const data = await load(
+    page,
+    scoped(page, page.view),
+    id ? { back: back(page) } : header,
+    id ? undefined : bareCard(skeletonList(12)),
+  );
   if (!data) return;
   if (id) return cronDetail(page, data.crons || [], id);
   (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, data, header);
@@ -353,7 +367,7 @@ function cronDetail(page: AdminPage, all: Row[], id: string) {
           html`${
             (error && empty(error)) ||
             (fires === null
-              ? html`<div class="loadingline">Loading fires...</div>`
+              ? skeleton("Loading fires…", skeletonList(5))
               : dense(fires, fireRow, (s) => page.go(fireRow(s).href), "This cron has never fired."))
           }
           ${
@@ -454,7 +468,7 @@ async function memory(page: AdminPage) {
 
 async function memoryIndex(page: AdminPage) {
   const header = {};
-  const data = await load(page, "/api/memory/scopes", header);
+  const data = await load(page, "/api/memory/scopes", header, bareCard(skeletonList(8)));
   if (!data) return;
   const org = (s: Row) => s.scopeId.startsWith("org:");
   const scopes = (data.scopes || [])

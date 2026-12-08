@@ -3,7 +3,7 @@ import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
-import { McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { McpError, type CallToolResult, type Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import { boundedResponse } from "../util/bytes.ts";
@@ -103,20 +103,34 @@ export interface McpRemoteTool {
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
-export interface McpListing {
-  tools: McpRemoteTool[];
+export interface McpServerText {
   about?: string;
+  instructions?: string;
 }
 
-interface ToolListing {
+export interface McpListing extends McpServerText {
+  tools: McpRemoteTool[];
+}
+
+function serverText(client: Client): McpServerText {
+  const about = client.getServerVersion()?.description?.trim();
+  const instructions = client.getInstructions()?.trim();
+  return { ...(about ? { about } : {}), ...(instructions ? { instructions } : {}) };
+}
+
+interface ToolListing<T> {
   label: string;
-  list(): Promise<McpRemoteTool[]>;
+  list(): Promise<T>;
 }
 
-export type ToolListings = LRUCache<string, McpRemoteTool[], ToolListing>;
+export type ToolListings<T extends object = McpRemoteTool[]> = LRUCache<string, T, ToolListing<T>>;
 
-export function toolListings(): ToolListings {
-  return new LRUCache<string, McpRemoteTool[], ToolListing>({
+export function failedListings(): LRUCache<string, true> {
+  return new LRUCache<string, true>({ max: LISTING_CACHE_MAX, ttl: LISTING_TTL_MS });
+}
+
+export function toolListings<T extends object = McpRemoteTool[]>(): ToolListings<T> {
+  return new LRUCache<string, T, ToolListing<T>>({
     max: LISTING_CACHE_MAX,
     ttl: LISTING_TTL_MS,
     allowStale: true,
@@ -224,6 +238,7 @@ export function createMcpClient(opts: {
   auth: McpAuth;
   fetch?: AddressFetch;
   maxResponseBytes?: number;
+  checkServer?: (info?: Implementation) => void;
 }): McpClient & McpSkillClient {
   const trimmed = trimTrailingSlashes(opts.url);
   const endpoint = new URL(new URL(trimmed).pathname === "/" ? `${trimmed}/mcp` : trimmed);
@@ -282,6 +297,7 @@ export function createMcpClient(opts: {
     let opened = false;
     try {
       await client.connect(transport, { signal: stop });
+      opts.checkServer?.(client.getServerVersion());
       opened = true;
       return await work(client, stop);
     } catch (e) {
@@ -337,11 +353,7 @@ export function createMcpClient(opts: {
             console.warn(
               `[mcp] ${endpoint.origin} lists more than ${MAX_TOOLS} tools; QM keeps the first ${MAX_TOOLS}`,
             );
-          const about = (client.getServerVersion()?.description || client.getInstructions() || "").trim();
-          return {
-            tools: tools.slice(0, MAX_TOOLS),
-            ...(about ? { about } : {}),
-          };
+          return { tools: tools.slice(0, MAX_TOOLS), ...serverText(client) };
         },
         opts?.headers,
         opts?.signal,

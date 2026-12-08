@@ -80,10 +80,13 @@ test("a mention in a file's thread carries the thread files QM has not answered 
     directory,
     externalParticipantsEnabled: async () => true,
     readHistory: async () => ({ raw, hasMore: false }),
+    siblings: () => [{ botUserId: "UOTHER", ownBotId: "BOTHER" } as BotIdentity],
   });
   const threadFiles = async () =>
     (await serializer.serializeSlackConversation({}, inc, { audience: [] })).threadFiles?.map((f) => f.id);
   assert.deepEqual(await threadFiles(), ["F1", "F2"]);
   raw.splice(2, 0, { ts: "2.5", user: "UBOT", bot_id: "BBOT", thread_ts: "1.0", text: "Looked at it." });
+  assert.equal(await threadFiles(), undefined);
+  raw[2] = { ts: "2.5", user: "UOTHER", bot_id: "BOTHER", thread_ts: "1.0", text: "Looked at it." };
   assert.equal(await threadFiles(), undefined);
 });

@@ -115,7 +115,9 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   for the PR head: relevant lenses with an Accept or Waived verdict, and the rest as
   `Not relevant` with the triage model as reviewer and its one-line reason as the
   assessment. Lenses marked _checked by CI_ are computed by that check from the diff: skip
-  them in triage and review, and give them a row only to record a waiver.
+  them in triage and review, and give them a row only to record a waiver, or, on a PR
+  labeled `security`, a reviewer's Accept for Over-testing when the extra tests cover
+  code or scenarios that had no test.
 - **Disclose configuration changes in the PR description.** Name added, removed,
   or changed settings, flags, modes, and providers, including defaults, precedence,
   and supported combinations. Explain why; keep this proportional to the change.
@@ -147,7 +149,8 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   end-to-end — new or changed agent behavior, or anything touching the Slack/web
   surfaces, orchestrator, directory, or cron flows — boot this worktree with the
   `/dev-instance` skill and exercise it through a browser against the configured Slack
-  development workspace before opening a PR; a run against the Slack twin does not count.
+  development workspace, or a simulated Slack environment such as the Arga twin, before
+  opening a PR.
   Do this Slack QA in **Firefox**, never the
   Slack Mac app, and don't ask permission first — do it on your own; don't wait to be
   asked. Skip it for trivial refactors, docs, config, or pure-logic changes already

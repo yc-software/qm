@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { scopeId } from "../../src/types.ts";
+import { personalScope, scopeId } from "../../src/types.ts";
 import type { SessionStore } from "../../src/sessions/session-store.ts";
 import type { NewItem } from "../../src/sessions/items.ts";
+import { testTenant } from "./test-tenant.ts";
 
 async function appendAll(store: SessionStore, sessionId: string, items: NewItem[]): Promise<void> {
   const writer = { sessionId };
@@ -23,10 +24,10 @@ export async function assertParticipantSessionParity(store: SessionStore, prefix
   ]);
   await store.updateParticipantView(owned.id, owner, {
     title: "Renamed by the viewer",
-    pinned: true,
     archived: true,
     color: "#ff0000",
   });
+  await store.pinSession(testTenant, personalScope(owner), owned.id, owner);
 
   const shared = await store.getOrCreateByThread(`${prefix}:shared`, "channel", channel);
   await store.addParticipant(shared.id, owner);

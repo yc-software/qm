@@ -47,7 +47,8 @@ test("Cmd-click New session and the menu entry fire, while Cmd+Enter in a new ch
 
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
     assert.equal(newChatRow().getAttribute("aria-label"), "Fire and forget");
-    window.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Meta" }));
+    window.dispatchEvent(new window.MouseEvent("pointermove"));
+    assert.notEqual(newChatRow().getAttribute("aria-label"), "Fire and forget");
     await quickFire("ship the fix");
     await quickFire("this one fails");
     await settle(() => document.querySelector(".quick-fire") !== null);

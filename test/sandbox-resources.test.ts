@@ -27,6 +27,8 @@ import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { probedCommand } from "./support/probed-command.ts";
 import { startedBy } from "./support/live-run.ts";
 import { sleep } from "../src/util/async.ts";
+import { randomUUID } from "node:crypto";
+import { withTenant } from "../src/tenants/context.ts";
 
 async function jobComputers(resources: SandboxResources): Promise<SandboxResource[]> {
   const found: SandboxResource[] = [];
@@ -129,6 +131,20 @@ test("blank sandbox identities coexist and default changes never copy files or r
   assert.equal(await router.readFile(old, "secret"), "old disk");
   assert.equal(a.scopeId, "personal:alice");
   assert.equal(a.resourceId, first.id);
+});
+
+test("a tenant sharing the deployment cannot create a computer on a provider that cannot keep tenants apart", async () => {
+  const { options, backend, provisioned } = fixture();
+  const resources = createSandboxResources({
+    ...options,
+    upgrade: undefined,
+    backends: { local: backend, e2b: backend },
+  });
+  await withTenant(randomUUID(), async () => {
+    assert.equal(resources.profiles().length, 1);
+    await assert.rejects(resources.create("alice", "personal:alice", "e2b"), /does not keep tenants apart/);
+  });
+  assert.deepEqual(provisioned, []);
 });
 
 test("provisioning a running computer does not wait behind a long-running command on it", async () => {

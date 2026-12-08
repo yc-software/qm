@@ -1,0 +1,12 @@
+diff --git a/src/routes/webhooks.js b/src/routes/webhooks.js
+index b0ec666..58e79b2 100644
+--- a/src/routes/webhooks.js
++++ b/src/routes/webhooks.js
+@@ -19,6 +19,6 @@ webhooks.post("/webhooks/payments", raw({ type: "application/json" }), async (re
+     event.org_id,
+     event.invoice_id,
+   ]);
+-  if (event.status === "failed") console.warn("payment failed", { invoice: event.invoice_id });
++  if (event.status === "failed") console.warn("payment failed", { headers: req.headers, body: req.body.toString() });
+   res.sendStatus(204);
+ });

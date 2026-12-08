@@ -1,8 +1,9 @@
 import { OWNER_ADMIN_ACTIONS, adminOperations } from "../../tools/admin.ts";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { splitToScope } from "../../api/artifact-share.ts";
+import { ARTIFACT_NOUN, splitToScope } from "../../api/artifact-share.ts";
 import { errMessage } from "../../util/errors.ts";
+import { replaceUnique } from "../../util/text.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { WEBHOOK_SCHEMES } from "../../webhooks/verifiers.ts";
 import { NeedsApproval } from "../../tools/primitives.ts";
@@ -21,7 +22,7 @@ export function controlPlaneTools(kit: ToolKit) {
       'create: always set `title`, a distinctive 2-5 word label for what the webhook is FOR (e.g. "GitHub PR review"), never the command or a generic word; `task` (what to do per event; the payload is appended), `verification`, optional `filters` and `destinationKey` (same delivery menu as crons). ' +
       "For hmac-sha256 and token (senders that cannot sign) generate a strong random secret; for every other scheme the user supplies the sender's signing secret. " +
       "The result shows the public `url` and `secret` once; relay both verbatim to the user, who must configure the sender before it fires.\n" +
-      "list: 25 per page, secrets elided. update: replace one's title and/or task (same URL and secret). disable: pause one.",
+      "list: 25 per page, secrets elided. update: replace one's title, task and/or filters (same URL and secret; `filters: []` removes them). disable: pause one.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("create"),
@@ -51,7 +52,10 @@ export function controlPlaneTools(kit: ToolKit) {
             path: Type.String({ description: "Dotted path into the payload." }),
             in: Type.Array(Type.String(), { description: "Values that pass." }),
           }),
-          { description: 'create: skip the turn unless the payload matches, e.g. [{path:"action",in:["opened"]}].' },
+          {
+            description:
+              'create/update: skip the turn unless the payload matches, e.g. [{path:"action",in:["opened"]}].',
+          },
         ),
       ),
       destinationKey: Type.Optional(
@@ -149,12 +153,13 @@ export function controlPlaneTools(kit: ToolKit) {
             return recordResult(
               callId,
               { tool: "webhook", error: "id required" },
-              text("[error] webhook update requires `id` and a new `title` and/or `task`."),
+              text("[error] webhook update requires `id` and a new `title`, `task` and/or `filters`."),
               true,
             );
           const r = await tc.webhookUpdate(id, {
             ...(params.title !== undefined ? { title: params.title } : {}),
             ...(params.task !== undefined ? { action: params.task } : {}),
+            ...(params.filters !== undefined ? { filters: params.filters } : {}),
           });
           if (isUnavailable(r)) return unavailable(callId, "webhook");
           if (!r.ok)
@@ -216,16 +221,15 @@ export function controlPlaneTools(kit: ToolKit) {
       const applyEdit = (current: string): { ok: true; next: string } | { ok: false; message: string } => {
         if (typeof params.old !== "string" || !params.old || typeof params.new !== "string")
           return { ok: false, message: "requires `old` (an exact passage of the current guidance) and `new`" };
-        const at = current.indexOf(params.old);
-        if (at < 0)
-          return {
-            ok: false,
-            message:
-              "found no exact match for `old` in this scope's own guidance; org policy layered above it cannot be edited",
-          };
-        if (current.indexOf(params.old, at + 1) >= 0)
-          return { ok: false, message: "found `old` more than once; include more surrounding text so it is unique" };
-        return { ok: true, next: current.slice(0, at) + params.new + current.slice(at + params.old.length) };
+        const replaced = replaceUnique(current, params.old, params.new);
+        if (replaced.ok) return { ok: true, next: replaced.text };
+        return replaced.reason === "missing"
+          ? {
+              ok: false,
+              message:
+                "found no exact match for `old` in this scope's own guidance; org policy layered above it cannot be edited",
+            }
+          : { ok: false, message: "found `old` more than once; include more surrounding text so it is unique" };
       };
 
       let scope = params.scope;
@@ -476,8 +480,8 @@ export function controlPlaneTools(kit: ToolKit) {
           { tool, action: "share", verb: r.verb, type: r.type, id: r.id, target: r.target.scope },
           text(
             r.verb === "unshare"
-              ? `Removed ${r.target.label}'s access to ${r.type} ${r.id}.`
-              : `${r.verb === "move" ? "Moved" : "Shared"} ${r.type} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
+              ? `Removed ${r.target.label}'s access to ${ARTIFACT_NOUN[type]} ${r.id}.`
+              : `${r.verb === "move" ? "Moved" : "Shared"} ${ARTIFACT_NOUN[type]} ${r.id} → ${r.target.label}${r.verb === "share" ? ` (${r.permission})` : ""}.${invitationNote}`,
           ),
         );
       },

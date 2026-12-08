@@ -59,3 +59,27 @@ test("scoped errors hide the scope column and audit and egress render their rows
   assert.ok(f.host.textContent!.includes("cred:gh"));
   f.close();
 });
+
+test("egress holds skeleton rows under the real log columns until the records arrive", async () => {
+  let arrive!: (value: object) => void;
+  const f = await mountPage("/settings/audit", {
+    "/scopes": scopes,
+    "/audit": { events: [] },
+    "/egress": () => new Promise((resolve) => (arrive = resolve)),
+  });
+  f.window.history.pushState(null, "", "/settings/egress");
+  const mounted = f.mount();
+  await f.settle();
+  const headers = () => [...f.host.querySelectorAll("th")].map((e) => e.textContent);
+  const columns = ["Host", "Status", "Source", "Scope", "Principal", "Detail", "Time"];
+  assert.equal(f.host.querySelector("[role='status']")!.textContent, "Loading egress…");
+  assert.deepEqual(headers(), columns);
+  assert.equal(f.host.querySelectorAll("tbody tr").length, 12);
+  arrive({ records: [{ host: "api.example.com", allowed: true, status: "ok", ts: 1 }], total: 1 });
+  await mounted;
+  await f.settle();
+  assert.equal(f.host.querySelector("[aria-hidden='true'] table"), null);
+  assert.deepEqual(headers(), columns);
+  assert.equal(f.host.querySelector("tbody td")!.textContent, "api.example.com");
+  f.close();
+});

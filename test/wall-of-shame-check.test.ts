@@ -100,6 +100,12 @@ test("over-testing is counted from the diff, whatever the report says", () => {
     problems(body(head, [...reviewed.map((lens) => row(lens)), waiver]), diff("9\t0\ttest/a.test.ts")),
     [],
   );
+  const security = body(head, [
+    ...reviewed.map((lens) => row(lens)),
+    row("Over-testing", "Accept", "Covers an untested path."),
+  ]);
+  assert.deepEqual(wallOfShameProblems(spec, security, head, diff("9\t0\ttest/a.test.ts"), true), []);
+  assert.deepEqual(problems(security, diff("9\t0\ttest/a.test.ts")), [overTested(9, 0)]);
   const mismarked = spec.replace("### Regex", "### Regex (checked by CI)");
   assert.deepEqual(problems(accepted, "", mismarked), [
     "Regex: marked checked by CI, but this check does not compute it.",

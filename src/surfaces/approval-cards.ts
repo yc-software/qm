@@ -68,8 +68,6 @@ export function approvalDecision(actionId: ApprovalActionId): ApprovalDecision {
 
 export interface ApprovalDecisionRecord {
   decision: ApprovalDecision;
-  by?: string;
-  at: number;
   state: "pending" | "done";
 }
 

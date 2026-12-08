@@ -91,11 +91,6 @@ export function slackRows(messages: readonly AgentMessage[]): AgentMessage[] {
   return rows;
 }
 
-export function fromSomeoneElse(message: AgentMessage, viewer: string | undefined): boolean {
-  const { speakerId, overheard } = message as { speakerId?: string; overheard?: boolean };
-  return speakerId ? Boolean(viewer) && speakerId !== viewer : Boolean(overheard);
-}
-
 interface SlackReaction {
   who: string;
   emoji: string;

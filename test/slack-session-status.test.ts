@@ -103,10 +103,10 @@ function fixture() {
     },
     () => at,
   );
-  const manager = (rows = store, publicWebUrl = "https://qm.example.test/web-ui/") =>
+  const manager = (rows = store, chatWebUrl = "https://qm.example.test/web-ui/") =>
     createSlackSessionStatus(rows, createNoopLeaderLease(), runs, () => at, {
       work,
-      publicWebUrl,
+      chatWebUrl,
       persona: () => persona,
     });
   const status = manager();
@@ -364,6 +364,15 @@ test("with no message the card stands alone under the persona, and a message tha
     [f.cards.at(-1)?.method, f.cards.at(-1)?.args.ts, f.card().map((block) => block.type)],
     ["chat.update", "ack.1", ["section", "context", "task_card"]],
   );
+});
+
+test("the card a persona's own Slack app posts keeps that app's name, whatever started the turn", async () => {
+  const f = fixture();
+  f.wear({ id: "p1", name: "Cron Doctor" });
+  const run = f.add("r1");
+  Object.assign(f.client, { personaId: "p1" });
+  await f.start(run.id);
+  assert.deepEqual([f.cards[0]?.method, f.cards[0]?.args.username], ["chat.postMessage", undefined]);
 });
 
 test("a message released before another writer rewrites it is never written to again", async () => {

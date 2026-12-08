@@ -16,6 +16,7 @@ import { isUserItem, type Item } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-fork-"));
@@ -66,11 +67,18 @@ test("forking copies the transcript into a fresh independent web session", async
 });
 
 test("upToSeq truncates the copy at the cut point", async () => {
-  const { app } = freshApp();
+  const { app, sessions } = freshApp();
   await app.turn(dm("Keep this turn", "web:U1:f2"));
   const r2 = await app.turn(dm("Drop this turn", "web:U1:f2"));
   const sid = r2.sessionId!;
-  const secondUser = (await app.getSession(sid))!.items.filter(isUserItem)[1]!;
+  const { items } = (await app.getSession(sid))!;
+  const secondUser = items.filter(isUserItem)[1]!;
+  const reply = items.find((item) => item.kind === "AgentMessage" && item.seq < secondUser.seq)!;
+  await sessions.appendEdit(
+    { sessionId: sid },
+    { kind: "Retraction", targetSeq: reply.seq, body: { action: "edited", text: "Kept, edited later" } },
+    reply.seq,
+  );
 
   const fork = await app.forkSession(sid, "U1", { upToSeq: secondUser.seq - 1 });
   assert.ok(fork);
@@ -78,6 +86,7 @@ test("upToSeq truncates the copy at the cut point", async () => {
   const copiedTexts = fork.items.filter(isUserItem).map((e) => e.text ?? "");
   assert.ok(copiedTexts.some((t) => t.includes("Keep this turn")));
   assert.ok(!copiedTexts.some((t) => t.includes("Drop this turn")));
+  assert.equal(fork.items.find((item) => item.kind === "Retraction")?.body.text, "Kept, edited later");
   assert.equal(fork.session.forkBoundarySeq, fork.items.at(-1)?.seq);
 });
 
@@ -111,7 +120,7 @@ test("the fork inherits a marked title and the original keeps its own history", 
   const { app } = freshApp();
   const r = await app.turn(dm("Plan the database migration", "web:U1:f3"));
   const sid = r.sessionId!;
-  await app.updateSession(sid, { actorId: "U1" }, { title: "Migration plan" });
+  await app.updateSession(sid, { actorId: "U1" }, { title: "Migration plan" }, testTenant);
 
   const fork = (await app.forkSession(sid, "U1"))!;
   const before = (await app.getSession(sid))!.items.length;
@@ -119,6 +128,18 @@ test("the fork inherits a marked title and the original keeps its own history", 
   assert.equal((await app.getSession(sid))!.items.length, before, "turns on the fork do not touch the source");
   const forkTitle = (await app.getSession(fork.session.id))!.session.title;
   assert.equal(forkTitle, "Chat: Plan the database migration (fork)");
+});
+
+test("only the fork's first turn tells the agent where it was forked from", async () => {
+  const { app, sessions } = freshApp();
+  const sid = (await app.turn(dm("Plan the release", "web:U1:note"))).sessionId!;
+  const fork = (await app.forkSession(sid, "U1"))!;
+  await app.turn(dm("Just the changelog part", fork.session.threadRef));
+  await app.turn(dm("Now the blog post", fork.session.threadRef));
+  const noted = (await sessions.getItems(fork.session.id))
+    .filter((item) => isUserItem(item) && item.seq > fork.session.forkBoundarySeq!)
+    .map((item) => String(item.body.environment).includes(`fork of session ${sid}`));
+  assert.deepEqual(noted, [true, false]);
 });
 
 test("a stranger cannot fork someone else's conversation", async () => {
