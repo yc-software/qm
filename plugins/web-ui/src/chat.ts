@@ -486,13 +486,19 @@ export function createChatSurface(
       : nothing;
   }
 
+  function avatarBesideBubble(message: AgentMessage): boolean {
+    return namesWebChatSenders() && fromSomeoneElse(message, appState.me?.user);
+  }
+
+  function speakerFaceTpl(speaker: string, message: AgentMessage): TemplateResult {
+    const member = speakerMember(message);
+    return avatarTpl({ key: member?.principalId ?? speaker, name: speaker, avatarUrl: member?.avatarUrl });
+  }
+
   function speakerLabelTpl(speaker: string | undefined, message: AgentMessage): TemplateResult | typeof nothing {
     if (!speaker || continuedSpeakerRows.has(message) || sentByViewer(message)) return nothing;
-    const member = speakerMember(message);
     return html`<div class="speaker-label">
-      ${avatarTpl({ key: member?.principalId ?? speaker, name: speaker, avatarUrl: member?.avatarUrl })}<span
-        title=${speaker}
-        dir="auto"
+      ${avatarBesideBubble(message) ? nothing : speakerFaceTpl(speaker, message)}<span title=${speaker} dir="auto"
         >${speaker}</span
       >${speakerTime(message)}
     </div>`;
@@ -1860,7 +1866,7 @@ export function createChatSurface(
           ${approvals.length ? ctx.composer.composerApprovalPanel(approvals) : nothing}
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
-            <div class="message-stack">
+            <div class="message-stack ${namesWebChatSenders() ? "group-chat" : ""}">
               ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
@@ -1932,7 +1938,7 @@ export function createChatSurface(
             >
               ${pinnedStrip()}
               <div
-                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""}"
+                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${namesWebChatSenders() ? "group-chat" : ""}"
               >
                 ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
                 ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
@@ -2219,6 +2225,7 @@ export function createChatSurface(
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
+          ${speaker && avatarBesideBubble(message) ? speakerFaceTpl(speaker, message) : nothing}
           ${speakerLabelTpl(speaker, message)}
           ${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}
           <div

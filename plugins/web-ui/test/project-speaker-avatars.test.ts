@@ -75,7 +75,7 @@ test("project speaker photos follow authenticated identity, not duplicate or rea
       assert.ok(row.querySelector(":scope > .message-meta"));
     }
     assert.deepEqual(
-      labels.map((label) => label.querySelector("img")?.getAttribute("src") ?? null),
+      labels.map((label) => label.parentElement!.querySelector(".inbox-avatar img")?.getAttribute("src") ?? null),
       [
         "https://example.com/a.png",
         "https://example.com/b.png",

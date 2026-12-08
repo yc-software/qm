@@ -55,13 +55,14 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
       [...document.querySelectorAll(".message-stack .user-row")].map((row) => [
         row.classList.contains("others-row"),
         row.querySelector(".speaker-label > span[title]")?.textContent ?? null,
+        row.querySelector(":scope > .inbox-avatar")?.textContent?.trim() ?? null,
       ]);
     assert.deepEqual(rows(), [
-      [false, null],
-      [true, "Maya Chen"],
-      [true, null],
-      [false, null],
-      [true, "Maya Chen"],
+      [false, null, null],
+      [true, "Maya Chen", "MC"],
+      [true, null, "MC"],
+      [false, null, null],
+      [true, "Maya Chen", "MC"],
     ]);
     assert.equal(document.querySelector(".inline-steer + .speaker-label")?.textContent?.trim(), "QM");
     assert.deepEqual(
@@ -86,7 +87,7 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
       speaker: daniel.name,
     }).messages;
     conversation.drawActiveChat();
-    assert.deepEqual(rows().at(-1), [true, "Daniel Okafor"]);
+    assert.deepEqual(rows().at(-1), [true, "Daniel Okafor", "DO"]);
   } finally {
     await h.close();
   }
