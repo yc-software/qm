@@ -165,16 +165,8 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
-import {
-  collectReactions,
-  continuedSpeakers,
-  fromSomeoneElse,
-  hiddenMessage,
-  slackBranchStatus,
-  slackRows,
-  samePrincipal,
-  someoneElseTyped,
-} from "./slack-view";
+import { collectReactions, continuedSpeakers, hiddenMessage, slackBranchStatus, slackRows } from "./slack-view";
+import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
 import { charForName } from "./emoji-picker";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
@@ -419,22 +411,14 @@ export function createChatSurface(
   }
 
   function updateSpeakerLabels(messages: AgentMessage[]): void {
-    const names = new Set<string>();
-    const viewerId = appState.me?.user;
-    for (const m of messages) {
-      const { role, speaker, speakerId } = m as { role?: string; speaker?: string; speakerId?: string };
-      if (role !== "user" || samePrincipal(speakerId, viewerId)) continue;
-      if (typeof speaker === "string" && speaker.trim()) names.add(speaker.trim());
-    }
-    const typed = someoneElseTyped(messages, viewerId);
-    chatState.groupLayout = typed && !ctx.inbox && !isSideChatSurface() && !isReadOnlySlackView();
-    const viewer = appState.me?.displayName?.trim().toLowerCase();
-    chatState.labelSpeakers =
-      isSideChatSurface() ||
-      isReadOnlySlackView() ||
-      typed ||
-      names.size > 1 ||
-      (Boolean(viewer) && [...names].some((n) => n.toLowerCase() !== viewer));
+    Object.assign(
+      chatState,
+      speakerLayout(messages, appState.me, {
+        inbox: Boolean(ctx.inbox),
+        sideChat: isSideChatSurface(),
+        slackMirror: isReadOnlySlackView(),
+      }),
+    );
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
   }
 
@@ -2076,9 +2060,10 @@ export function createChatSurface(
       sendFailure?: string;
     };
     const work = msg.work;
+    const facesResolveLater = (message as { note?: string }).note === "members_changed";
     const cacheable =
       !isStreaming &&
-      (message as { note?: string }).note !== "members_changed" &&
+      !facesResolveLater &&
       !(message as { subagentMail?: SubagentMailRef }).subagentMail &&
       !versions.earlier.has(message) &&
       !activityItems(work?.activity ?? []).some(

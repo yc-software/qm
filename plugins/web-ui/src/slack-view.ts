@@ -1,5 +1,4 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { foldPrincipalId } from "../../chassis/src/principal-id.ts";
 import { stillWorking, THINKING_STEP } from "../../chassis/src/still-working.ts";
 import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type CoreSession } from "./core-bridge.ts";
 import { activityItems } from "./items.ts";
@@ -90,22 +89,6 @@ export function slackRows(messages: readonly AgentMessage[]): AgentMessage[] {
     else if (!silentRow(message)) rows.push(message);
   }
   return rows;
-}
-
-export function samePrincipal(a: string | undefined, b: string | undefined): boolean {
-  return Boolean(a && b) && foldPrincipalId(a) === foldPrincipalId(b);
-}
-
-export function fromSomeoneElse(message: AgentMessage, viewer: string | undefined): boolean {
-  const { speakerId, overheard } = message as { speakerId?: string; overheard?: boolean };
-  return speakerId ? Boolean(viewer) && !samePrincipal(speakerId, viewer) : Boolean(overheard);
-}
-
-export function someoneElseTyped(messages: readonly AgentMessage[], viewer: string | undefined): boolean {
-  return messages.some((message) => {
-    const { role, overheard } = message as { role?: string; overheard?: boolean };
-    return (role === "user" || role === "user-with-attachments") && !overheard && fromSomeoneElse(message, viewer);
-  });
 }
 
 interface SlackReaction {

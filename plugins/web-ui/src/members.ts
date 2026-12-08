@@ -20,7 +20,7 @@ import {
   type DirectoryMatch,
 } from "./people-results";
 import { appState } from "./shell-state";
-import { samePrincipal } from "./slack-view";
+import { samePrincipal } from "./speaker-layout";
 import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
