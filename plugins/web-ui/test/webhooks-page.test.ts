@@ -9,7 +9,10 @@ const webhook = {
   title: "Security triage",
   action: "s",
   verification: { scheme: "hmac-sha256", secret: "***" },
-  filters: [{ path: "action", in: ["opened", "reopened"] }],
+  filters: [
+    { path: "action", in: ["opened", "reopened"] },
+    { path: "customer.name", in: ["Doe, Jane", " padded "] },
+  ],
   enabled: true,
   createdAt: 1,
   url: "https://qm.example/v1/webhooks/incoming/w1",
@@ -46,22 +49,25 @@ test("a webhook's action and filters are edited in place, and an emptied filter 
   openWebhookById("w1");
   await renderWebhooksPage();
 
-  const edit = async (label: string, value: string) => {
+  const original = structuredClone(webhook.filters);
+  const edit = async (label: string, value?: string) => {
     const row = [...main.querySelectorAll(".field")].find((f) =>
       f.querySelector("label")?.textContent?.trim().startsWith(label),
     )!;
     row.querySelector<HTMLButtonElement>(".link-button")!.click();
     const textarea = main.querySelector<HTMLTextAreaElement>(`textarea[name="${label.toLowerCase()}"]`)!;
-    textarea.value = value;
+    if (value !== undefined) textarea.value = value;
     textarea.form!.dispatchEvent(new Event("submit", { cancelable: true }));
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
 
+  await edit("Filters");
   await edit("Action", "Post a summary of each new finding.");
   await edit("Filters", "action: opened");
   await edit("Filters", "");
 
   assert.deepEqual(updates, [
+    { filters: original },
     { action: "Post a summary of each new finding." },
     { filters: [{ path: "action", in: ["opened"] }] },
     { filters: [] },

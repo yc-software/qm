@@ -271,8 +271,18 @@ async function saveWebhookPatch(w: WebhookView, patch: Record<string, unknown>, 
 
 type WebhookEditField = "title" | "action" | "filters";
 
+function plainFilterText(s: string, forbidden: string[]): boolean {
+  return s !== "" && s === s.trim() && !s.startsWith("{") && !forbidden.some((c) => s.includes(c));
+}
+
 function formatWebhookFilters(filters: WebhookView["filters"]): string {
-  return (filters ?? []).map((f) => `${f.path}: ${f.in.join(", ")}`).join("\n");
+  return (filters ?? [])
+    .map((f) =>
+      plainFilterText(f.path, [":", "\n"]) && f.in.every((v) => plainFilterText(v, [",", "\n"]))
+        ? `${f.path}: ${f.in.join(", ")}`
+        : JSON.stringify({ path: f.path, in: f.in }),
+    )
+    .join("\n");
 }
 
 async function saveWebhookField(event: SubmitEvent, w: WebhookView, field: "action" | "filters"): Promise<void> {
@@ -595,6 +605,10 @@ function parseWebhookFilters(text: string): Array<{ path: string; in: string[] }
   for (const line of text.split("\n")) {
     const idx = line.indexOf(":");
     if (!line.trim()) continue;
+    if (line.trim().startsWith("{")) {
+      out.push(parseJsonFilter(line));
+      continue;
+    }
     if (idx < 1) throw new Error(`Invalid filter: "${line}". Use path: value1, value2.`);
     const path = line.slice(0, idx).trim();
     const values = line
@@ -606,6 +620,21 @@ function parseWebhookFilters(text: string): Array<{ path: string; in: string[] }
     out.push({ path, in: values });
   }
   return out;
+}
+
+function parseJsonFilter(line: string): { path: string; in: string[] } {
+  let f: { path?: unknown; in?: unknown };
+  try {
+    f = JSON.parse(line) as typeof f;
+  } catch (err) {
+    throw new Error(`Invalid filter: "${line}". ${errMessage(err, "Not valid JSON.")}`, { cause: err });
+  }
+  const values = f.in;
+  if (typeof f.path !== "string" || !f.path || !Array.isArray(values) || values.length === 0)
+    throw new Error(`Invalid filter: "${line}". Use {"path": "…", "in": ["…"]}.`);
+  if (!values.every((v): v is string => typeof v === "string"))
+    throw new Error(`Invalid filter: "${line}". Values must be strings.`);
+  return { path: f.path, in: values };
 }
 
 async function onCreateWebhook(e: Event): Promise<void> {
