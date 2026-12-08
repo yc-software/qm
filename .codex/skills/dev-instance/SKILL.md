@@ -26,8 +26,7 @@ bash scripts/dev-instance.sh logs [child] [-f]
 ```
 
 `npm run dev-instance`, `npm run dev-instance:status`, `npm run dev-instance:down`, and
-`npm run dev-instance:doctor` are equivalent. `dev <command>` in this skill and in the
-CLI's own messages is shorthand for `bash scripts/dev-instance.sh <command>`.
+`npm run dev-instance:doctor` are equivalent.
 
 New instances default to web only. `npm run dev-instance:web`,
 `npm run dev-instance:slack`, and `npm run dev-instance:both` select a surface explicitly.
