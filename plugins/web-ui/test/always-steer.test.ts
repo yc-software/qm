@@ -248,6 +248,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
         id: "s",
         threadRef,
         scopeId: "personal:tester",
+        type: "dm",
         surface: "partner-chat",
         createdAt: 1,
       };
