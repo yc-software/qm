@@ -11,7 +11,10 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 
 const owner = scopeId("channel", "C1");
 const HANDLE = { id: "h", rootDir: "/workspace" } as SandboxHandle;
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x7f]);
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 function memSandbox(seed: Record<string, Uint8Array | string> = {}): {
   sandbox: Sandbox;
@@ -125,6 +128,13 @@ test("materializeInbound registers an 'in' artifact, openable", async () => {
     page.files[0]!.id,
     "the exact model image carries the same durable ref for replay",
   );
+  const { blobId: cutId } = await transfer.put(PNG.subarray(0, -4));
+  const cut = await materializeInbound(
+    [{ name: "cut.png", mimetype: "image/png", sizeBytes: PNG.length - 4, blobId: cutId }],
+    transfer,
+    reg(store),
+  );
+  assert.deepEqual([cut.metas.length, cut.images, cut.unshown], [1, [], ["cut.png"]]);
 });
 
 test("materializeInbound reports a file it could not save to Files instead of passing it on", async () => {
