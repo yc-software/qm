@@ -96,6 +96,7 @@ export interface PersonaStore {
     grantees: readonly ScopeId[],
     opts?: { includeAsk?: boolean; id?: string },
   ): Promise<PersonaSummary[]>;
+  hasAnyFor(tenant: Tenant, grantees: readonly ScopeId[], opts?: { includeAsk?: boolean }): Promise<boolean>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
@@ -384,6 +385,17 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         [tenant.id, [...new Set(grantees)], opts?.id ?? null],
       );
       return rows.map((r) => ({ id: r.id as string, name: r.name as string, description: r.description as string }));
+    },
+    async hasAnyFor(tenant, grantees, opts) {
+      const roleFilter = opts?.includeAsk ? "" : ` AND ${USE_ROLES}`;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT 1 FROM persona_access a
+           JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id
+          WHERE a.tenant_id = $1 AND a.grantee_scope_id = ANY($2)${roleFilter}
+          LIMIT 1`,
+        [tenant.id, [...new Set(grantees)]],
+      );
+      return rows.length > 0;
     },
     async ownerGrants() {
       const rows = await q(

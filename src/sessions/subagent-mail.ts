@@ -438,13 +438,14 @@ async function finishFailedBotReply(
   message: SessionMessage,
   reason: string,
   reopen: boolean,
-): Promise<"handled" | "settled"> {
+): Promise<"handled" | "settled" | "busy"> {
   if (deps.onBotReplyFailed) {
     try {
       await deps.onBotReplyFailed(tenant, parent, message, reason, reopen);
       return "handled";
     } catch (error) {
       swallowAs("sessions: handle failed bot reply", undefined)(error);
+      return "busy";
     }
   }
   if (reopen) await deps.mailbox.delete(parent.id, message.id, message.createdAt);

@@ -450,14 +450,14 @@ export interface SessionSyscallDeps {
   roomAudience: (
     capability: CapabilityClaims,
   ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
-  canReceiveBotAsk?: (
+  visibleBotAsks?: (
     tenant: Tenant,
     actorId: string,
-    ask: NonNullable<SessionMessage["botAsk"]>,
+    asks: readonly NonNullable<SessionMessage["botAsk"]>[],
     contextScope: ScopeId,
     audienceMemberIds: readonly string[],
     publicRoom: boolean,
-  ) => Promise<boolean>;
+  ) => Promise<Set<string>>;
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
@@ -1001,6 +1001,20 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               const senderIds = [...new Set(messages.map((message) => message.senderId))];
               const bySender = audience ? await deps.sessions.participantsOfMany(senderIds) : undefined;
               const memberIds = audience?.members.map((person) => person.id) ?? [];
+              const pendingBotAsks = audience
+                ? messages.map((m) => m.botAsk).filter((a): a is NonNullable<SessionMessage["botAsk"]> => Boolean(a))
+                : [];
+              const allowedBotAsks =
+                audience && pendingBotAsks.length && binding.tenant && deps.visibleBotAsks
+                  ? await deps.visibleBotAsks(
+                      binding.tenant,
+                      caller.actor.id,
+                      pendingBotAsks,
+                      binding.scopeId,
+                      memberIds,
+                      Boolean(audience.publicRoom),
+                    )
+                  : new Set<string>();
               const senderAllowed = new Map<string, boolean>();
               const fetched = new Map<string, Promise<Session | null>>();
               const cachedSessions = {
@@ -1018,20 +1032,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               for (const message of messages) {
                 if (message.botAsk || message.botReply) {
                   if (!audience) continue;
-                  if (
-                    message.botAsk &&
-                    (!binding.tenant ||
-                      !deps.canReceiveBotAsk ||
-                      !(await deps.canReceiveBotAsk(
-                        binding.tenant,
-                        caller.actor.id,
-                        message.botAsk,
-                        binding.scopeId,
-                        audience.members.map((person) => person.id),
-                        Boolean(audience.publicRoom),
-                      )))
-                  )
-                    continue;
+                  if (message.botAsk && !allowedBotAsks.has(message.botAsk.askId)) continue;
                   if (
                     message.botReply &&
                     botReplyAudienceError(

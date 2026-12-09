@@ -82,7 +82,7 @@ export interface BotExchangeDeps {
     "get" | "getMany" | "participantsOf" | "participantsOfMany" | "getItems" | "pinnedSessionIds"
   >;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
-  personas: Pick<PersonaService, "askableFor" | "canAsk" | "role" | "rolesFor" | "activeOwners">;
+  personas: Pick<PersonaService, "askableFor" | "hasAskable" | "canAsk" | "role" | "rolesFor" | "activeOwners">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   advisoryLock: AdvisoryLock;
   maxAttempts: number;
@@ -257,23 +257,35 @@ export function createBotExchange(deps: BotExchangeDeps) {
     );
   }
 
+  async function visibleBotAskIds(
+    tenant: Tenant,
+    actorId: string,
+    asks: readonly Pick<BotAskMeta, "askId" | "targetPersonaId" | "crossOwner" | "callerAudienceIds">[],
+    contextScope: ScopeId,
+    audienceMemberIds: readonly string[],
+    publicRoom: boolean,
+  ): Promise<Set<string>> {
+    if (publicRoom || !audienceMemberIds.length || !asks.length) return new Set();
+    const roles = await deps.personas.rolesFor(
+      tenant,
+      [actorId, ...audienceMemberIds],
+      asks.map((ask) => ask.targetPersonaId),
+      contextScope,
+    );
+    return new Set(
+      asks.filter((ask) => audienceCanViewAskWithRoles(actorId, ask, audienceMemberIds, roles)).map((ask) => ask.askId),
+    );
+  }
+
   async function canAudienceViewBotAsk(
     tenant: Tenant,
     actorId: string,
-    ask: Pick<BotAskMeta, "targetPersonaId" | "crossOwner" | "callerAudienceIds">,
+    ask: Pick<BotAskMeta, "askId" | "targetPersonaId" | "crossOwner" | "callerAudienceIds">,
     contextScope: ScopeId,
     audienceMemberIds: readonly string[],
     publicRoom: boolean,
   ): Promise<boolean> {
-    if (publicRoom || !audienceMemberIds.length) return false;
-    const roles = await deps.personas.rolesFor(
-      tenant,
-      [actorId, ...audienceMemberIds],
-      [ask.targetPersonaId],
-      contextScope,
-      { checkSharedFor: [actorId] },
-    );
-    return audienceCanViewAskWithRoles(actorId, ask, audienceMemberIds, roles);
+    return (await visibleBotAskIds(tenant, actorId, [ask], contextScope, audienceMemberIds, publicRoom)).has(ask.askId);
   }
 
   async function handleFailedReplyDelivery(
@@ -327,6 +339,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
     verifyReplyDelivery,
     handleFailedReplyDelivery,
     canAudienceViewBotAsk,
+    visibleBotAskIds,
     forTurn(binding: BotExchangeBinding): TurnBotExchange {
       const actorId = binding.request.actor.id;
       const actorName = flatText(binding.request.actor.displayName?.trim() || actorId);
@@ -338,19 +351,16 @@ export function createBotExchange(deps: BotExchangeDeps) {
         rows: readonly Omit<SessionMessage, "text">[],
         liveAudience: NonNullable<Awaited<ReturnType<typeof resolveLiveAudience>>>,
       ): Promise<BotAskMeta[]> {
-        if (!rows.length || liveAudience.publicRoom) return [];
-        const memberIds = liveAudience.members.map((member) => member.id);
-        if (!memberIds.length) return [];
         const asks = rows.map((row) => row.botAsk).filter((ask): ask is BotAskMeta => Boolean(ask));
-        if (!asks.length) return [];
-        const roles = await deps.personas.rolesFor(
+        const allowed = await visibleBotAskIds(
           binding.tenant,
-          [actorId, ...memberIds],
-          asks.map((ask) => ask.targetPersonaId),
+          actorId,
+          asks,
           binding.scopeId,
-          { checkSharedFor: [actorId] },
+          liveAudience.members.map((member) => member.id),
+          Boolean(liveAudience.publicRoom),
         );
-        return asks.filter((ask) => audienceCanViewAskWithRoles(actorId, ask, memberIds, roles));
+        return asks.filter((ask) => allowed.has(ask.askId));
       }
 
       async function validateReply(
@@ -525,18 +535,18 @@ export function createBotExchange(deps: BotExchangeDeps) {
         },
 
         async turnState() {
-          const [bots, rawAsks] = await Promise.all([
-            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId),
+          const [canAskAny, rawAsks] = await Promise.all([
+            deps.personas.hasAskable(binding.tenant, actorId, binding.scopeId),
             deps.mailbox.unansweredBotAsks(binding.session.id),
           ]);
-          if (!bots.length && !rawAsks.length) return { attach: false, pendingNote: "" };
+          if (!canAskAny && !rawAsks.length) return { attach: false, pendingNote: "" };
           const liveAudience = await resolveLiveAudience();
           if (!liveAudience) return { attach: false, pendingNote: "" };
           const asks = await filterVisibleAsks(rawAsks, liveAudience);
           const pendingNote = asks.length
             ? `Pending bot question(s) in this chat (${asks.length}). Call bots list to read and bots reply or bots decline to handle them.`
             : "";
-          return { attach: bots.length > 0 || asks.length > 0, pendingNote };
+          return { attach: canAskAny || asks.length > 0, pendingNote };
         },
 
         async ask(bot, rawQuestion) {
@@ -552,11 +562,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
           const audience = await resolveLiveAudience();
           if (!audience) return { ok: false, message: "Only internal conversations can ask other bots." };
           const messageDepth = (binding.request.sessionMessageDepth ?? 0) + 1;
-          if (messageDepth > SESSION_MESSAGE_DEPTH_CAP)
-            return {
-              ok: false,
-              message: `${SESSION_MESSAGE_DEPTH_CAP} bot or conversation hops already ran in a row, so this ask stops the chain.`,
-            };
           const askable = await deps.personas.askableFor(binding.tenant, actorId, binding.scopeId);
           const lower = targetQuery.toLowerCase();
           const byId = askable.find((entry) => entry.id === targetQuery);
@@ -612,6 +617,11 @@ export function createBotExchange(deps: BotExchangeDeps) {
           };
           const askText = renderBotAsk(botAsk);
           if (sharedAccess) {
+            if (messageDepth > SESSION_MESSAGE_DEPTH_CAP)
+              return {
+                ok: false,
+                message: `${SESSION_MESSAGE_DEPTH_CAP} bot or conversation hops already ran in a row, so this ask stops the chain.`,
+              };
             const outcome = await wakeBotSession(
               deps,
               binding.session,

@@ -14,6 +14,7 @@ import type { Agent, AgentTurnInput, AgentTurnResult } from "../src/agent/agent.
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 import { approvalMessage } from "../src/slack/approval-cards.ts";
 import { orgId } from "../src/config.ts";
+import { foldPrincipalId } from "../src/directory/person.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
@@ -971,20 +972,28 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     text: "decline org",
   });
   assert.match(declinedOrg, /Declined bot question/);
+  const sharedRoles = await personas.rolesFor(ambientTenant(), [BOB, CAROL], [fin.id], scopeId("personal", BOB));
+  assert.equal(sharedRoles.get(foldPrincipalId(BOB))?.get(fin.id), "owner");
+  ok(
+    await personas.setAccess(BOB, fin.id, [
+      { scopeId: ps(BOB), role: "owner" },
+      { scopeId: scopeId("channel", "C_BOARD"), role: "read" },
+      { scopeId: ps(ALICE), role: "ask" },
+    ]),
+  );
+  const crossScopeRoles = await personas.rolesFor(ambientTenant(), [BOB, CAROL], [fin.id], scopeId("personal", BOB));
+  assert.equal(crossScopeRoles.get(foldPrincipalId(CAROL))?.get(fin.id), "read");
 
   let depthErr = "";
   handler = async ({ call }) => {
     depthErr = (await call("bots", { action: "ask", bot: qa.id, question: "loop?" })).text;
     return "loop";
   };
-  await app.turn({
-    surface: "web",
-    actor: { externalId: ALICE, displayName: "Alice" },
-    conversation: dm(ALICE, "main"),
-    origin: { kind: "automation" },
-    privateSessionMessage: true,
+  await built.orchestrator.handleTurn({
+    ...qaRun.request,
+    conversation: { ...qaRun.request.conversation, threadRef: dmRef(ALICE, "main") },
+    personaId: undefined,
     sessionMessageDepth: 8,
-    readOnly: true,
     text: "depth cap",
   });
   assert.match(depthErr, /8 bot or conversation hops/);

@@ -2205,8 +2205,8 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
-    canReceiveBotAsk: (tenant, actorId, ask, contextScope, audienceMemberIds, publicRoom) =>
-      botExchange.canAudienceViewBotAsk(tenant, actorId, ask, contextScope, audienceMemberIds, publicRoom),
+    visibleBotAsks: (tenant, actorId, asks, contextScope, audienceMemberIds, publicRoom) =>
+      botExchange.visibleBotAskIds(tenant, actorId, asks, contextScope, audienceMemberIds, publicRoom),
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),

@@ -76,12 +76,13 @@ export interface PersonaService {
     principalIds: readonly string[],
     personaIds: readonly string[],
     contextScope?: ScopeId,
-    opts?: { checkSharedFor?: readonly string[] },
+    opts?: { onlyScopes?: readonly ScopeId[] },
   ): Promise<Map<string, Map<string, PersonaRole>>>;
   get(id: string): Promise<Persona | null>;
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   canAsk(tenant: Tenant, principalId: string, personaId: string, contextScope?: ScopeId): Promise<boolean>;
+  hasAskable(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<boolean>;
   askableFor(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   activeOwners(tenant: Tenant, personaId: string): Promise<string[]>;
   detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
@@ -232,18 +233,21 @@ export function createPersonaService(deps: {
     (await suggestPersona(deps.suggestModel, [fields.name, fields.description, fields.instructions].join("\n").trim()))
       .icon;
 
+  const resolveTenant = (tenant?: Tenant) => tenant ?? ambientTenant();
+
   async function granteeScopes(
     principalId: string,
     contextScope?: ScopeId,
-    tenant = ambientTenant(),
+    tenant?: Tenant,
     id?: string,
     onlyScopes?: readonly ScopeId[],
     includeAsk = false,
   ): Promise<ScopeId[]> {
+    const bound = resolveTenant(tenant);
     const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
     if (onlyScopes) return onlyScopes.filter((s) => isSharedScope(s) || (s === deps.orgScope && activePerson));
-    const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
-    const shared = await store.sharedGrantees(tenant, id, includeAsk ? { includeAsk: true } : undefined);
+    const teams = activePerson ? ((await deps.teams?.forTurn(bound, "", [principalId])) ?? []) : [];
+    const shared = await store.sharedGrantees(bound, id, includeAsk ? { includeAsk: true } : undefined);
     return [
       ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
       ...(activePerson ? [deps.orgScope] : []),
@@ -273,10 +277,19 @@ export function createPersonaService(deps: {
     contextScope?: ScopeId,
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null> {
-    const grantees = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
-    const held = grantees.length ? ((await store.roles(grantees, personaId)).get(personaId) ?? null) : null;
-    if (held) return held;
-    return allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null;
+    return (
+      (
+        await rolesFor(
+          resolveTenant(),
+          [principalId],
+          [personaId],
+          contextScope,
+          onlyScopes ? { onlyScopes } : undefined,
+        )
+      )
+        .get(foldPrincipalId(principalId))
+        ?.get(personaId) ?? null
+    );
   }
 
   async function guarded<T>(
@@ -347,7 +360,7 @@ export function createPersonaService(deps: {
     principalIds: readonly string[],
     personaIds: readonly string[],
     contextScope?: ScopeId,
-    opts?: { checkSharedFor?: readonly string[] },
+    opts?: { onlyScopes?: readonly ScopeId[] },
   ): Promise<Map<string, Map<string, PersonaRole>>> {
     const uniquePersonas = [...new Set(personaIds)];
     const byKey = new Map<string, string>();
@@ -362,7 +375,8 @@ export function createPersonaService(deps: {
       ([, id]) => Boolean(id.trim()) && !isSystemActor(id) && deps.isActive(id),
     );
     const activeKeys = new Set(activeEntries.map(([key]) => key));
-    const hasTeamGrant = grants.some((grant) => parseScopeId(grant.scopeId).kind === "team");
+    const onlyScopes = opts?.onlyScopes ? new Set(opts.onlyScopes) : undefined;
+    const hasTeamGrant = !onlyScopes && grants.some((grant) => parseScopeId(grant.scopeId).kind === "team");
     const teamRows =
       hasTeamGrant && activeEntries.length
         ? ((await deps.teams?.forTurn(
@@ -379,54 +393,70 @@ export function createPersonaService(deps: {
       }
       if (held.size) teamsByKey.set(key, held);
     }
-    const sharedScopes = [
-      ...new Set(grants.map((grant) => grant.scopeId).filter((s) => isSharedScope(s) && s !== contextScope)),
-    ];
-    const sharedTargets = opts?.checkSharedFor
-      ? [...byKey.entries()].filter(([, id]) => opts.checkSharedFor!.some((wanted) => samePerson(wanted, id)))
-      : [...byKey.entries()];
-    const sharedByKey = new Map<string, Set<ScopeId>>();
-    if (sharedScopes.length && sharedTargets.length) {
-      const resolved = await Promise.all(
-        sharedTargets.map(async ([key, id]) => [key, new Set(await deps.memberOf(id, sharedScopes))] as const),
-      );
-      for (const [key, held] of resolved) sharedByKey.set(key, held);
-    }
-    const ownLookups = new Map<string, string>();
-    for (const [key, id] of byKey) {
-      const ownId = allowedOwnPersonaId(id);
-      if (ownId && uniquePersonas.includes(ownId)) ownLookups.set(key, ownId);
-    }
-    const ownExists = new Map<string, boolean>();
-    if (ownLookups.size) {
-      const checks = await Promise.all(
-        [...new Set(ownLookups.values())].map(async (ownId) => [ownId, Boolean(await store.get(ownId))] as const),
-      );
-      for (const [ownId, ok] of checks) ownExists.set(ownId, ok);
-    }
     const sharedContext = isSharedScope(contextScope) ? contextScope : undefined;
+    const externalSharedGrants = onlyScopes
+      ? []
+      : grants.filter((grant) => isSharedScope(grant.scopeId) && grant.scopeId !== sharedContext);
     for (const [key, id] of byKey) {
       const active = activeKeys.has(key);
       const personalAliases = active ? personIds(id) : [];
       const teams = teamsByKey.get(key);
-      const shared = sharedByKey.get(key);
       const perPersona = new Map<string, PersonaRole>();
       for (const grant of grants) {
-        const parsed = parseScopeId(grant.scopeId);
         let applies = false;
-        if (parsed.kind === "personal")
-          applies = active && personalAliases.some((alias) => samePerson(alias, parsed.ref ?? ""));
-        else if (parsed.kind === "org") applies = active && grant.scopeId === deps.orgScope;
-        else if (parsed.kind === "team") applies = active && Boolean(parsed.ref && teams?.has(parsed.ref));
-        else if (parsed.kind === "channel" || parsed.kind === "group")
-          applies = grant.scopeId === sharedContext || Boolean(shared?.has(grant.scopeId));
+        if (onlyScopes) {
+          applies =
+            onlyScopes.has(grant.scopeId) &&
+            (isSharedScope(grant.scopeId) || (grant.scopeId === deps.orgScope && active));
+        } else {
+          const parsed = parseScopeId(grant.scopeId);
+          if (parsed.kind === "personal")
+            applies = active && personalAliases.some((alias) => samePerson(alias, parsed.ref ?? ""));
+          else if (parsed.kind === "org") applies = active && grant.scopeId === deps.orgScope;
+          else if (parsed.kind === "team") applies = active && Boolean(parsed.ref && teams?.has(parsed.ref));
+          else if (parsed.kind === "channel" || parsed.kind === "group") applies = grant.scopeId === sharedContext;
+        }
         if (!applies) continue;
         const prev = perPersona.get(grant.personaId);
         if (!prev || atLeast(grant.role, prev)) perPersona.set(grant.personaId, grant.role);
       }
-      const ownId = ownLookups.get(key);
-      if (ownId && !perPersona.has(ownId) && ownExists.get(ownId)) perPersona.set(ownId, "read");
       result.set(key, perPersona);
+    }
+    if (externalSharedGrants.length) {
+      const pendingShared = [...byKey.entries()]
+        .map(([key, id]) => {
+          const perPersona = result.get(key)!;
+          const scopes = [
+            ...new Set(
+              externalSharedGrants
+                .filter((grant) => {
+                  const prev = perPersona.get(grant.personaId);
+                  return !prev || !atLeast(prev, grant.role);
+                })
+                .map((grant) => grant.scopeId),
+            ),
+          ];
+          return [key, id, scopes] as const;
+        })
+        .filter(([, , scopes]) => scopes.length > 0);
+      if (pendingShared.length) {
+        const resolved = await Promise.all(
+          pendingShared.map(async ([key, id, scopes]) => [key, new Set(await deps.memberOf(id, scopes))] as const),
+        );
+        for (const [key, held] of resolved) {
+          const perPersona = result.get(key)!;
+          for (const grant of externalSharedGrants) {
+            if (!held.has(grant.scopeId)) continue;
+            const prev = perPersona.get(grant.personaId);
+            if (!prev || atLeast(grant.role, prev)) perPersona.set(grant.personaId, grant.role);
+          }
+        }
+      }
+    }
+    for (const [key, id] of byKey) {
+      const perPersona = result.get(key)!;
+      const ownId = allowedOwnPersonaId(id, opts?.onlyScopes);
+      if (ownId && uniquePersonas.includes(ownId) && !perPersona.has(ownId)) perPersona.set(ownId, "read");
     }
     return result;
   }
@@ -453,6 +483,10 @@ export function createPersonaService(deps: {
       const grantees = await granteeScopes(principalId, contextScope, tenant, personaId, undefined, true);
       if (!grantees.length) return false;
       return (await store.summariesFor(tenant, grantees, { includeAsk: true, id: personaId })).length > 0;
+    },
+    async hasAskable(tenant, principalId, contextScope) {
+      const grantees = await granteeScopes(principalId, contextScope, tenant, undefined, undefined, true);
+      return grantees.length > 0 && store.hasAnyFor(tenant, grantees, { includeAsk: true });
     },
     async askableFor(tenant, principalId, contextScope) {
       const grantees = await granteeScopes(principalId, contextScope, tenant, undefined, undefined, true);
