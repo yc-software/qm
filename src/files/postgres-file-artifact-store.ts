@@ -239,8 +239,9 @@ export function createPostgresFileArtifactStore(
       const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes });
       const rows = await forTenant(tenant).q(
         `UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
-          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 RETURNING *`,
-        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey],
+          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 AND owner_scope_id = $8
+          RETURNING *`,
+        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, held.ownerScopeId],
       );
       return rows[0] ? rowToArtifact(rows[0]) : null;
     },

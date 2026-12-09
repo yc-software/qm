@@ -718,25 +718,29 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     tenant: Tenant,
     principalId: string,
     ownScopeBotWork: boolean,
-    opts?: ListOwnedOptions,
+    opts?: ListOwnedOptions & { markEditable?: boolean },
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
   ): Promise<FileListPage> {
-    const listOptions = { ...opts, ...(inScope ? { createdInScope: inScope } : {}) };
+    const { markEditable, ...listed } = opts ?? {};
+    const listOptions = { ...listed, ...(inScope ? { createdInScope: inScope } : {}) };
     const listPage = async (
       scopes: readonly ScopeId[],
       refs: Parameters<typeof deps.files.listDocuments>[1],
       isOwned: (ownerScopeId: ScopeId) => boolean,
     ): Promise<FileListPage> => {
       const page = await deps.files.listDocuments(scopes, refs, listOptions);
-      const manages = new Map<string, Promise<boolean>>();
+      const rules =
+        markEditable && page.files.length
+          ? await snapshotRules(tenant, principalId, [...new Set(page.files.map((f) => f.ownerScopeId))])
+          : null;
       const files = await Promise.all(
-        page.files.map(async (f) => {
-          const home = JSON.stringify([f.ownerScopeId, f.createdBy]);
-          if (!capability && !manages.has(home))
-            manages.set(home, principalManagesArtifactHome(f.ownerScopeId, f.createdBy, principalId));
-          return { ...toFileItem(f), ...((await manages.get(home)) ? { editable: true as const } : {}) };
-        }),
+        page.files.map(async (f) => ({
+          ...toFileItem(f),
+          ...(rules && (await rules.managesArtifactHome(f.ownerScopeId, f.createdBy, principalId))
+            ? { editable: true as const }
+            : {}),
+        })),
       );
       return {
         owned: files.filter((f) => isOwned(f.ownerScopeId)),

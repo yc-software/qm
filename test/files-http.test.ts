@@ -34,12 +34,16 @@ function makeUploadApp(
   const personas = {
     list: async (principalId: string) => ({ status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }),
     role: async (principalId: string, personaId: string) => (personaId === "B1" ? botRoles[principalId] : undefined),
+    roles: async (principalId: string) => new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : []),
   };
   const identity = {
     classify: (id: string) => ({ id, type: id === "U5" ? "external" : "internal" }),
     isInternal: (p: { type: string }) => p.type === "internal",
   };
   const directory = {
+    getMany: async () => new Map(),
+    channelMemberships: async () => new Map(),
+    groupMemberships: async () => new Map(),
     listChannelsFor: async (principalId: string) => {
       channelLookups.push(principalId);
       return principalId === "U1" || principalId === "U2" ? [{ channelId: "C1", name: "eng", isPrivate: true }] : [];
@@ -336,7 +340,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   assert.deepEqual(lookups, ["U3"]);
   assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 
-  const listed = async (who: string) => (await app.listFilesForViewer(tenant, who, { ownerScope: bot })).owned[0]!;
+  const listed = async (who: string) =>
+    (await app.listFilesForViewer(tenant, who, { ownerScope: bot, markEditable: true })).owned[0]!;
   const opened = (await app.openFileForViewer(tenant, file!.id, "U2", false))!;
   const edit = (who: string) =>
     app.editFileForViewer(tenant, file!.id, who, { ifMatch: opened.etag, data: chunks(Buffer.from("# new")) });
@@ -349,6 +354,15 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     audits.filter((event) => event.action === "file.edit").map((event) => [event.principalId, event.resource]),
     [["U1", `artifacts/${file!.id}/a.md`]],
   );
+  const moved = await app.editFileForViewer(tenant, file!.id, "U1", {
+    ifMatch: edited.etag,
+    data: (async function* () {
+      await files.setOwnerScope(tenant, file!.id, scopeId("persona", "B2"));
+      yield Buffer.from("moved away");
+    })(),
+  });
+  await files.setOwnerScope(tenant, file!.id, bot);
+  assert.deepEqual([moved, (await listed("U2")).sizeBytes], ["stale", 5]);
 
   await grant(scopeId("personal", "U1"), mine!.id);
   await grant(bot, file!.id);

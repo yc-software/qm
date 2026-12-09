@@ -539,7 +539,7 @@ export interface App {
   listFilesForViewer(
     tenant: Tenant,
     principalId: string,
-    opts?: ListOwnedOptions,
+    opts?: ListOwnedOptions & { markEditable?: boolean },
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
     capability?: CapabilityClaims | null,

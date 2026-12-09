@@ -201,6 +201,10 @@ test("a text file is saved in place only from the version that was opened", asyn
   assert.equal(saved.status, 200);
   assert.equal(((await saved.json()) as { file: { sizeBytes: number } }).file.sizeBytes, 8);
   assert.equal((await save("alice", "late", opened)).status, 412);
+  const listed = (await (await fetch(`${base}/api/files?limit=200`, asAlice)).json()) as {
+    owned: { id: string; editable?: boolean }[];
+  };
+  assert.equal(listed.owned.find((file) => file.id === ids.notes)?.editable, true);
   const now = await fetch(url, asAlice);
   assert.equal(now.headers.get("etag"), saved.headers.get("etag"));
   assert.deepEqual([...Buffer.from(await now.arrayBuffer())], [...Buffer.from("\ufeffa,b\r\n")]);
