@@ -1935,6 +1935,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
+    const byHand = botRoute.pickedByHand();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
@@ -1944,7 +1945,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
       if (agent !== ctx.chat.state.agent) return;
-      botRoute.keep(bot.id);
+      botRoute.keep(bot.id, byHand);
       ctx.chat.drawActiveChat(agent);
     }
   }

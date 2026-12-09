@@ -74,11 +74,13 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   await pause(500);
   assert.equal(asked.length, 2, "a bot picked by hand is not second-guessed");
   assert.equal(route.target()?.name, "Atlas");
+  assert.equal(route.pickedByHand(), true);
   route.reset();
-  route.keep("p1");
+  route.keep("p1", true);
   assert.equal(route.target()?.name, "Atlas", "a failed send keeps the bot it was going to");
+  assert.equal(route.pickedByHand(), true);
   pick("No bot");
   assert.equal(route.target(), null);
-  route.keep("p1");
+  route.keep("p1", true);
   assert.equal(route.target(), null, "a late failure never overrides a newer choice");
 });

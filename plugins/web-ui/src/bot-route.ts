@@ -18,7 +18,8 @@ interface BotRoute {
   button(): TemplateResult;
   notice(): TemplateResult | typeof nothing;
   reset(): void;
-  keep(botId: string): void;
+  pickedByHand(): boolean;
+  keep(botId: string, byHand: boolean): void;
 }
 
 const keepFocus = (e: Event): void => e.preventDefault();
@@ -87,14 +88,9 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   }
 
   function keys(e: KeyboardEvent): void {
-    const control = e.currentTarget as HTMLElement;
-    if (
-      ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) &&
-      !control.classList.contains("open") &&
-      closeOtherMenus()
-    )
-      redraw();
-    formMenuKeys(e);
+    formMenuKeys(e, () => {
+      if (closeOtherMenus()) redraw();
+    });
   }
 
   function option(bot: PersonaView | null): TemplateResult {
@@ -195,8 +191,11 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
       declined = null;
       switchedOff = false;
     },
-    keep(botId) {
-      if (chosen === undefined && declined === null) chosen = botId;
+    pickedByHand: () => chosen !== undefined,
+    keep(botId, byHand) {
+      if (chosen !== undefined || declined !== null || nominated !== null) return;
+      if (byHand) chosen = botId;
+      else nominated = botId;
     },
   };
 }

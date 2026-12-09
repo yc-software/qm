@@ -493,6 +493,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         @keydown=${(e: KeyboardEvent) => {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
+            closeFormMenus();
             cancelLoadoutClose();
             loadoutSection = null;
             loadoutSectionHovered = false;

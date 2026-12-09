@@ -98,7 +98,7 @@ export function fieldSelect(props: {
 
 const FORM_MENU_TRIGGER = ".menu-button, [aria-haspopup]";
 
-export function formMenuKeys(e: KeyboardEvent): void {
+export function formMenuKeys(e: KeyboardEvent, beforeOpen?: () => void): void {
   const control = e.currentTarget as HTMLElement;
   const open = control.classList.contains("open");
   if (e.key === "Escape" || e.key === "Tab") {
@@ -115,7 +115,10 @@ export function formMenuKeys(e: KeyboardEvent): void {
   e.preventDefault();
   const options = [...control.querySelectorAll<HTMLButtonElement>(".menu-option:not(:disabled)")];
   if (!options.length) return;
-  if (!open) toggleFormMenu(e);
+  if (!open) {
+    beforeOpen?.();
+    toggleFormMenu(e);
+  }
   const index = options.indexOf(document.activeElement as HTMLButtonElement);
   let next = (index + (e.key === "ArrowUp" ? -1 : 1) + options.length) % options.length;
   if (index < 0) next = e.key === "ArrowUp" ? options.length - 1 : 0;
