@@ -5,7 +5,12 @@ import type { CoreSession } from "../src/core-bridge.ts";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 
 const items = [item("UserMessage", { seq: 1, createdAt: Date.now(), text: "please run the deploy" })];
-const approval = { requestId: "a1", command: "deploy --prod", reason: "requires approval" };
+const approval = {
+  requestId: "a1",
+  command: "deploy --prod",
+  reason: "requires approval",
+  summaryDetail: "QUARANTINED_DETAIL_LINE",
+};
 const OTHER = { ...SESSION, id: "sess-other", threadRef: "web:tester:other", title: "Other chat" } as CoreSession;
 
 const cards = (): number => document.querySelectorAll(".ac-card").length;
@@ -35,6 +40,7 @@ test("a chat draws its transcript before its approvals arrive, then shows the ca
     h.releaseApprovals();
     await until(() => cards() > 0);
     assert.match(chatText(), /please run the deploy/);
+    assert.match(document.querySelector(".ac-card details")?.textContent ?? "", /QUARANTINED_DETAIL_LINE/);
     assert.deepEqual(
       conv.activePendingApprovals().map((a) => a.requestId),
       ["a1"],

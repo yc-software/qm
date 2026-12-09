@@ -1801,9 +1801,10 @@ test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot 
     ];
     assert.equal(await put(grants), 200);
     const t = ambientTenant();
-    const can = await Promise.all([ALICE, BOB, CAROL, DAN].map((u) => p.canAsk(t, u, ada.id)));
+    const canAsk = (u: string, id: string) => p.askableFor(t, u, undefined, { id }).then((rows) => rows.length > 0);
+    const can = await Promise.all([ALICE, BOB, CAROL, DAN].map((u) => canAsk(u, ada.id)));
     assert.deepEqual(
-      [...can, await p.canAsk(t, BOB, priv.id), await p.canAsk(t, BOB, "x")],
+      [...can, await canAsk(BOB, priv.id), await canAsk(BOB, "x")],
       [true, true, true, false, false, false],
     );
     const got = await p.askableFor(t, BOB);
@@ -1857,7 +1858,7 @@ test("ask-only access satisfies canAsk/askableFor with minimal metadata, cannot 
     assert.equal(await put([owner, { scopeId: org, role: "ask" }]), 200);
     assert.equal(await put([owner, { scopeId: org, role: "read" }]), 409);
     assert.equal(await put([owner]), 200);
-    assert.deepEqual([await p.canAsk(t, CAROL, ada.id), await p.askableFor(t, CAROL)], [false, []]);
+    assert.deepEqual([await canAsk(CAROL, ada.id), await p.askableFor(t, CAROL)], [false, []]);
   } finally {
     srv.close();
   }

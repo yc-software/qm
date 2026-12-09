@@ -5,8 +5,7 @@ import { foldPrincipalId, hasAllPeople, samePerson } from "../directory/person.t
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { RunStore } from "../runs/run-store.ts";
-import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
-import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { redactApprovalText } from "../core/orchestrator/approvals.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import {
   botReplyAudienceError,
@@ -20,12 +19,12 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { resolveInternalRoomAudience, SESSION_MESSAGE_DEPTH_CAP, storedContext } from "../sessions/session-syscalls.ts";
 import { wakeBotSession } from "../sessions/subagent-mail.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { isSharedScope, isSystemActor, scopeId, type Principal, type ScopeId, type Session } from "../types.ts";
+import { isSharedScope, scopeId, type Principal, type ScopeId, type Session } from "../types.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { flatText, snippet } from "../util/text.ts";
-import type { PersonaService } from "./persona-service.ts";
+import { sharedRoomPersonaScopes, type PersonaService } from "./persona-service.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { PersonaSummary } from "./persona-store.ts";
 
@@ -83,10 +82,7 @@ export interface BotExchangeDeps {
   >;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
   orgScope: ScopeId;
-  personas: Pick<
-    PersonaService,
-    "askableFor" | "hasAskable" | "canAsk" | "role" | "roles" | "ownersFor" | "activeOwners"
-  >;
+  personas: Pick<PersonaService, "askableFor" | "hasAskable" | "role" | "roles" | "ownersFor" | "activeOwners">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   advisoryLock: AdvisoryLock;
   maxAttempts: number;
@@ -166,8 +162,61 @@ function sourcesReadInTurn(items: readonly Item[]): string[] {
   return [...seen];
 }
 
+function isHexStr(value: string, lowerOnly = false): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    const ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (!lowerOnly && c >= 65 && c <= 70);
+    if (!ok) return false;
+  }
+  return value.length > 0;
+}
+
+function isBenignId(token: string): boolean {
+  if (token.length === 40) return isHexStr(token, true);
+  return (
+    token.length === 36 &&
+    token[8] === "-" &&
+    token[13] === "-" &&
+    token[18] === "-" &&
+    token[23] === "-" &&
+    isHexStr(token.slice(0, 8)) &&
+    isHexStr(token.slice(9, 13)) &&
+    isHexStr(token.slice(14, 18)) &&
+    isHexStr(token.slice(19, 23)) &&
+    isHexStr(token.slice(24))
+  );
+}
+
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95
+  );
+}
+
+function maskBenignIds(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (!isWordChar(text.charCodeAt(i))) {
+      out += text[i++];
+      continue;
+    }
+    let j = i;
+    while (j < text.length && isWordChar(text.charCodeAt(j))) j++;
+    const token = text.slice(i, j);
+    out += isBenignId(token) ? "0" : token;
+    i = j;
+  }
+  return out;
+}
+
 function hasSecretMismatch(text: string): boolean {
-  return redactCommandSecrets(redactSecrets(text)) !== text;
+  const normalized = maskBenignIds(text);
+  return redactApprovalText(normalized) !== normalized;
 }
 
 function ownersInSession(owners: readonly string[], people: readonly string[]): string[] {
@@ -308,7 +357,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
 
       const sharedOnlyScopes = (scope: ScopeId, principalId: string, botActor?: boolean): ScopeId[] | undefined =>
         isSharedScope(scope)
-          ? [scope, ...(!isSystemActor(principalId) && !botActor ? [deps.orgScope] : [])]
+          ? sharedRoomPersonaScopes(scope, deps.orgScope, principalId, { internalRoom: true, botActor })
           : undefined;
 
       const discoveryScopes = (inOwnPrivate: boolean): ScopeId[] | undefined => {
@@ -358,13 +407,13 @@ export function createBotExchange(deps: BotExchangeDeps) {
         if (ask.answeredAt) return { ok: false, message: "That bot question was already answered." };
         const role = await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId);
         if (!role) return { ok: false, message: "You do not have access to answer for that bot." };
-        const stillAskable = await deps.personas.canAsk(
-          binding.tenant,
-          ask.callerActorId,
-          ask.targetPersonaId,
-          ask.callerScopeId,
-          sharedOnlyScopes(ask.callerScopeId, ask.callerActorId),
-        );
+        const stillAskable =
+          (
+            await deps.personas.askableFor(binding.tenant, ask.callerActorId, ask.callerScopeId, {
+              id: ask.targetPersonaId,
+              onlyScopes: sharedOnlyScopes(ask.callerScopeId, ask.callerActorId, ask.callerBotActor),
+            })
+          ).length > 0;
         if (!stillAskable) return { ok: false, message: "Access revoked: the requester can no longer ask this bot." };
         const [access, liveTarget] = await Promise.all([
           evaluateAskAccess(ask, binding.session),
@@ -485,18 +534,17 @@ export function createBotExchange(deps: BotExchangeDeps) {
 
       return {
         async list() {
-          const liveAudience = await resolveLiveAudience();
-          if (!liveAudience) return { bots: [], pendingAsks: [] };
-          const [bots, rawAsks] = await Promise.all([
-            deps.personas.askableFor(
-              binding.tenant,
-              actorId,
-              binding.scopeId,
-              discoveryScopes(liveAudience.inOwnPrivate),
-            ),
+          const [liveAudience, rawAsks] = await Promise.all([
+            resolveLiveAudience(),
             deps.mailbox.unansweredBotAsks(binding.session.id),
           ]);
-          const asks = await filterVisibleAsks(rawAsks, liveAudience);
+          if (!liveAudience) return { bots: [], pendingAsks: [] };
+          const [bots, asks] = await Promise.all([
+            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId, {
+              onlyScopes: discoveryScopes(liveAudience.inOwnPrivate),
+            }),
+            filterVisibleAsks(rawAsks, liveAudience),
+          ]);
           return {
             bots,
             pendingAsks: asks.map((ask) => ({
@@ -532,12 +580,9 @@ export function createBotExchange(deps: BotExchangeDeps) {
           const audience = await resolveLiveAudience();
           if (!audience) return { ok: false, message: "Only internal conversations can ask other bots." };
           const messageDepth = (binding.request.sessionMessageDepth ?? 0) + 1;
-          const askable = await deps.personas.askableFor(
-            binding.tenant,
-            actorId,
-            binding.scopeId,
-            discoveryScopes(audience.inOwnPrivate),
-          );
+          const askable = await deps.personas.askableFor(binding.tenant, actorId, binding.scopeId, {
+            onlyScopes: discoveryScopes(audience.inOwnPrivate),
+          });
           const lower = targetQuery.toLowerCase();
           const byId = askable.find((entry) => entry.id === targetQuery);
           const byName = byId ? [] : askable.filter((entry) => entry.name.toLowerCase() === lower);
@@ -572,6 +617,12 @@ export function createBotExchange(deps: BotExchangeDeps) {
           const { session: targetSession, sharedEligible: sharedAccess, targetPeople } = resolvedTarget;
           if (targetSession.id === binding.session.id)
             return { ok: false, message: "You are already in this bot's pinned chat." };
+          if (!sharedAccess && hasSecretMismatch(question))
+            return {
+              ok: false,
+              message:
+                "Question blocked: it contains secret-shaped text. Remove credentials, keys, or tokens before asking another bot.",
+            };
           const askCallerLabel =
             !sharedAccess && (audience.inOwnPrivate || !isSharedScope(binding.scopeId)) ? "private chat" : callerTitle;
           const askId = `ask-${randomBytes(8).toString("hex")}`;
@@ -582,6 +633,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
             callerLabel: askCallerLabel,
             callerActorId: actorId,
             callerActorName: actorName,
+            ...(binding.request.botActor ? { callerBotActor: true as const } : {}),
             callerAudienceIds,
             ...(!audience.inOwnPrivate ? { callerSharedChat: true } : {}),
             ...(audience.publicRoom ? { callerPublicRoom: true } : {}),

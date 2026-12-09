@@ -4,7 +4,8 @@ import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../../util/errors.ts";
-import { redactCommand, redactCommandSecrets } from "../../sandbox/exec-process-session.ts";
+import { redactApprovalText } from "../../core/orchestrator/approvals.ts";
+import { redactCommand } from "../../sandbox/exec-process-session.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isObj } from "../../util/objects.ts";
 import { withAbort } from "../../util/async.ts";
@@ -166,7 +167,7 @@ function keyedApprovalBlockedText(reason: string, callKey: string): string {
 }
 
 export function approvalCallText(label: string, params: unknown): string {
-  return `${label} ${redactCommandSecrets(redactSecrets(canonicalJson(params ?? {})))}`;
+  return `${label} ${redactApprovalText(canonicalJson(params ?? {}))}`;
 }
 
 export function withToolApprovalGate(

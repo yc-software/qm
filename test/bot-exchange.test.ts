@@ -12,6 +12,7 @@ import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.
 import { runApprovedToolCall, type BridgedTool } from "../src/agent/turn-support.ts";
 import type { Agent, AgentTurnInput, AgentTurnResult } from "../src/agent/agent.ts";
 import type { PersonaResult } from "../src/personas/persona-service.ts";
+import { botsTool } from "../src/agent/agent-tools/bots.ts";
 import { approvalMessage } from "../src/slack/approval-cards.ts";
 import { orgId } from "../src/config.ts";
 import { foldPrincipalId } from "../src/directory/person.ts";
@@ -300,7 +301,19 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     const roomList = await call("bots", { action: "list" });
     assert.match(roomList.text, /Finance Bot/);
     assert.doesNotMatch(roomList.text, /QA Bot/);
-    const res = await call("bots", { action: "ask", bot: "Finance Bot", question: "What is our Q4 runway?" });
+    const badAskSecret = await call("bots", {
+      action: "ask",
+      bot: "Finance Bot",
+      question: "Check sk-live-secret-1234567890",
+    });
+    assert.equal(badAskSecret.isError, true);
+    assert.match(badAskSecret.text, /Question blocked/);
+    const res = await call("bots", {
+      action: "ask",
+      bot: "Finance Bot",
+      question:
+        "What is our Q4 runway (commit 9f2c4e1a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e, ref 550e8400-e29b-41d4-a716-446655440000)?",
+    });
     assert.equal(res.isError, false, res.text);
     assert.match(res.text, /notified its owner/);
     crossAskId = /askId: (ask-[a-f0-9]+)/.exec(res.text)?.[1] ?? "";
@@ -316,7 +329,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   });
   assert.equal((await built.runs.inFlightForThread(dmRef(BOB, "fin-pin"))).length, 0);
 
-  const longAnswer = `Q4 runway is 18 months (commit 9f2c4e1a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e, id 550e8400-e29b-41d4-a716-446655440000). ${"Detailed budget summary line. ".repeat(26)}END_VERBATIM`;
+  const longAnswer = `Q4 runway is 18 months. ${"Detailed budget summary line. ".repeat(26)}END_VERBATIM`;
   assert.ok(longAnswer.length > 700);
   let sawPendingNote = "";
   handler = async ({ turn, call }) => {
@@ -829,6 +842,49 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   });
   assert.doesNotMatch(afterRejectList, new RegExp(toctouAskId));
 
+  await setSalesMembers([ALICE, CAROL]);
+  let botRoomAskId = "";
+  handler = async ({ call }) => {
+    const r = await call("bots", { action: "ask", bot: fin.id, question: "Bot room check?" });
+    assert.equal(r.isError, false, r.text);
+    botRoomAskId = /askId: (ask-[a-f0-9]+)/.exec(r.text)?.[1] ?? "";
+    return "bot room asked";
+  };
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: ALICE }, workspace: "T1", audience: "internal" },
+    actor: { externalId: ALICE, displayName: "Alice" },
+    botActor: true,
+    conversation: salesConv,
+    text: "bot room ask",
+  });
+  assert.ok(botRoomAskId);
+  ok(
+    await personas.setAccess(BOB, fin.id, [
+      { scopeId: ps(BOB), role: "owner" },
+      { scopeId: scopeId("org", orgId()), role: "ask" },
+    ]),
+  );
+  let botRevokedErr = "";
+  handler = async ({ call }) => {
+    botRevokedErr = (await call("bots", { action: "reply", askId: botRoomAskId, text: "Should fail." })).text;
+    return "bot revoked";
+  };
+  await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "fin-pin"),
+    personaId: fin.id,
+    text: "reply revoked bot room ask",
+  });
+  assert.match(botRevokedErr, /Access revoked/);
+  ok(
+    await personas.setAccess(BOB, fin.id, [
+      { scopeId: ps(BOB), role: "owner" },
+      { scopeId: ps(ALICE), role: "ask" },
+    ]),
+  );
+
   const teamBot = ok(
     await personas.create(BOB, {
       name: "Board Bot",
@@ -1005,4 +1061,36 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     text: "depth cap",
   });
   assert.match(depthErr, /8 bot or conversation hops/);
+
+  const unscreenedTool = botsTool({
+    ref: {
+      current: {
+        botExchange: {
+          list: async () => ({
+            bots: [],
+            pendingAsks: [
+              { askId: "ask-u1", from: "Alice", audience: "private chat", question: "Safe?", crossOwner: true },
+            ],
+          }),
+          turnState: async () => ({ attach: true, pendingNote: "" }),
+          ask: async () => ({ ok: false, message: "" }),
+          decline: async () => ({ ok: false, message: "" }),
+          reply: async () => ({ ok: false, message: "" }),
+          replyApproval: async () => null,
+        },
+      },
+      screenToolResult: async () => ({ outcome: "unscreened" }),
+    } as any,
+    recordCall: async () => {},
+    recordResult: async (_id: string, _s: unknown, ret: unknown) => ret,
+  } as any);
+  const unscreenedOut = await unscreenedTool.execute(
+    "c1",
+    { action: "list" },
+    undefined as any,
+    undefined as any,
+    undefined as any,
+  );
+  assert.match((unscreenedOut.content[0] as { text: string }).text, /pending bot question/i);
+  assert.match((unscreenedOut.content[0] as { text: string }).text, /NOT security-screened/);
 });

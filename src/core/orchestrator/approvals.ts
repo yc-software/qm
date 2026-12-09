@@ -75,8 +75,12 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
   };
 }
 
+export function redactApprovalText(value: string): string {
+  return redactCommandSecrets(redactSecrets(value));
+}
+
 function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
+  if (typeof value === "string") return redactApprovalText(value);
   if (Array.isArray(value)) return value.map(redactedValue);
   if (value && typeof value === "object")
     return Object.fromEntries(

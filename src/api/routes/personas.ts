@@ -6,14 +6,14 @@ import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { useGrants } from "../../personas/persona-schema.ts";
-import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
+import { ownPersonaId, sharedRoomPersonaScopes, type PersonaResult } from "../../personas/persona-service.ts";
 import type { Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
 import type { Cron } from "../../triggers/types.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
-import { isSharedScope, isSystemActor, parseScopeId, scopeId, type ScopeId } from "../../types.ts";
+import { isSharedScope, parseScopeId, scopeId, type ScopeId } from "../../types.ts";
 import { actionApproved } from "../action-approval.ts";
 import { viewerScopeLabels } from "./directory.ts";
 
@@ -94,10 +94,10 @@ async function resolvePersonaReadScope(ctx: ApiCtx, principalId: string): Promis
     return { inOwnPrivate: false, internalRoom: false, roomScope, onlyScopes: [] };
   }
   const { internalRoom } = await ctx.app.roomAudience(ctx.capability);
-  const onlyScopes: ScopeId[] = [roomScope];
-  if (internalRoom && !isSystemActor(principalId) && ctx.capability.botActor !== true) {
-    onlyScopes.push(orgScope(ctx.deps));
-  }
+  const onlyScopes = sharedRoomPersonaScopes(roomScope, orgScope(ctx.deps), principalId, {
+    internalRoom,
+    botActor: ctx.capability.botActor === true,
+  });
   return { inOwnPrivate: false, internalRoom, roomScope, onlyScopes };
 }
 
