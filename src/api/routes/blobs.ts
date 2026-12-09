@@ -11,7 +11,7 @@ import {
   MAX_STAGE_BLOB_BYTES,
 } from "../../persistence/blob-transfer.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
-import { tenantOf, usesBrowserSession } from "./route.ts";
+import { tenantOf } from "./route.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
 import { extendBodyDeadline, headerValue, sendJson, verifyOrReject } from "../http.ts";
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
@@ -128,7 +128,7 @@ export function browserUploadFields(ctx: ApiCtx): { name: string; mimetype: stri
 
 export async function stageBrowserUpload(ctx: ApiCtx): Promise<BlobInfo | null> {
   const { req, res, url } = ctx;
-  if (!usesBrowserSession(req, { browser: true })) {
+  if (!ctx.userCredential) {
     sendJson(res, 401, { error: "unauthorized", message: "a sign-in session for this organization is required" });
     return null;
   }

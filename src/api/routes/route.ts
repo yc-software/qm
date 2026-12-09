@@ -39,6 +39,7 @@ export interface ApiCtx extends BaseCtx {
   body: unknown;
   capability: CapabilityClaims | null;
   actor?: PortalIdentity | null;
+  userCredential?: "cookie" | "personal-token";
 }
 
 export interface KeyedTenant {
@@ -94,11 +95,12 @@ export async function run<C extends BaseCtx>(route: Route<C>, params: Record<str
   await withModelRequestContext(ctx.capability ?? {}, () => route.handle(ctx));
 }
 
-export function usesBrowserSession(req: IncomingMessage, route: Pick<Route, "browser"> | undefined): boolean {
-  return (
-    route?.browser !== undefined &&
-    req.headers[CAPABILITY_HEADER] === undefined &&
-    req.headers["x-signature"] === undefined &&
-    (hasPersonalToken(req) || readCookie(req.headers.cookie, "portal_session") !== null)
-  );
+export function userApiCredential(
+  req: IncomingMessage,
+  route: Pick<Route, "browser"> | undefined,
+): ApiCtx["userCredential"] {
+  if (!route?.browser || req.headers[CAPABILITY_HEADER] !== undefined || req.headers["x-signature"] !== undefined)
+    return undefined;
+  if (hasPersonalToken(req)) return "personal-token";
+  return readCookie(req.headers.cookie, "portal_session") !== null ? "cookie" : undefined;
 }

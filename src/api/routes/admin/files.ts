@@ -6,7 +6,6 @@ import { contentDispositionAttachment, contentTypeWithUtf8Charset, sendJson } fr
 import { relayStream } from "../../../../plugins/chassis/src/http.ts";
 import { audit, authorizeAdmin, requireScopedAdmin } from "../shared.ts";
 import { browserUploadFields, stageBrowserUpload } from "../blobs.ts";
-import { usesBrowserSession } from "../route.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { discoverScopes, FILES_PAGE_SIZE } from "./common.ts";
 
@@ -129,7 +128,7 @@ export async function uploadAdminFile(ctx: ApiCtx): Promise<void> {
   const authz = await requireScopedAdmin(ctx);
   if (!authz) return;
   const { actor, scope } = authz;
-  const streamed = usesBrowserSession(ctx.req, { browser: "self" });
+  const streamed = ctx.userCredential;
   const staged = streamed ? await stageBrowserUpload(ctx) : null;
   if (streamed && !staged) return;
   const b = (staged ? { blobId: staged.blobId, ...browserUploadFields(ctx) } : body) as {

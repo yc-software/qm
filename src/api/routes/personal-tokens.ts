@@ -1,11 +1,10 @@
-import { hasPersonalToken } from "../../auth/personal-access-token.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj } from "./shared.ts";
-import { type ApiCtx, type Route, tenantOf, usesBrowserSession } from "./route.ts";
+import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { personalScope } from "../../types.ts";
 
 async function manage(ctx: ApiCtx) {
-  const { actor, deps, res, req, method, body } = ctx;
+  const { actor, deps, res, method, body } = ctx;
   if (!actor || actor.imp || !deps.portalSession || !deps.personalTokens)
     return sendJson(res, 403, { error: "forbidden" });
   const t = tenantOf(ctx);
@@ -18,8 +17,7 @@ async function manage(ctx: ApiCtx) {
     audit(ctx, { principalId: user, action: "personal_token.revoke", resource: id, scopeLabel: personalScope(user) });
     return sendJson(res, 200, { ok: true });
   }
-  if (hasPersonalToken(req) || !usesBrowserSession(req, { browser: "self" }))
-    return sendJson(res, 403, { error: "interactive_sign_in_required" });
+  if (ctx.userCredential !== "cookie") return sendJson(res, 403, { error: "interactive_sign_in_required" });
   const name = isObj(body) && typeof body.name === "string" ? body.name.trim() : "";
   const expiresAt = new Date(isObj(body) && typeof body.expiresAt === "string" ? body.expiresAt : NaN);
   if (!name || !(expiresAt.getTime() > Date.now()))

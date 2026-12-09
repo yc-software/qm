@@ -17,7 +17,7 @@ import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
-import { type ApiCtx, type Route, tenantOf, usesBrowserSession } from "./route.ts";
+import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 
 type WebConversation = TurnRequest["conversation"];
 type Refusal = { error: string; message: string };
@@ -212,8 +212,8 @@ async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string)
   if (
     ctx.actor?.imp ||
     ctx.capability ||
-    !usesBrowserSession(ctx.req, { browser: true }) ||
-    !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? ""))
+    !ctx.userCredential ||
+    (ctx.userCredential === "cookie" && !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? "")))
   )
     return false;
   const session = await ctx.deps.sessions.getByThread(threadRef);
