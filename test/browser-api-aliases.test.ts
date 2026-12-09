@@ -255,14 +255,21 @@ test("the public front door hands every browser request to core in-process", asy
     JSON.stringify({ name: "Local client", expiresAt: new Date(Date.now() + 86400000).toISOString() }),
   );
   assert.equal(created.status, 201);
-  const { id, token } = await created.json();
+  const { id, token } = (await created.json()) as { id: string; token: string };
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
   const call = (path: string, init: RequestInit = {}) => fetch(`${publicWebUrl}/api/${path}`, { headers, ...init });
   const listing = await call("personal-tokens");
   assert.equal(listing.status, 200);
-  assert.deepEqual(Object.keys((await listing.json()).tokens[0]).sort(), ["expiresAt", "id", "name"]);
+  assert.deepEqual(Object.keys(((await listing.json()) as { tokens: object[] }).tokens[0]!).sort(), [
+    "expiresAt",
+    "id",
+    "name",
+  ]);
+  const me = await fetch(`${publicWebUrl}/me`, { headers });
+  assert.equal(me.status, 200);
+  assert.equal(((await me.json()) as { user: string }).user, "alice");
   const turn = await call("turn", { method: "POST", body: JSON.stringify({ text: "Hello" }) });
-  const result = await turn.json();
+  const result = (await turn.json()) as { runId: string };
   assert.equal(turn.status, 202, JSON.stringify(result));
   const { runId } = result;
   const events = await call(`runs/${runId}/events`, { signal: AbortSignal.timeout(15000) });

@@ -31,7 +31,7 @@ export async function startFrontDoor(
     core: {
       serves: (method, pathname) => apiAlias(method, pathname) !== null,
       personalTokenRequest: (req, method, pathname) =>
-        hasPersonalToken(req) && pathname.startsWith("/api/") && apiAlias(method, pathname) !== null,
+        hasPersonalToken(req) && apiAlias(method, pathname, true) !== null,
       handle: (req, res) => void core.emit("request", req, res),
       shell: (req, res) => {
         const tenant = sessionCookieTenant(req, secret, sessionLifetime(env).max) ?? bootTenant();

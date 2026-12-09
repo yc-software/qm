@@ -236,7 +236,7 @@ const aliasMatchers = [...API_ALIASES].map(([key, target]) => {
   return { method, path: compilePath(path), target: target.split("/") };
 });
 
-export function apiAlias(method: string, pathname: string): string | null {
+export function apiAlias(method: string, pathname: string, authenticatedOnly = false): string | null {
   for (const alias of aliasMatchers) {
     const params: Record<string, string> = {};
     if (alias.method !== method || !alias.path.test(method, pathname, params)) continue;
@@ -244,7 +244,7 @@ export function apiAlias(method: string, pathname: string): string | null {
       .map((seg) => (seg.startsWith(":") ? encodeURIComponent(params[seg.slice(1)]!) : seg))
       .join("/");
     const route = findRoute(apiRoutes, method, target)?.route;
-    return route?.browser || route?.auth === "public" ? target : null;
+    return route?.auth === "public" ? (authenticatedOnly ? null : target) : route?.browser ? target : null;
   }
   return null;
 }
