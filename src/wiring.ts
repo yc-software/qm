@@ -2475,6 +2475,7 @@ export function buildApp(
     monitors,
   };
   const appDeps: AppDeps = {
+    ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
     settleTreeWakes: (root, botRunsOnly) => settleTreeWakes(subagentMail, root, botRunsOnly),
