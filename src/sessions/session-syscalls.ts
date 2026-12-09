@@ -1097,7 +1097,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 )
                   throw new Error("Bots are unavailable here.");
                 const actor = worn ? scopeActor(scopeId("persona", worn)) : binding.request.actor.id;
-                const bots = (await deps.personas?.summaries(binding.tenant, actor, binding.scopeId)) ?? [];
+                const bots =
+                  (await deps.personas?.summaries(binding.tenant, actor, worn ? undefined : binding.scopeId)) ?? [];
                 const ref = input.persona.trim();
                 const named = bots.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
                 personaId =

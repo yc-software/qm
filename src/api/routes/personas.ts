@@ -264,6 +264,7 @@ async function credentialExposureWarning(
   services: readonly string[],
   allOwn = true,
 ): Promise<string | null> {
+  const includesBots = scopes.some((scope) => parseScopeId(scope).kind === "persona");
   let hasOrg = false;
   const channelRefs: string[] = [];
   for (const scope of scopes) {
@@ -290,16 +291,18 @@ async function credentialExposureWarning(
       if (ch.isPrivate !== true) publicChannels.push(label);
     }
   }
-  if (!hasOrg && !publicChannels.length && !externalChannels.length && !unknownChannels.length) return null;
+  if (!includesBots && !hasOrg && !publicChannels.length && !externalChannels.length && !unknownChannels.length)
+    return null;
   const branding = await resolveBranding(ctx.deps.config, orgScope(ctx.deps), ctx.deps.brandingDefault);
   const org = branding.orgName?.trim() || "your organization";
   const fmt = new Intl.ListFormat("en", { type: "conjunction" });
   const uniqueServices = [...new Set(services)];
   const ownerPrefix = allOwn ? "your" : "the attached";
   const credPhrase = `${ownerPrefix} ${fmt.format(uniqueServices)} ${uniqueServices.length === 1 ? "credential" : "credentials"}`;
-  if (!hasOrg && !externalChannels.length && !unknownChannels.length)
+  if (!includesBots && !hasOrg && !externalChannels.length && !unknownChannels.length)
     return `Anyone in ${org} can join ${fmt.format(publicChannels)} and use ${credPhrase} through ${botName}.`;
   const audiences: string[] = [];
+  if (includesBots) audiences.push("anyone who can use the bots you share this with, now or later");
   if (hasOrg) audiences.push(`anyone in ${org}`);
   else if (publicChannels.length) audiences.push(`anyone in ${org} who joins ${fmt.format(publicChannels)}`);
   if (externalChannels.length) audiences.push(`people outside ${org} in ${fmt.format(externalChannels)}`);

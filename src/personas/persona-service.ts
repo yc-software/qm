@@ -232,10 +232,12 @@ export function createPersonaService(deps: {
   ): Promise<ScopeId[]> {
     const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
     const bot = ownPersonaId(principalId);
-    if (bot) return !onlyScopes || onlyScopes.includes(personaScope(bot)) ? [personaScope(bot)] : [];
-    if (onlyScopes) return onlyScopes.filter((s) => isSharedScope(s) || (s === deps.orgScope && activePerson));
+    const botScope = bot && personaScope(bot);
+    if (onlyScopes)
+      return onlyScopes.filter((s) => s === botScope || isSharedScope(s) || (s === deps.orgScope && activePerson));
     const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
     return [
+      ...(botScope ? [botScope] : []),
       ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
       ...(activePerson ? [deps.orgScope] : []),
       ...teams.map((team) => scopeId("team", team.id)),
@@ -512,7 +514,8 @@ export function createPersonaService(deps: {
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope, via = []) {
       for (const id of via) {
-        if (!(await role(actorId, id, contextScope))) return "The calling bot no longer has access.";
+        if (!(await role(actorId, id, ownPersonaId(actorId) ? undefined : contextScope)))
+          return "The calling bot no longer has access.";
         actorId = scopeActor(personaScope(id));
       }
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
@@ -524,7 +527,7 @@ export function createPersonaService(deps: {
       if (!personaId) return PERSONAS_HINT;
       const persona = await store.get(personaId);
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
-      if (!own && !(await role(actorId, personaId, contextScope)))
+      if (!own && !(await role(actorId, personaId, via.length ? undefined : contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
       const app = (await deps.hasApp?.(personaId)) ? personaSlackAccount(personaId) : undefined;
       return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };

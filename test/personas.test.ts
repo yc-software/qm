@@ -1447,6 +1447,14 @@ test("public Slack channel or org share with an attached personal credential req
     });
     assert.equal(privOk.status, 200);
 
+    const botShare = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
+      principalId: ALICE,
+      access: [
+        { scopeId: `personal:${ALICE}`, role: "owner" },
+        { scopeId: `persona:${publicBot.id}`, role: "read" },
+      ],
+    });
+    assert.equal(botShare.json.error, "confirm_credential_exposure");
     const unknownPrivacyBlocked = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
       principalId: ALICE,
       access: [
