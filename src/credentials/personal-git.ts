@@ -1,10 +1,11 @@
-import { parse } from "yaml";
+import { parseDocument } from "yaml";
 import { samePerson } from "../directory/person.ts";
 import { personalScope } from "../types.ts";
 import {
   credentialHandle,
   isValidCredentialSlug,
   type Keychain,
+  KeychainError,
   type KeychainCredential,
   type MaterializedCred,
   type ServiceCredentialReader,
@@ -38,7 +39,11 @@ export function personalGitRemote(
 function personalGitSecret(materialized: MaterializedCred, envKey: string | undefined): string | undefined {
   if (materialized.kind === "env") return materialized.env.find((entry) => entry.key === envKey)?.value;
   const login = materialized.files.find((file) => file.path.endsWith(GH_LOGIN_FILE));
-  const hosts: unknown = login && parse(Buffer.from(login.contentBase64, "base64").toString("utf8"));
+  if (!login) return undefined;
+  const doc = parseDocument(Buffer.from(login.contentBase64, "base64").toString("utf8"), { prettyErrors: false });
+  if (doc.errors.length)
+    throw new KeychainError(422, `gh login hosts.yml is not valid YAML (${doc.errors.map((e) => e.code).join(", ")})`);
+  const hosts: unknown = doc.toJS();
   const token = (hosts as Record<string, { oauth_token?: unknown } | undefined> | null)?.[GITHUB.host]?.oauth_token;
   return typeof token === "string" && token ? token : undefined;
 }

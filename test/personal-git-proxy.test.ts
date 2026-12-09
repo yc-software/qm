@@ -166,6 +166,16 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
   assert.equal(await broker("GET", "https://api.github.com/user", undefined, ghLogin, loginClaims), 200);
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) }), ghLogin, loginClaims), 403);
+  const broken = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "gh",
+      target: ".config/gh/hosts.yml",
+      secret: "github.com:\n  oauth_token: gho-dup-a\n  oauth_token: gho-dup-b\n",
+    }),
+  );
+  const brokenClaims = { ...loginClaims, credentials: [broken] };
+  assert.equal(await broker("GET", "https://api.github.com/user", undefined, broken, brokenClaims), 422);
   assert.deepEqual(fetched, [
     "GET https://api.github.com/user Bearer ghp-owner-token",
     "GET https://api.github.com/user Bearer gho-login-token",
