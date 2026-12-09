@@ -20,6 +20,18 @@
       "com.apple.finder",
       "Changing folders or switching view modes changes the item layout. Observe the new view before selecting file or folder targets.",
     ],
+    [
+      "com.googlecode.iterm2",
+      "setValue fails on terminal grids and paste cannot confirm readback in terminals (do not retry paste); use typeText instead. AXTextArea truncates long scrollback, so use getScreenshot() to verify recent output at the bottom of the window.",
+    ],
+    [
+      "com.apple.Terminal",
+      "setValue fails on terminal grids and paste cannot confirm readback in terminals (do not retry paste); use typeText instead.",
+    ],
+    [
+      "com.mitchellh.ghostty",
+      "setValue fails on terminal grids and paste cannot confirm readback in terminals (do not retry paste); use typeText instead.",
+    ],
   ]);
   const notedApps = new Set();
   const observedWindows = new Map();
@@ -469,6 +481,12 @@ app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the m
 Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
 raise the window. Use real clicks, keyboard input or raise() only when those cannot do the job, and tell the person first.
+
+Spaces & visibility: listApps(), getMenuBar(), pressMenuItem(), and reading a window's AX tree (when macOS exposes it)
+work in the background. QM's helper currently blocks actions and screenshots on windows outside the active macOS Space
+(errors say the window is "not visible on the current Space" or "changed or moved"); this is a current QM helper limit
+rather than a general macOS prohibition, so report it accurately if you hit it and ask the person to bring the window to
+the active Space.
 
 Observe the intended app before acting and use targets from its current state. Actions return after input is sent and
 confirm the requested outcome only when given expect. Otherwise observe to verify each meaningful change, and stop once

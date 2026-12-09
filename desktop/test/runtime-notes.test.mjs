@@ -39,6 +39,12 @@ test("app notes emit once per bundle across App objects and output drains", asyn
   assert.doesNotMatch(window.__drain().text, /App usage notes/);
   await window.computer.getApp("notion.id");
   assert.match(window.__drain().text, /App usage notes \(notion\.id\)/);
+  await window.computer.getApp("com.googlecode.iterm2");
+  assert.match(window.__drain().text, /App usage notes \(com\.googlecode\.iterm2\)/);
+  await window.computer.getApp("com.apple.Terminal");
+  assert.match(window.__drain().text, /App usage notes \(com\.apple\.Terminal\)/);
+  await window.computer.getApp("com.mitchellh.ghostty");
+  assert.match(window.__drain().text, /App usage notes \(com\.mitchellh\.ghostty\)/);
 });
 
 test("silent observations do not consume an app's one-time notes", async () => {
