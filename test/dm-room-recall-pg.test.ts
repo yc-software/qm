@@ -187,10 +187,8 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     INSERT INTO session_shares(id,json) VALUES ('tok-s','{"token":"tok-s","sessionId":"s-shared","audience":"internal"}'::jsonb);
   `);
 
-  let readable = true;
-  const personas = {
-    summaries: async () => (readable ? ["ops", "other"].map((id) => ({ id, name: id, description: "" })) : []),
-  };
+  let readable = ["ops", "other"];
+  const personas = { summaries: async () => readable.map((id) => ({ id, name: id, description: "" })) };
   await f.seed(
     `INSERT INTO project_bot_map(project_id,bot_id,action) VALUES ('old-ops','ops','create');
     INSERT INTO memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES
@@ -200,10 +198,12 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   const botDm = (await f.runTurn(f.pgMemory, "yard", { personas })).ctx;
   assert.match((await botDm.readMemory("persona:ops")) ?? "", /CPERS_PERSONA_NOTE/);
   assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+  assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /OTHER_SOURCE/);
+  readable = ["ops"];
   assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /OTHER_SOURCE/);
   const shared = (await f.runTurn(f.pgMemory, "yard", { personas }, { sid: "s-shared" })).ctx;
   assert.equal(await shared.readMemory("persona:ops"), null);
-  readable = false;
+  readable = [];
   assert.equal(await botDm.readMemory("persona:ops"), null);
   assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
 
