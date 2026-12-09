@@ -11,7 +11,8 @@ import { createServer } from "../src/api/server.ts";
 import { buildApp, testCore, takeSignals } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import type { Principal, TurnRequest, TurnResult } from "../src/types.ts";
+import type { PendingApprovalRecord, Principal, TurnRequest, TurnResult } from "../src/types.ts";
+import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { testTenant } from "./support/test-tenant.ts";
@@ -1044,6 +1045,20 @@ test("web: a shared-chat member can resolve their own approval in another member
   );
   assert.equal(approved.status, 202);
   assert.ok(((await approved.json()) as { runId?: string }).runId);
+});
+
+test("web: approving a Slack card resumes it with the card's Slack source", async () => {
+  const surfaceOrigin = slackSurfaceOrigin({ accountId: "default", teamId: "T1", userId: "U1" });
+  const conversation = { kind: "dm" as const, threadRef: "D1:slack-card", audience: [] };
+  const actor = { externalId: "slack-approver" };
+  const request = { surface: "slack", actor, surfaceOrigin, conversation, text: "go" };
+  assert.equal((await built.app.turn(request)).status, "ok");
+  const sessionId = (await built.sessions.getByThread(conversation.threadRef))!.id;
+  const record = { sessionId, cardTo: "slack-approver", command: "publish", createdAt: Date.now(), request };
+  await built.approvals.put("slack-card", record as PendingApprovalRecord);
+  const init = asUser("slack-approver", { method: "POST", body: JSON.stringify({ approved: true }) });
+  const { runId } = (await (await fetch(`${coreBase}/api/approvals/slack-card`, init)).json()) as { runId: string };
+  assert.deepEqual((await built.runs.get(runId))?.request.surfaceOrigin, surfaceOrigin);
 });
 
 test("run control follows current shared membership while public history requires an active principal", async () => {

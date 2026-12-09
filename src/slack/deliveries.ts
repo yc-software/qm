@@ -39,7 +39,7 @@ import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
-import { slackRetryAfterMs } from "./delivery.ts";
+import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
 const PERMANENT_POST_ERRORS = new Set([
@@ -419,10 +419,11 @@ export function createSlackDeliverer(deps: {
             d.destination.commandApprovalId &&
             (!commandApproval ||
               !requester ||
-              !samePerson(requester, d.destination.target) ||
               d.idempotencyKey !== approvalDeliveryKey(d.destination.commandApprovalId, commandApproval))
           )
             return undefined;
+          const recipient = requester ? await slackUserIdFor(client, d.destination.target) : d.destination.target;
+          if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
           if (commandApproval)
@@ -439,7 +440,7 @@ export function createSlackDeliverer(deps: {
             ]);
           let text = card?.text ?? toSlackMrkdwn(stripReactionDirectives(d.text));
           if (!text.trim() && !d.attachments?.length) return undefined;
-          const channel = await openConversationFor(client, [d.destination.target]);
+          const channel = await openConversationFor(client, [recipient]);
           const threadTs = d.destination.threadTs;
           const footer = await deliveryFooter(d, { channel, threadTs });
           if (!text.trim() && !footer.length && d.attachments?.length) text = "Files attached.";

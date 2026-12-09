@@ -1014,6 +1014,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     recordErrorInBinding(deps.errors, e, error);
   }
 
+  function administersScope(principalId: string, scope: ScopeId): Promise<boolean> {
+    return deps.admin.canAdminister(ambientTenant(), deps.identity.classify(principalId), scope);
+  }
+
   async function canManageSkill(
     skill: Pick<Skill, "id" | "scopeId" | "createdBy">,
     principalId: string,
@@ -1434,6 +1438,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     principalManagesArtifactHome,
     rulesForRequest,
     artifactAuthor,
+    administersScope,
     canManageSkill,
     manageableSkills,
     republishIfShared,

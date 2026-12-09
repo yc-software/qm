@@ -17,7 +17,7 @@ import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessi
 import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
-import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { fileArtifactId, artifactPath, fileEtag, type FileArtifact } from "../files/file-artifact-store.ts";
@@ -33,7 +33,13 @@ import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../a
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
-import { waitForNoRunningRun, type Run } from "../runs/run-store.ts";
+import {
+  STOP_RUN_WAIT_MS,
+  stopThreadsRuns,
+  waitForNoRunningRun,
+  waitForNoRunningRuns,
+  type Run,
+} from "../runs/run-store.ts";
 import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
@@ -140,6 +146,7 @@ export function createSessionMethods(
   | "belongsToScope"
   | "belongsToScopes"
   | "isOrgAdmin"
+  | "administersScope"
   | "canManageArtifactHome"
   | "artifactGrantPermission"
   | "getArtifactHome"
@@ -662,13 +669,6 @@ export function createSessionMethods(
       ...workingChildren.get(s.id),
       ...(subagents.has(s.id) ? { subagents: subagents.get(s.id)! } : {}),
     }));
-  }
-
-  async function purgeSession(tenant: Tenant, sessionId: string, threadRef: string): Promise<void> {
-    await deps.promptSnapshots?.delete(sessionId);
-    const deletedRuns = await deps.runs.deleteByThread(tenant, threadRef);
-    if (deletedRuns.length) await deps.runActivity?.deleteForRuns(tenant, deletedRuns);
-    await deps.sessions.deleteSession(sessionId);
   }
 
   return {
@@ -1439,19 +1439,12 @@ export function createSessionMethods(
       const visible = await sessionForViewer(session.id, principalId);
       if (!visible) return { deleted: false, reason: "not_found" };
       await deps.sessions.markEphemeralExpired(tenant, session.id);
-      const active = await deps.runs.inFlightForThread(threadRef);
-      for (const run of active) {
-        if (run.status === "pending") await deps.runs.withdraw(run.id);
-        else if (deps.signals) await deps.signals.send(run.id, { kind: "abort" });
-      }
-      if (active.some((r) => r.status === "running")) {
-        await waitForNoRunningRun(deps.runs, threadRef, 5_000).catch((err: unknown) =>
-          reportFailure("ephemeral.delete.wait", err),
-        );
-      }
-      if ((await deps.runs.inFlightForThread(threadRef)).length) return { deleted: false, reason: "in_flight" };
-      await purgeSession(tenant, session.id, threadRef);
-      return { deleted: true };
+      await stopThreadsRuns(tenant, deps.runs, deps.signals, [threadRef]);
+      await waitForNoRunningRuns(tenant, deps.runs, [threadRef], STOP_RUN_WAIT_MS).catch((err: unknown) =>
+        reportFailure("ephemeral.delete.wait", err),
+      );
+      const { outcome } = await deps.sessions.deleteSessions([session.id], { scopeId: session.scopeId });
+      return outcome === "deleted" ? { deleted: true } : { deleted: false, reason: outcome };
     },
 
     async purgeExpiredEphemeralSessions(cutoffMs, opts) {
@@ -1469,12 +1462,10 @@ export function createSessionMethods(
             if (batch.length) lastId = batch[batch.length - 1]!.id;
             return batch;
           },
-          async (id: string, tenant: Tenant) => {
+          async (id: string) => {
             const session = await deps.sessions.get(id);
             if (!session?.ephemeral) return;
-            if ((await deps.runs.inFlightForThread(session.threadRef)).length) return;
-            await purgeSession(tenant, session.id, session.threadRef);
-            purged++;
+            if (await deps.sessions.deleteSession(session.id)) purged++;
           },
         );
         if (count < batchSize || lastId === afterId) break;
@@ -1491,14 +1482,19 @@ export function createSessionMethods(
       const tree = [...dependents, session];
       if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
       if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
-      for (const s of tree) await purgeSession(tenant, s.id, s.threadRef);
+      const liveDependents = await deps.sessions.dependentsOf(tenant, sessionId);
+      const { outcome } = await deps.sessions.deleteSessions(
+        [...liveDependents, session].map((s) => s.id),
+        { scopeId: session.scopeId },
+      );
+      if (outcome !== "deleted") return outcome;
       h.recordAudit({
         at: Date.now(),
         principalId,
         action: "session.delete",
         resource: sessionId,
         scopeLabel: session.scopeId,
-        detail: `dependents=${dependents.length}`,
+        detail: `dependents=${liveDependents.length}`,
       });
       return "deleted";
     },
@@ -1506,7 +1502,6 @@ export function createSessionMethods(
     async discardSession(sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session) return false;
-      if ((await deps.runs.inFlightForThread(session.threadRef)).length) return false;
       if (!(await deps.sessions.deleteSessionIfEmpty(sessionId))) return false;
       h.recordAudit({
         at: Date.now(),
@@ -1574,9 +1569,8 @@ export function createSessionMethods(
         throw new Error("promote targets the org scope — use share or move for anything narrower");
       if (personAuthority !== true)
         throw new AdminError(403, "promoting a skill org-wide takes a person's own authority");
-      if (!deps.admin) throw new Error("org promotion requires an admin service");
-      const status = await deps.admin.adminStatusOf(ambientTenant(), { id: actorId, type: "internal" });
-      if (!status.isAdmin) throw new AdminError(403, "only an org admin can promote a skill org-wide");
+      if (!(await h.administersScope(actorId, targetScopeId)))
+        throw new AdminError(403, "only an org admin or owner can promote a skill org-wide");
       const promoted = await deps.skills.promote(id, targetScopeId);
       h.recordAudit({
         at: Date.now(),
@@ -1599,6 +1593,8 @@ export function createSessionMethods(
     async isOrgAdmin(principalId) {
       return (await deps.isOrgAdmin?.(principalId)) === true;
     },
+
+    administersScope: h.administersScope,
 
     canManageArtifactHome(homeScopeId, createdBy, principalId) {
       return principalManagesArtifactHome(homeScopeId, createdBy, principalId);
