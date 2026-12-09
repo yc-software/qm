@@ -4,7 +4,8 @@ import { directive, type ElementPart } from "lit/directive.js";
 import { MentionHighlight } from "./mention-highlight";
 import { enterKeyTpl, LISTED_PEOPLE, optionRowTpl } from "./people-results";
 import { mentionToken } from "./mention-wire";
-import { rowForName, searchEmoji, type EmojiRow } from "./emoji-picker";
+import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker";
+import { projectIconTpl } from "./project-icon";
 
 export interface MentionRow {
   key: string;
@@ -125,7 +126,7 @@ class EmojiCompletion extends AsyncDirective {
       }
       return;
     }
-    this.matches = searchEmoji(this.token.query, this.custom).slice(0, 8).map(emojiRow);
+    this.matches = emojiMatches(this.token.query, 8, this.custom).map(emojiRow);
     this.active = 0;
     this.browsed = false;
     if (this.matches.length) this.draw();
@@ -256,7 +257,7 @@ class EmojiCompletion extends AsyncDirective {
 function emojiRow(row: EmojiRow): Row {
   const label = `:${row.n}:`;
   return row.url
-    ? { lead: html`<img src=${row.url} alt="" draggable="false" />`, label, insert: `${label} ` }
+    ? { lead: projectIconTpl({ kind: "image", url: row.url }, 22), label, insert: `${label} ` }
     : { lead: row.c, label, insert: row.c };
 }
 

@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { Shuffle } from "lucide";
 import { api, type ProjectIcon } from "./core-bridge";
-import { EMOJI_ROWS, searchEmoji, type EmojiRow } from "./emoji-picker";
+import { EMOJI_ROWS, filterEmoji, type EmojiRow } from "./emoji-picker";
 import { icon } from "./icons";
 import { errMessage, swallow } from "../../chassis/src/errors";
 
@@ -87,10 +87,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   Flags: "Flags",
 };
 
-function pickerItem(row: EmojiRow): PickerItem {
-  return row.url
-    ? { icon: { kind: "custom", name: row.n }, name: row.n, url: row.url }
-    : { icon: { kind: "emoji", value: row.c }, name: row.n };
+function standardItem(row: EmojiRow): PickerItem {
+  return { icon: { kind: "emoji", value: row.c }, name: row.n };
 }
 
 let standardSections: PickerSection[] | null = null;
@@ -99,20 +97,26 @@ function standard(): PickerSection[] {
   standardSections ??= Object.entries(CATEGORY_LABELS)
     .map(([category, label]) => ({
       label,
-      items: EMOJI_ROWS.filter((row) => row.g === category).map(pickerItem),
+      items: EMOJI_ROWS.filter((row) => row.g === category).map(standardItem),
     }))
     .filter((section) => section.items.length);
   return standardSections;
 }
 
+function customItem(name: string): PickerItem | null {
+  const url = customEmoji?.[name];
+  return url ? { icon: { kind: "custom", name }, name, url } : null;
+}
+
+function customItems(rows: readonly EmojiRow[]): PickerItem[] {
+  return rows.flatMap((row) => customItem(row.n) ?? []);
+}
+
 function itemFor(value: ProjectIcon): PickerItem | null {
   if (value.kind === "image") return { icon: value, name: "image", url: value.url };
-  if (value.kind === "custom") {
-    const url = customEmoji?.[value.name];
-    return url ? { icon: value, name: value.name, url } : null;
-  }
+  if (value.kind === "custom") return customItem(value.name);
   const row = EMOJI_ROWS.find((candidate) => candidate.c === value.value);
-  return row ? pickerItem(row) : null;
+  return row ? standardItem(row) : null;
 }
 
 function sameIcon(a: ProjectIcon | null | undefined, b: ProjectIcon | null | undefined): boolean {
@@ -144,11 +148,11 @@ function rememberRecent(value: ProjectIcon): void {
 
 function sections(query: string): PickerSection[] {
   if (query.trim()) {
-    const hits = searchEmoji(query, customRows).map(pickerItem);
+    const hits = [...customItems(filterEmoji(customRows, query)), ...filterEmoji(EMOJI_ROWS, query).map(standardItem)];
     return hits.length ? [{ label: "Results", items: hits }] : [];
   }
   const recent = readRecent().flatMap((value) => itemFor(value) ?? []);
-  const custom = customRows.map(pickerItem);
+  const custom = customItems(customRows);
   return [
     ...(recent.length ? [{ label: "Recent", items: recent }] : []),
     ...(custom.length ? [{ label: "Custom", items: custom }] : []),
@@ -257,7 +261,7 @@ async function choose(value: ProjectIcon | null): Promise<void> {
 }
 
 function random(): void {
-  const pool = [...customRows.map(pickerItem), ...standard().flatMap((section) => section.items)];
+  const pool = [...customItems(customRows), ...standard().flatMap((section) => section.items)];
   const pick = pool[Math.floor(Math.random() * pool.length)];
   if (pick) void choose(pick.icon);
 }

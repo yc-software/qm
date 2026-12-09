@@ -4201,11 +4201,6 @@ qm-draft .draft-card-body {
   font-size: 18px;
   line-height: 1;
 }
-.emoji-completion .slash-icon img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
 .mention-completion {
   box-shadow: var(--chat-surface-shadow);
 }
