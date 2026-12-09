@@ -214,6 +214,12 @@ Gating behaviour on a category (origin, kind, role, surface) without listing wha
 
 - **Automation origin in the mid-turn router** (2026-11-03): [qm#2907](https://github.com/yc-software/qm/pull/2907) moved "a person's message never steers into a live automation turn", written for cron posts in shared Slack channels, into the one router for every surface. Automation origin also covers webhooks, job watches, loops, swarms, Slack ambient wakes, orphan-steer replays, and messages handed over from other conversations, so web steers into those turns were refused. _Status:_ [qm#3109](https://github.com/yc-software/qm/pull/3109) applies the gate only to messages that did not explicitly ask to steer.
 
+### Unrelated changes (always reviewed, 1 example)
+
+Every hunk should serve the purpose the PR's title names. A change noticed along the way, however good, goes in its own PR: reviewers judge it as part of a change it does not belong to, the squash commit's title hides it from history, and reverting either change takes the other with it. Naming it in the description does not make it related. Read the diff hunk by hunk against the title and move out each hunk the change does not need.
+
+- **Behaviour change in a wording pass** (2026-12-08): [qm#4451](https://github.com/yc-software/qm/pull/4451), "Drop all-caps boosters from prompts", also deleted "switching your own model/runtime if needed" from the subagents tool description. That line had no capitals; removing it changes when the agent switches models. The description gave a sound reason, and lens reviewers judged the edit under the booster cleanup. _Status:_ merged with it.
+
 ### Historylessness (always reviewed, 5 examples)
 
 Growing the codebase to keep every path it ever took alive. The canonical case: a conditional that string-matches IDs or prefixes because older rows lack a typed field. Trust the typed field; rows without it get no special handling, and if they matter, migrate them once. The same goes for compatibility shims, dual reads and writes, and old endpoints or data shapes kept beside their replacement. Make the breaking change and let people adapt; agents can usually smooth over the breakage for existing users. If keeping an old shape truly seems necessary, ask the user rather than building it. The codebase represents the system at its current best, without sedimentary layers of how it got there.

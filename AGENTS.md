@@ -79,6 +79,8 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   - **Explaining-away UI:** copy that justifies the UI not doing what the person asked.
   - **Category gate without census:** gating on a category without listing everything
     that falls into it.
+  - **Unrelated changes:** a hunk the PR's stated purpose does not need, however good;
+    it goes in its own PR.
   - **Over-testing:** net test lines above the source lines added; CI counts it.
   - **Prod-like QA:** a behavior change not exercised on the real system and the
     production path before merge.
