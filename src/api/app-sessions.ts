@@ -33,7 +33,7 @@ import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../a
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
-import { stopThreadRuns, waitForNoRunningRun, type Run } from "../runs/run-store.ts";
+import { STOP_RUN_WAIT_MS, stopThreadsRuns, waitForNoRunningRun, type Run } from "../runs/run-store.ts";
 import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
@@ -1385,7 +1385,8 @@ export function createSessionMethods(
       const visible = await sessionForViewer(session.id, principalId);
       if (!visible) return { deleted: false, reason: "not_found" };
       await deps.sessions.markEphemeralExpired(tenant, session.id);
-      await stopThreadRuns(deps.runs, deps.signals, threadRef).catch((err: unknown) =>
+      await stopThreadsRuns(deps.runs, deps.signals, [threadRef]);
+      await waitForNoRunningRun(deps.runs, threadRef, STOP_RUN_WAIT_MS).catch((err: unknown) =>
         reportFailure("ephemeral.delete.wait", err),
       );
       if ((await deps.runs.inFlightForThread(threadRef)).length) return { deleted: false, reason: "in_flight" };

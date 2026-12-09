@@ -194,6 +194,7 @@ test("deleted sessions purge terminal runs and orphaned runs stay unreadable eve
   await built.runs.claimById(liveOrphan.id, "test-worker", 60_000);
   await built.runs.noteTurnUserSeq(liveOrphan.id, 0);
   assert.equal((await fetch(`${coreBase}/api/runs/${liveOrphan.id}`, browser("alice"))).status, 404);
+  assert.equal(await built.app.activeRunForThread(liveOrphanRef, "alice"), null);
 
   const chOrphanRef = `ch:PRIVRUNS:${crypto.randomUUID()}`;
   const { run: chOrphan } = await built.runs.enqueue({

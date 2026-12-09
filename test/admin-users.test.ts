@@ -277,10 +277,6 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
     assert.equal((await s.built.app.turn(dm)).status, "ok");
     const [doneRun] = await s.built.runs.list({ threadRef: "dm:U1:t1" });
     assert.ok(doneRun && (await s.built.app.getRun(doneRun.id, "U1")));
-    const { run: queuedRun } = await s.built.runs.enqueue({
-      sessionId: "dm:U1:t1",
-      request: { ...doneRun.request, text: "queued before reset" },
-    });
     const adminHdr = { "x-admin-actor": "admin-alice@default-org" };
     const detail = async () =>
       (await (await fetch(`${s.base}/v1/admin/users/U1`, { headers: adminHdr })).json()) as any;
@@ -300,9 +296,28 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
     });
     assert.equal(denied.status, 403);
 
+    const { run: stuckRun } = await s.built.runs.enqueue({
+      sessionId: "dm:U1:t1",
+      request: { ...doneRun.request, text: "running during reset" },
+    });
+    const stuckClaim = (await s.built.runs.claimById(stuckRun.id, "test-worker", 60_000))!;
+    assert.ok(stuckClaim);
+    const { run: queuedRun } = await s.built.runs.enqueue({
+      sessionId: "dm:U1:t1",
+      request: { ...doneRun.request, text: "queued before reset" },
+    });
+    const busyReset = await fetch(`${s.base}/v1/admin/users/U1/reset`, { method: "POST", headers: adminHdr });
+    assert.equal(busyReset.status, 409, "reset refuses to orphan a still-running run");
+    assert.equal(((await busyReset.json()) as any).error, "in_flight");
+    assert.ok((await s.built.signals.pending(stuckRun.id)).some((sig) => sig.signal.kind === "abort"));
+    assert.equal((await detail()).stats.sessions, 1, "session kept intact while run is still stopping");
+    assert.equal(await s.built.runs.get(queuedRun.id), null, "queued run withdrawn on reset");
+    await s.built.runs.complete(stuckRun.id, stuckClaim.leaseToken!, { status: "silent", stopped: true });
+
     const reset = await fetch(`${s.base}/v1/admin/users/U1/reset`, { method: "POST", headers: adminHdr });
     assert.equal(reset.status, 200);
     assert.equal(((await reset.json()) as any).deletedSessions, 1);
+    assert.equal(await s.built.runs.get(stuckRun.id), null, "stopped run purged once reset completes");
 
     d = await detail();
     assert.equal(d.stats.sessions, 0, "session wiped → user looks brand-new");

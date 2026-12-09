@@ -315,10 +315,27 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return () => readable;
   }
 
+  type SessionLookup = { ids: Set<string>; threadRefs: Set<string> };
+
+  function requiredSessionKey(run: Run): { kind: "id" | "threadRef"; key: string } | undefined {
+    const bound = run.result?.sessionId;
+    if (bound && bound !== run.sessionId) return { kind: "id", key: bound };
+    if (run.turnUserSeq !== null && run.attempts > 0) return { kind: "threadRef", key: run.sessionId };
+    return undefined;
+  }
+
+  async function sessionExistsForRun(run: Run, known?: SessionLookup): Promise<boolean> {
+    const req = requiredSessionKey(run);
+    if (!req) return true;
+    if (known) return req.kind === "id" ? known.ids.has(req.key) : known.threadRefs.has(req.key);
+    return Boolean(req.kind === "id" ? await deps.sessions.get(req.key) : await deps.sessions.getByThread(req.key));
+  }
+
   async function viewerMayUseRun(
     run: Run,
     viewer: string,
     rooms = new Map<string, Promise<RoomRule>>(),
+    knownSessions?: SessionLookup,
   ): Promise<boolean> {
     const { kind, channelRef } = run.request.conversation;
     let allowed: boolean;
@@ -329,22 +346,26 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       const rule = await once(rooms, `${kind} ${channelRef}`, () => viewerRoomRule(kind, channelRef, viewer));
       allowed = rule(run.request.scopeVersion, samePerson(run.request.actor.id, viewer));
     }
-    if (!allowed) return false;
-    const boundSessionId =
-      run.result?.sessionId && run.result.sessionId !== run.sessionId ? run.result.sessionId : undefined;
-    if (boundSessionId || (run.turnUserSeq !== null && (run.status !== "pending" || run.attempts > 0))) {
-      const session = boundSessionId
-        ? await deps.sessions.get(boundSessionId)
-        : await deps.sessions.getByThread(run.sessionId);
-      if (!session) return false;
-    }
-    return true;
+    return allowed && sessionExistsForRun(run, knownSessions);
   }
 
   async function runsVisibleTo(runs: readonly Run[], viewer: string): Promise<Run[]> {
+    const ids = new Set<string>();
+    const threadRefs = new Set<string>();
+    for (const run of runs) {
+      const req = requiredSessionKey(run);
+      if (req?.kind === "id") ids.add(req.key);
+      else if (req?.kind === "threadRef") threadRefs.add(req.key);
+    }
+    const found =
+      ids.size || threadRefs.size ? await deps.sessions.getMany({ ids: [...ids], threadRefs: [...threadRefs] }) : [];
+    const knownSessions: SessionLookup = {
+      ids: new Set(found.map((s) => s.id)),
+      threadRefs: new Set(found.map((s) => s.threadRef)),
+    };
     const rooms = new Map<string, Promise<RoomRule>>();
     const visible: Run[] = [];
-    for (const run of runs) if (await viewerMayUseRun(run, viewer, rooms)) visible.push(run);
+    for (const run of runs) if (await viewerMayUseRun(run, viewer, rooms, knownSessions)) visible.push(run);
     return visible;
   }
 

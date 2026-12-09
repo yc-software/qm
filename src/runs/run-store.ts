@@ -1,7 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunSignal, RunSignalStore } from "./run-signal-store.ts";
-import type { TurnOrigin, TurnResult } from "../types.ts";
+import type { StopScope, TurnOrigin, TurnResult } from "../types.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { isPersonAuthored, spokenByPerson } from "../core/turn-origin.ts";
 import { traceCarrier } from "../../plugins/chassis/src/error-reporting.ts";
@@ -174,6 +174,8 @@ export interface RunStore {
 
   activeForThread(sessionId: string): Promise<Run | null>;
 
+  inFlightForThreads(threadRefs: readonly string[]): Promise<Run[]>;
+
   inFlightForThread(sessionId: string): Promise<Run[]>;
 
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
@@ -233,22 +235,48 @@ export async function waitForNoRunningRun(
   return true;
 }
 
-const STOP_RUN_WAIT_MS = 5_000;
+export const STOP_RUN_WAIT_MS = 5_000;
 
-export async function stopThreadRuns(
-  runs: Pick<RunStore, "inFlightForThread" | "withdraw">,
+export async function stopRun(
+  runs: Pick<RunStore, "withdraw">,
   signals: Pick<RunSignalStore, "send"> | undefined,
-  threadRef: string,
-  reason?: string,
-  budgetMs = STOP_RUN_WAIT_MS,
+  run: Pick<Run, "id" | "status">,
+  opts?: { reason?: string; scope?: StopScope; unstartedOnly?: boolean },
 ): Promise<boolean> {
-  const active = await runs.inFlightForThread(threadRef);
-  for (const run of active) {
-    if (run.status === "pending") await runs.withdraw(run.id);
-    else if (signals) await signals.send(run.id, { kind: "abort", ...(reason ? { reason } : {}) });
+  if (run.status === "pending" && (await runs.withdraw(run.id, { unstartedOnly: opts?.unstartedOnly }))) return true;
+  if (signals) {
+    await signals.send(run.id, {
+      kind: "abort",
+      ...(opts?.reason ? { reason: opts.reason } : {}),
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+    });
   }
-  if (!active.some((r) => r.status === "running")) return true;
-  return waitForNoRunningRun(runs, threadRef, budgetMs);
+  return false;
+}
+
+export async function waitForNoRunningRuns(
+  runs: Pick<RunStore, "activeForThreads">,
+  threadRefs: readonly string[],
+  budgetMs: number,
+): Promise<boolean> {
+  if (!threadRefs.length) return true;
+  const deadline = Date.now() + budgetMs;
+  while ([...(await runs.activeForThreads(threadRefs)).values()].some((run) => run.status === "running")) {
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(IDLE_POLL_MS, deadline - Date.now()), { unref: true });
+  }
+  return true;
+}
+
+export async function stopThreadsRuns(
+  runs: Pick<RunStore, "inFlightForThreads" | "withdraw">,
+  signals: Pick<RunSignalStore, "send"> | undefined,
+  threadRefs: readonly string[],
+  reason?: string,
+): Promise<void> {
+  for (const run of await runs.inFlightForThreads(threadRefs)) {
+    await stopRun(runs, signals, run, reason ? { reason } : undefined);
+  }
 }
 
 export function countedClaims(run: Pick<Run, "attempts" | "handbacks">): number {

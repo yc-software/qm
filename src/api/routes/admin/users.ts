@@ -20,7 +20,7 @@ import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { personNamer } from "./common.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
-import { stopThreadRuns, type Run } from "../../../runs/run-store.ts";
+import { STOP_RUN_WAIT_MS, stopThreadsRuns, waitForNoRunningRuns, type Run } from "../../../runs/run-store.ts";
 
 const EXTERNAL_ROLE_BY_GRANT =
   "this call does not grant or remove an admin role for the agent — invite them without a role, then grant it with /v1/admin/grants. If they hold a role, revoke it there first";
@@ -526,26 +526,33 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
   if (!actor) return;
   const { principalId, user } = await resolveAdminUser(deps, params.principalId!);
   const personal = makeScopeId("personal", principalId);
+  let own = deps.sessions ? await deps.sessions.listByScope(personal) : [];
+  if (deps.sessions && deps.runs) {
+    const actorIds = [...new Set([principalId, params.principalId!, ...(user?.aliases ?? [])])];
+    const [activeOwn, inFlightActor] = await Promise.all([
+      own.length ? deps.runs.activeForThreads(own.map((s) => s.threadRef)) : new Map<string, Run>(),
+      deps.runs.inFlight(tenantOf(ctx), actorIds),
+    ]);
+    const threads = new Set<string>(activeOwn.keys());
+    for (const run of inFlightActor) if (run.request.conversation.kind === "dm") threads.add(run.sessionId);
+    if (threads.size) {
+      const targetThreads = [...threads];
+      await stopThreadsRuns(deps.runs, deps.signals, targetThreads, "user_reset");
+      await waitForNoRunningRuns(deps.runs, targetThreads, STOP_RUN_WAIT_MS);
+      own = await deps.sessions.listByScope(personal);
+      const remaining = [...new Set([...targetThreads, ...own.map((s) => s.threadRef)])];
+      if ((await deps.runs.activeForThreads(remaining)).size) {
+        return sendJson(res, 409, {
+          error: "in_flight",
+          message: "User has runs still stopping; retry reset shortly.",
+        });
+      }
+    }
+  }
   const today = new Date().toISOString().slice(0, 10);
   await setOnboardingStatus(deps.memory, personal, "not_started", today, { actorId: actor.id, context: "admin" });
   let deletedSessions = 0;
   if (deps.sessions) {
-    let own = await deps.sessions.listByScope(personal);
-    if (deps.runs) {
-      const actorIds = [...new Set([principalId, params.principalId!, ...(user?.aliases ?? [])])];
-      const [activeOwn, inFlightActor] = await Promise.all([
-        own.length ? deps.runs.activeForThreads(own.map((s) => s.threadRef)) : new Map<string, Run>(),
-        deps.runs.inFlight(tenantOf(ctx), actorIds),
-      ]);
-      const threads = new Set<string>(activeOwn.keys());
-      for (const run of inFlightActor) if (run.request.conversation.kind === "dm") threads.add(run.sessionId);
-      if (threads.size) {
-        await Promise.all(
-          [...threads].map((threadRef) => stopThreadRuns(deps.runs, deps.signals, threadRef, "user_reset")),
-        );
-        own = await deps.sessions.listByScope(personal);
-      }
-    }
     for (const s of own) {
       await deps.sessions.deleteSession(s.id);
       deletedSessions++;
