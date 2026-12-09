@@ -1,3 +1,4 @@
+import { getAdminCron, listAdminCrons } from "./admin/cron-reads.ts";
 import { modelRegistry, lookupRegistryModel, enableBuiltinModel } from "./admin/model-registry.ts";
 import { withAdmin, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -420,7 +421,7 @@ const routes: Route<ApiCtx>[] = [
       path: "/v1/admin/crons",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminCrons,
     },
     {
       method: "GET",
@@ -435,6 +436,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { privateRead: "always" },
       handle: listAdminArtifacts,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/crons/:id",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: getAdminCron,
     },
     { method: "PUT", path: "/v1/admin/crons/:id/runtime", auth: "either", handle: putAdminCronRuntime },
     { method: "PUT", path: "/v1/admin/crons/:id/destination", auth: "either", handle: putAdminCronDestination },
