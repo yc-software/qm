@@ -35,8 +35,7 @@
         "superserve/templates/verify-qm-agent.ts",
         "apps-seed/*/server.mjs",
         "apps-seed/*/public/app.js"
-      ],
-      "ignoreDependencies": ["yaml"]
+      ]
     },
     "desktop": {
       "entry": [

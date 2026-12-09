@@ -1,3 +1,4 @@
+import { parse } from "yaml";
 import { samePerson } from "../directory/person.ts";
 import { personalScope } from "../types.ts";
 import {
@@ -5,6 +6,7 @@ import {
   isValidCredentialSlug,
   type Keychain,
   type KeychainCredential,
+  type MaterializedCred,
   type ServiceCredentialReader,
 } from "./keychain.ts";
 
@@ -15,12 +17,30 @@ interface PersonalGitRemote {
 
 const GITHUB: PersonalGitRemote = { host: "github.com", username: "x-access-token" };
 
+const GH_CONFIG_DIR = ".config/gh/";
+const GH_LOGIN_FILE = `${GH_CONFIG_DIR}hosts.yml`;
+
+const isGitHubService = (service: string | undefined): boolean =>
+  ["github", "gh"].includes(service?.trim().toLowerCase() ?? "");
+
+const credentialPaths = (credential: { target?: string; targets?: readonly string[] }): string[] =>
+  [credential.target, ...(credential.targets ?? [])].filter((path) => path !== undefined);
+
 export function personalGitRemote(
-  credential: Pick<KeychainCredential, "service" | "kind" | "managed" | "fields" | "envKey">,
+  credential: Pick<KeychainCredential, "service" | "kind" | "managed" | "fields" | "envKey" | "target" | "targets">,
 ): PersonalGitRemote | undefined {
-  if (credential.kind !== "env" || credential.managed || credential.fields?.length || !credential.envKey)
-    return undefined;
-  return credential.service === "github" ? GITHUB : undefined;
+  if (credential.managed || credential.fields?.length) return undefined;
+  if (credential.kind === "env") return isGitHubService(credential.service) && credential.envKey ? GITHUB : undefined;
+  const login = credential.kind === "file" && credentialPaths(credential).some((path) => path.endsWith(GH_LOGIN_FILE));
+  return login ? GITHUB : undefined;
+}
+
+function personalGitSecret(materialized: MaterializedCred, envKey: string | undefined): string | undefined {
+  if (materialized.kind === "env") return materialized.env.find((entry) => entry.key === envKey)?.value;
+  const login = materialized.files.find((file) => file.path.endsWith(GH_LOGIN_FILE));
+  const hosts: unknown = login && parse(Buffer.from(login.contentBase64, "base64").toString("utf8"));
+  const token = (hosts as Record<string, { oauth_token?: unknown } | undefined> | null)?.[GITHUB.host]?.oauth_token;
+  return typeof token === "string" && token ? token : undefined;
 }
 
 function personalGitBasicCredential(remote: PersonalGitRemote, secret: string): string {
@@ -43,10 +63,7 @@ function personalGitHubReader(keychain: Keychain, actorId: string, use: "git" | 
           : undefined;
       if (!credential || !remote) return null;
       const materialized = await keychain.materializeOwnById(actorId, credential.id, personalScope(actorId));
-      const secret =
-        materialized.kind === "env"
-          ? materialized.env.find((entry) => entry.key === credential.envKey)?.value
-          : undefined;
+      const secret = personalGitSecret(materialized, credential.envKey);
       if (!secret) return null;
       const common = {
         slug: handle,
@@ -95,12 +112,10 @@ export function isGitHubCredential(credential: {
   target?: string;
   targets?: readonly string[];
 }): boolean {
-  const service = credential.service?.trim().toLowerCase();
   return (
-    service === "github" ||
-    service === "gh" ||
+    isGitHubService(credential.service) ||
     (credential.host !== undefined && isGitHubHost(credential.host)) ||
-    [credential.target, ...(credential.targets ?? [])].some((path) => path?.includes(".config/gh/"))
+    credentialPaths(credential).some((path) => path.includes(GH_CONFIG_DIR))
   );
 }
 

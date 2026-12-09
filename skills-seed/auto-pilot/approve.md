@@ -14,7 +14,7 @@ QM's core tiers every commit its review accepts, from git facts alone and then, 
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
-Merge through the credential broker with the person's own `github` credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:
+Merge through the credential broker with the person's own `github` token or `gh` login credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:
 
 ```bash
 jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pulls/<number>/merge' \
