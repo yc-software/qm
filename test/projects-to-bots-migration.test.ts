@@ -631,11 +631,11 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
 
       await t.assertSql(`
         SELECT project_id||':'||action||':'||bot_id FROM public.project_bot_map WHERE tenant_id=$1 => p-ch-a:create:p-ch-a | p-ch-b:create:p-ch-b | p-pin:create:p-pin
-        SELECT resource||':'||action||':'||detail FROM public.audit_log WHERE tenant_id=$1 AND action LIKE 'project.migration.%' => p-ch-a:project.migration.created:p-ch-a | p-ch-b:project.migration.created:p-ch-b | p-pin:project.migration.created:p-pin
+        SELECT resource||':'||action||':'||scope_label||':'||detail FROM public.audit_log WHERE tenant_id=$1 AND action LIKE 'project.migration.%' => bot-org:project.migration.external_bot_grant_copied:persona:bot-org:${personalScope(B)} | bot-pin:project.migration.external_bot_grant_copied:persona:bot-pin:${personalScope(B)} | bot-priv:project.migration.external_bot_grant_copied:persona:bot-priv:${personalScope(A)} | bot-priv:project.migration.external_bot_grant_copied:persona:bot-priv:${personalScope(B)} | p-ch-a:project.migration.created:group:web-project-p-ch-a:p-ch-a | p-ch-b:project.migration.created:group:web-project-p-ch-b:p-ch-b | p-pin:project.migration.created:group:web-project-p-pin:p-pin
         SELECT id||'='||name FROM public.personas WHERE tenant_id=$1 => bot-ch=Launch Bot | bot-org=Org Bot | bot-pin=Board Ops | bot-priv=Private Bot | p-ch-a=Launch Bot | p-ch-b=Launch Bot | p-pin=Board Ops
         SELECT instructions||'#'||(icon->>'value') FROM public.personas WHERE tenant_id=$1 AND id='p-pin' => Escalation.#🚨
         SELECT persona_id||':'||max(version) FROM public.persona_versions WHERE tenant_id=$1 GROUP BY persona_id => bot-ch:1 | bot-org:1 | bot-pin:1 | bot-priv:1 | p-ch-a:1 | p-ch-b:1 | p-pin:1
-        SELECT persona_id||':'||grantee_scope_id||':'||role||':'||pinned::int FROM public.persona_access WHERE tenant_id=$1 => bot-ch:channel:C_LINK:read:1 | bot-ch:${personalScope(A)}:owner:0 | bot-org:org:acme:read:0 | bot-org:${personalScope(A)}:owner:0 | bot-org:${personalScope(B)}:read:0 | bot-pin:${personalScope(A)}:owner:0 | bot-pin:${personalScope(B)}:read:0 | bot-pin:team:t-ab:read:0 | bot-priv:channel:C_LINK:read:0 | bot-priv:${personalScope(A)}:write:0 | bot-priv:${personalScope(B)}:write:0 | bot-priv:${personalScope(C)}:owner:0 | p-ch-a:channel:C_LINK:read:0 | p-ch-a:${personalScope(A)}:owner:0 | p-ch-a:${personalScope(B)}:write:0 | p-ch-b:channel:C_LINK:read:0 | p-ch-b:${personalScope(A)}:owner:0 | p-ch-b:${personalScope(C)}:write:0 | p-pin:${personalScope(A)}:owner:0 | p-pin:${personalScope(B)}:write:0
+        SELECT persona_id||':'||grantee_scope_id||':'||role||':'||pinned::int FROM public.persona_access WHERE tenant_id=$1 => bot-ch:channel:C_LINK:read:1 | bot-ch:${personalScope(A)}:owner:0 | bot-org:org:acme:read:0 | bot-org:${personalScope(A)}:owner:0 | bot-org:${personalScope(B)}:read:0 | bot-pin:${personalScope(A)}:owner:0 | bot-pin:${personalScope(B)}:read:0 | bot-pin:team:t-ab:read:0 | bot-priv:${personalScope(A)}:read:0 | bot-priv:${personalScope(B)}:read:0 | bot-priv:${personalScope(C)}:owner:0 | p-ch-a:channel:C_LINK:read:0 | p-ch-a:${personalScope(A)}:owner:0 | p-ch-a:${personalScope(B)}:write:0 | p-ch-b:channel:C_LINK:read:0 | p-ch-b:${personalScope(A)}:owner:0 | p-ch-b:${personalScope(C)}:write:0 | p-pin:${personalScope(A)}:owner:0 | p-pin:${personalScope(B)}:write:0
         SELECT scope_id||':'||text FROM public.memory_facts WHERE tenant_id=$1 AND deleted_at IS NULL => channel:C_LINK:Slack fact | persona:bot-ch:Channel bot fact | persona:bot-pin:Bot secret | persona:p-pin:Bot secret | persona:p-pin:Project fact
         SELECT id||'='||owner_scope_id FROM public.file_artifacts WHERE tenant_id=$1 => f-cha=persona:p-ch-a | f-chb=persona:p-ch-b | f-pin=persona:p-pin | fa-priv=persona:bot-priv
         SELECT id||':'||(json->>'scopeId')||':'||(json->>'status') FROM public.skills WHERE tenant_id=$1 => sk-b:persona:bot-pin:published | sk-p:persona:p-pin:published
@@ -664,9 +664,10 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         assert.equal(await bots.role(B, "p-ch-a"), "write");
         assert.equal(await bots.role(C, "p-ch-b"), "write");
         assert.equal(await bots.role(EXT, "p-ch-a"), "read");
-        assert.equal(await bots.role(A, "bot-priv"), "write");
-        assert.equal(await bots.role(B, "bot-priv"), "write");
-        assert.equal(await bots.role(EXT, "bot-priv"), "read");
+        assert.equal(await bots.role(A, "bot-priv"), "read");
+        assert.equal(await bots.role(B, "bot-priv"), "read");
+        assert.equal((await bots.update(A, "bot-priv", { description: "nope" })).status, "forbidden");
+        assert.equal(await bots.role(EXT, "bot-priv"), null);
         assert.equal(await bots.role(C, "bot-priv"), "owner");
         assert.equal(await bots.role(B, "bot-ch"), null);
         assert.equal(await bots.role(B, "bot-pin"), "read");
