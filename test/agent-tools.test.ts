@@ -18,7 +18,7 @@ import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, type ChildIsolation, type ClientToolDeclaration, personalScope } from "../src/types.ts";
-import type { ComputerStatus } from "../src/sandbox/sandbox.ts";
+import type { ComputerStatus, SizedBackend } from "../src/sandbox/sandbox.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
 import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
@@ -672,13 +672,13 @@ test("computer status verdicts: answering guest is ok, dead guest without a mach
   }
 });
 
-test("an exec under io pressure carries a [pressure] warning; a calm one doesn't", async () => {
+test("an exec under io pressure or an OOM kill carries a warning; a calm one doesn't", async () => {
   const pressured = {
     ...fakeToolContext(),
     execute: async () => ({
       stdout: "ok",
       stderr: "",
-      code: 0,
+      code: 137,
       timedOut: false,
       load: {
         ioFull60: 62.4,
@@ -688,6 +688,7 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
         memTotalMb: 4096,
         diskUsedGb: 10,
         diskTotalGb: 100,
+        oomKills: 1,
       },
     }),
   };
@@ -695,6 +696,7 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
   const [execute] = createAgentTools(ref);
   const hot = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
   assert.match(hot.content[0]!.text!, /\[pressure\] .*io 62\.4%/);
+  assert.match(hot.content[0]!.text!, /\[out of memory\]/);
 
   ref.current = {
     ...pressured,
@@ -715,7 +717,7 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
     }),
   };
   const calm = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
-  assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]/);
+  assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]|\[out of memory\]/);
 });
 
 test("a giant tool result is capped for the model, keeping the tail and matching the persisted replay record", async () => {
@@ -2837,15 +2839,21 @@ test("sandbox management and explicit execution preserve independent target argu
   assert.equal(sink.lastExecOpts?.sandboxId, "box-a");
 });
 
-test("sandbox offers memory_gib only when a configured provider sizes memory, and names those providers", async () => {
-  const schema = (memorySizedBackends?: string[]) =>
+test("sandbox offers memory_gib and cpus only when a configured provider sizes them, and names those providers", async () => {
+  const schema = (sizedBackends?: SizedBackend[]) =>
     createAgentTools(
       { current: fakeToolContext(), emit: async () => undefined, scopeLabel: personalScope("U1") },
-      { sandboxResources: true, ...(memorySizedBackends ? { memorySizedBackends } : {}) },
+      { sandboxResources: true, ...(sizedBackends ? { sizedBackends } : {}) },
     ).find((t) => t.name === "sandbox")!.parameters as { properties: Record<string, { description?: string }> };
   assert.equal(schema().properties.memory_gib, undefined);
   assert.equal(schema([]).properties.memory_gib, undefined);
-  assert.match(schema(["porter", "modal"]).properties.memory_gib?.description ?? "", /porter, modal only/);
+  const memoryOnly = schema([{ name: "porter", restartKeeps: "home" }]).properties;
+  assert.match(memoryOnly.memory_gib?.description ?? "", /porter/);
+  assert.equal(memoryOnly.cpus, undefined);
+  assert.match(
+    schema([{ name: "porter" }, { name: "modal", cpus: true }]).properties.cpus?.description ?? "",
+    /modal only/,
+  );
 });
 
 test("sandbox memory_gib reaches create and restart only", async () => {
@@ -2863,16 +2871,19 @@ test("sandbox memory_gib reaches create and restart only", async () => {
   };
   const tools = createAgentTools(
     { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") },
-    { sandboxResources: true, memorySizedBackends: ["porter"] },
+    { sandboxResources: true, sizedBackends: [{ name: "porter", cpus: true }] },
   );
   const sandbox = tools.find((t) => t.name === "sandbox")!;
-  await call(sandbox, { action: "create", backend: "porter", name: "big", memory_gib: 6, purpose: "p" });
+  await call(sandbox, { action: "create", backend: "porter", name: "big", memory_gib: 6, cpus: 4, purpose: "p" });
   await call(sandbox, { action: "restart", sandbox_id: "box-a", memory_gib: 8, purpose: "p" });
   await call(sandbox, { action: "retire", sandbox_id: "box-a", memory_gib: 8, purpose: "p" });
   assert.deepEqual(operations, [
-    { action: "create", input: { backend: "porter", name: "big", sandboxId: undefined, memoryGb: 6 } },
+    {
+      action: "create",
+      input: { backend: "porter", name: "big", sandboxId: undefined, size: { memoryGb: 6, cpus: 4 } },
+    },
   ]);
-  assert.deepEqual(restarts, [["box-a", 8]]);
+  assert.deepEqual(restarts, [["box-a", { memoryGb: 8 }]]);
 });
 
 test("sandbox offers image only when images are configured and passes it to create", async () => {

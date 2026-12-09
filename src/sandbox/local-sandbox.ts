@@ -23,6 +23,7 @@ import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import { runAbortable } from "./exec-kill.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ExecOptions,
   ExecResult,
   ProvisionOptions,
@@ -97,6 +98,11 @@ function localSlug(id: string): string {
     .replace(/^-+|-+$/g, "");
   return `${cleaned.slice(0, 40).replace(/-+$/, "") || "scope"}-${shortHash(id)}`;
 }
+
+const dockerSize = ({ cpus, memoryGb }: ComputerSize): string[] => [
+  ...(cpus ? ["--cpus", String(cpus)] : []),
+  ...(memoryGb ? ["--memory", `${memoryGb}g`, "--memory-swap", `${memoryGb * 2}g`] : []),
+];
 
 export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
   const image = opts.image ?? DEFAULT_LOCAL_SANDBOX_IMAGE;
@@ -292,7 +298,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     name: string,
     scope: string | undefined,
     withVolume: boolean,
-    memoryGb?: number,
+    size?: ComputerSize,
     chosen?: string,
   ): Promise<void> {
     const net = await ensureNetwork(name);
@@ -314,8 +320,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       ...(withVolume && scope ? ["-v", `${localVolumeName(scope)}:${homeDir}`] : []),
       ...(opts.coreContainer ? [] : ["-p", `127.0.0.1:0:${AGENT_PORT}`]),
       "--add-host=host.docker.internal:host-gateway",
-      ...(opts.cpus ? ["--cpus", String(opts.cpus)] : []),
-      ...(memoryGb ? ["--memory", `${memoryGb}g`] : []),
+      ...dockerSize({ cpus: opts.cpus, ...size }),
       chosen ?? image,
     ];
     const r = await dexec(args, 120_000);
@@ -325,7 +330,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     await waitDaemon(name);
   }
 
-  async function ensureContainer(scope: string, memoryGb?: number): Promise<{ name: string; coldStart: boolean }> {
+  async function ensureContainer(scope: string, size?: ComputerSize): Promise<{ name: string; coldStart: boolean }> {
     const name = localContainerName(scope);
     return provisionQueue(name, async () => {
       let imageId = await preflight();
@@ -351,7 +356,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
         const created = await dexec(["volume", "create", volume]);
         if (created.code !== 0) throw new Error(`docker volume create ${volume} failed: ${created.stderr.trim()}`);
       }
-      await runContainer(name, scope, true, memoryGb, chosen);
+      await runContainer(name, scope, true, size, chosen);
       activeByContainer.set(name, (activeByContainer.get(name) ?? 0) + 1);
       return { name, coldStart: !hadVolume };
     });
@@ -377,7 +382,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
 
   const profile: AgentComputerProfile = {
     backend: "local-docker",
-    sizesMemory: true,
+    sizing: { cpus: true, restartKeeps: "running" },
     writablePersistence: "resident_disk",
     processSessions: true,
     parksOnTeardown: true,
@@ -444,7 +449,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
 
     async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const scratch = provOpts?.scratch;
-      const body = scratch ? await ensureScratch(scratch.key) : await ensureContainer(scope, provOpts?.memoryGb);
+      const body = scratch ? await ensureScratch(scratch.key) : await ensureContainer(scope, provOpts?.size);
       const name = body.name;
 
       const env = provOpts?.env && Object.keys(provOpts.env).length ? provOpts.env : undefined;
@@ -502,6 +507,15 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     },
 
     exportFiles: execExport.exportFiles,
+
+    async resizeComputer(scopeId: string, size: ComputerSize): Promise<void> {
+      const name = localContainerName(scopeId);
+      return provisionQueue(name, async () => {
+        if (!(await containerState(name))) return;
+        const r = await dexec(["update", ...dockerSize(size), name]);
+        if (r.code !== 0) throw new Error(`docker update ${name} failed: ${r.stderr.trim()}`);
+      });
+    },
 
     async destroyScope(scopeId: string): Promise<void> {
       const name = localContainerName(scopeId);

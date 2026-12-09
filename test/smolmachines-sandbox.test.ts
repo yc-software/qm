@@ -251,12 +251,25 @@ test("timeouts beyond the API's sync exec ceiling run detached and poll to compl
 
 test("configured resources and the computer's memory size are requested at create", async () => {
   const s = make({ cpus: 4, diskGb: 200 });
-  const h = await s.provision(scope, { memoryGb: 16 });
-  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 4, memoryMb: 16384, diskGb: 200 });
-  assert.equal(s.profile.sizesMemory, true);
+  const h = await s.provision(scope, { size: { memoryGb: 16, cpus: 8 } });
+  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 8, memoryMb: 16384, diskGb: 200 });
   assert.equal(s.profile.spec?.diskGb, 200);
   assert.equal(s.profile.spec?.memoryMb, 8192);
   assert.equal(s.profile.spec?.cpus, 4);
+});
+
+test("a resize grows the running machine in place and names the provider's refusals", async () => {
+  const s = make();
+  const h = await s.provision(scope, { size: { memoryGb: 8, cpus: 4 } });
+  await s.writeFile(h, "kept.txt", "still here");
+  await s.resizeComputer!(scope, { memoryGb: 16, cpus: 8 });
+  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 8, memoryMb: 16384 });
+  assert.equal(fake.machine(h.id)?.state, "Running");
+  assert.equal(await s.readFile(h, "kept.txt"), "still here");
+  await assert.rejects(s.resizeComputer!(scope, { memoryGb: 4 }), /http 400 memory can only grow/);
+  fake.failNext(422, { match: ({ path }) => path.endsWith("/resize") });
+  await assert.rejects(s.resizeComputer!(scope, { cpus: 64 }), /http 422 .*per-machine limit/);
+  assert.deepEqual(fake.machine(h.id)?.resources, { cpus: 8, memoryMb: 16384 });
 });
 
 test("profile advertises resident disk, process sessions, and the documented default shape", () => {

@@ -13,7 +13,7 @@ export interface FakePorterBody {
   egress?: string[];
   env?: Record<string, string>;
   networking?: PorterSandboxSpec["networking"];
-  memory?: string;
+  resources?: PorterSandboxSpec["resources"];
 }
 
 export interface FakePorterOptions {
@@ -51,7 +51,7 @@ interface BodyRecord {
   egress?: string[];
   env?: Record<string, string>;
   networking?: PorterSandboxSpec["networking"];
-  memory?: string;
+  resources?: PorterSandboxSpec["resources"];
 }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -179,7 +179,7 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
           ...(spec.egress ? { egress: spec.egress.allowed_destinations } : {}),
           ...(spec.env ? { env: spec.env } : {}),
           ...(spec.networking ? { networking: spec.networking } : {}),
-          ...(spec.resources?.memory ? { memory: spec.resources.memory } : {}),
+          ...(spec.resources ? { resources: spec.resources } : {}),
         });
         return sandboxOf(spec.name!, false);
       },
@@ -282,7 +282,7 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
         ...(b.egress ? { egress: b.egress } : {}),
         ...(b.env ? { env: b.env } : {}),
         ...(b.networking ? { networking: b.networking } : {}),
-        ...(b.memory ? { memory: b.memory } : {}),
+        ...(b.resources ? { resources: b.resources } : {}),
       })),
     hostOf: (name) => bodies.get(name)?.host ?? "",
     statusReads: () => statusReads,

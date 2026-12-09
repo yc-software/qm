@@ -91,6 +91,12 @@ export function installFakeDocker(daemonPort: number): FakeDocker {
           JSON.stringify([c.running, c.imageId, c.args.includes("--cap-drop=CAP_NET_RAW") ? ["CAP_NET_RAW"] : []]),
         );
       }
+      case "update": {
+        const c = containers.get(rest.at(-1)!);
+        if (!c) return fail(`Error: No such container: ${rest.at(-1)}`);
+        c.args.push(...rest.slice(0, -1));
+        return ok(c.name);
+      }
       case "ps": {
         const name = rest.find((a) => a.startsWith("name="))!.slice("name=".length);
         return ok(exists(name) ? `${name}\t${networksOf(name).join(",")}\n` : "");

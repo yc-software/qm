@@ -7,6 +7,7 @@ import { type Config } from "../config.ts";
 import type { ApprovedToolCallSpec, ClientToolDeclaration, ScopeId } from "../types.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import type { ToolContext } from "../tools/primitives.ts";
+import type { SizedBackend } from "../sandbox/sandbox.ts";
 import { type Phase } from "../../plugins/chassis/src/error-reporting.ts";
 import type { McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
 import { type GoalGovernor, type GoalInbox, type GoalRecord } from "./goal.ts";
@@ -112,7 +113,7 @@ export interface AgentToolsOptions {
   mcpTools?: McpToolDescriptor[];
   controlTools?: boolean;
   sandboxResources?: boolean;
-  memorySizedBackends?: string[];
+  sizedBackends?: SizedBackend[];
   sandboxImages?: string[];
   readOnly?: boolean;
   ephemeral?: boolean;
@@ -136,6 +137,7 @@ export type CoreToolOptions = Omit<
   | "surfacePrompt"
   | "delegateWork"
   | "clientTools"
+  | "sizedBackends"
 >;
 
 export function coreToolOptions(config: Config): CoreToolOptions {

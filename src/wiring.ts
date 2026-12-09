@@ -1554,9 +1554,10 @@ export function buildApp(
     overrides.agent ??
     createAgent({
       ...agentConfigOptions(config),
-      memorySizedBackends: Object.entries(sandboxBackends)
-        .filter(([, backend]) => backend?.profile.sizesMemory)
-        .map(([name]) => name),
+      sizedBackends: () =>
+        Object.entries(sandboxBackends).flatMap(([name, backend]) =>
+          backend?.profile.sizing ? [{ name, ...backend.profile.sizing }] : [],
+        ),
       sandboxImages: [...new Set(sandboxResources.profiles().flatMap((profile) => profile.images ?? []))],
       routes: modelRoutes,
       signals: runSignals,

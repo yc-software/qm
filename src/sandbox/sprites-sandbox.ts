@@ -32,6 +32,7 @@ import {
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import type {
   AgentComputerProfile,
+  ComputerSize,
   ComputerStatus,
   ExecResult,
   Sandbox,
@@ -234,6 +235,10 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     const header = (nl < 0 ? r.stdout : r.stdout.subarray(0, nl)).toString("utf8").trim().split(/\s+/);
     if (r.rc !== 0 || nl < 0 || header.length < 3) {
       const detail = r.stderr.toString("utf8").trim() || r.stdout.toString("utf8").slice(0, 120);
+      if (r.rc === 137)
+        throw new Error(
+          `sprites exec ${name}: the command and its runner were killed (exit 137), most likely because the computer ran out of memory; restart it with more memory_gib (the disk is kept)${detail ? `: ${detail}` : ""}`,
+        );
       throw new Error(`sprites exec ${name}: bad envelope (rc=${r.rc}): ${detail}`);
     }
     const code = Number.parseInt(header[0]!, 10);
@@ -313,6 +318,15 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
       sprite(name).updateResourcesPolicy({ memory: { limitMB: memoryGb * 1024 } }),
     );
     appliedSize.set(name, memoryGb);
+  }
+
+  async function rebootSprite(name: string): Promise<void> {
+    await attempt(`restart ${name}`, () => sprite(name).restart());
+    await retryOperation(() => execRaw(name, "true", GUEST_PROBE_TIMEOUT_SEC), "idempotent", {
+      attempts: Number.POSITIVE_INFINITY,
+      statusOf: () => undefined,
+      networkError: (e) => e instanceof Error && e.message.includes("(script not submitted)"),
+    });
   }
 
   async function spriteExists(name: string): Promise<boolean> {
@@ -445,6 +459,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         try {
           if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
           await applyResources(name);
+          if (sizeByName.has(name)) await rebootSprite(name);
           const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
@@ -473,7 +488,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
 
   const profile: AgentComputerProfile = {
     backend: "sprites",
-    sizesMemory: true,
+    sizing: { restartKeeps: "disk" },
     writablePersistence: "resident_disk",
     processSessions: true,
     egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
@@ -549,7 +564,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     async provision(scope, provOpts) {
       if (!provOpts?.scratch) {
         const name = nameFor(scope);
-        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        if (provOpts?.size?.memoryGb) sizeByName.set(name, provOpts.size.memoryGb);
         else sizeByName.delete(name);
       }
       return base.provision(scope, provOpts);
@@ -626,8 +641,9 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
       };
     },
 
-    async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
+    async restartComputer(scopeId: string, size?: ComputerSize): Promise<void> {
       const name = nameFor(scopeId);
+      const memoryGb = size?.memoryGb;
       return base.provisionQueue(`restart:${name}`, () =>
         withLifecycle(name, async () => {
           await requireInitialized(name);

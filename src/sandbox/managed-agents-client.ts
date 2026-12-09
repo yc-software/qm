@@ -83,6 +83,7 @@ interface ManagedAgentsCreateOpts {
   name: string;
   egressAllow?: readonly string[];
   template?: string;
+  sizeSlug?: string;
 }
 
 export interface ManagedAgentsClient {
@@ -710,7 +711,7 @@ export function createSdkManagedAgentsClient(opts: SdkManagedAgentsClientOptions
         name: createOpts.name,
         template: createOpts.template ?? template,
         ...(opts.agent ? { agent: opts.agent } : {}),
-        ...(opts.sizeSlug ? { sizeSlug: opts.sizeSlug } : {}),
+        ...((createOpts.sizeSlug ?? opts.sizeSlug) ? { sizeSlug: createOpts.sizeSlug ?? opts.sizeSlug } : {}),
         ...(opts.idleTimeoutSec ? { idleTimeoutSec: opts.idleTimeoutSec } : {}),
         ...(createOpts.egressAllow ? { egressAllow: createOpts.egressAllow } : {}),
       });

@@ -25,7 +25,7 @@ import { shq } from "../util/shell.ts";
 import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
-import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
+import type { ComputerSize, ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
@@ -246,13 +246,13 @@ export interface ToolContext extends SurfaceToolDeps {
       backend?: string;
       name?: string;
       sandboxId?: string | null;
-      memoryGb?: number;
+      size?: ComputerSize;
       image?: string;
       persona?: boolean;
     },
   ): Promise<unknown>;
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
-  restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
+  restartComputer(sandboxId?: string, size?: ComputerSize): Promise<void>;
   read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult>;
   listSkills(
     query?: string,
@@ -867,7 +867,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               input.name,
               undefined,
               undefined,
-              { memoryGb: input.memoryGb, image: input.image },
+              { ...input.size, image: input.image },
               undefined,
               !deps.botActor,
             );
@@ -903,17 +903,17 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       }
       return probe(await deps.sandbox.computerStatus(writableScopeId, fallback), deps.provision);
     },
-    async restartComputer(requested?: string, memoryGb?: number): Promise<void> {
+    async restartComputer(requested?: string, size?: ComputerSize): Promise<void> {
       const named = requested ?? deps.boundSandboxId;
       const fallback = named === undefined ? (await deps.defaultComputer?.())?.id : undefined;
-      const sandboxId = named ?? (memoryGb === undefined ? undefined : fallback);
+      const sandboxId = named ?? (size === undefined ? undefined : fallback);
       if (sandboxId !== undefined) {
         const resources = deps.sandboxResources;
         if (!resources) throw new Error("sandbox inventory unavailable");
         await accessSandbox(sandboxId);
-        return resources.restart(deps.createdBy, sandboxId, memoryGb);
+        return resources.restart(deps.createdBy, sandboxId, size);
       }
-      if (memoryGb !== undefined) throw new Error("a memory size needs a computer from sandbox list");
+      if (size !== undefined) throw new Error("a size needs a computer from sandbox list");
       if (!deps.sandbox.restartComputer) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "restarting the computer");
       }

@@ -9,6 +9,7 @@ import {
   type E2bCommandResult,
   type E2bMetrics,
   type E2bSession,
+  type E2bSize,
 } from "../../src/sandbox/e2b-client.ts";
 
 interface FakeRecord {
@@ -24,11 +25,12 @@ interface FakeRecord {
   loseNextCommand: boolean;
   autoResume: boolean;
   createTimeoutMs?: number;
+  size?: E2bSize;
 }
 
 export interface FakeE2b {
   client: E2bClient;
-  current(name: string): { sandboxId: string; state: string; metadata: Record<string, string> } | null;
+  current(name: string): { sandboxId: string; state: string; metadata: Record<string, string>; size?: E2bSize } | null;
   createdCount(name: string): number;
   homeDir(name: string): string;
   pause(name: string): void;
@@ -128,7 +130,7 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
     metrics: null,
     current: (name) => {
       const r = byName(name);
-      return r && !r.expired ? { sandboxId: r.sandboxId, state: r.state, metadata: r.metadata } : null;
+      return r && !r.expired ? { sandboxId: r.sandboxId, state: r.state, metadata: r.metadata, size: r.size } : null;
     },
     createdCount: (name) => [...records.values()].filter((r) => r.metadata.name === name).length,
     homeDir: (name) => {
@@ -257,6 +259,7 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
         loseNextCommand: false,
         autoResume: opts.autoResume ?? false,
         ...(opts.fromSnapshot ? { fromSnapshot: opts.fromSnapshot } : {}),
+        ...(opts.size ? { size: opts.size } : {}),
       };
       if (opts.fromSnapshot) {
         const dir = snapshots.get(opts.fromSnapshot);
@@ -268,9 +271,11 @@ export function installFakeE2b(fakeOpts: { info?: boolean } = {}): FakeE2b {
       records.set(id, r);
       return session(r);
     },
-    async connect(sandboxId): Promise<E2bSession> {
+    async connect(sandboxId, resumeSize): Promise<E2bSession> {
       const r = records.get(sandboxId);
       if (!r || r.expired) throw new E2bSandboxGoneError(sandboxId, "sandbox was not found");
+      if ((resumeSize?.memoryMb ?? Infinity) < (r.size?.memoryMb ?? 0)) throw new Error("400: memory can only grow");
+      if (resumeSize) r.size = { ...r.size, ...resumeSize };
       r.state = "running";
       return session(r);
     },

@@ -66,6 +66,7 @@ export function createFakeRender() {
   let importFailure: string | undefined;
   let slowImports = false;
   const createdFrom: Array<string | undefined> = [];
+  const createdPlans: Array<string | undefined> = [];
   const commands: string[] = [];
   const deleted: string[] = [];
   const terminated: string[] = [];
@@ -143,7 +144,7 @@ export function createFakeRender() {
     return image;
   };
   const client: RenderClient = {
-    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({ name, snapshotId, image, lifetimeSec, plan, egressAllowlist, onCreated }) {
       const id = `sbx-${sandboxes.size + 1}`;
       const info: RenderSandboxInfo = {
         id,
@@ -164,6 +165,7 @@ export function createFakeRender() {
       labels.set(id, { ...(name ? { name } : {}), createdAtMs: Date.now() });
       if (egressAllowlist) allowlists.set(id, egressAllowlist);
       createdFrom.push(snapshotId ?? image);
+      createdPlans.push(plan);
       try {
         await onCreated?.(id);
       } catch (error) {
@@ -275,6 +277,7 @@ export function createFakeRender() {
     sandboxes,
     snapshots,
     createdFrom,
+    createdPlans,
     images,
     imports,
     startImport,

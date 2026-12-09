@@ -186,7 +186,25 @@ mock.module("e2b", {
     FileNotFoundError: FakeFileNotFoundError,
     TimeoutError: FakeTimeoutError,
     CommandExitError: FakeCommandExitError,
+    TemplateNotFoundError: class extends Error {},
+    Template: Object.assign(() => ({ fromTemplate: (base: string) => base }), {
+      async getInfo(name: string) {
+        return {
+          defaultBuild: {
+            cpuCount: 2,
+            memoryMB: 2048,
+            ...(name === "resizable" ? { maxCpuCount: 8, maxMemoryMB: 8192 } : {}),
+          },
+        };
+      },
+      async build(from: string, name: string, options: unknown) {
+        e2bCalls.push(["build", from, name, options]);
+      },
+    }),
     Sandbox: class {
+      static async pause(sandboxId: string, options: unknown) {
+        e2bCalls.push(["pause", sandboxId, options]);
+      }
       static list() {
         return { hasNext: false, nextItems: async () => [] };
       }
@@ -292,13 +310,12 @@ test("Modal creates sandboxes with a real reservation, an idle backstop, tags an
     idleTimeoutMs: 6 * 3600_000 + 1,
     egressProxyUrl: "https://egress.example.com",
   });
-  await tuned.create({ memoryGb: 8 });
+  await tuned.create({ size: { memoryGb: 8, cpus: 2 } });
   assert.deepEqual(modalCreateParams[1], {
     timeoutMs: 24 * 3600_000,
     idleTimeoutMs: 6 * 3600_000 + 1000,
-    cpu: 4,
+    cpu: 1,
     memoryMiB: 8192,
-    memoryLimitMiB: 8192,
     regions: ["us-west-2"],
     outboundDomainAllowlist: ["egress.example.com"],
   });
@@ -406,6 +423,34 @@ test("E2B sends explicit pause lifecycle, reads state without connect, and surfa
   pauseError = undefined;
   await client.create({ metadata: {}, autoPause: false });
   assert.deepEqual((e2bCalls.at(-1)![2] as { lifecycle: unknown }).lifecycle, { onTimeout: "kill", autoResume: false });
+});
+
+test("E2B sizes on a resizable template at create and on resume, and builds a sized copy of a fixed one", async () => {
+  e2bCalls.length = 0;
+  const size = { cpus: 4, memoryMb: 4096 };
+  const live = createSdkE2bClient({ apiKey: "test", templateId: "resizable" });
+  await live.learnSizing!();
+  assert.equal(live.resizesLive, true);
+  await live.create({ metadata: {}, size });
+  await live.connect("sbx-1", { memoryMb: 8192 });
+  const fixed = createSdkE2bClient({ apiKey: "test", templateId: "fixed" });
+  await fixed.learnSizing!();
+  assert.equal(fixed.resizesLive, false);
+  await fixed.create({ metadata: {}, size });
+  await fixed.create({ metadata: {}, size: { cpus: 4 } });
+  assert.deepEqual(
+    e2bCalls.map((c) => [c[0], c[1], ...(c[0] === "create" ? [(c[2] as { cpuCount?: number }).cpuCount] : [])]),
+    [
+      ["create", "resizable", 4],
+      ["pause", "sbx-1"],
+      ["connect", "sbx-1"],
+      ["build", "fixed"],
+      ["create", "fixed-4cpu-4096mb", undefined],
+      ["build", "fixed"],
+      ["create", "fixed-4cpu-2048mb", undefined],
+    ],
+  );
+  assert.deepEqual((e2bCalls[2]![2] as { onResume: unknown }).onResume, { memoryMB: 8192 });
 });
 
 test("E2B extends the sandbox timeout only when a command outlives the remaining lifetime, capped by the plan", async () => {

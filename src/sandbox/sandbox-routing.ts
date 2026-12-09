@@ -8,10 +8,12 @@ import { swallow, swallowAs } from "../util/errors.ts";
 import {
   CapabilityUnsupportedError,
   SandboxProvisionCleanupError,
+  sizeOf,
   supportsBlobStaging,
   supportsProcessSessions,
   type AgentComputerProfile,
   type AgentComputerSpec,
+  type ComputerSize,
   type ExecOptions,
   type ExecResult,
   type ProvisionOptions,
@@ -114,7 +116,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       sandbox: backendFor(resource.backend),
       scopeId: resource.backingScopeId,
       resourceId: resource.id,
-      memoryGb: resource.memoryGb,
+      size: sizeOf(resource),
     };
   }
 
@@ -188,7 +190,8 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
         return { ...handle, backend, scopeId: scope };
       }
       if (!resource) throw new NoDefaultSandboxError();
-      const sized = resource.memoryGb ? { ...provOpts, memoryGb: resource.memoryGb } : provOpts;
+      const size = sizeOf(resource);
+      const sized = size ? { ...provOpts, size } : provOpts;
       const handle = await resources.use(resource.id, () => provision(resource.backingScopeId, sized));
       return { ...handle, backend: resource.backend, scopeId: resource.ownerScopeId, resourceId: resource.id };
     },
@@ -323,10 +326,10 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       : {}),
     ...(some((s) => typeof s.restartComputer === "function")
       ? {
-          restartComputer: async (scopeId: string, _memoryGb?: number, sandboxId?: string) => {
+          restartComputer: async (scopeId: string, _size?: ComputerSize, sandboxId?: string) => {
             const target = await computerTarget(scopeId, sandboxId);
             const action = () =>
-              requireCap(target.sandbox, "restartComputer", scopeId).restartComputer(target.scopeId, target.memoryGb);
+              requireCap(target.sandbox, "restartComputer", scopeId).restartComputer(target.scopeId, target.size);
             return resources.use(target.resourceId, action, "exclusive");
           },
         }
