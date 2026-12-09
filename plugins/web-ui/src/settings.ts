@@ -368,7 +368,7 @@ function sendWhileWorkingRow(): TemplateResult {
 function botRoutingRow(): TemplateResult {
   return choiceRow(
     "Suggest a bot as I type",
-    `In a new chat, picks the bot your message is for and shows it next to Send. Click the bot to send to ${brandName()} instead.`,
+    `In a new chat, picks the bot your message is for and shows it next to Send. Click its X to send to ${brandName()} instead. Either way, you can pick a bot there yourself.`,
     [
       { value: true, label: "On" },
       { value: false, label: "Off" },
