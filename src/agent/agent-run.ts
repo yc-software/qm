@@ -59,7 +59,7 @@ import {
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
 import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
-import { MODEL_REGISTRY } from "../model/model-registry.ts";
+import { pageSelectorModels } from "../memory/page-recall.ts";
 import {
   type Agent,
   type CompactInput,
@@ -160,16 +160,6 @@ export interface AgentOptions {
   backgroundJobTtlMs?: number;
   backgroundJobTtlMaxMs?: number;
   signals?: RunSignalStore;
-}
-
-const PAGE_SELECTOR_MODEL_ID = "claude-sonnet-5-5";
-
-function pageSelectorModels(primary: string): string[] {
-  const price = resolveModel(primary)?.cost.input ?? 0;
-  const peers = MODEL_REGISTRY.map(({ id }) => id).filter(
-    (id) => id !== primary && id.includes("sonnet") && (resolveModel(id)?.cost.input ?? Infinity) <= price,
-  );
-  return [primary, ...peers.slice(0, 2)];
 }
 
 export function agentConfigOptions(config: Config): AgentOptions {
@@ -1251,10 +1241,15 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
-      let refused: unknown;
-      for (const modelId of pageSelectorModels(opts?.pageSelectorModelId ?? PAGE_SELECTOR_MODEL_ID)) {
-        const route = await routes.utility(modelId);
-        if (!route) continue;
+      const refused: string[] = [];
+      const tried = new Set<string>();
+      for (const modelId of pageSelectorModels(opts?.pageSelectorModelId)) {
+        const route = await utilityRoute(modelId);
+        if (!route || tried.has(route.modelId)) {
+          if (!route) refused.push(`${modelId}: no configured credential serves it`);
+          continue;
+        }
+        tried.add(route.modelId);
         try {
           const reply = await oneShot("pi-pages", route.model, route.keys, systemPrompt, prompt, {
             modelGateway: route.gateway,
@@ -1265,10 +1260,10 @@ export function createAgent(opts?: AgentOptions): Agent {
           return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
         } catch (error) {
           if (!(error instanceof ProviderTurnError && FALLBACK_CODES.has(error.code))) throw error;
-          refused = error;
+          refused.push(`${route.modelId}: ${errMessage(error)}`);
         }
       }
-      throw refused ?? new Error("no configured credential serves the page selector");
+      throw new Error(`no page selector model answered: ${refused.join("; ")}`);
     },
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {

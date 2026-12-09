@@ -19,7 +19,7 @@ import {
 } from "../memory/cross-scope.ts";
 import { deliveredCards, shownFacts } from "../memory/recall-delta.ts";
 import { brainCards } from "../memory/brain-card.ts";
-import { pageBlock, recallablePages } from "../memory/page-recall.ts";
+import { readMemoryPage } from "../memory/page-recall.ts";
 import type { Item } from "../sessions/items.ts";
 import { RECALL_MAX_CHARS } from "../memory/notebook.ts";
 import type { AclStore } from "../acl/acl-store.ts";
@@ -359,10 +359,7 @@ export async function resolveTurnContext(input: ContextInput) {
       if (scope && hits.length && (rooms.has(scope) || sharingSources.includes(scope))) recordRead(scope, "memory");
       return hits.length || read.length || rooms.size ? (base ?? { hits }) : null;
     },
-    readPage: async (id: string): Promise<string | null> => {
-      const page = (await recallablePages(memory, read)).find((candidate) => candidate.id === id);
-      return page ? pageBlock(page, memoryLabels) : null;
-    },
+    readPage: (id: string) => readMemoryPage(memory, read, memoryLabels, id),
     readMemory: async (scope: ScopeId): Promise<string | null> => {
       const rooms = await freshRooms();
       if (!read.includes(scope)) {

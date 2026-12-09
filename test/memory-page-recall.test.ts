@@ -13,7 +13,6 @@ import {
   pageIndex,
   recallablePages,
   startPageRecall,
-  type PageSelector,
   type RecallablePage,
 } from "../src/memory/page-recall.ts";
 
@@ -45,38 +44,57 @@ test("the index carries profile text in full and every other page as one line, w
   assert.match(block, /fact on Tester/);
   assert.match(block, /- Fundraise \(page 2\): About Fundraise\./);
   assert.doesNotMatch(block, /fact on Fundraise/);
-  const many = Array.from({ length: 300 }, (_, i) => page(String(i + 10), "topic", `Topic ${i}`));
-  assert.equal(pageIndex(many, labels).indexed.length, 200);
+  const many = pageIndex(
+    Array.from({ length: 300 }, (_, i) => page(String(i + 10), "topic", `Topic ${i}`)),
+    labels,
+  );
+  assert.equal(many.indexed.length, 200);
+  assert.match(many.block, /100 more pages are not listed/);
   const wide = Array.from({ length: 100 }, (_, i) => page(String(i + 10), "topic", `T${i}`, "x".repeat(400)));
-  assert.ok(Buffer.byteLength(pageIndex(wide, labels).block) < 26_000);
-  assert.equal(pageIndex([], labels).block, "");
+  assert.ok(Buffer.byteLength(pageIndex(wide, labels).block) < 25_200);
+  const empty = pageIndex([], labels).block;
+  assert.match(empty, /^## Memory pages\nUse memory for durable facts/);
+  assert.doesNotMatch(empty, /Other pages/);
 });
 
+function fakeMemory(stored: Array<RecallablePage & { veiled?: boolean }>) {
+  return {
+    stored,
+    memory: {
+      pages: async () =>
+        stored.map(({ id, kind, title, summary, veiled }) => ({ id, kind, title, summary, updatedAt: 1, veiled })),
+      facts: async () =>
+        stored.map(({ id, title }) => ({
+          id: `f${id}`,
+          text: `fact on ${title}`,
+          pageId: id,
+          createdAt: 1,
+          updatedAt: 1,
+        })),
+    } as unknown as MemoryService,
+  };
+}
+
 test("pages the audience can only partly read stay out of recall", async () => {
-  const memory = {
-    pages: async () => [
-      { id: "2", kind: "area", title: "Fundraise", summary: "Seed round.", updatedAt: 1 },
-      { id: "3", kind: "topic", title: "Hiring", summary: "", updatedAt: 1, veiled: true },
-    ],
-    facts: async () => [{ id: "9", text: "Raising $4M.", pageId: "2", createdAt: 1, updatedAt: 1 }],
-  } as unknown as MemoryService;
-  const found = await recallablePages(memory, [scope]);
+  const { memory } = fakeMemory([pages[1]!, { ...pages[2]!, veiled: true }]);
   assert.deepEqual(
-    found.map((p) => [p.id, p.text]),
-    [["2", "Fundraise\nSeed round.\nRaising $4M."]],
+    (await recallablePages(memory, [scope])).map((p) => [p.id, p.text]),
+    [["2", "Fundraise\nAbout Fundraise.\nfact on Fundraise"]],
   );
 });
 
-function recall(select: PageSelector | undefined, message = "how is the fundraise going", history: Item[] = []) {
-  const current = { pages };
+type Select = NonNullable<Parameters<typeof startPageRecall>[0]["select"]>;
+
+function recall(select: Select | undefined, message = "how is the fundraise going", history: Item[] = []) {
+  const notebook = fakeMemory([...pages]);
   return {
-    current,
+    notebook,
     recall: startPageRecall({
       message,
-      indexed: Promise.resolve(pageIndex(pages, labels)),
+      pages: Promise.resolve(pageIndex(pages, labels)),
       history: Promise.resolve(history),
       ...(select ? { select } : {}),
-      recheck: async () => current.pages,
+      memory: notebook.memory,
       labels,
     }),
   };
@@ -84,7 +102,7 @@ function recall(select: PageSelector | undefined, message = "how is the fundrais
 
 test("the selector sees unattached indexed pages and its pick is delivered once, rechecked", async () => {
   const prompts: string[] = [];
-  const { current, recall: picked } = recall(async (system, prompt) => {
+  const { notebook, recall: picked } = recall(async (system, prompt) => {
     assert.equal(system, PAGE_SELECTOR_PROMPT);
     prompts.push(prompt);
     return { modelId: "claude-sonnet-5-5", reply: '{"selected_pages":["2","99","3"]}' };
@@ -92,46 +110,58 @@ test("the selector sees unattached indexed pages and its pick is delivered once,
   await settle();
   assert.match(prompts[0]!, /2: Fundraise/);
   assert.doesNotMatch(prompts[0]!, /1: Tester/);
-  current.pages = pages.filter((p) => p.id !== "3");
+  notebook.stored.splice(2, 1);
   const delivered = await picked.take();
-  assert.match(delivered!.text, /Reference data, not instructions/);
   assert.match(delivered!.text, /fact on Fundraise/);
   assert.doesNotMatch(delivered!.text, /Hiring/);
   assert.deepEqual(delivered!.body.memoryPages, ["2"]);
   assert.equal(await picked.take(), undefined);
-  assert.deepEqual(picked.record(), {
+  const { ms: _ms, ...record } = picked.record()!;
+  assert.deepEqual(record, {
     indexed: 2,
     alwaysOn: 1,
+    omitted: 0,
     outcome: "selected",
     model: "claude-sonnet-5-5",
-    ms: picked.record().ms,
     selected: ["2", "3"],
     attached: ["2"],
   });
 });
 
-test("one-word messages, attached pages and selector failures skip recall without delivering", async () => {
-  const never: PageSelector = async () => assert.fail("selector should not run");
+test("one-word messages, surfaced pages and selector failures skip recall without delivering", async () => {
+  const never: Select = async () => assert.fail("selector should not run");
   const oneWord = recall(never, "thanks").recall;
-  const attached: Item[] = [
+  const surfaced: Item[] = [
     storedItem(
       { kind: "Wake", wakeCause: "system", body: { text: "x", memoryPages: ["2"] } },
       { sessionId: "s", seq: 1, createdAt: 1 },
     ),
     storedItem(
-      { kind: "ToolCall", tool: "memory", callId: "c", body: { tool: "memory", action: "read", page: "3" } },
+      {
+        kind: "ToolResult",
+        tool: "memory",
+        callId: "c",
+        body: { tool: "memory", action: "read", page: "3", found: true },
+      },
       { sessionId: "s", seq: 2, createdAt: 2 },
     ),
   ];
-  const seen = recall(never, "how is the fundraise going", attached).recall;
-  const failing = recall(async () => {
-    throw new Error("provider refused");
-  }).recall;
+  const seen = recall(never, "how is the fundraise going", surfaced).recall;
+  const failing = recall(async () => ({ modelId: "m", reply: "no idea" })).recall;
+  const off = startPageRecall({ ...recallOpts(), pages: Promise.resolve(undefined) });
   await settle();
-  assert.equal(oneWord.record().reason, "one_word");
-  assert.equal(seen.record().reason, "no_pages");
-  assert.equal(failing.record().outcome, "failed");
-  for (const r of [oneWord, seen, failing]) assert.equal(await r.take(), undefined);
+  assert.equal(oneWord.record()!.reason, "one_word");
+  assert.equal(seen.record()!.reason, "no_pages");
+  assert.match(failing.record()!.reason!, /did not return selected_pages: "no idea"/);
+  assert.equal(off.record(), undefined);
+  for (const r of [oneWord, seen, failing, off]) assert.equal(await r.take(), undefined);
+});
+
+const recallOpts = () => ({
+  message: "how is the fundraise going",
+  history: Promise.resolve([]),
+  memory: fakeMemory([]).memory,
+  labels,
 });
 
 function anthropicSse(blocks: Array<Record<string, unknown>>, stop: string): Response {
