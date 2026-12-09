@@ -199,17 +199,15 @@ export function createApprovals(deps: {
       }
       return;
     }
-    const closeInactiveCard = async (): Promise<void> => {
-      if (!channel) return;
-      const posted = (body as { message?: { text?: string; blocks?: Array<{ type?: string }> } }).message;
-      const blocks = (posted?.blocks ?? []).filter((block) => block.type !== "actions");
-      await updateSlackMessage(client, channel, messageTs, posted?.text ?? "", blocks).catch(
-        swallowAs("slack: update approval message", undefined),
-      );
+    const deleteInactiveCard = async (): Promise<void> => {
+      if (channel && messageTs)
+        await client.chat
+          .delete({ channel, ts: messageTs })
+          .catch(swallowAs("slack: delete inactive approval card", undefined));
     };
     if (fetched.state === "gone") {
       pendingSlackApprovals.settle(requestId);
-      return closeInactiveCard();
+      return deleteInactiveCard();
     }
     const rebuilt =
       fetched.state === "found"
@@ -233,7 +231,7 @@ export function createApprovals(deps: {
       };
     }
 
-    if (!ctx) return closeInactiveCard();
+    if (!ctx) return deleteInactiveCard();
 
     const requesterMatches =
       clickerId === ctx.requesterId ||

@@ -16,7 +16,7 @@ import type { AuditEvent } from "../../audit/audit-log.ts";
 import type { SessionWriter } from "../../sessions/session-store.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
-import { closeApprovalCards } from "../../surfaces/approval-store.ts";
+import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
 import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
@@ -201,7 +201,7 @@ export async function withdrawCallApprovals(
   actorId: string,
   card: string,
   audit: ApprovalAudit,
-  deliveries?: Parameters<typeof closeApprovalCards>[0],
+  deliveries?: Parameters<typeof deleteApprovalCards>[0],
 ): Promise<{ withdrawn: string[] }> {
   const cardId = card.trim().toLowerCase();
   const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: [sessionId] } });
@@ -220,8 +220,7 @@ export async function withdrawCallApprovals(
       detail: JSON.stringify({ requestId }),
     });
   }
-  if (deliveries)
-    await closeApprovalCards(deliveries, closed, "Withdrawn").catch(swallowAs("approvals: close cards", undefined));
+  if (deliveries) await deleteApprovalCards(deliveries, closed).catch(swallowAs("approvals: delete cards", undefined));
   return { withdrawn };
 }
 

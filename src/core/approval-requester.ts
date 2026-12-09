@@ -3,7 +3,8 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
-import { closeApprovalCards } from "../surfaces/approval-store.ts";
+import { deleteApprovalCards } from "../surfaces/approval-store.ts";
+import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { swallowAs } from "../util/errors.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
@@ -43,7 +44,7 @@ export const UNREACHABLE_APPROVAL_DECIDER = "system:approval-unreachable";
 export const APPROVAL_EXPIRED_DECIDER = "system:approval-expired";
 
 export const expiredApprovalNote = (): string =>
-  `Nobody answered the approval card for this step within ${APPROVAL_LIFETIME_MS / 60_000} minutes, so it expired and the step did not run. If it's still wanted, try the step again to raise a new card.`;
+  `Nobody answered the approval card for this step within ${APPROVAL_LIFETIME_MS / 60_000} minutes, so it expired, its card was removed, and the step did not run. Decide what to do next: raise it again only if it is clearly still needed; otherwise a short note to the person is enough.`;
 
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
@@ -55,6 +56,7 @@ async function recordDeclined(
   author: string,
   body: Record<string, unknown>,
   note: string,
+  wake?: (text: string) => boolean,
 ): Promise<void> {
   const writer = { sessionId: record.sessionId };
   await sessions.append(writer, {
@@ -70,11 +72,9 @@ async function recordDeclined(
     },
   });
   if (record.kind === "input") return;
-  await sessions.append(writer, {
-    kind: "UserMessage",
-    hidden: true,
-    text: `${note}\nThe step: ${stepOf(record)}`,
-  });
+  const text = `${note}\nThe step: ${stepOf(record)}`;
+  if (wake?.(text)) return;
+  await sessions.append(writer, { kind: "UserMessage", hidden: true, text });
 }
 
 export async function declineUnreachableApproval(
@@ -100,7 +100,8 @@ export async function expireStaleApprovals(
     approvals: DurableMap<PendingApprovalRecord>;
     sessions: Pick<SessionStore, "append">;
     audit: Pick<AuditLog, "record">;
-    deliveries?: Parameters<typeof closeApprovalCards>[0];
+    deliveries?: Parameters<typeof deleteApprovalCards>[0];
+    wake?: ExpiredApprovalWake;
   },
   tenant: Tenant,
   scopeLabel: ScopeId,
@@ -116,6 +117,7 @@ export async function expireStaleApprovals(
       APPROVAL_EXPIRED_DECIDER,
       { declined: "expired" },
       expiredApprovalNote(),
+      deps.wake && ((text) => deps.wake!(id, record, text)),
     );
     deps.audit.record(tenant, {
       at: Date.now(),
@@ -136,5 +138,5 @@ export async function expireStaleApprovals(
       expired.push([id, record]);
   }
   if (deps.deliveries)
-    await closeApprovalCards(deps.deliveries, expired, "Expired").catch(swallowAs("approvals: close cards", undefined));
+    await deleteApprovalCards(deps.deliveries, expired).catch(swallowAs("approvals: delete cards", undefined));
 }

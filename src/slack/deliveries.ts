@@ -34,7 +34,7 @@ import {
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
-import { cleanAgentReplyForSlack, stripSlackDirectives, updateSlackMessage } from "./messaging.ts";
+import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -411,9 +411,9 @@ export function createSlackDeliverer(deps: {
             await deliverKeychainCard(core, client, d, dm, d.destination.threadTs, appPersonaOf(d), deps.chatWebUrl);
             return undefined;
           }
-          if (d.destination.edit) {
+          if (d.destination.delete) {
             const dm = await openConversationFor(client, [d.destination.target]);
-            await updateSlackMessage(client, dm, d.destination.edit.messageTs, toSlackMrkdwn(d.text)).catch((err) => {
+            await client.chat.delete({ channel: dm, ts: d.destination.delete.messageTs }).catch((err: unknown) => {
               if (slackErrorCode(err) !== "message_not_found") throw err;
             });
             return undefined;

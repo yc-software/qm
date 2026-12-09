@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { APPROVAL_SURFACE, createApprovalContinuation } from "../src/triggers/approval-continuation.ts";
+import {
+  APPROVAL_EXPIRED_SURFACE,
+  APPROVAL_SURFACE,
+  createApprovalContinuation,
+  createExpiredApprovalWake,
+} from "../src/triggers/approval-continuation.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -20,18 +25,18 @@ function setup() {
   const runs: TurnRequest[] = [];
   let finished!: () => void;
   const done = new Promise<void>((resolve) => (finished = resolve));
-  const continueApproval = createApprovalContinuation({
+  const deps = {
     deliveries: createDeliveryStore(),
     idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-    run: async (req) => {
+    run: async (req: TurnRequest) => {
       runs.push(req);
       finished();
       return { status: "ok", reply: "done" } as TurnResult;
     },
-    approvals,
-  });
-  return { approvals, runs, done, continueApproval };
+  };
+  const continueApproval = createApprovalContinuation({ ...deps, approvals });
+  return { approvals, runs, done, continueApproval, expiredWake: createExpiredApprovalWake(deps) };
 }
 
 test("approving a fire's card continues that fire's session with the decision attached", async () => {
@@ -58,4 +63,18 @@ test("only the card's own person can continue it", async () => {
   assert.equal(result.status, "refused");
   assert.equal((await continueApproval({ requestId: "missing", approved: true }, "U_OWNER")).status, "refused");
   assert.equal(runs.length, 0);
+});
+
+test("an expired card wakes its session once with the note, and a card raised by that wake does not", async () => {
+  const { runs, done, expiredWake } = setup();
+  const card = { sessionId: "s1", command: "x", request: FIRE } as PendingApprovalRecord;
+  assert.equal(expiredWake("A1", card, "expired note"), true);
+  await done;
+  expiredWake("A1", card, "expired note");
+  assert.equal(expiredWake("A2", { ...card, request: { ...FIRE, surface: APPROVAL_EXPIRED_SURFACE } }, "n"), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    runs.map((run) => [run.surface, run.conversation.threadRef, run.text]),
+    [[APPROVAL_EXPIRED_SURFACE, "cron:c1:k1", "expired note"]],
+  );
 });

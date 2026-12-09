@@ -13,26 +13,18 @@ export type ApprovalCardRoute = (
   sessionId: string,
 ) => Destination | undefined | Promise<Destination | undefined>;
 
-export async function closeApprovalCards(
+export async function deleteApprovalCards(
   deliveries: Pick<DeliveryStore, "listByKeys" | "enqueueMany">,
   cards: ReadonlyArray<[string, PendingApprovalRecord]>,
-  label: string,
 ): Promise<void> {
-  const byKey = new Map(cards.map(([id, record]) => [approvalDeliveryKey(id, record), record]));
-  const posted = byKey.size ? await deliveries.listByKeys([...byKey.keys()]) : [];
-  const edits = posted.flatMap(({ destination, messageTs, idempotencyKey }) => {
-    const record = byKey.get(idempotencyKey);
-    if (!messageTs || !record) return [];
+  const keys = cards.map(([id, record]) => approvalDeliveryKey(id, record));
+  const posted = keys.length ? await deliveries.listByKeys(keys) : [];
+  const deletes = posted.flatMap(({ destination, messageTs, idempotencyKey }) => {
+    if (!messageTs) return [];
     const { commandApprovalId: _card, webHome: _home, ...where } = destination;
-    return [
-      {
-        destination: { ...where, edit: { messageTs } },
-        text: `${label} · ${record.summary ?? record.command}`,
-        idempotencyKey: `${idempotencyKey}:${label.toLowerCase()}`,
-      },
-    ];
+    return [{ destination: { ...where, delete: { messageTs } }, text: "", idempotencyKey: `${idempotencyKey}:delete` }];
   });
-  if (edits.length) await deliveries.enqueueMany(edits);
+  if (deletes.length) await deliveries.enqueueMany(deletes);
 }
 
 export function createApprovalStore(

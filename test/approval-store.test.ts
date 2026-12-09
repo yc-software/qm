@@ -9,7 +9,7 @@ import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
-import { expireStaleApprovals } from "../src/core/approval-requester.ts";
+import { expireStaleApprovals, expiredApprovalNote } from "../src/core/approval-requester.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 
 type StoreArgs = Parameters<typeof createRoutedApprovalStore>;
@@ -199,17 +199,28 @@ test("a fire's approval reaches its owner's DM whatever surface the run came fro
   }
 });
 
-test("an expired approval edits its posted card in place instead of posting anything new", async () => {
+test("an expired approval deletes its posted card and wakes the agent with the expiry note", async () => {
   const deliveries = createDeliveryStore();
   const approvals = createApprovalStore(testMap<PendingApprovalRecord>(), deliveries);
-  await approvals.put("A1", record("dm:D1"));
+  await approvals.put("A1", { ...record("dm:D1"), kind: "approval" });
   const [card] = await deliveries.pending("principal");
   await deliveries.ack(card!.id, Date.now(), undefined, "111.222");
-  const sessions = { append: async () => ({}) as never };
-  await expireStaleApprovals({ approvals, sessions, audit: { record: () => {} }, deliveries }, ambientTenant(), "org");
-  const [close, ...rest] = await deliveries.pending("principal");
+  const appended: Array<{ kind: string }> = [];
+  const sessions = { append: async (_w: unknown, item: { kind: string }) => appended.push(item) as never };
+  const wakes: Array<[string, string]> = [];
+  const wake = (id: string, _record: PendingApprovalRecord, note: string) => wakes.push([id, note]) > 0;
+  await expireStaleApprovals(
+    { approvals, sessions, audit: { record: () => {} }, deliveries, wake },
+    ambientTenant(),
+    "org",
+  );
+  const [removal, ...rest] = await deliveries.pending("principal");
   assert.equal(rest.length, 0);
-  assert.deepEqual(close?.destination.edit, { messageTs: "111.222" });
-  assert.equal(close?.destination.commandApprovalId, undefined);
-  assert.equal(close?.text, "Expired · publish");
+  assert.deepEqual(removal?.destination.delete, { messageTs: "111.222" });
+  assert.equal(removal?.destination.commandApprovalId, undefined);
+  assert.deepEqual(wakes, [["A1", `${expiredApprovalNote()}\nThe step: publish`]]);
+  assert.deepEqual(
+    appended.map((item) => item.kind),
+    ["ElicitationResponse"],
+  );
 });

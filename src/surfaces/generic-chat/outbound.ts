@@ -50,7 +50,7 @@ export function genericChatSender(
     if (pin) throw new UnsupportedDelivery("generic-chat: pins are not supported");
     if (del) return deleteGenericChatMessage(deps, ref, del.messageTs);
     if (edit) {
-      if (body) return editGenericChatMessage(deps, ref, edit.messageTs, body, []);
+      if (body) return editGenericChatMessage(deps, ref, edit.messageTs, body);
       console.log(`[generic-chat] delivery ${d.id} edit skipped: no text left to write`);
       return;
     }
