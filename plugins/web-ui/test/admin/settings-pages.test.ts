@@ -204,9 +204,12 @@ test("feature flags search people by name, enable on pick and list who has it", 
         { scopeId: "personal:bo", label: "Bo" },
       ],
     },
-    "/scopes": ({ url }) => {
-      assert.equal(url.searchParams.get("view"), "flag-targets");
-      return { scopes: [{ scopeId: "channel:c1", label: "#annex" }] };
+    "/api/scope-labels": { labels: { "personal:bo": "personal:bo" }, names: { "personal:bo": "Bo" } },
+    "/scopes": {
+      scopes: [
+        { scopeId: "channel:c1", label: "#annex" },
+        { scopeId: "persona:ops", label: "Ops bot" },
+      ],
     },
     "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
   });
@@ -214,6 +217,13 @@ test("feature flags search people by name, enable on pick and list who has it", 
   const names = (selector: string) => [...admin.document.querySelectorAll(selector)].map((n) => n.textContent?.trim());
   const card = "#card-feature-flags";
   assert.deepEqual(names("#feature-flag-list .scope-chip"), ["Bo"]);
+  assert.equal(
+    admin.requests.some(({ path }) => path === "/scopes" || path === "/users"),
+    false,
+  );
+  type(admin, "#feature-flag-search", "ops");
+  await admin.settle();
+  assert.deepEqual(names(card + " .project-member-name"), ["Ops bot"]);
   type(admin, "#feature-flag-search", "AN");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann", "#annex"]);
   type(admin, "#feature-flag-name", "solo", "change");

@@ -78,6 +78,7 @@ test("an owner can roll out a feature to a team's current members", async () => 
   const eligible = (person: string) =>
     withTenant(tenant.id, () => s.built.featureFlags.enabled("inbox_loops", personalScope(person)));
   try {
+    assert.equal((await flag("team_scopes", personalScope("rollout-member"))).status, 400);
     assert.equal((await flag("team_scopes", ORG)).status, 200);
     assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
     assert.equal((await updateTeam({ name: "Pilot team", addMembers: ["rollout-member"] })).status, 200);
@@ -87,6 +88,7 @@ test("an owner can roll out a feature to a team's current members", async () => 
     ]);
     assert.equal((await flag("inbox_loops", "team:pilot")).status, 200);
     assert.equal((await flag("ui_canvas", "team:pilot")).status, 400);
+    assert.equal((await flag("external_app_sharing", "team:pilot")).status, 400);
     assert.equal(await eligible("rollout-member"), true);
     assert.equal(await eligible("nonmember"), false);
     assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);

@@ -323,6 +323,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const target = body.scopeId as ScopeId;
       const on = body.on === true;
       const parsed = parseScopeId(target);
+      if (on && "orgOnly" in FEATURES[feature] && target !== scope)
+        return { error: "this feature must target the organization" };
       if (on && parsed.kind === "team") {
         if (!allowsTeamRollout(feature)) return { error: "this feature does not support team rollout" };
         const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
@@ -352,13 +354,6 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if (!ctx.deps.teams) return { error: "not available on this deployment", status: 404 };
       const change = parseTeamChange(ctx.body);
       if ("error" in change) return change;
-      if (change.remove) {
-        const team = scopeId("team", change.id);
-        for (const flag of await ctx.deps.featureFlags.list()) {
-          if (flag.enabledScopes.includes(team))
-            await ctx.deps.featureFlags.setEnabled(flag.featureName, team, false, actor.id);
-        }
-      }
       await ctx.deps.teams.apply(tenantOf(ctx), change, actor.id);
       audit(ctx, {
         principalId: actor.id,

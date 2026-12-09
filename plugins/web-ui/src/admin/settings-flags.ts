@@ -5,6 +5,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { Search, X } from "lucide";
 import { icon } from "../icons.ts";
 import { LISTED_PEOPLE, peopleResults } from "../people-results.ts";
+import { loadScopeLabels, scopeName, scopePersonLabel } from "../scope-labels.ts";
 import { tip } from "../tooltip.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
@@ -18,8 +19,9 @@ const state = {
   query: "",
   open: false,
   saving: false,
-  loading: false,
-  loaded: false,
+  loading: 0,
+  rosterRequested: false,
+  sharedRequested: false,
   message: "",
   loadError: "",
   choices: [] as FlagTarget[],
@@ -28,12 +30,17 @@ function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
 function canAdd(scopeId: string, row: ReturnType<typeof feature>): boolean {
+  if (row?.orgOnly) return scopeId === page.orgScope;
   if (scopeId.startsWith("personal:")) return true;
   if (scopeId.startsWith("team:")) return row?.teamRollout === true;
   return page.fullAdmin && row?.personalOnly !== true;
 }
 function label(scopeId: string): string {
-  return state.choices.find((row) => row.scopeId === scopeId)?.label ?? scopeId;
+  if (scopeId === page.orgScope) return "org-wide";
+  const choice = state.choices.find((row) => row.scopeId === scopeId)?.label;
+  if (choice) return choice;
+  if (scopeId.startsWith("personal:")) return scopePersonLabel(scopeId);
+  return scopeName(scopeId) ?? scopeId;
 }
 function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
   const term = state.query.trim().toLowerCase();
@@ -45,7 +52,11 @@ function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
     .filter((choice) =>
       [choice.label, choice.scopeId, choice.principalId].some((value) => value?.toLowerCase().includes(term)),
     )
-    .sort((a, b) => Number(b.label.toLowerCase() === term) - Number(a.label.toLowerCase() === term))
+    .sort(
+      (a, b) =>
+        Number(b.label.toLowerCase() === term) - Number(a.label.toLowerCase() === term) ||
+        Number(b.scopeId.startsWith("personal:")) - Number(a.scopeId.startsWith("personal:")),
+    )
     .slice(0, LISTED_PEOPLE)
     .map((choice) => {
       const team = choice.scopeId.startsWith("team:");
@@ -69,49 +80,68 @@ export function loadFlags(data: any, scope: string) {
   state.scope = scope;
   state.available = scope === view.orgScope && "featureFlags" in data;
   state.rows = data.featureFlags || [];
-  state.choices = [];
-  state.loading = false;
-  state.loaded = false;
+  state.choices = [{ scopeId: view.orgScope, label: "org-wide" }];
+  state.loading = 0;
+  state.rosterRequested = false;
+  state.sharedRequested = false;
   state.loadError = "";
   if (!feature()) state.feature = state.rows[0]?.featureName ?? "";
-  if (state.rows.some((row) => row.enabledScopes?.length)) void loadChoices();
+  void resolveLabels();
 }
 
-async function loadChoices() {
-  if (!state.available || state.loaded) return;
+async function resolveLabels() {
   const view = page;
-  state.loaded = true;
-  state.loading = true;
-  const scopesRead = view.fullAdmin
-    ? view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes?view=flag-targets")
-    : undefined;
-  const roster = await view.api<{ users?: FlagTarget[]; teams?: FlagTarget[]; teamsError?: string; message?: string }>(
-    "GET",
-    "/api/users?view=picker",
-  );
-  if (!view.current()) return;
-  if (roster.ok) {
-    state.choices = [...(roster.data?.users || []), ...(roster.data?.teams || [])];
-    state.loadError = roster.data?.teamsError || "";
-  } else state.loadError = roster.data?.message || `Could not load people or teams (HTTP ${roster.status}).`;
-  state.loading = !!scopesRead;
-  redraw();
-  if (!scopesRead) return;
-  const scopes = await scopesRead;
-  if (!view.current()) return;
-  if (scopes.ok) {
-    state.choices = [
-      ...state.choices,
-      ...(scopes.data?.scopes || [])
-        .filter((row) => !row.scopeId.startsWith("personal:") && !row.scopeId.startsWith("team:"))
-        .map(({ scopeId, label }) => ({ scopeId, label: label || scopeId })),
-    ];
-  } else {
-    const error = scopes.data?.message || `Could not load scopes (HTTP ${scopes.status}).`;
-    state.loadError = [state.loadError, error].filter(Boolean).join(" ");
+  if (await loadScopeLabels(feature()?.enabledScopes ?? [])) {
+    if (view.current()) redraw();
   }
-  state.loading = false;
-  redraw();
+}
+
+function loadChoices() {
+  const row = feature();
+  if (!state.available || row?.orgOnly) return;
+  const view = page;
+  const load = async (read: Promise<{ choices: FlagTarget[]; error?: string }>) => {
+    state.loading++;
+    try {
+      const { choices, error } = await read;
+      if (!view.current()) return;
+      state.choices.push(...choices);
+      if (error) state.loadError = [state.loadError, error].filter(Boolean).join(" ");
+    } finally {
+      if (view.current()) {
+        state.loading--;
+        redraw();
+      }
+    }
+  };
+  if (!state.rosterRequested) {
+    state.rosterRequested = true;
+    void load(
+      view
+        .api<{ users?: FlagTarget[]; teams?: FlagTarget[]; teamsError?: string; message?: string }>(
+          "GET",
+          "/api/users?view=picker",
+        )
+        .then((r) => ({
+          choices: [...(r.data?.users ?? []), ...(r.data?.teams ?? [])],
+          error: r.ok ? r.data?.teamsError : r.data?.message || `Could not load people or teams (HTTP ${r.status}).`,
+        })),
+    );
+  }
+  if (view.fullAdmin && !row?.personalOnly && !state.sharedRequested) {
+    state.sharedRequested = true;
+    void load(
+      view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes").then((r) => ({
+        choices: (r.data?.scopes ?? [])
+          .filter(
+            ({ scopeId }) =>
+              !scopeId.startsWith("personal:") && !scopeId.startsWith("team:") && scopeId !== view.orgScope,
+          )
+          .map(({ scopeId, label }) => ({ scopeId, label: label || scopeId })),
+        error: r.ok ? undefined : r.data?.message || `Could not load scopes (HTTP ${r.status}).`,
+      })),
+    );
+  }
 }
 async function update(scopeId: string, on: boolean) {
   if (state.saving) return;
@@ -155,7 +185,9 @@ export function flagsCard() {
     ...(row?.teamRollout ? ["teams"] : []),
     ...(page.fullAdmin && !row?.personalOnly ? ["shared scopes"] : []),
   ];
-  const targetLabel = new Intl.ListFormat("en", { type: "disjunction" }).format(targets);
+  const targetLabel = row?.orgOnly
+    ? "organization"
+    : new Intl.ListFormat("en", { type: "disjunction" }).format(targets);
   const results = matches(enabled, row);
   return html`<section
     class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
@@ -174,6 +206,7 @@ export function flagsCard() {
             state.feature = (e.target as HTMLSelectElement).value;
             state.query = "";
             state.message = "";
+            void resolveLabels();
             redraw();
           }}
         >
@@ -193,10 +226,10 @@ export function flagsCard() {
                 enabled,
                 (scopeId) => scopeId,
                 (scopeId) =>
-                  html`<span class="scope-chip">
+                  html`<span class="scope-chip" title=${scopeId}>
                     <span dir="auto">${label(scopeId)}</span>
                     ${
-                      page.fullAdmin || scopeId.startsWith("personal:") || scopeId.startsWith("team:")
+                      page.fullAdmin || row?.orgOnly || scopeId.startsWith("personal:") || scopeId.startsWith("team:")
                         ? html`<button
                             class="chip-x"
                             type="button"

@@ -1,5 +1,5 @@
 import { foldPrincipalId, personIds, personKey } from "../directory/person.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
+import { removeTeamFlagTargets, type FeatureFlagStore } from "../feature-flags.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import type { SharingPosture } from "../resolution/sharing-posture.ts";
@@ -133,6 +133,7 @@ export function createPostgresTeamStore(
       const now = Date.now();
       await pg.forTenant(tenant).transaction(async (db) => {
         if (c.remove) {
+          await removeTeamFlagTargets(db, tenant, c.id, actorId, now);
           await db.query("DELETE FROM teams WHERE tenant_id = $1 AND team_id = $2", [tenant.id, c.id]);
           return;
         }
