@@ -31,14 +31,21 @@ test("Slack conversations show directory Slack photos on messages and in the hea
       });
     },
     items: [
-      item("UserMessage", { seq: 1, createdAt: 1, text: "hi", body: { name: "Eve", speakerId: "eve@example.com" } }),
       item("UserMessage", {
-        seq: 2,
-        createdAt: 2,
+        seq: 1,
+        createdAt: 1,
+        externalId: "1.0",
+        text: "hi",
+        body: { name: "Eve", speakerId: "eve@example.com" },
+      }),
+      item("Retraction", { seq: 2, createdAt: 2, body: { action: "edited", ts: "1.0", text: "hi!", name: "Eve" } }),
+      item("UserMessage", {
+        seq: 3,
+        createdAt: 3,
         text: "yo",
         body: { name: "Regan", speakerId: "regan@example.com" },
       }),
-      item("UserMessage", { seq: 3, createdAt: 3, text: "again", body: { name: "Eve", speakerId: "eve@example.com" } }),
+      item("UserMessage", { seq: 4, createdAt: 4, text: "again", body: { name: "Eve", speakerId: "eve@example.com" } }),
     ],
   });
   try {
@@ -51,7 +58,8 @@ test("Slack conversations show directory Slack photos on messages and in the hea
       [...document.querySelectorAll(".chat-participants img")].map((i) => i.getAttribute("src")),
       [photos["eve@example.com"], photos["regan@example.com"]],
     );
-    assert.ok(document.querySelector(".chat-participant-names")?.textContent?.includes(","));
+    assert.equal(document.querySelectorAll(".chat-participants .chat-participant").length, 2);
+    assert.equal(document.querySelector(".chat-participant-names")?.textContent, "Eve, Regan");
     assert.equal(document.querySelector(".chat-subtitle"), null);
     assert.deepEqual(lookups.sort(), ["eve@example.com", "regan@example.com", "tester"], "one lookup per person");
   } finally {
