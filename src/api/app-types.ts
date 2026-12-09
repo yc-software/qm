@@ -555,10 +555,8 @@ export interface App {
     principalId: string,
     ifMatch: string,
   ): Promise<
-    | "not_found"
-    | "forbidden"
-    | "stale"
-    | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | "stale">)
+    | FileEditRefusal
+    | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | FileEditRefusal>)
   >;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
@@ -1007,6 +1005,8 @@ interface FileListItem {
   etag?: string;
   editable?: true;
 }
+
+type FileEditRefusal = "not_found" | "forbidden" | "stale";
 
 export interface FileListPage {
   owned: FileListItem[];

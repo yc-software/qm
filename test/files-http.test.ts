@@ -38,7 +38,10 @@ function makeUploadApp(
       roleLookups.push(principalId),
       personaId === "B1" ? botRoles[principalId] : undefined
     ),
-    roles: async (principalId: string) => new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : []),
+    roles: async (principalId: string) => (
+      roleLookups.push(principalId),
+      new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : [])
+    ),
   };
   const identity = {
     classify: (id: string) => ({ id, type: id === "U5" ? "external" : "internal" }),
@@ -317,7 +320,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   const lookups: string[] = [];
   const rosters: string[] = [];
   const roleReads: string[] = [];
-  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U5: "read" }, lookups, rosters, roleReads);
+  const botRoles: Record<string, "read" | "write"> = { U1: "write", U2: "read", U5: "read" };
+  const app = makeUploadApp(files, acl, botRoles, lookups, rosters, roleReads);
   const bot = scopeId("persona", "B1");
   const upload = (who: string, scope?: ScopeId) =>
     app.uploadFileForViewer(tenant, who, { ...(scope ? { scopeId: scope } : {}), name: "a.md", data: chunks(PNG) });
@@ -352,17 +356,23 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     who: string,
     etag = opened.etag,
     data: AsyncIterable<Uint8Array> = chunks(Buffer.from("# new")),
+    roleDuringUpload = botRoles[who],
   ) => {
     const save = await app.editFileForViewer(tenant, file!.id, who, etag);
-    return typeof save === "string" ? save : save(data);
+    const role = botRoles[who];
+    Object.assign(botRoles, { [who]: roleDuringUpload });
+    const result = typeof save === "string" ? save : await save(data);
+    Object.assign(botRoles, { [who]: role });
+    return result;
   };
   assert.deepEqual([(await listed("U1")).editable, (await listed("U2")).editable], [true, undefined]);
   assert.deepEqual([await edit("U2"), await edit("U3")], ["forbidden", "not_found"]);
   roleReads.length = 0;
   const edited = await edit("U1");
   assert.ok(typeof edited !== "string" && edited.etag !== opened.etag);
-  assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1"]]);
+  assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1", "U1"]]);
   assert.deepEqual([edited.file.sizeBytes, (await listed("U2")).sizeBytes, await edit("U1")], [5, 5, "stale"]);
+  assert.equal(await edit("U1", edited.etag, undefined, "read"), "forbidden");
   assert.deepEqual(
     (await createPostgresAuditLog(database).tail(tenant, { limit: 9 })).map((event) => [
       event.action,

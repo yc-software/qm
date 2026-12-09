@@ -236,7 +236,7 @@ function editFile(ctx: ApiCtx): Promise<void> {
     },
     async (data, save) => {
       const edited = await save(data);
-      if (edited === "stale") return refuse(edited);
+      if (typeof edited === "string") return refuse(edited);
       res.setHeader("etag", edited.etag);
       return sendJson(res, 200, { file: edited.file });
     },

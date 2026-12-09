@@ -756,7 +756,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       };
     };
     const owner = opts?.ownerScope;
-    const ownerRules = withEditing && owner ? rulesForRequest() : null;
+    const ownerRules = withEditing && owner ? await snapshotRules(tenant, principalId, [owner]) : null;
     const sharedFileRefs = async (
       granteeScopeIds: readonly ScopeId[],
       skip: boolean,
