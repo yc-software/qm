@@ -419,4 +419,34 @@ test("the decision card says what was decided and quotes what it was, with the a
 
   const screened = approvalDecisionMessage({ command: "x", kind: "input" }, { decision: "once", state: "done" });
   assert.deepEqual(receipt(screened), ["rich_text_section: ✅ Allowed once · flagged message"]);
+
+  const quarantine = approvalMessage([
+    {
+      requestId: "req-q",
+      command: "release quarantined web_fetch output",
+      reason: "security screen flagged output",
+      summary: "Blocked content preview",
+      summaryDetail: "FLAGGED_BODY ".repeat(1400),
+      grantModes: { session: false, always: false },
+    },
+  ]);
+  const qActions = (quarantine.blocks.find((b: any) => b.type === "actions") as any)?.elements ?? [];
+  assert.ok(qActions.some((e: any) => e.action_id === "hilo_allow_once"));
+  assert.doesNotMatch(JSON.stringify(quarantine.blocks), /FLAGGED_BODY/);
+
+  const recovered = recoveredApprovalContext(
+    {
+      command: `bots({"action":"reply","askId":"ask-1","text":"ok"})`,
+      reason: "cross-owner reply",
+      summaryDetail: "To: #sales\nSources read: memory",
+      request: {
+        surface: "slack",
+        actor: { externalId: "U1" },
+        conversation: { kind: "dm", threadRef: "dm:D1" },
+        text: "reply",
+      },
+    },
+    { channel: "D1" },
+  );
+  assert.equal(recovered?.summaryDetail, "To: #sales\nSources read: memory");
 });

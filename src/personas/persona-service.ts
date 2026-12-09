@@ -74,9 +74,25 @@ export interface PersonaService {
   get(id: string): Promise<Persona | null>;
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
-  canAsk(tenant: Tenant, principalId: string, personaId: string, contextScope?: ScopeId): Promise<boolean>;
-  hasAskable(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<boolean>;
-  askableFor(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
+  canAsk(
+    tenant: Tenant,
+    principalId: string,
+    personaId: string,
+    contextScope?: ScopeId,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<boolean>;
+  hasAskable(
+    tenant: Tenant,
+    principalId: string,
+    contextScope?: ScopeId,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<boolean>;
+  askableFor(
+    tenant: Tenant,
+    principalId: string,
+    contextScope?: ScopeId,
+    onlyScopes?: readonly ScopeId[],
+  ): Promise<PersonaSummary[]>;
   ownersFor(
     tenant: Tenant,
     personaIds: readonly string[],
@@ -386,17 +402,17 @@ export function createPersonaService(deps: {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
     },
-    async canAsk(tenant, principalId, personaId, contextScope) {
-      const grantees = await granteeScopes(principalId, contextScope, tenant, personaId, undefined, true);
+    async canAsk(tenant, principalId, personaId, contextScope, onlyScopes) {
+      const grantees = await granteeScopes(principalId, contextScope, tenant, personaId, onlyScopes, true);
       if (!grantees.length) return false;
       return (await store.summariesFor(tenant, grantees, { includeAsk: true, id: personaId })).length > 0;
     },
-    async hasAskable(tenant, principalId, contextScope) {
-      const grantees = await granteeScopes(principalId, contextScope, tenant, undefined, undefined, true);
+    async hasAskable(tenant, principalId, contextScope, onlyScopes) {
+      const grantees = await granteeScopes(principalId, contextScope, tenant, undefined, onlyScopes, true);
       return grantees.length > 0 && store.hasAnyFor(tenant, grantees, { includeAsk: true });
     },
-    async askableFor(tenant, principalId, contextScope) {
-      const grantees = await granteeScopes(principalId, contextScope, tenant, undefined, undefined, true);
+    async askableFor(tenant, principalId, contextScope, onlyScopes) {
+      const grantees = await granteeScopes(principalId, contextScope, tenant, undefined, onlyScopes, true);
       return grantees.length ? store.summariesFor(tenant, grantees, { includeAsk: true }) : [];
     },
     async ownersFor(tenant, personaIds, principalIds) {

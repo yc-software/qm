@@ -126,7 +126,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     if (p.summary && !view) lines.push(clip(p.summary, 400));
     if (p.purpose) lines.push(`*Why:* ${escapeSlackText(clip(p.purpose, 400))}`);
     const flagLine = `*Flagged as:* ${clip(p.reason, 200)}`;
-    const detailText = p.summaryDetail ? escapeSlackText(p.summaryDetail) : "";
+    const detailText = view && p.summaryDetail ? escapeSlackText(p.summaryDetail) : "";
     const inlineDetail = Boolean(detailText) && [...lines, detailText, flagLine].join("\n").length <= 2900;
     if (inlineDetail) lines.push(detailText);
     const detailSections = detailText && !inlineDetail ? slackSectionBlocks(detailText) : [];
@@ -228,6 +228,7 @@ export interface StoredApproval {
   reason?: string;
   purpose?: string;
   summary?: string;
+  summaryDetail?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   request?: Record<string, unknown>;
@@ -243,13 +244,17 @@ export interface RecoveredApprovalContext {
   reason: string;
   purpose?: string;
   summary?: string;
+  summaryDetail?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   turn: Record<string, unknown>;
 }
 
 export function recoveredApprovalContext(
-  stored: Pick<StoredApproval, "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "request">,
+  stored: Pick<
+    StoredApproval,
+    "command" | "reason" | "purpose" | "summary" | "summaryDetail" | "kind" | "grantModes" | "request"
+  >,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
   const req = stored.request as
@@ -278,6 +283,7 @@ export function recoveredApprovalContext(
     reason: stored.reason ?? "requires approval",
     ...(stored.purpose ? { purpose: stored.purpose } : {}),
     ...(stored.summary ? { summary: stored.summary } : {}),
+    ...(stored.summaryDetail ? { summaryDetail: stored.summaryDetail } : {}),
     ...(stored.kind ? { kind: stored.kind } : {}),
     ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
     turn,

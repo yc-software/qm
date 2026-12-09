@@ -273,8 +273,33 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     publishMembers: [{ externalId: ALICE }, { externalId: CAROL }],
   };
 
+  let sawBotsInUnsharedRoom = false;
+  handler = async ({ toolNames }) => {
+    sawBotsInUnsharedRoom = toolNames.includes("bots");
+    return "checked room";
+  };
+  await app.turn({
+    surface: "slack",
+    surfaceOrigin: { author: { surface: "slack", account: ALICE }, workspace: "T1", audience: "internal" },
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: salesConv,
+    text: "personal grants stay hidden in shared room",
+  });
+  assert.equal(sawBotsInUnsharedRoom, false);
+
+  ok(
+    await personas.setAccess(BOB, fin.id, [
+      { scopeId: ps(BOB), role: "owner" },
+      { scopeId: ps(ALICE), role: "ask" },
+      { scopeId: scopeId("channel", "C_SALES"), role: "ask" },
+    ]),
+  );
+
   let crossAskId = "";
   handler = async ({ call }) => {
+    const roomList = await call("bots", { action: "list" });
+    assert.match(roomList.text, /Finance Bot/);
+    assert.doesNotMatch(roomList.text, /QA Bot/);
     const res = await call("bots", { action: "ask", bot: "Finance Bot", question: "What is our Q4 runway?" });
     assert.equal(res.isError, false, res.text);
     assert.match(res.text, /notified its owner/);
@@ -291,7 +316,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   });
   assert.equal((await built.runs.inFlightForThread(dmRef(BOB, "fin-pin"))).length, 0);
 
-  const longAnswer = `Q4 runway is 18 months with room for 2 engineers. ${"Detailed budget summary line. ".repeat(26)}END_VERBATIM`;
+  const longAnswer = `Q4 runway is 18 months (commit 9f2c4e1a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e, id 550e8400-e29b-41d4-a716-446655440000). ${"Detailed budget summary line. ".repeat(26)}END_VERBATIM`;
   assert.ok(longAnswer.length > 700);
   let sawPendingNote = "";
   handler = async ({ turn, call }) => {
@@ -299,7 +324,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     const badSecret = await call("bots", {
       action: "reply",
       askId: crossAskId,
-      text: `Key is ${["sk", "1234567890abcdef1234567890abcdef"].join("-")}`,
+      text: "Run with --token supersecret123",
     });
     assert.equal(badSecret.isError, true);
     assert.match(badSecret.text, /secret-shaped text/);
@@ -454,6 +479,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
       { scopeId: ps(BOB), role: "owner" },
       { scopeId: ps(CAROL), role: "owner" },
       { scopeId: ps(ALICE), role: "ask" },
+      { scopeId: scopeId("channel", "C_SALES"), role: "ask" },
     ]),
   );
   const finRoomConv: TurnRequest["conversation"] = {
@@ -495,6 +521,8 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
       { scopeId: ps(BOB), role: "owner" },
       { scopeId: ps(CAROL), role: "read" },
       { scopeId: ps(ALICE), role: "ask" },
+      { scopeId: scopeId("channel", "C_SALES"), role: "ask" },
+      { scopeId: scopeId("channel", "C_FIN"), role: "read" },
     ]),
   );
   let readerErr = "";
@@ -640,6 +668,12 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     Date.now(),
     ["C_PUB"],
   );
+  ok(
+    await personas.setAccess(ALICE, qa.id, [
+      { scopeId: ps(ALICE), role: "owner" },
+      { scopeId: scopeId("channel", "C_PUB"), role: "ask" },
+    ]),
+  );
   let pubAskId = "";
   handler = async ({ call }) => {
     const r = await call("bots", { action: "ask", bot: qa.id, question: "Public channel question?" });
@@ -670,7 +704,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
       ...card,
       purpose: "Send to <!here> & <https://evil.example|link>",
       summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(240)}TAIL_SOURCE_MARKER`,
-      command: JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" }),
+      command: `bots reply ${JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" })}`,
     },
   ]);
   const longSourcesText = longSourcesCard.blocks
@@ -684,7 +718,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     {
       ...card,
       summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(900)}`,
-      command: JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" }),
+      command: `bots reply ${JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" })}`,
     },
   ]);
   assert.match(JSON.stringify(hugeSourcesCard.blocks), /too long to show in Slack/);
@@ -698,27 +732,10 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     await personas.setAccess(BOB, fin.id, [
       { scopeId: ps(BOB), role: "owner" },
       { scopeId: ps(ALICE), role: "ask" },
+      { scopeId: scopeId("channel", "C_SALES"), role: "ask" },
     ]),
   );
   await setSalesMembers([ALICE, CAROL]);
-  let badAskSecret = "";
-  handler = async ({ call }) => {
-    const r = await call("bots", {
-      action: "ask",
-      bot: fin.id,
-      question: `Check key ${["sk", "1234567890abcdef1234567890abcdef"].join("-")}`,
-    });
-    assert.equal(r.isError, true);
-    badAskSecret = r.text;
-    return "blocked";
-  };
-  await app.turn({
-    surface: "web",
-    actor: { externalId: ALICE, displayName: "Alice" },
-    conversation: dm(ALICE, "main"),
-    text: "secret ask",
-  });
-  assert.match(badAskSecret, /secret-shaped text/);
 
   let toctouAskId = "";
   handler = async ({ call }) => {

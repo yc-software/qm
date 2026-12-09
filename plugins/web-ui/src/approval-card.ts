@@ -97,7 +97,7 @@ function approvalBody(a: PendingApproval): TemplateResult {
     : nothing;
   if (call) return html`${argsView(argView(call.args))}${detail}`;
   const reason = a.reason;
-  return html`${commandBody(a)}${detail}
+  return html`${commandBody(a)}
   ${reason ? html`<div class="ac-note">${reason.charAt(0).toUpperCase() + reason.slice(1)}.</div>` : nothing}`;
 }
 

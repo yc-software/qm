@@ -20,7 +20,7 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { resolveInternalRoomAudience, SESSION_MESSAGE_DEPTH_CAP, storedContext } from "../sessions/session-syscalls.ts";
 import { wakeBotSession } from "../sessions/subagent-mail.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { isSharedScope, scopeId, type Principal, type ScopeId, type Session } from "../types.ts";
+import { isSharedScope, isSystemActor, scopeId, type Principal, type ScopeId, type Session } from "../types.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
@@ -82,6 +82,7 @@ export interface BotExchangeDeps {
     "get" | "getMany" | "participantsOf" | "participantsOfMany" | "getItems" | "pinnedSessionIds"
   >;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
+  orgScope: ScopeId;
   personas: Pick<
     PersonaService,
     "askableFor" | "hasAskable" | "canAsk" | "role" | "roles" | "ownersFor" | "activeOwners"
@@ -305,6 +306,16 @@ export function createBotExchange(deps: BotExchangeDeps) {
 
       const resolveLiveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
 
+      const sharedOnlyScopes = (scope: ScopeId, principalId: string, botActor?: boolean): ScopeId[] | undefined =>
+        isSharedScope(scope)
+          ? [scope, ...(!isSystemActor(principalId) && !botActor ? [deps.orgScope] : [])]
+          : undefined;
+
+      const discoveryScopes = (inOwnPrivate: boolean): ScopeId[] | undefined => {
+        if (inOwnPrivate) return undefined;
+        return sharedOnlyScopes(binding.scopeId, actorId, binding.request.botActor) ?? [];
+      };
+
       async function filterVisibleAsks(
         rows: readonly Omit<SessionMessage, "text">[],
         liveAudience: NonNullable<Awaited<ReturnType<typeof resolveLiveAudience>>>,
@@ -340,12 +351,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
         const replyText = rawText.trim();
         if (!cleanId) return { ok: false, message: "reply requires askId." };
         if (!replyText) return { ok: false, message: "reply requires non-empty text." };
-        if (hasSecretMismatch(replyText))
-          return {
-            ok: false,
-            message:
-              "Reply blocked: it contains secret-shaped text that would be redacted on the approval card. Remove credentials, keys, or tokens and try again.",
-          };
         const askMsg = await deps.mailbox.get(cleanId);
         const ask = askMsg?.botAsk;
         if (!askMsg || askMsg.recipientId !== binding.session.id || !ask)
@@ -358,6 +363,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
           ask.callerActorId,
           ask.targetPersonaId,
           ask.callerScopeId,
+          sharedOnlyScopes(ask.callerScopeId, ask.callerActorId),
         );
         if (!stillAskable) return { ok: false, message: "Access revoked: the requester can no longer ask this bot." };
         const [access, liveTarget] = await Promise.all([
@@ -370,6 +376,12 @@ export function createBotExchange(deps: BotExchangeDeps) {
           return { ok: false, message: "Only a bot owner can answer a cross-owner bot question." };
         if (effectiveCrossOwner && binding.request.botActor)
           return { ok: false, message: "A cross-owner bot reply must be approved by a person." };
+        if (effectiveCrossOwner && hasSecretMismatch(replyText))
+          return {
+            ok: false,
+            message:
+              "Reply blocked: it contains secret-shaped text that would be redacted on the approval card. Remove credentials, keys, or tokens and try again.",
+          };
         if (
           !liveTarget ||
           !(await canAudienceViewBotAsk(
@@ -473,12 +485,17 @@ export function createBotExchange(deps: BotExchangeDeps) {
 
       return {
         async list() {
-          const [bots, rawAsks] = await Promise.all([
-            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId),
-            deps.mailbox.unansweredBotAsks(binding.session.id),
-          ]);
           const liveAudience = await resolveLiveAudience();
           if (!liveAudience) return { bots: [], pendingAsks: [] };
+          const [bots, rawAsks] = await Promise.all([
+            deps.personas.askableFor(
+              binding.tenant,
+              actorId,
+              binding.scopeId,
+              discoveryScopes(liveAudience.inOwnPrivate),
+            ),
+            deps.mailbox.unansweredBotAsks(binding.session.id),
+          ]);
           const asks = await filterVisibleAsks(rawAsks, liveAudience);
           return {
             bots,
@@ -493,8 +510,9 @@ export function createBotExchange(deps: BotExchangeDeps) {
         },
 
         async turnState() {
+          const scopeLimit = sharedOnlyScopes(binding.scopeId, actorId, binding.request.botActor);
           const [canAskAny, rawAsks] = await Promise.all([
-            deps.personas.hasAskable(binding.tenant, actorId, binding.scopeId),
+            deps.personas.hasAskable(binding.tenant, actorId, binding.scopeId, scopeLimit),
             deps.mailbox.unansweredBotAsks(binding.session.id),
           ]);
           if (!canAskAny && !rawAsks.length) return { attach: false, pendingNote: "" };
@@ -511,16 +529,15 @@ export function createBotExchange(deps: BotExchangeDeps) {
           const targetQuery = bot.trim();
           const question = rawQuestion.trim();
           if (!targetQuery || !question) return { ok: false, message: "ask requires both bot and question." };
-          if (hasSecretMismatch(question))
-            return {
-              ok: false,
-              message:
-                "Question blocked: it contains secret-shaped text. Remove credentials, keys, or tokens before asking another bot.",
-            };
           const audience = await resolveLiveAudience();
           if (!audience) return { ok: false, message: "Only internal conversations can ask other bots." };
           const messageDepth = (binding.request.sessionMessageDepth ?? 0) + 1;
-          const askable = await deps.personas.askableFor(binding.tenant, actorId, binding.scopeId);
+          const askable = await deps.personas.askableFor(
+            binding.tenant,
+            actorId,
+            binding.scopeId,
+            discoveryScopes(audience.inOwnPrivate),
+          );
           const lower = targetQuery.toLowerCase();
           const byId = askable.find((entry) => entry.id === targetQuery);
           const byName = byId ? [] : askable.filter((entry) => entry.name.toLowerCase() === lower);

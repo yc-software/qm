@@ -314,7 +314,10 @@ async function mailParent(
     createdAt: Date.now(),
   });
   if (!wake) return "settled";
-  return wakeParent(deps, parent, turn, mail.id, wake);
+  return wakeParent(deps, parent, turn, mail.id, wake).catch((error: unknown) => {
+    swallowAs("sessions: wake recipient after mail send", undefined)(error);
+    return "busy" as const;
+  });
 }
 
 export async function wakeOwnParent(
@@ -457,6 +460,7 @@ async function wakeParentForMail(
                 .verifyBotReply(parent, message.botReply, turn.prepared)
                 .catch(swallowAs("sessions: verify bot reply", "Reply verification failed."));
               if (rejected) {
+                console.warn("[sessions] dropped bot reply %s: %s", message.id, rejected);
                 await deps.mailbox.acknowledge(parent.id, [message.id]);
                 return "settled";
               }

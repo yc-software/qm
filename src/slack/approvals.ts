@@ -57,6 +57,7 @@ interface SlackApprovalContext {
   reason: string;
   purpose?: string;
   summary?: string;
+  summaryDetail?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   turn: Omit<CoreTurnBody, "approval">;
@@ -126,6 +127,7 @@ export function createApprovals(deps: {
         reason: approval.reason,
         ...(approval.purpose ? { purpose: approval.purpose } : {}),
         ...(approval.summary ? { summary: approval.summary } : {}),
+        ...(approval.summaryDetail ? { summaryDetail: approval.summaryDetail } : {}),
         ...(approval.kind ? { kind: approval.kind } : {}),
         ...(approval.grantModes ? { grantModes: approval.grantModes } : {}),
       });
@@ -468,6 +470,7 @@ export function createApprovals(deps: {
           reason: ctx.reason,
           ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
           ...(ctx.summary ? { summary: ctx.summary } : {}),
+          ...(ctx.summaryDetail ? { summaryDetail: ctx.summaryDetail } : {}),
           ...(ctx.kind ? { kind: ctx.kind } : {}),
           ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
         },

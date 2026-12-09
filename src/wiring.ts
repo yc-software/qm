@@ -2182,6 +2182,7 @@ export function buildApp(
     mailbox: sessionMailbox,
     sessions,
     runs,
+    orgScope: scopeId("org", config.orgId),
     personas,
     deliveries,
     advisoryLock,
