@@ -132,6 +132,12 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     heldStack = null;
   }
 
+  function fitHeight(): void {
+    const height = heldStack?.getBoundingClientRect().height ?? 0;
+    if (!heldStack || following || height > parseFloat(heldStack.style.minHeight) + 0.5) return;
+    heldStack.style.minHeight = `${height - distanceToBottom()}px`;
+  }
+
   function clearPrompt(): void {
     if (content) content.scrollTop = 0;
     prompt?.classList.remove("stuck", "sticky-disabled", "pin-expanded", "pin-condensed", "latest-prompt");
@@ -205,6 +211,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
 
   function captureAnchor(): void {
     if (!scroller || !stack || following) return;
+    fitHeight();
     const origin = viewportTop();
     const stuck = prompt?.classList.contains("stuck") ? prompt.getBoundingClientRect().bottom : 0;
     const edge = Math.max(origin + (pins?.getBoundingClientRect().height ?? 0), stuck);
@@ -226,6 +233,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
       scroller.scrollTop += shift;
       lastTop = scroller.scrollTop;
     }
+    fitHeight();
     const distance = distanceToBottom();
     if (distance > below + 1 && scroller.hasAttribute("data-away-from-bottom"))
       scroller.setAttribute("data-new-below", "");
