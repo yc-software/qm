@@ -1,7 +1,7 @@
 import { contentId } from "../sandbox/review-gate.ts";
 import type { DeployFile } from "../deploy/deploy-service.ts";
 import { errMessage } from "../util/errors.ts";
-import { countTokens } from "../util/tokens.ts";
+import { countTokensUntilOverBudget } from "../util/tokens.ts";
 import { tierOf, type Tier } from "./tier.ts";
 import {
   cleared,
@@ -54,10 +54,13 @@ const ANSWER_ROOM_TOKENS = 16_000;
 
 export function assertReviewFits(system: string, prompt: string, contextWindow: number | undefined): void {
   if (!contextWindow) return;
-  const tokens = countTokens(system) + countTokens(prompt);
-  if (tokens + ANSWER_ROOM_TOKENS > contextWindow)
+  const budget = contextWindow - ANSWER_ROOM_TOKENS;
+  const systemTokens = countTokensUntilOverBudget(system, budget);
+  const remaining = budget - systemTokens;
+  const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
+  if (measured > budget)
     throw new Error(
-      `the change is too large to review: about ${tokens} tokens, and the reviewer reads at most ${contextWindow - ANSWER_ROOM_TOKENS}. Split it into smaller commits, or leave generated files out of the commit`,
+      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}. Split it into smaller commits, or leave generated files out of the commit`,
     );
 }
 

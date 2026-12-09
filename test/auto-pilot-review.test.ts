@@ -194,6 +194,9 @@ test("a change larger than the reviewer's window fails closed as too large to re
     assertReviewFits(system, prompt, 20_000);
     return { answer: ACCEPT, model: "reviewer-model" };
   };
-  await assert.rejects(autoPilot.review({ dir, base: "main" }), /too large to review: about \d+ tokens/);
+  await assert.rejects(
+    autoPilot.review({ dir, base: "main" }),
+    /too large to review: at least \d+ tokens, and the reviewer reads at most 4000/,
+  );
   assert.equal(records.size, 0);
 });
