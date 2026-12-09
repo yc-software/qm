@@ -159,6 +159,7 @@ FROM (
   SELECT 'persona', 'persona:' || b.id, b.id, b.name, NULL
   FROM unnest($6::text[], $7::text[]) AS b(id, name)
   WHERE NOT (SELECT value FROM blocked)
+    AND EXISTS (SELECT 1 FROM project_bot_map m WHERE m.tenant_id = $1 AND m.bot_id = b.id)
 ) rooms
 WHERE NOT EXISTS (
   SELECT 1 FROM sharing_postures sp
