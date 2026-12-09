@@ -1514,6 +1514,30 @@ for (const enabled of [false, true]) {
       assert.equal(run?.sessionId, threadRef);
       assert.equal(run?.request.linkedWebContinuation, true);
       assert.equal((await built.sessions.getByThread(threadRef))?.id, source.id);
+
+      await built.config.setCommandPolicy(source.scopeId, {
+        mode: "allowlist",
+        rules: [{ pattern: "printf", decision: "require_approval", reason: "test approval" }],
+      });
+      const pending = await post("/api/turn", {
+        threadRef,
+        text: "!run printf approved-reply",
+        idempotencyKey: "linked-approval",
+      });
+      assert.equal(pending.status, 202);
+      const { runId: sourceRunId } = (await pending.json()) as { runId: string };
+      await settle(async () => (await built.runs.get(sourceRunId))?.status === "done");
+      const original = await built.runs.get(sourceRunId);
+      assert.equal(original?.result?.status, "pending_approval");
+      const requestId = original?.result?.pendingApprovals?.[0]?.requestId;
+      assert.ok(requestId);
+      const resumed = await post(`/api/approvals/${requestId}`, { approved: true, idempotencyKey: "approve-linked" });
+      assert.equal(resumed.status, 202);
+      const { runId: resumedRunId } = (await resumed.json()) as { runId: string };
+      await settle(async () => (await built.runs.get(resumedRunId))?.status === "done");
+      const approved = await built.runs.get(resumedRunId);
+      assert.deepEqual(approved?.request.linkedWebContinuation, { sourceRunId });
+      assert.equal(approved?.result?.reply, "approved-reply");
     } finally {
       mockHeldTurns.release("linked-steer");
       await new Promise<void>((resolve) => server.close(() => resolve()));

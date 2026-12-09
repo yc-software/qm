@@ -149,7 +149,10 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   };
 }
 
-export async function postTurn(ctx: ApiCtx, linkedWebContinuation?: true): Promise<void> {
+export async function postTurn(
+  ctx: ApiCtx,
+  linkedWebContinuation?: TurnRequest["linkedWebContinuation"],
+): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
     return sendJson(res, 400, { error: "bad_request", message: "expected a TurnRequest" });
@@ -172,7 +175,10 @@ async function getApproval(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   if (!id || id.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const record = await app.getApproval(id, actor?.p);
-  return record ? sendJson(res, 200, record) : sendJson(res, 404, { error: "not_found" });
+  if (!record) return sendJson(res, 404, { error: "not_found" });
+  if (!record.request?.linkedWebContinuation) return sendJson(res, 200, record);
+  const { linkedWebContinuation: _linkedWebContinuation, ...request } = record.request;
+  return sendJson(res, 200, { ...record, request });
 }
 
 async function getPendingApproval(ctx: ApiCtx): Promise<void> {

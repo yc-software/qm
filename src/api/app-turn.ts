@@ -334,6 +334,10 @@ export function createTurnMethods(
         if (record.sessionId !== session.id || (await approvalResumable(session, actorId, record)) !== "ok")
           return null;
         if (!live || live.status !== "running" || leaseLapsed(live, Date.now())) return null;
+        const linked = request.linkedWebContinuation;
+        const liveLinked = live.request.linkedWebContinuation;
+        const liveRoot = liveLinked && (liveLinked === true ? live.id : liveLinked.sourceRunId);
+        if (linked && (linked === true || linked.sourceRunId !== liveRoot)) return null;
         const liveOrigin = live.request.origin;
         if (
           !samePerson(live.request.actor.id, actorId) ||

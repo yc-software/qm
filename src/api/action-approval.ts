@@ -59,7 +59,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
         blocksInput: false,
         call: { tool: API_ACTION_TOOL, input: { ...action } },
       },
-      run.request,
+      { ...run.request, runId: run.id },
       { session: false, always: false },
     );
     await deps.approvals.put(requestId, record);

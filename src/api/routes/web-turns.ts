@@ -163,7 +163,11 @@ export async function webTurnBase(
   };
 }
 
-function submitTurn(ctx: ApiCtx, turn: TurnRequest, linkedWebContinuation?: true): Promise<void> {
+function submitTurn(
+  ctx: ApiCtx,
+  turn: TurnRequest,
+  linkedWebContinuation?: TurnRequest["linkedWebContinuation"],
+): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
     console.info("[web] turn response", {
@@ -204,6 +208,22 @@ function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
 
+async function maySendToLinkedChat(ctx: ApiCtx, user: string, threadRef: string): Promise<boolean> {
+  if (
+    ctx.actor?.imp ||
+    ctx.capability ||
+    !usesBrowserSession(ctx.req, { browser: true }) ||
+    !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? ""))
+  )
+    return false;
+  const session = await ctx.deps.sessions.getByThread(threadRef);
+  return Boolean(
+    session &&
+    (await canContinueLinkedOnWeb(tenantOf(ctx), ctx.deps, user, session)) &&
+    (await ctx.deps.sessions.getForParticipant(session.id, user)),
+  );
+}
+
 async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
@@ -226,16 +246,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(timezone ? { timezone } : {}),
   };
   if (linkedRef) {
-    const session = await ctx.deps.sessions.getByThread(threadRef);
-    if (
-      ctx.actor?.imp ||
-      ctx.capability ||
-      !usesBrowserSession(ctx.req, { browser: true }) ||
-      !sameOriginRequest(ctx.req, originOf(ctx.deps.portalUrl ?? "")) ||
-      !session ||
-      !(await canContinueLinkedOnWeb(tenantOf(ctx), ctx.deps, user, session)) ||
-      !(await ctx.deps.sessions.getForParticipant(session.id, user))
-    )
+    if (!(await maySendToLinkedChat(ctx, user, threadRef)))
       return sendJson(ctx.res, 403, { error: "forbidden", message: "This linked conversation is read-only here." });
     if (p.midTurn === "steer")
       return sendJson(ctx.res, 400, { error: LINKED_CHAT_QUEUE_ONLY.reason, message: LINKED_CHAT_QUEUE_ONLY.why });
@@ -343,12 +354,20 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 404, { error: "not_found" });
   const { idempotencyKey: _stored, ...replay } = request;
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
-  return submitTurn(ctx, {
-    ...replay,
-    approval: approvalOf({ ...p, requestId }),
-    clientSurface: clientSurfaceOf(ctx.req.headers),
-    ...(idempotencyKey ? { idempotencyKey } : {}),
-  });
+  const linked =
+    p.approved && replay.linkedWebContinuation && (await maySendToLinkedChat(ctx, user, threadRef))
+      ? replay.linkedWebContinuation
+      : undefined;
+  return submitTurn(
+    ctx,
+    {
+      ...replay,
+      approval: approvalOf({ ...p, requestId }),
+      clientSurface: clientSurfaceOf(ctx.req.headers),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    },
+    linked,
+  );
 }
 
 async function webRunSignal(ctx: ApiCtx): Promise<void> {

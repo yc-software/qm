@@ -39,12 +39,19 @@ export function newApprovalRecord(
   allowed: ApprovalGrantModes,
 ): PendingApprovalRecord {
   const { grantModes, ...rest } = fields;
+  const linkedWebContinuation =
+    input.linkedWebContinuation === true && fields.kind !== "input" && input.runId
+      ? { sourceRunId: input.runId }
+      : input.linkedWebContinuation;
   return {
     ...(Object.fromEntries(
       Object.entries(rest).filter(([, value]) => value !== undefined && value !== ""),
     ) as typeof rest),
     createdAt: Date.now(),
-    request: replayableRequest(input),
+    request: {
+      ...replayableRequest(input),
+      ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
+    },
     ...grantModesWithin(allowed, grantModes),
   };
 }
