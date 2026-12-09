@@ -397,6 +397,10 @@ onBothProtocols(FOLLOWED, async (version) => {
     );
     await new Promise((r) => setTimeout(r, 3_000));
     assert.equal(genericChat.shown().length, 3);
+    const mirrored = await built.surfaceCache.readMessages(CONTAINER, { surface: "partner-chat", noFallback: true });
+    assert.equal(mirrored.find((m) => m.text === "!post first answer")?.handled, true);
+    const aside = mirrored.find((m) => m.text === "sounds good, see you at lunch");
+    assert.deepEqual([aside?.handled ?? false, aside?.ambientClaimed ?? false], [false, true]);
   } finally {
     await genericChat.close();
   }

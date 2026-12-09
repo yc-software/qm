@@ -12,6 +12,7 @@ import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
 import { amazonQAlarm } from "./support/slack-amazon-q-alarm.ts";
 import { createMirror } from "../src/slack/mirror.ts";
+import { toEvent } from "../src/api/routes/surface-cache.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { BotIdentity, Directory } from "../src/slack/directory.ts";
 
@@ -380,8 +381,10 @@ test("a message the direct path owns (ingested handled) is excluded from the amb
   try {
     const container = "C-owned";
     await built.app.setChannelPolicy(container, "!engage !post here", "U-admin");
+    assert.equal(toEvent({ container, ts: "1.5", ambientClaimed: true })?.ambientClaimed, true);
     await built.app.ingestSurfaceEvents([
       { container, ts: "1.0", authorId: "U1", text: "following up on the thread", handled: true, createdAt: 1 },
+      { container, ts: "1.5", authorId: "U1", text: "followed thread aside", ambientClaimed: true, createdAt: 1 },
     ]);
     await sleep(300);
     const pending = (await built.deliveries.pending("slack")) as any[];

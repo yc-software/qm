@@ -122,3 +122,26 @@ test("over-window prompts classify as context_too_long from structured signals",
     "bad_request",
   );
 });
+
+test("Anthropic 400 invalid_request_error credit-balance and spend-limit bodies classify as account", () => {
+  const body = (message: string) => ({ error: { type: "invalid_request_error", message } });
+  const mk = (message: string, status = 400) =>
+    failedWith({ status, type: "invalid_request_error", body: body(message) });
+  for (const msg of [
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+    "You have reached your specified API usage limits.",
+    "You have reached your specified workspace API usage limits.",
+  ]) {
+    const err = providerTurnError(mk(msg), { contextWindow: 200_000, lastInputTokens: 195_000 });
+    assert.deepEqual([err.code, err.retryable, err.status], ["account", false, 400]);
+  }
+  const sse = { ...failedWith(undefined), errorMessage: JSON.stringify(body("Your credit balance is too low.")) };
+  assert.deepEqual([providerTurnError(sse).code, providerTurnError(sse).retryable], ["account", false]);
+  assert.equal(providerTurnError(mk("tools.0.input_schema.properties.billing: invalid")).code, "bad_request");
+  const rawOnly = {
+    ...failedWith({ status: 400, type: "invalid_request_error" }),
+    errorMessage: "Your credit balance is too low.",
+  };
+  assert.equal(providerTurnError(rawOnly).code, "bad_request");
+  assert.equal(providerTurnError(mk("Your credit balance is too low.", 503)).code, "transient");
+});

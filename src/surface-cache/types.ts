@@ -73,6 +73,7 @@ export interface IngestEvent extends SurfaceKey {
   editedAt?: number;
   deleted?: boolean;
   handled?: boolean;
+  ambientClaimed?: boolean;
   createdAt?: number;
   files?: Array<{ fileId: string; name?: string; title?: string; size?: number; mimetype?: string }>;
   members?: string[];

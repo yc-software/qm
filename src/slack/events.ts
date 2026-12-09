@@ -321,7 +321,7 @@ export function registerSlackEvents(
         const willDispatch = Boolean(
           threadReply && !notOurs && threadTs && (await botHasStakeInThread(client, m.channel, threadTs, m.ts)),
         );
-        await mirrorMessageEvent(m, client, willDispatch ? { handled: true } : {});
+        await mirrorMessageEvent(m, client, willDispatch ? { ambientClaimed: true } : {});
         if (!threadReply) return;
         if (notOurs) return;
         if (!willDispatch) {

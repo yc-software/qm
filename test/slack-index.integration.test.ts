@@ -1374,6 +1374,8 @@ test("a persona app's group-DM thread-follow runs unprompted yet attests its aut
     );
     assert.equal(f.core.turns[0].conversation.kind, "group");
     assert.equal(f.core.turns[0].conversation.threadRef, "grp:G1:300.1");
+    const m300 = f.core.ingests.flat().filter((e: any) => e.ts === "300.3");
+    assert.ok(m300.length >= 2 && m300.every((e: any) => !e.handled && e.ambientClaimed));
   } finally {
     await f.stop();
   }
