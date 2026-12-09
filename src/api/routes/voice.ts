@@ -68,9 +68,13 @@ function reportVoiceError(error: unknown, code: string, aborted = false): void {
   if (!aborted) reportBackendError(error, code, detail);
 }
 
+export function voiceUsable(ctx: Pick<ApiCtx, "actor" | "deps">): boolean {
+  return !ctx.actor?.imp && Boolean(ctx.deps.openaiApiKey?.trim());
+}
+
 export function voiceKey(ctx: ApiCtx): string | undefined {
   ctx.res.setHeader("cache-control", "no-store");
-  return ctx.actor?.imp ? undefined : ctx.deps.openaiApiKey?.trim() || undefined;
+  return voiceUsable(ctx) ? ctx.deps.openaiApiKey?.trim() : undefined;
 }
 
 type UploadKind = "voice" | "dictation" | "meeting";

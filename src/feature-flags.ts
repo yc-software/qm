@@ -26,6 +26,11 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Offers the selected people desktop app notifications in web conversations they aren't viewing: mentions, approvals, and replies after long work. iPhone app notifications don't need this flag. Turning it off stops their desktop notifications at the next one; the prompt and setting disappear on their next page load.",
   },
+  web_voice: {
+    label: "Dictation and Talk to QM on web and desktop (experimental)",
+    personalOnly: true,
+    hint: "Shows the selected people dictation and Talk to QM in the web UI and the desktop app. Their microphone audio goes to OpenAI with the instance's OpenAI key, and neither appears without that key. The iPhone app offers both without this flag. Turning it off hides them on their next page load.",
+  },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;
 export const FEATURE_NAMES = Object.keys(FEATURES) as FeatureName[];
