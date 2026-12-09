@@ -14,6 +14,7 @@ import { brokerGitHttp } from "../src/api/git-http-broker.ts";
 import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
 import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
+import { personalCredentialId } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
@@ -168,4 +169,20 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   const merge = "https://api.github.com/repos/acme/repo/pulls/1/merge";
   assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
   assert.deepEqual(fetched, ["GET https://api.github.com/user Bearer ghp-owner-token"]);
+});
+
+test("an armed turn serves the person's own GitHub token through the broker when it is also granted to their own scope", async () => {
+  const { built, github, execute } = await setup();
+  await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
+  await built.keychain!.createGrant({
+    credentialId: personalCredentialId(github)!,
+    ownerId: "U1",
+    audienceScopeId: scopeId("personal", "U1"),
+    mode: "standing",
+    purpose: "scheduled work",
+  });
+  const env = await execute(github);
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.deepEqual(claims.credentials, [github]);
 });

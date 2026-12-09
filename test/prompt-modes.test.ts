@@ -48,7 +48,7 @@ test("Mode 1 (DM): live-conversation frame, org policy once, no template leaks, 
     "expected the mode-conversation.md opening sentence, vars filled in for this DM turn",
   );
 
-  assert.match(prompt, /What you write IS your reply/);
+  assert.match(prompt, /What you write is your reply/);
 
   assert.equal(
     countOccurrences(prompt, ORG_SOUL),
@@ -122,7 +122,7 @@ test("Mode 1 and Mode 2 frames are mutually exclusive within one prompt", async 
   assert.match(dmPrompt, /live private 1:1/);
   assert.doesNotMatch(dmPrompt, /no one ever reads this transcript/);
 
-  assert.match(spinePrompt, /Your words reach people ONLY through/);
+  assert.match(spinePrompt, /Your words reach people only through/);
   assert.doesNotMatch(spinePrompt, /live private 1:1/);
 });
 

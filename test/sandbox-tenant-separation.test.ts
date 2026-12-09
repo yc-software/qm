@@ -22,7 +22,7 @@ const backend = (name: string): Sandbox =>
   }) as unknown as Sandbox;
 
 const router = createSandboxRouter({
-  backends: { e2b: backend("e2b"), sprites: backend("sprites"), local: backend("local") },
+  backends: { e2b: backend("e2b"), sprites: backend("sprites"), local: backend("local"), aws: backend("aws") },
   defaultBackend: "sprites",
   resources: {} as SandboxResources,
 });
@@ -33,12 +33,12 @@ test("on a deployment shared by tenants, backends that cannot keep tenants apart
   const tenant = randomUUID();
   await withTenant(tenant, async () => {
     await assert.rejects(async () => router.run(handle("e2b"), "true"), /does not keep tenants apart/);
-    for (const name of ["sprites", "local"]) await router.run(handle(name), "true");
+    for (const name of ["sprites", "local", "aws"]) await router.run(handle(name), "true");
   });
   await assert.rejects(async () => router.run(handle("e2b"), "true"), /does not keep tenants apart/);
   await assert.rejects(
     withoutTenant(() => createLocalSandbox().provision("unbound")),
     /needs a bound tenant/,
   );
-  assert.deepEqual(ran, ["sprites", "local"]);
+  assert.deepEqual(ran, ["sprites", "local", "aws"]);
 });

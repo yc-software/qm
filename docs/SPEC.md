@@ -226,7 +226,7 @@ Growing the codebase to keep every path it ever took alive. The canonical case: 
 
 ### Over-testing (checked by CI)
 
-A PR's net test lines (added minus removed) must not exceed the source lines it adds. Remove or reshape existing tests to stay within that. Test lines are lines in files under a `test`, `tests` or `*Tests` directory or with `.test.` in the name; every other file except lockfiles and Markdown is source.
+A PR's net test lines (added minus removed) must not exceed the source lines it adds. Remove or reshape existing tests to stay within that. Test lines are lines in files under a `test`, `tests` or `*Tests` directory or with `.test.` in the name; every other file except lockfiles and Markdown is source. Tests a security patch adds for code or scenarios that had none are not over-testing: on a PR labeled `security`, a reviewer may Accept this lens when every excess test line covers such a gap.
 
 ### Prod-like QA (2 examples)
 
