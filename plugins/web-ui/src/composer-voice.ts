@@ -190,7 +190,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
       ${ref(focusPanel)}
       @keydown=${dictationKey}
     >
-      <button class="icon-btn subtle" type="button" aria-label="Discard recording" ${tip("Discard")} @click=${discard}>
+      <button class="icon-btn" type="button" aria-label="Discard recording" ${tip("Discard")} @click=${discard}>
         ${icon(X, 18)}
       </button>
       <div class="voice-track">
@@ -267,7 +267,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
       return html`${
         dictationSupported()
           ? html`<button
-              class="icon-btn subtle composer-voice-btn"
+              class="icon-btn composer-voice-btn"
               type="button"
               aria-label="Dictate"
               ${tip("Dictate")}
@@ -280,7 +280,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
       }${
         voiceCallSupported() && host.talkable()
           ? html`<button
-              class="icon-btn subtle composer-voice-btn"
+              class="icon-btn composer-voice-btn"
               type="button"
               aria-label=${`Talk to ${brandName()}`}
               ${tip(`Talk to ${brandName()}`)}

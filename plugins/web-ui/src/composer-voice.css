@@ -1,9 +1,6 @@
 .composer-wrap.voice-active :is(.composer-input, .composer-mention-layer, .composer-toolbar:not(.composer-voice)) {
   display: none;
 }
-.composer-voice-btn {
-  flex: none;
-}
 .composer-wrap .composer-toolbar.composer-voice,
 .split-canvas:not(.single-pane) .composer-wrap .composer-toolbar.composer-voice {
   grid-column: 1 / -1;
