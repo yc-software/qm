@@ -95,7 +95,7 @@ import { createMentionAdds } from "./mention-add";
 import { addToChat, peopleNames, type ChatMember } from "./members";
 import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
-import { createBotRoute } from "./bot-route";
+import { createBotRoute, type BotChoice } from "./bot-route";
 import { sendToNewChat } from "./bot-chat";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
@@ -423,7 +423,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return composerState.fastMode === true;
   }
 
-  function resetComposer(sending = false): void {
+  function resetComposer(): void {
     composerState.draft = "";
     composerState.attachments = [];
     composerState.pasteView = null;
@@ -434,7 +434,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     composerState.openMenu = null;
     slashActiveIndex = 0;
     composerState.slashDismissed = false;
-    botRoute.reset(sending);
+    botRoute.reset();
   }
 
   function scopeKey(): string | null {
@@ -1633,13 +1633,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
   }
 
-  function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
+  function restoreStagedOnFailure(text: string, staged: Attachment[], note: string, choice?: BotChoice): void {
     const typedSince = composerState.draft.trim();
     composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);
-    botRoute.restore();
+    if (choice) botRoute.restore(choice);
   }
 
   async function enqueueTurn(
@@ -1868,12 +1868,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const attachments = composerState.attachments;
     const sentFromThread = beginSend();
+    const choice = botRoute.choice();
     clearActiveDraft();
-    resetComposer(true);
+    resetComposer();
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     try {
-      await deliver(agent, sentFromThread, text, draft, attachments);
+      await deliver(agent, sentFromThread, text, draft, attachments, choice);
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
@@ -1922,7 +1923,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   ): Promise<void> {
     const attachments = [...composerState.attachments];
     clearActiveDraft();
-    resetComposer(true);
+    resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
@@ -1936,15 +1937,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
+    const choice = botRoute.choice();
     clearActiveDraft();
-    resetComposer(true);
+    resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
       await sendToNewChat(bot.id, draft, attachments);
     } catch (error) {
-      restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
+      const here = agent === ctx.chat.state.agent;
+      restoreStagedOnFailure(
+        draft,
+        attachments,
+        errMessage(error, `Couldn't start a chat with ${bot.name}.`),
+        here ? choice : undefined,
+      );
       persistDraft();
-      if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
+      if (here) ctx.chat.drawActiveChat(agent);
     }
   }
 
@@ -1981,13 +1989,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     text: string,
     draft: string,
     attachments: Attachment[],
+    choice?: BotChoice,
   ): Promise<void> {
     try {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
       await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined));
-      restoreBlockedSend(agent, sentFromThread, draft, attachments);
-      restoreFailedAttachments(agent, draft, attachments);
+      restoreBlockedSend(agent, sentFromThread, draft, attachments, choice);
+      restoreFailedAttachments(agent, draft, attachments, choice);
     } catch (err) {
       ctx.chat.state.pendingSend = null;
       if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
@@ -1997,7 +2006,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  function restoreFailedAttachments(agent: Agent, text: string, attachments: Attachment[]): void {
+  function restoreFailedAttachments(agent: Agent, text: string, attachments: Attachment[], choice?: BotChoice): void {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
       { role?: string; sendFailed?: string; droppedAttachmentIds?: string[] } | undefined;
@@ -2017,6 +2026,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       retryable.length
         ? "Couldn't attach the files, so the message wasn't sent. Try again."
         : "Nothing could be attached, so the message wasn't sent.",
+      choice,
     );
     persistDraft();
     ctx.chat.drawActiveChat(agent);
@@ -2027,6 +2037,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     sentFromThread: string | null,
     text: string,
     attachments: Attachment[],
+    choice?: BotChoice,
   ): void {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
@@ -2048,6 +2059,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
+    if (choice) botRoute.restore(choice);
     persistDraft();
     ctx.chat.drawActiveChat(agent);
   }

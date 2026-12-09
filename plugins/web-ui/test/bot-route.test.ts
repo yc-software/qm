@@ -74,22 +74,34 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   await pause(500);
   assert.equal(asked.length, 2, "a bot picked by hand is not second-guessed");
   assert.equal(route.target()?.name, "Atlas");
-  route.reset(true);
-  route.restore();
+  const failedSend = (): void => {
+    const choice = route.choice();
+    route.reset();
+    route.restore(choice);
+    draw();
+  };
+  failedSend();
   assert.equal(route.target()?.name, "Atlas", "a failed send keeps the bot it was going to");
   pick("No bot");
-  assert.equal(route.target(), null);
-  route.reset(true);
-  route.restore();
+  failedSend();
   route.consider("book a flight to nyc tomorrow", true);
   await pause(500);
   assert.equal(route.target(), null, "a failed send keeps an explicit No bot");
-  route.reset(true);
-  pick("Atlas");
-  route.restore();
-  assert.equal(route.target()?.name, "Atlas", "a late failure never overrides a newer choice");
-  route.reset(true);
+
   route.reset();
-  route.restore();
-  assert.equal(route.target(), null, "leaving the chat forgets the sent choice");
+  route.consider("fly me to rome", true);
+  await pause(500);
+  host.querySelector<HTMLButtonElement>(".route-bot-x")!.click();
+  const asks = asked.length;
+  failedSend();
+  route.consider("fly me to rome", true);
+  await pause(500);
+  assert.equal(asked.length, asks);
+  assert.match(host.textContent ?? "", /Not sending to Atlas\./, "a failed send keeps a declined suggestion declined");
+
+  const stale = route.choice();
+  route.reset();
+  pick("Atlas");
+  route.restore(stale);
+  assert.equal(route.target()?.name, "Atlas", "a late failure never overrides a newer choice");
 });

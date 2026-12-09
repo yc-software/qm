@@ -17,11 +17,13 @@ interface BotRoute {
   target(): PersonaView | null;
   button(): TemplateResult;
   notice(): TemplateResult | typeof nothing;
-  reset(sending?: boolean): void;
-  restore(): void;
+  reset(): void;
+  choice(): BotChoice;
+  restore(choice: BotChoice): void;
 }
 
-interface Choice {
+export interface BotChoice {
+  asked: string;
   nominated: string | null;
   chosen: string | null | undefined;
   declined: string | null;
@@ -36,7 +38,6 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   let nominated: string | null = null;
   let chosen: string | null | undefined;
   let declined: string | null = null;
-  let sent: Choice | null = null;
   let switchedOff = false;
   let inflight: AbortController | undefined;
 
@@ -189,17 +190,17 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
         </button>
       </div>`;
     },
-    reset(sending = false) {
-      sent = sending ? { nominated, chosen, declined } : null;
+    reset() {
       stop();
       chosen = undefined;
       declined = null;
       switchedOff = false;
     },
-    restore() {
-      if (sent && chosen === undefined && declined === null && nominated === null)
-        ({ nominated, chosen, declined } = sent);
-      sent = null;
+    choice: () => ({ asked, nominated, chosen, declined }),
+    restore(choice) {
+      if (chosen !== undefined || declined !== null) return;
+      cancel();
+      ({ asked, nominated, chosen, declined } = choice);
     },
   };
 }
