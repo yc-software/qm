@@ -193,12 +193,10 @@ function buildMemberRecallRooms(rows: readonly MemberRecallRow[]): Map<ScopeId, 
       if (!container.trim() || isSlackDmContainer(container)) continue;
       const scope = scopeId("channel", container);
       rooms.set(scope, { label: name ? `#${name}` : scope, container });
-    } else if (row.kind === "persona") {
-      rooms.set(scopeId("persona", ref), { label: name || scopeId("persona", ref) });
-    } else if (row.kind === "group") {
+    } else {
       const container = row.container ?? undefined;
       if (container !== undefined && (!container.trim() || isSlackDmContainer(container))) continue;
-      const scope = scopeId("group", ref);
+      const scope = scopeId(row.kind, ref);
       rooms.set(scope, container ? { label: name || scope, container } : { label: name || scope });
     }
   }
