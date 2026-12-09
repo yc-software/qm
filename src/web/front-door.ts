@@ -2,7 +2,7 @@ import type { Server } from "node:http";
 import type { CoreHandoff } from "../../plugins/portal/src/index.ts";
 import { apiAlias, sessionCookieTenant } from "../api/browser-session.ts";
 import { sessionLifetime } from "../../plugins/portal/src/session.ts";
-import { hasPersonalToken } from "../auth/personal-access-token.ts";
+import { userApiCredential } from "../api/routes/route.ts";
 import { bootTenant } from "../tenants/boot.ts";
 import { inTenant } from "../tenants/claim.ts";
 import type { Config } from "../config.ts";
@@ -31,7 +31,7 @@ export async function startFrontDoor(
     core: {
       serves: (method, pathname) => apiAlias(method, pathname) !== null,
       personalTokenRequest: (req, method, pathname) =>
-        hasPersonalToken(req) && apiAlias(method, pathname, true) !== null,
+        userApiCredential(req, { browser: true }) === "personal-token" && apiAlias(method, pathname, true) !== null,
       handle: (req, res) => void core.emit("request", req, res),
       shell: (req, res) => {
         const tenant = sessionCookieTenant(req, secret, sessionLifetime(env).max) ?? bootTenant();
