@@ -719,7 +719,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (rewritesTask || patch.script) Object.assign(patch, await cronTaskRewrite(app, before, capability.actorId));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
       try {
-        const cron = await app.updateCron(id, patch, capability, trialIn({ ...before, ...patch }, capability));
+        const trialCron: ScriptTrialCron = {
+          ...before,
+          ...patch,
+          sessionRef: patch.sessionRef === undefined ? before.sessionRef : (patch.sessionRef ?? undefined),
+          sharedFrom: patch.sharedFrom === undefined ? before.sharedFrom : (patch.sharedFrom ?? undefined),
+        };
+        const cron = await app.updateCron(id, patch, capability, trialIn(trialCron, capability));
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
         const changeSummary: string[] = [];
         if (req.runtime !== undefined) changeSummary.push("runtime");
