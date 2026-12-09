@@ -100,14 +100,12 @@ function pngDimensions(bytes: Buffer): ImageDimensions | undefined {
 }
 
 function gifDimensions(bytes: Buffer): ImageDimensions | undefined {
-  if (bytes.length < 10) return undefined;
-  const header = bytes.toString("ascii", 0, 6);
-  if (header !== "GIF87a" && header !== "GIF89a") return undefined;
+  if (bytes.length < 10 || !SIGNATURES.gif(bytes)) return undefined;
   return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8), format: "gif" };
 }
 
 function jpegDimensions(bytes: Buffer): ImageDimensions | undefined {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
+  if (bytes.length < 4 || !SIGNATURES.jpeg(bytes)) return undefined;
   let offset = 2;
   while (offset + 3 < bytes.length) {
     while (offset < bytes.length && bytes[offset] !== 0xff) offset++;
@@ -135,9 +133,7 @@ function jpegDimensions(bytes: Buffer): ImageDimensions | undefined {
 }
 
 function webpDimensions(bytes: Buffer): ImageDimensions | undefined {
-  if (bytes.length < 30) return undefined;
-  if (bytes.toString("ascii", 0, 4) !== "RIFF") return undefined;
-  if (bytes.toString("ascii", 8, 12) !== "WEBP") return undefined;
+  if (bytes.length < 30 || !SIGNATURES.webp(bytes)) return undefined;
   let offset = 12;
   while (offset + 8 <= bytes.length) {
     const type = bytes.toString("ascii", offset, offset + 4);
@@ -254,9 +250,11 @@ export async function downscaleVisionImage(
   deps: ImageDownscaleDeps = DEFAULT_DEPS,
 ): Promise<Uint8Array | undefined> {
   const expectedFormat = FORMAT_BY_MIME.get(mimeType);
-  if (!expectedFormat || !isCompleteImage(bytes, expectedFormat)) return undefined;
   const dimensions = sniffImageDimensions(bytes);
-  if (!dimensions) return undefined;
+  if (!expectedFormat || !dimensions || !isCompleteImage(bytes, expectedFormat)) {
+    deps.warn(`vision image: ${mimeType} image was not shown because its bytes are not a complete ${mimeType} image`);
+    return undefined;
+  }
   if (dimensions.width <= MAX_VISION_IMAGE_DIMENSION && dimensions.height <= MAX_VISION_IMAGE_DIMENSION) return bytes;
   const attempts: Array<[string, string[]]> = [
     ["magick", imageMagickArgs(expectedFormat)],
@@ -271,8 +269,8 @@ export async function downscaleVisionImage(
   }
   deps.warn(
     sawConverter
-      ? "attachments: oversized image was not shown because image conversion failed"
-      : "attachments: oversized image was not shown because no image converter was found on PATH",
+      ? "vision image: oversized image was not shown because image conversion failed"
+      : "vision image: oversized image was not shown because no image converter was found on PATH",
   );
   return undefined;
 }
