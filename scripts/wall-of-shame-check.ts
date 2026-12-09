@@ -35,7 +35,9 @@ function overTesting(numstat: string, accepted: boolean, securityPatch: boolean)
   for (let i = 0; i < fields.length; i++) {
     const [added, removed, ...path] = fields[i]!.split("\t");
     if (removed === undefined) continue;
-    const dirs = (path.join("\t") || fields[(i += 2)]!).split("/");
+    const file = path.join("\t");
+    testOnly &&= file !== "";
+    const dirs = (file || fields[(i += 2)]!).split("/");
     const name = dirs.pop()!;
     if (name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests")))
       tests += (Number(added) || 0) - (Number(removed) || 0);
