@@ -15,7 +15,6 @@ import type { PersonaResult } from "../src/personas/persona-service.ts";
 import { approvalMessage } from "../src/slack/approval-cards.ts";
 import { orgId } from "../src/config.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
-import { CROSS_OWNER_BOT_ASK_TTL_MS } from "../src/sessions/session-mailbox.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
@@ -789,22 +788,21 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     toctouNotify.map((d) => d.destination.target),
     [BOB],
   );
-  assert.match(toctouNotify[0]!.text, /audience grew.*reopened/);
-  let reopenedList = "";
+  assert.match(toctouNotify[0]!.text, /audience grew/);
+  assert.doesNotMatch(toctouNotify[0]!.text, /reopened/);
+  let afterRejectList = "";
   handler = async ({ call }) => {
-    reopenedList = (await call("bots", { action: "list" })).text;
-    const declined = await call("bots", { action: "decline", askId: toctouAskId });
-    assert.equal(declined.isError, false, declined.text);
-    return "reopened checked";
+    afterRejectList = (await call("bots", { action: "list" })).text;
+    return "checked rejected";
   };
   await app.turn({
     surface: "web",
     actor: { externalId: BOB, displayName: "Bob" },
     conversation: dm(BOB, "fin-pin"),
     personaId: fin.id,
-    text: "check reopened",
+    text: "check rejected",
   });
-  assert.match(reopenedList, new RegExp(toctouAskId));
+  assert.doesNotMatch(afterRejectList, new RegExp(toctouAskId));
 
   const teamBot = ok(
     await personas.create(BOB, {
@@ -946,9 +944,9 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
 
   const pg = createPgPool(dbUrl);
   try {
-    await pg.q("UPDATE session_mailbox SET json = jsonb_set(json, '{createdAt}', to_jsonb($2::bigint)) WHERE id = $1", [
+    await pg.q("UPDATE session_mailbox SET json = jsonb_set(json, '{expiresAt}', to_jsonb($2::bigint)) WHERE id = $1", [
       privateDmAskId,
-      Date.now() - CROSS_OWNER_BOT_ASK_TTL_MS - 1000,
+      Date.now() - 1000,
     ]);
   } finally {
     await pg.close();
@@ -974,7 +972,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   assert.doesNotMatch(staleNote, /Pending bot question/);
   assert.doesNotMatch(staleList, new RegExp(privateDmAskId));
   assert.match(staleReply, /expired after 7 days/);
-  assert.match(staleDecline, /expired after 7 days/);
+  assert.match(staleDecline, /Declined bot question/);
 
   let depthErr = "";
   handler = async ({ call }) => {

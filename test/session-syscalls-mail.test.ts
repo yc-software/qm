@@ -1306,9 +1306,10 @@ test("bounded verifyBotReply retries drop a stuck reply, reopen the ask, notify,
       _parent: Session,
       msg: { id: string; senderId: string; botReply?: { askId: string } },
       reason: string,
+      reopen: boolean,
     ) => {
       failed.push({ id: msg.id, reason });
-      if (msg.botReply) await r.mailbox.reopenBotAsk(msg.senderId, msg.botReply.askId, msg.id);
+      if (reopen && msg.botReply) await r.mailbox.reopenBotAsk(msg.senderId, msg.botReply.askId);
     },
   };
   await sweepUnreadMailWakes(deps);
@@ -1318,12 +1319,11 @@ test("bounded verifyBotReply retries drop a stuck reply, reopen the ask, notify,
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 
   await sweepUnreadMailWakes(deps);
-  assert.equal((await r.mailbox.get("reply-ask-stuck"))?.consumed, true);
+  assert.equal(await r.mailbox.get("reply-ask-stuck"), null);
   assert.equal(failed.length, 1);
   assert.match(failed[0]!.reason, /after 2 attempts.*directory unavailable/);
   const reopened = await r.mailbox.get("ask-stuck");
   assert.equal(reopened?.consumed, undefined);
   assert.equal(reopened?.botAsk?.answeredAt, undefined);
-  assert.equal(reopened?.botAsk?.reopenCount, 1);
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 1);
 });

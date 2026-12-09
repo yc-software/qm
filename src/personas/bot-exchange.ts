@@ -9,7 +9,10 @@ import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import {
+  botReplyAudienceError,
+  CROSS_OWNER_BOT_ASK_TTL_MS,
   isExpiredBotAsk,
+  verifyBotAudienceIds,
   type BotAskMeta,
   type BotReplyMeta,
   type SessionMailbox,
@@ -21,10 +24,11 @@ import { wakeBotSession } from "../sessions/subagent-mail.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isSharedScope, scopeId, type Principal, type ScopeId, type Session } from "../types.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import { snippet } from "../util/text.ts";
+import { flatText, snippet } from "../util/text.ts";
 import type { PersonaService } from "./persona-service.ts";
+import type { PersonaRole } from "./persona-schema.ts";
 import type { PersonaSummary } from "./persona-store.ts";
 
 const META_TOOL_NAMES = new Set(["bots", "finish_silently", "tool_search", "withdraw_approval"]);
@@ -34,7 +38,6 @@ interface BotApprovalSpec {
   purpose: string;
   summary: string;
   summaryDetail: string;
-  untruncatedCommand: true;
 }
 
 interface PendingBotAskView {
@@ -91,16 +94,12 @@ export interface BotExchangeDeps {
   classifyPrincipal: (id: string) => { type?: string };
 }
 
-function singleLine(value: string): string {
-  return value.split("\r").join(" ").split("\n").join(" ").trim();
-}
-
 function audienceLabel(
   ask: Pick<BotAskMeta, "callerLabel" | "callerActorId" | "callerActorName" | "callerScopeId" | "callerAudienceIds">,
 ): string {
   const count = ask.callerAudienceIds.length;
-  const asker = singleLine(ask.callerActorName?.trim() || ask.callerActorId);
-  return `${singleLine(ask.callerLabel)} · asked by ${asker} · ${ask.callerScopeId} (${count} ${count === 1 ? "person" : "people"})`;
+  const asker = flatText(ask.callerActorName?.trim() || ask.callerActorId);
+  return `${flatText(ask.callerLabel)} · asked by ${asker} · ${ask.callerScopeId} (${count} ${count === 1 ? "person" : "people"})`;
 }
 
 function renderBotAsk(ask: BotAskMeta): string {
@@ -171,17 +170,6 @@ function ownersInSession(owners: readonly string[], people: readonly string[]): 
 }
 
 export function createBotExchange(deps: BotExchangeDeps) {
-  function verifyAudienceIds(ids: readonly string[], allowedAudienceIds: readonly string[]): string | null {
-    if (!ids.length) return "Reply blocked: the asking conversation has no verified audience.";
-    for (const id of ids) {
-      if (deps.classifyPrincipal(id).type !== "internal")
-        return "Reply blocked: an external guest is in the asking conversation.";
-      if (!allowedAudienceIds.some((allowed) => samePerson(allowed, id)))
-        return "Reply blocked: the asking conversation's audience grew since the question was sent.";
-    }
-    return null;
-  }
-
   async function resolveSessionAudience(session: Session): Promise<{ people: string[]; publicRoom: boolean } | null> {
     if (storedContext(session)?.surfaceOrigin?.audience === "external") return null;
     const participants = await deps.sessions.participantsOf(session.id);
@@ -209,15 +197,12 @@ export function createBotExchange(deps: BotExchangeDeps) {
       return "Reply blocked: the asking conversation became external.";
     const live = await resolveSessionAudience(parent);
     if (!live) return "Reply blocked: the asking conversation is no longer confirmed internal-only.";
-    if (live.publicRoom && !reply.approvedPublicRoom)
-      return "Reply blocked: the asking channel became public since approval.";
-    if (!reply.approvedAudienceIds?.length) return "Reply blocked: the reply has no verified approved audience.";
     const allIds = [
       ...live.people,
       ...prepared.conversation.audience.map((person) => person.id),
       ...(prepared.conversation.publishMembers ?? []).map((person) => person.id),
     ];
-    return verifyAudienceIds(allIds, reply.approvedAudienceIds);
+    return botReplyAudienceError(reply, allIds, live.publicRoom, deps.classifyPrincipal);
   }
 
   async function canAudienceViewBotAsk(
@@ -226,35 +211,40 @@ export function createBotExchange(deps: BotExchangeDeps) {
     contextScope: ScopeId,
     audienceMemberIds: readonly string[],
     publicRoom: boolean,
+    roleCache?: Map<string, Promise<PersonaRole | null>>,
   ): Promise<boolean> {
     if (publicRoom || !audienceMemberIds.length) return false;
-    const roles = new Map<string, Awaited<ReturnType<BotExchangeDeps["personas"]["role"]>>>();
-    const roleOf = async (id: string) => {
-      const key = foldPrincipalId(id);
-      if (!roles.has(key)) roles.set(key, await deps.personas.role(id, ask.targetPersonaId, contextScope));
-      return roles.get(key) ?? null;
+    const cache = roleCache ?? new Map<string, Promise<PersonaRole | null>>();
+    const roleOf = (id: string) => {
+      const key = `${ask.targetPersonaId}\0${foldPrincipalId(id)}`;
+      let pending = cache.get(key);
+      if (!pending) {
+        pending = deps.personas.role(id, ask.targetPersonaId, contextScope);
+        cache.set(key, pending);
+      }
+      return pending;
     };
     const actorRole = await roleOf(actorId);
     if (ask.crossOwner) {
       if (actorRole !== "owner") return false;
-      for (const id of audienceMemberIds) {
-        if ((await roleOf(id)) !== "owner") return false;
-      }
-      return true;
+      const others = audienceMemberIds.filter((id) => !samePerson(id, actorId));
+      const roles = await Promise.all(others.map(roleOf));
+      return roles.every((role) => role === "owner");
     }
     if (!actorRole) return false;
-    for (const id of audienceMemberIds) {
-      if (!ask.callerAudienceIds.some((callerId) => samePerson(callerId, id)) && (await roleOf(id)) !== "owner")
-        return false;
-    }
-    return true;
+    const nonCallers = audienceMemberIds.filter(
+      (id) => !ask.callerAudienceIds.some((callerId) => samePerson(callerId, id)),
+    );
+    const roles = await Promise.all(nonCallers.map(roleOf));
+    return roles.every((role) => role === "owner");
   }
 
   async function handleFailedReplyDelivery(
     tenant: Tenant,
-    _parent: Session,
+    parent: Session,
     message: SessionMessage,
     reason: string,
+    reopen: boolean,
   ): Promise<void> {
     const reply = message.botReply;
     if (!reply) return;
@@ -262,8 +252,11 @@ export function createBotExchange(deps: BotExchangeDeps) {
       const askMsg = await deps.mailbox.get(reply.askId);
       const ask = askMsg?.botAsk;
       if (!askMsg || askMsg.recipientId !== message.senderId || !ask) return;
-      const reopened = await deps.mailbox.reopenBotAsk(message.senderId, reply.askId, message.id);
-      const didReopen = Boolean(reopened || ask.lastFailedReplyId === message.id);
+      let didReopen = false;
+      if (reopen) {
+        await deps.mailbox.delete(parent.id, message.id);
+        didReopen = await deps.mailbox.reopenBotAsk(message.senderId, reply.askId);
+      }
       if (!deps.deliveries) return;
       const targetSession = await deps.sessions.get(message.senderId);
       if (!targetSession) return;
@@ -301,26 +294,34 @@ export function createBotExchange(deps: BotExchangeDeps) {
     canAudienceViewBotAsk,
     forTurn(binding: BotExchangeBinding): TurnBotExchange {
       const actorId = binding.request.actor.id;
-      const actorName = singleLine(binding.request.actor.displayName?.trim() || actorId);
-      const callerTitle = singleLine(binding.session.title?.trim() || actorName);
+      const actorName = flatText(binding.request.actor.displayName?.trim() || actorId);
+      const callerTitle = flatText(binding.session.title?.trim() || actorName);
 
       const resolveLiveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
 
-      async function visiblePendingAsks(
-        preResolved?: Awaited<ReturnType<typeof resolveLiveAudience>>,
+      async function filterVisibleAsks(
+        rows: readonly Omit<SessionMessage, "text">[],
+        liveAudience: NonNullable<Awaited<ReturnType<typeof resolveLiveAudience>>>,
       ): Promise<BotAskMeta[]> {
-        const liveAudience = preResolved === undefined ? await resolveLiveAudience() : preResolved;
-        if (!liveAudience) return [];
-        const rows = await deps.mailbox.unansweredBotAsks(binding.session.id);
+        if (!rows.length) return [];
         const memberIds = liveAudience.members.map((member) => member.id);
-        const visible: BotAskMeta[] = [];
-        for (const row of rows) {
-          const ask = row.botAsk;
-          if (!ask) continue;
-          if (await canAudienceViewBotAsk(actorId, ask, binding.scopeId, memberIds, Boolean(liveAudience.publicRoom)))
-            visible.push(ask);
-        }
-        return visible;
+        const roleCache = new Map<string, Promise<PersonaRole | null>>();
+        const checks = await Promise.all(
+          rows.map(async (row) => {
+            const ask = row.botAsk;
+            if (!ask) return null;
+            const ok = await canAudienceViewBotAsk(
+              actorId,
+              ask,
+              binding.scopeId,
+              memberIds,
+              Boolean(liveAudience.publicRoom),
+              roleCache,
+            );
+            return ok ? ask : null;
+          }),
+        );
+        return checks.filter((ask): ask is BotAskMeta => ask !== null);
       }
 
       async function validateReply(
@@ -431,7 +432,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
             message: "Reply blocked: the asking channel became public since the question was sent.",
             effectiveCrossOwner: true,
           };
-        const audienceErr = verifyAudienceIds(callerAudience.people, ask.callerAudienceIds);
+        const audienceErr = verifyBotAudienceIds(callerAudience.people, ask.callerAudienceIds, deps.classifyPrincipal);
         if (audienceErr) return { ok: false, message: audienceErr, effectiveCrossOwner: true };
         const stillShared =
           !ask.crossOwner &&
@@ -451,10 +452,13 @@ export function createBotExchange(deps: BotExchangeDeps) {
       ): Promise<{ session: Session; sharedEligible: boolean; targetPeople: string[] } | null> {
         if (!owners.length) return null;
         const pinnedIds = await deps.sessions.pinnedSessionIds(binding.tenant, scopeId("persona", personaId));
-        for (const id of pinnedIds) {
-          const session = await deps.sessions.get(id);
-          if (!session || session.threadRef.startsWith("swarm:")) continue;
-          const target = await resolveSessionAudience(session);
+        if (!pinnedIds.length) return null;
+        const sessions = await Promise.all(pinnedIds.map((id) => deps.sessions.get(id)));
+        const candidates = sessions.filter((s): s is Session => Boolean(s && !s.threadRef.startsWith("swarm:")));
+        const audiences = await Promise.all(candidates.map((session) => resolveSessionAudience(session)));
+        for (let i = 0; i < candidates.length; i++) {
+          const session = candidates[i]!;
+          const target = audiences[i];
           if (!target || target.publicRoom) continue;
           if (!owners.some((ownerId) => target.people.some((person) => samePerson(person, ownerId)))) continue;
           const allOwners = hasAllPeople(owners, target.people);
@@ -470,12 +474,13 @@ export function createBotExchange(deps: BotExchangeDeps) {
 
       return {
         async list() {
+          const [bots, rawAsks] = await Promise.all([
+            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId),
+            deps.mailbox.unansweredBotAsks(binding.session.id),
+          ]);
           const liveAudience = await resolveLiveAudience();
           if (!liveAudience) return { bots: [], pendingAsks: [] };
-          const [bots, asks] = await Promise.all([
-            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId),
-            visiblePendingAsks(liveAudience),
-          ]);
+          const asks = await filterVisibleAsks(rawAsks, liveAudience);
           return {
             bots,
             pendingAsks: asks.map((ask) => ({
@@ -489,12 +494,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
         },
 
         async turnState() {
+          const [bots, rawAsks] = await Promise.all([
+            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId),
+            deps.mailbox.unansweredBotAsks(binding.session.id),
+          ]);
+          if (!bots.length && !rawAsks.length) return { attach: false, pendingNote: "" };
           const liveAudience = await resolveLiveAudience();
           if (!liveAudience) return { attach: false, pendingNote: "" };
-          const [bots, asks] = await Promise.all([
-            deps.personas.askableFor(binding.tenant, actorId, binding.scopeId),
-            visiblePendingAsks(liveAudience),
-          ]);
+          const asks = await filterVisibleAsks(rawAsks, liveAudience);
           const pendingNote = asks.length
             ? `Pending bot question(s) in this chat (${asks.length}). Call bots list to read and bots reply or bots decline to handle them.`
             : "";
@@ -586,7 +593,10 @@ export function createBotExchange(deps: BotExchangeDeps) {
                 personaId: target.id,
               },
               { id: askId, text: askText, botAsk },
-            ).catch((error: unknown) => ({ failed: errMessage(error) }));
+            ).catch((error: unknown) => {
+              reportFailure("bot-exchange: wake target session", error);
+              return { failed: errMessage(error) };
+            });
             if (typeof outcome === "object")
               return { ok: false, message: `Could not reach ${target.name}: ${outcome.failed}` };
             return {
@@ -598,6 +608,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
                   : `Asked ${target.name} (askId: ${askId}). Woke its pinned chat directly; its reply will arrive here automatically.`,
             };
           }
+          const createdAt = Date.now();
           await deps.mailbox.send({
             id: askId,
             recipientId: targetSession.id,
@@ -605,7 +616,8 @@ export function createBotExchange(deps: BotExchangeDeps) {
             actor: binding.request.actor,
             ...(binding.request.botActor ? { botActor: true } : {}),
             text: askText,
-            createdAt: Date.now(),
+            createdAt,
+            expiresAt: createdAt + CROSS_OWNER_BOT_ASK_TTL_MS,
             peerDepth: messageDepth,
             botAsk,
           });
@@ -661,7 +673,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
             purpose: `Send ${checked.ask.targetPersonaName}'s reply to ${verifiedAsker} (${checked.ask.callerScopeId})`,
             summary: "bots reply",
             summaryDetail: `To: ${toLine}\nSources read: ${sourcesLine}`,
-            untruncatedCommand: true,
           };
         },
 
@@ -673,9 +684,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
             if (!checked.ok) return checked;
             if (checked.effectiveCrossOwner && !opts.approved)
               return { ok: false, message: "Cross-owner bot replies require explicit human approval." };
-            const replyId = checked.ask.reopenCount
-              ? `reply-${checked.ask.askId}-r${checked.ask.reopenCount}`
-              : `reply-${checked.ask.askId}`;
+            const replyId = `reply-${checked.ask.askId}`;
             if (await deps.mailbox.get(replyId)) {
               await deps.mailbox.markBotAskAnswered(binding.session.id, checked.ask.askId);
               return { ok: false, message: "A reply for that bot question was already queued for delivery." };
@@ -703,7 +712,10 @@ export function createBotExchange(deps: BotExchangeDeps) {
               },
               { id: replyId, text: replyXml, botReply },
               (prepared) => verifyReplyDelivery(checked.callerSession, botReply, prepared),
-            ).catch((error: unknown) => ({ failed: errMessage(error) }));
+            ).catch((error: unknown) => {
+              reportFailure("bot-exchange: wake caller session", error);
+              return { failed: errMessage(error) };
+            });
             if (typeof outcome === "object")
               return { ok: false, message: `Could not deliver reply to ${checked.ask.callerLabel}: ${outcome.failed}` };
             await deps.mailbox.markBotAskAnswered(binding.session.id, checked.ask.askId);
@@ -727,7 +739,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
             if (!askMsg || askMsg.recipientId !== binding.session.id || !ask)
               return { ok: false, message: `No bot question matches askId "${cleanId}" in this chat.` };
             if (ask.answeredAt) return { ok: false, message: "That bot question was already closed." };
-            if (isExpiredBotAsk(askMsg)) return { ok: false, message: "That bot question expired after 7 days." };
             const effectiveCrossOwner =
               ask.crossOwner || (await evaluateAskAccess(ask, binding.session)).effectiveCrossOwner;
             const role = await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId);

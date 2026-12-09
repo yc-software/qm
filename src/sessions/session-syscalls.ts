@@ -1,7 +1,7 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
 import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
-import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
+import { botReplyAudienceError, type SessionMailbox, type SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
 import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
@@ -1029,18 +1029,15 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                       )))
                   )
                     continue;
-                  if (message.botReply) {
-                    if (audience.publicRoom && !message.botReply.approvedPublicRoom) continue;
-                    const allowed = message.botReply.approvedAudienceIds;
-                    if (
-                      allowed &&
-                      !hasAllPeople(
-                        allowed,
-                        audience.members.map((person) => person.id),
-                      )
+                  if (
+                    message.botReply &&
+                    botReplyAudienceError(
+                      message.botReply,
+                      audience.members.map((person) => person.id),
+                      Boolean(audience.publicRoom),
                     )
-                      continue;
-                  }
+                  )
+                    continue;
                   visible.push(message);
                   if (visible.length >= 4) break;
                   continue;

@@ -122,12 +122,6 @@ const NEVER_ICONED = `p.icon IS NULL
 
 const ms = (value: unknown): number => new Date(value as string).getTime();
 
-const toSummary = (r: Rows[number]): PersonaSummary => ({
-  id: r.id as string,
-  name: r.name as string,
-  description: r.description as string,
-});
-
 function toPersona(r: Rows[number]): Persona {
   return {
     id: r.id as string,
@@ -371,7 +365,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
            JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id ORDER BY lower(p.name), p.id`,
         [tenant.id, [...new Set(grantees)], opts?.id ?? null],
       );
-      return rows.map(toSummary);
+      return rows.map((r) => ({ id: r.id as string, name: r.name as string, description: r.description as string }));
     },
     async ownerGrants() {
       const rows = await q(

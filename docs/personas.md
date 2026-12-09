@@ -254,6 +254,30 @@ It uses only these APIs: create a persona, copy instructions, icon and descripti
 skills as snapshots, then offer to attach the forker's own credentials. Credentials and
 access are never copied.
 
+## Bot-to-bot questions
+
+A conversation can ask another persona through the `bots` tool (`list`, `ask`, `reply`,
+`decline`) when the requester holds `ask` (or any higher role) on that persona, or when the
+chat holds unanswered bot questions. The `bots` tool attaches automatically on turns that meet
+either condition, with no separate feature flag.
+
+Questions route to a pinned conversation on the target persona (`persona:<id>`). When the
+requester already holds a use role (`read`, `write`, or `owner`) and the pinned conversation's
+audience covers the asking conversation, the ask wakes the pinned chat directly and replies
+deliver automatically. Cross-owner asks (including `ask`-only grants) never wake the pinned chat
+automatically: they queue in the target bot's owner-only pinned chat, notify only owners who
+participate in that pinned chat, redact private DM titles to `"private chat"`, and require the
+owner's explicit approval on `bots reply` (with untruncated reply text and sources read) before
+delivery. Delivery verifies live internal audience membership against the approved audience
+snapshot; transient verification errors retry up to `maxAttempts` before deleting the stuck
+reply, reopening the ask, and notifying the owner, while audience-growth rejections leave the
+exchange closed and notify the owner.
+
+Unanswered cross-owner questions expire after 7 days (matching the 7-day signal retention
+window) so abandoned questions stop injecting per-turn reminders into the pinned chat's context
+and cannot be answered into a stale conversation; owners can still dismiss an expired question
+with `bots decline`.
+
 ## API
 
 `GET|POST /v1/personas`, `GET|PATCH|DELETE /v1/personas/:id`,

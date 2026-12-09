@@ -8,6 +8,9 @@ export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   omit?: readonly K[];
   pickNested?: Partial<Record<Extract<keyof T, string>, readonly string[]>>;
   where?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
+  wherePresent?: readonly string[];
+  whereAbsent?: readonly string[];
+  whereNotExpired?: { field: Extract<keyof T, string>; now: number };
   limit?: number;
   afterId?: string;
 }
@@ -100,20 +103,36 @@ export function createPostgresMap<T>(
       projection = `(${projection} || CASE WHEN json ? ${fieldParam} THEN
           jsonb_build_object(${fieldParam}::text, ${nested}) ELSE '{}'::jsonb END)`;
     }
-    let sql = `SELECT id, ${projection} - $1::text[] AS json FROM ${table}`;
+    const conditions: string[] = [];
     if (query.where) {
       const field = query.where.field;
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
       params.push(query.where.anyOfFold.map((v) => v.toLowerCase()));
-      sql += ` WHERE id IN (
+      conditions.push(`id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
-          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`;
+          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`);
+    }
+    for (const path of query.wherePresent ?? []) {
+      params.push(path.split("."));
+      conditions.push(`json #> $${params.length}::text[] IS NOT NULL`);
+    }
+    for (const path of query.whereAbsent ?? []) {
+      params.push(path.split("."));
+      conditions.push(`json #> $${params.length}::text[] IS NULL`);
+    }
+    if (query.whereNotExpired) {
+      params.push(query.whereNotExpired.field, query.whereNotExpired.now);
+      conditions.push(
+        `(json->>$${params.length - 1} IS NULL OR (json->>$${params.length - 1})::double precision > $${params.length})`,
+      );
     }
     if (query.afterId !== undefined) {
       params.push(query.afterId);
-      sql += `${query.where ? " AND" : " WHERE"} id > $${params.length}`;
+      conditions.push(`id > $${params.length}`);
     }
+    let sql = `SELECT id, ${projection} - $1::text[] AS json FROM ${table}`;
+    if (conditions.length) sql += ` WHERE ${conditions.join(" AND ")}`;
     sql += " ORDER BY id";
     if (query.limit !== undefined) {
       params.push(query.limit);

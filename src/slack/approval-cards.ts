@@ -128,13 +128,12 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     if (p.summaryDetail) lines.push(escapeSlackText(clip(p.summaryDetail, 400)));
     const argOverflow =
       view !== null && Object.values(view.args).some((value) => argText(value).length > ARG_VALUE_MAX);
-    const viewArgsText = viewArgs.join("\n");
-    const metadataLen = lines.join("\n").length + clip(p.reason, 200).length + 40;
+    const flagLine = `*Flagged as:* ${clip(p.reason, 200)}`;
     const shownArgs =
       view !== null &&
       !argOverflow &&
-      viewArgsText.length <= INLINE_COMMAND_MAX &&
-      metadataLen + viewArgsText.length <= 2900;
+      viewArgs.join("\n").length <= INLINE_COMMAND_MAX &&
+      [...lines, ...viewArgs, flagLine].join("\n").length <= 2900;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
     const longCommand =
       p.kind !== "input" && !shownArgs && (argOverflow || view !== null || p.command.length > INLINE_COMMAND_MAX);
@@ -149,7 +148,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
           : `${commandHeading} too long to show in Slack. Open ${p.originUrl && /^https?:\/\//.test(p.originUrl) ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>` : "this conversation in QM"} on the web to review and approve it.`,
       );
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
-    lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
+    lines.push(flagLine);
     blocks.push({
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },

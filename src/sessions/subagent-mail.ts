@@ -91,7 +91,13 @@ export interface SubagentMailDeps {
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   verifyBotReply?: (parent: Session, reply: BotReplyMeta, prepared: OrchestratorInput) => Promise<string | null>;
-  onBotReplyFailed?: (tenant: Tenant, parent: Session, message: SessionMessage, reason: string) => Promise<void>;
+  onBotReplyFailed?: (
+    tenant: Tenant,
+    parent: Session,
+    message: SessionMessage,
+    reason: string,
+    reopen: boolean,
+  ) => Promise<void>;
 }
 
 type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
@@ -477,14 +483,15 @@ async function wakeParentForMail(
                     parent,
                     message,
                     `Reply verification failed after ${attempts} attempts: ${errMessage(error)}`,
+                    true,
                   )
                   .catch(swallowAs("sessions: handle failed bot reply", undefined));
-                await deps.mailbox.acknowledge(parent.id, [message.id]);
+                await deps.mailbox.delete(parent.id, message.id);
                 return "settled";
               }
               if (rejected) {
                 await deps
-                  .onBotReplyFailed?.(tenant, parent, message, rejected)
+                  .onBotReplyFailed?.(tenant, parent, message, rejected, false)
                   .catch(swallowAs("sessions: handle rejected bot reply", undefined));
                 await deps.mailbox.acknowledge(parent.id, [message.id]);
                 return "settled";

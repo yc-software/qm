@@ -1,3 +1,4 @@
+import { samePerson } from "../directory/person.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
@@ -22,8 +23,6 @@ export interface BotAskMeta {
   crossOwner: boolean;
   question: string;
   answeredAt?: number;
-  reopenCount?: number;
-  lastFailedReplyId?: string;
 }
 
 export interface BotReplyMeta {
@@ -43,6 +42,7 @@ export interface SessionMessage {
   botActor?: boolean;
   text: string;
   createdAt: number;
+  expiresAt?: number;
   consumed?: boolean;
   wake?: true;
   senderRunId?: string;
@@ -54,8 +54,34 @@ export interface SessionMessage {
   botReply?: BotReplyMeta;
 }
 
-export function isExpiredBotAsk(row: Pick<SessionMessage, "createdAt" | "botAsk">, now = Date.now()): boolean {
-  return Boolean(row.botAsk?.crossOwner && !row.botAsk.answeredAt && now - row.createdAt >= CROSS_OWNER_BOT_ASK_TTL_MS);
+export function isExpiredBotAsk(row: Pick<SessionMessage, "expiresAt" | "botAsk">, now = Date.now()): boolean {
+  return Boolean(row.botAsk && !row.botAsk.answeredAt && row.expiresAt !== undefined && now >= row.expiresAt);
+}
+
+export function verifyBotAudienceIds(
+  ids: readonly string[],
+  allowedAudienceIds: readonly string[],
+  classifyPrincipal?: (id: string) => { type?: string },
+): string | null {
+  if (!ids.length) return "Reply blocked: the asking conversation has no verified audience.";
+  for (const id of ids) {
+    if (classifyPrincipal && classifyPrincipal(id).type !== "internal")
+      return "Reply blocked: an external guest is in the asking conversation.";
+    if (!allowedAudienceIds.some((allowed) => samePerson(allowed, id)))
+      return "Reply blocked: the asking conversation's audience grew since the question was sent.";
+  }
+  return null;
+}
+
+export function botReplyAudienceError(
+  reply: BotReplyMeta,
+  audienceIds: readonly string[],
+  publicRoom: boolean,
+  classifyPrincipal?: (id: string) => { type?: string },
+): string | null {
+  if (publicRoom && !reply.approvedPublicRoom) return "Reply blocked: the asking channel became public since approval.";
+  if (!reply.approvedAudienceIds?.length) return "Reply blocked: the reply has no verified approved audience.";
+  return verifyBotAudienceIds(audienceIds, reply.approvedAudienceIds, classifyPrincipal);
 }
 
 export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
@@ -91,30 +117,29 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       );
       return updated?.verifyAttempts ?? 0;
     },
-    async reopenBotAsk(recipientId: string, id: string, failedReplyId: string): Promise<SessionMessage | null> {
+    async reopenBotAsk(recipientId: string, id: string): Promise<boolean> {
       const now = Date.now();
-      let reopened: SessionMessage | null = null;
+      let reopened = false;
       await backing.update(id, (row) => {
-        if (row.recipientId !== recipientId || !row.botAsk) return row;
-        if (row.botAsk.lastFailedReplyId === failedReplyId) return row;
-        if (row.botAsk.crossOwner && now - row.createdAt >= CROSS_OWNER_BOT_ASK_TTL_MS) return row;
+        if (row.recipientId !== recipientId || !row.botAsk?.answeredAt) return row;
         const { answeredAt: _a, ...openAsk } = row.botAsk;
+        if (isExpiredBotAsk({ expiresAt: row.expiresAt, botAsk: openAsk }, now)) return row;
         const { consumed: _c, wake: _w, ...rest } = row;
-        reopened = {
-          ...rest,
-          botAsk: {
-            ...openAsk,
-            reopenCount: (openAsk.reopenCount ?? 0) + 1,
-            lastFailedReplyId: failedReplyId,
-          },
-        };
-        return reopened;
+        reopened = true;
+        return { ...rest, botAsk: openAsk };
       });
       return reopened;
     },
+    async delete(recipientId: string, id: string): Promise<void> {
+      await backing.deleteIf(id, (row) => row.recipientId === recipientId);
+    },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
       const now = Date.now();
-      const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });
+      const rows = await backing.select({
+        where: { field: "recipientId", anyOfFold: recipientIds },
+        whereAbsent: ["consumed"],
+        whereNotExpired: { field: "expiresAt", now },
+      });
       return rows
         .filter((row) => !row.consumed && !isExpiredBotAsk(row, now))
         .sort((a, b) => a.createdAt - b.createdAt);
@@ -123,6 +148,9 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       const now = Date.now();
       const rows = await backing.select({
         where: { field: "recipientId", anyOfFold: [recipientId] },
+        wherePresent: ["botAsk"],
+        whereAbsent: ["botAsk.answeredAt"],
+        whereNotExpired: { field: "expiresAt", now },
         omit: ["text"],
       });
       return rows
