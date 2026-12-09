@@ -14,7 +14,6 @@ export interface FileItem {
   ownerScopeId?: string;
   openable: boolean;
   etag?: string;
-  editable?: boolean;
 }
 
 export type FileSource = "made" | "added" | "shared";

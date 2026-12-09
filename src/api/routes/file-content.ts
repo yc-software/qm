@@ -39,7 +39,7 @@ function singleRange(header: string | undefined) {
   };
 }
 
-async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
+async function openForViewer(ctx: ApiCtx, rangeHeader?: string, withEditing?: boolean) {
   const viewer = viewerOf(ctx);
   if (!viewer) return null;
   const opened = await ctx.app.openFileForViewer(
@@ -49,6 +49,7 @@ async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
     isOwnScopeBotWork(ctx.capability),
     singleRange(rangeHeader),
     ctx.capability,
+    withEditing,
   );
   if (!opened) sendJson(ctx.res, 404, { error: "not_found" });
   return opened;
@@ -76,7 +77,11 @@ async function getFile(ctx: ApiCtx): Promise<void> {
 }
 
 async function getFileContent(ctx: ApiCtx): Promise<void> {
-  const opened = await openForViewer(ctx, ctx.req.headers.range);
+  const opened = await openForViewer(
+    ctx,
+    ctx.req.headers.range,
+    ctx.req.headers["x-file-editable"] !== undefined && usesBrowserSession(ctx.req, { browser: true }),
+  );
   if (!opened) return;
   const { range, sizeBytes } = opened;
   const contentType = contentTypeWithUtf8Charset(opened.mimetype);
@@ -88,6 +93,7 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
     "content-length": String(range ? range.end - range.start + 1 : sizeBytes),
     "accept-ranges": "bytes",
     etag: opened.etag,
+    ...(opened.editable ? { "x-file-editable": "1" } : {}),
     ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${sizeBytes}` } : {}),
     "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(opened.name)}`,
     "content-security-policy":

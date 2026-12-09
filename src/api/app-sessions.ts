@@ -816,8 +816,8 @@ export function createSessionMethods(
       return item ? { item } : null;
     },
 
-    listFilesForViewer(tenant, principalId, opts, inScope, ownScopeBotWork, capability) {
-      return filesForViewer(tenant, principalId, ownScopeBotWork === true, opts, inScope, capability);
+    listFilesForViewer(tenant, principalId, opts, inScope, ownScopeBotWork, capability, withEtag) {
+      return filesForViewer(tenant, principalId, ownScopeBotWork === true, opts, inScope, capability, withEtag);
     },
 
     async uploadFileForViewer(tenant, principalId, input) {
@@ -863,7 +863,7 @@ export function createSessionMethods(
     async editFileForViewer(tenant, id, principalId, ifMatch) {
       const admit = async () => {
         const held = await artifactForEditor(tenant, id, principalId);
-        if (!held) return "not_found";
+        if (!held?.art.blobKey) return "not_found";
         if (!held.editable) return "forbidden";
         return fileEtag(held.art) === ifMatch ? held.art : "stale";
       };
@@ -874,22 +874,21 @@ export function createSessionMethods(
         if (typeof art === "string") return art;
         const edited = await deps.files.replaceContent(tenant, art, data, MAX_ATTACHMENT_BYTES, principalId);
         if (!edited) return "stale";
-        const etag = fileEtag(edited);
-        return { file: { ...toFileItem(edited), etag }, etag };
+        return { file: toFileItem(edited, { withEtag: true }), etag: fileEtag(edited) };
       };
     },
 
-    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEditing) {
-      if (withEditing) {
-        const held = await artifactForEditor(tenant, id, principalId, ownScopeBotWork, capability);
-        return held && { ...toFileItem(held.art), editable: held.editable };
-      }
+    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEtag) {
       const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
-      return art ? toFileItem(art) : null;
+      return art ? toFileItem(art, { withEtag }) : null;
     },
 
-    openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability) {
-      return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
+    async openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability, withEditing) {
+      if (!withEditing)
+        return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
+      const held = await artifactForEditor(tenant, id, principalId, ownScopeBotWork, capability);
+      const opened = held && (await openArtifact(held.art, pickRange));
+      return opened && { ...opened, editable: held.editable };
     },
 
     fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds, preloadedRoomAudience) {

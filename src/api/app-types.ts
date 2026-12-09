@@ -28,7 +28,12 @@ import type {
   TurnRuntime,
 } from "../types.ts";
 import type { Readable } from "node:stream";
-import { type FileArtifact, type FileArtifactStore, type ListOwnedOptions } from "../files/file-artifact-store.ts";
+import {
+  fileEtag,
+  type FileArtifact,
+  type FileArtifactStore,
+  type ListOwnedOptions,
+} from "../files/file-artifact-store.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { UserStore } from "../identity/user-store.ts";
@@ -543,6 +548,7 @@ export interface App {
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
     capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListPage>;
   uploadFileForViewer(
     tenant: Tenant,
@@ -586,7 +592,7 @@ export interface App {
     principalId: string,
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
-    withEditing?: boolean,
+    withEtag?: boolean,
   ): Promise<FileListItem | null>;
   openFileForViewer(
     tenant: Tenant,
@@ -595,6 +601,7 @@ export interface App {
     ownScopeBotWork: boolean,
     range?: (sizeBytes: number) => ByteRange | undefined,
     capability?: CapabilityClaims | null,
+    withEditing?: boolean,
   ): Promise<OpenedFile | null>;
   fileOpenerForViewer(
     tenant: Tenant,
@@ -1004,7 +1011,6 @@ interface FileListItem {
   createdInScope?: ScopeId;
   openable: boolean;
   etag?: string;
-  editable?: boolean;
 }
 
 type FileEditRefusal = "not_found" | "forbidden" | "stale";
@@ -1019,6 +1025,7 @@ interface OpenedFile {
   name: string;
   mimetype: string;
   etag: string;
+  editable?: boolean;
   sizeBytes: number;
   stream: Readable;
   range?: ByteRange;
@@ -1048,7 +1055,7 @@ interface ScopeResources {
   manageable: boolean;
 }
 
-export function toFileItem(a: FileArtifact): FileListItem {
+export function toFileItem(a: FileArtifact, opts?: { withEtag?: boolean }): FileListItem {
   return {
     id: a.id,
     ownerScopeId: a.ownerScopeId,
@@ -1059,6 +1066,7 @@ export function toFileItem(a: FileArtifact): FileListItem {
     createdAt: a.createdAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
+    ...(opts?.withEtag && a.blobKey ? { etag: fileEtag(a) } : {}),
   };
 }
 

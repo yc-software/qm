@@ -401,6 +401,7 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),
     capability,
+    usesBrowserSession(ctx.req, { browser: true }),
   );
   return sendJson(res, 200, page);
 }

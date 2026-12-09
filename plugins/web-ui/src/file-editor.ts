@@ -18,7 +18,7 @@ export async function mountFileEditor(
   text: string,
   name: string,
   mime: string,
-  onEdit?: (draft: () => string) => void,
+  onEdit?: (draft: () => string, changed: boolean) => void,
 ): Promise<() => void> {
   const language =
     LanguageDescription.matchFilename(languages, name) ??
@@ -38,7 +38,7 @@ export async function mountFileEditor(
               keymap.of([...defaultKeymap, ...historyKeymap]),
               EditorView.updateListener.of((update) => {
                 const { state } = update;
-                if (update.docChanged) onEdit(() => state.sliceDoc());
+                if (update.docChanged) onEdit(() => state.sliceDoc(), !state.doc.eq(saved));
               }),
             ]
           : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),
@@ -72,6 +72,7 @@ export async function mountFileEditor(
       ],
     }),
   });
+  const saved = view.state.doc;
   if (onEdit) view.focus();
   return () => view.destroy();
 }

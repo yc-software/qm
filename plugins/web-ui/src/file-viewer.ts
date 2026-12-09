@@ -107,11 +107,12 @@ function strictText(bytes: Uint8Array): string | null {
 }
 
 async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
-  const [response, save] = await Promise.all([webFetch(file.href, { signal }), file.editing?.() ?? null]);
+  const { save } = file;
+  const response = await webFetch(file.href, { signal, ...(save ? { headers: { "x-file-editable": "?" } } : {}) });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   const etag = response.headers.get("etag");
-  const exact = save && etag ? strictText(bytes) : null;
+  const exact = save && etag && response.headers.get("x-file-editable") ? strictText(bytes) : null;
   const text = exact ?? new TextDecoder().decode(bytes);
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\ufeff" : "";
   return {
@@ -326,10 +327,10 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       baseMime(file.mimetype),
       draft === null
         ? undefined
-        : (edited) => {
+        : (edited, changed) => {
             reading.draft = edited;
-            if (reading.changed) return;
-            reading.changed = true;
+            if (reading.changed === changed) return;
+            reading.changed = changed;
             draw();
           },
     );
@@ -351,7 +352,8 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       if (live.aborted) return;
       Object.assign(reading, { text: draft, source: { ...source, etag }, copied: false });
     } catch (err) {
-      if (live.aborted) return reportHandledError("web:file_viewer_save", err);
+      if (live.aborted || (err instanceof Error && err.cause)) reportHandledError("web:file_viewer_save", err);
+      if (live.aborted) return;
       afterSave = undefined;
       Object.assign(reading, {
         saving: false,

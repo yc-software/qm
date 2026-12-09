@@ -722,6 +722,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     opts?: ListOwnedOptions,
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListPage> {
     const listOptions = { ...opts, ...(inScope ? { createdInScope: inScope } : {}) };
     const listPage = async (
@@ -730,9 +731,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       isOwned: (ownerScopeId: ScopeId) => boolean,
     ): Promise<FileListPage> => {
       const page = await deps.files.listDocuments(scopes, refs, listOptions);
+      const items = page.files.map((f) => toFileItem(f, { withEtag }));
       return {
-        owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
-        shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
+        owned: items.filter((f) => isOwned(f.ownerScopeId)),
+        shared: items.filter((f) => !isOwned(f.ownerScopeId)),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       };
     };

@@ -47,7 +47,7 @@ export interface PreviewFile {
   mimetype?: string;
   size?: number;
   detail?: string;
-  editing?: () => Promise<((text: string, etag: string) => Promise<string>) | null>;
+  save?: (text: string, etag: string) => Promise<string>;
 }
 
 interface PreviewOptions {

@@ -173,18 +173,20 @@ async function withStagedFile<T>(
   if (admitted === undefined) return void req.resume();
   const staged = await stageRequestBlob(ctx, MAX_BLOB_BYTES, sha256);
   if (!staged) return;
-  const opened = await deps.blobTransfer.open(staged.blobId);
-  if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
   return withCleanup(
-    () =>
-      use(opened.stream, admitted).catch((e: unknown) => {
+    async () => {
+      const opened = await deps.blobTransfer.open(staged.blobId);
+      if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
+      try {
+        await use(opened.stream, admitted);
+      } catch (e) {
         if (!(e instanceof ByteSourceTooLargeError)) throw e;
         sendJson(res, 413, { error: "payload_too_large", message: e.message });
-      }),
-    async () => {
-      opened.stream.destroy();
-      await deps.blobTransfer.delete(staged.blobId);
+      } finally {
+        opened.stream.destroy();
+      }
     },
+    () => deps.blobTransfer.delete(staged.blobId),
   );
 }
 

@@ -51,8 +51,11 @@ test("an editable text file saves its edit with the byte order mark and line end
   const { dom, vite, close } = await createInboxFixture();
   try {
     const bodies: Record<string, BodyInit> = { plan: "\ufeffa,1\r\n", latin: new Uint8Array([0x63, 0xe9]) };
-    globalThis.fetch = async (input) =>
-      new Response(bodies[String(input).split("/").at(-2)!] ?? "a,1", { headers: { etag: '"v1"' } });
+    globalThis.fetch = async (input) => {
+      const id = String(input).split("/").at(-2)!;
+      const headers = { etag: '"v1"', ...(id === "fixed" ? {} : { "x-file-editable": "1" }) };
+      return new Response(bodies[id] ?? "a,1", { headers });
+    };
     dom.window.HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
     };
@@ -71,13 +74,12 @@ test("an editable text file saves its edit with the byte order mark and line end
       await new Promise<void>((done) => (finish = done));
       return `"v${saved.push([text, etag]) + 1}"`;
     };
-    const editing = async () => save;
     const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
     const { EditorView } = await vite.ssrLoadModule("@codemirror/view");
     openFileViewer([
-      { name: "plan.csv", href: "/api/files/plan/content", editing },
-      { name: "latin.csv", href: "/api/files/latin/content", editing },
-      { name: "fixed.csv", href: "/api/files/fixed/content", editing: async () => null },
+      { name: "plan.csv", href: "/api/files/plan/content", save },
+      { name: "latin.csv", href: "/api/files/latin/content", save },
+      { name: "fixed.csv", href: "/api/files/fixed/content", save },
     ]);
     const dialog = document.querySelector("dialog")!;
     const button = (label: string) =>
@@ -88,7 +90,12 @@ test("an editable text file saves its edit with the byte order mark and line end
       await until(() => Boolean(dialog.querySelector(".cm-editor")));
       assert.equal(button("Save")!.disabled, true);
       const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
-      editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
+      const change = { from: editor.state.doc.length, insert: "b,2\r\n" };
+      editor.dispatch({ changes: change });
+      await until(() => !button("Save")!.disabled);
+      editor.dispatch({ changes: { from: change.from, to: editor.state.doc.length } });
+      await until(() => button("Save")!.disabled);
+      editor.dispatch({ changes: change });
       await until(() => !button("Save")!.disabled);
       button("Save")!.click();
     };

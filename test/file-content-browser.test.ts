@@ -66,6 +66,8 @@ const app = {
     viewer: string,
     _ownScopeBotWork: boolean,
     range?: (sizeBytes: number) => ByteRange | undefined,
+    _capability?: null,
+    withEditing?: boolean,
   ) =>
     id === "cut-off"
       ? {
@@ -81,7 +83,7 @@ const app = {
             })(),
           ),
         }
-      : built.app.openFileForViewer(tenant, id, viewer, false, range),
+      : built.app.openFileForViewer(tenant, id, viewer, false, range, undefined, withEditing),
 };
 
 async function frontDoor(t: TestContext, deps: Partial<ServerDeps> = {}): Promise<string> {
@@ -201,9 +203,13 @@ test("a text file is saved in place only from the version that was opened", asyn
   assert.equal(saved.status, 200);
   assert.equal(((await saved.json()) as { file: { sizeBytes: number } }).file.sizeBytes, 8);
   assert.equal((await save("alice", "late", opened)).status, 412);
-  const item = (await (await fetch(`${base}/api/files/${ids.notes}`, asAlice)).json()) as { editable?: boolean };
-  const now = await fetch(url, asAlice);
-  assert.deepEqual([item.editable, now.headers.get("etag")], [true, saved.headers.get("etag")]);
+  const item = (await (await fetch(`${base}/api/files/${ids.notes}`, asAlice)).json()) as { etag?: string };
+  const now = await fetch(url, { headers: { ...asAlice.headers, "x-file-editable": "?" } });
+  assert.deepEqual([now.headers.get("x-file-editable"), item.etag], ["1", saved.headers.get("etag")]);
+  assert.deepEqual(
+    [(await fetch(url, asAlice)).headers.get("x-file-editable"), now.headers.get("etag")],
+    [null, item.etag],
+  );
   assert.deepEqual([...Buffer.from(await now.arrayBuffer())], [...Buffer.from("\ufeffa,b\r\n")]);
 });
 

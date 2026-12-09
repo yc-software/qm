@@ -248,6 +248,7 @@ test("openFileForViewer returns null when the bytes are gone (a backfilled histo
     null,
     "owner is authorized but the bytes are unavailable → 404",
   );
+  assert.equal(await app.editFileForViewer(tenant, id, "U1", '"null"'), "not_found");
 });
 
 test("uploadFileForViewer stores a personal inbound file", async () => {
@@ -347,6 +348,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 
   const listed = async (who: string) => (await app.fileForViewer(tenant, file!.id, who, false, null, true))!;
+  const editable = async (who: string) =>
+    (await app.openFileForViewer(tenant, file!.id, who, false, undefined, null, true))!.editable;
   const opened = (await app.openFileForViewer(tenant, file!.id, "U2", false))!;
   const edit = async (
     who: string,
@@ -361,8 +364,10 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     Object.assign(botRoles, { [who]: role });
     return result;
   };
-  assert.deepEqual([(await listed("U1")).editable, (await listed("U2")).editable], [true, false]);
-  assert.equal("editable" in (await app.fileForViewer(tenant, file!.id, "U1", false))!, false);
+  assert.deepEqual([await editable("U1"), await editable("U2"), opened.editable], [true, false, undefined]);
+  const page = await app.listFilesForViewer(tenant, "U1", { ownerScope: bot }, undefined, false, null, true);
+  assert.deepEqual([(await listed("U1")).etag, [...page.owned, ...page.shared][0]!.etag], [opened.etag, opened.etag]);
+  assert.equal("etag" in (await app.fileForViewer(tenant, file!.id, "U1", false))!, false);
   assert.deepEqual([await edit("U2"), await edit("U3")], ["forbidden", "not_found"]);
   roleReads.length = 0;
   const edited = await edit("U1");
