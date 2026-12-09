@@ -11,7 +11,7 @@ export async function mountFileEditor(
   text: string,
   name: string,
   mime: string,
-  onEdit?: (text: string) => void,
+  onEdit?: (draft: () => string) => void,
 ): Promise<() => void> {
   const language =
     LanguageDescription.matchFilename(languages, name) ??
@@ -31,7 +31,8 @@ export async function mountFileEditor(
               history(),
               keymap.of([...defaultKeymap, ...historyKeymap]),
               EditorView.updateListener.of((update) => {
-                if (update.docChanged) onEdit(update.state.sliceDoc());
+                const { state } = update;
+                if (update.docChanged) onEdit(() => state.sliceDoc());
               }),
             ]
           : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),

@@ -21,12 +21,14 @@ interface PeekFile {
   id: string;
   name: string;
   mimetype: string;
-  updatedAt: number;
+  etag?: string;
 }
 
-const peekKey = (file: PeekFile): string => `${file.id}:${file.updatedAt}`;
-
-const peeks = new Map<string, Peek>();
+const peeks = new Map<string, { etag: string | undefined; peek: Peek }>();
+const peekOf = (file: PeekFile): Peek | undefined => {
+  const held = peeks.get(file.id);
+  return held && held.etag === file.etag ? held.peek : undefined;
+};
 const seenVideos = new Set<string>();
 const blankPictures = new Set<string>();
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -45,7 +47,8 @@ function drawPeeks(): void {
 }
 
 async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
-  peeks.set(peekKey(file), "pending");
+  const held: { etag: string | undefined; peek: Peek } = { etag: file.etag, peek: "pending" };
+  peeks.set(file.id, held);
   try {
     const response = await webFetch(fileContentUrl(file.id, file.name), {
       headers: { range: `bytes=0-${PEEK_BYTES - 1}` },
@@ -53,12 +56,12 @@ async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
     if (!response.ok) throw new Error(`File ${file.id} peek returned ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, PEEK_BYTES);
     const peek = await sheetPeek(kind, new TextDecoder().decode(bytes, { stream: true }));
-    peeks.set(peekKey(file), peek.title || peek.lines.length || peek.cells.length ? peek : "missing");
+    held.peek = peek.title || peek.lines.length || peek.cells.length ? peek : "missing";
   } catch (error) {
     swallow("web:file_peek", error);
-    peeks.set(peekKey(file), "missing");
+    held.peek = "missing";
   }
-  drawPeeks();
+  if (peeks.get(file.id) === held) drawPeeks();
 }
 
 export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], redraw: () => void): void {
@@ -76,7 +79,7 @@ export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], re
           watch.unobserve(entry.target);
           const file = peekFiles.get((entry.target as HTMLElement).dataset.file ?? "");
           const kind = file && filePreviewKind(file.name, file.mimetype);
-          if (file && kind && !peeks.has(peekKey(file))) void loadPeek(file, kind);
+          if (file && kind && !peekOf(file)) void loadPeek(file, kind);
           if (file && (entry.target as HTMLElement).dataset.video !== undefined) {
             seenVideos.add(file.id);
             drawPeeks();
@@ -88,7 +91,7 @@ export function watchFilePeeks(root: HTMLElement, files: readonly PeekFile[], re
   }
   for (const tile of root.querySelectorAll<HTMLElement>(".file-tile[data-peek], .file-tile[data-video]")) {
     const file = peekFiles.get(tile.dataset.file ?? "");
-    if (!file || !peeks.has(peekKey(file))) peekWatch!.observe(tile);
+    if (!file || !peekOf(file)) peekWatch!.observe(tile);
   }
 }
 
@@ -173,7 +176,7 @@ function tileView(file: FileRow, look: FileLook, redraw: () => void): TemplateRe
     />`;
   if (file.openable && look === "video" && seenVideos.has(file.id))
     return html`${videoThumb(src, "file-tile-play", undefined, showLength)}<span class="file-tile-length"></span>`;
-  return sheet(file.name, look, file.sizeBytes, file.openable ? peeks.get(peekKey(file)) : "missing");
+  return sheet(file.name, look, file.sizeBytes, file.openable ? peekOf(file) : "missing");
 }
 
 export function fileWhen(createdAt: number): string {

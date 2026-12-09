@@ -101,7 +101,13 @@ export interface FileArtifactStore {
 
   setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
 
-  replaceContent(tenant: Tenant, held: FileArtifact, data: ByteSource, maxBytes: number): Promise<FileArtifact | null>;
+  replaceContent(
+    tenant: Tenant,
+    held: FileArtifact,
+    data: ByteSource,
+    maxBytes: number,
+    editedBy: string,
+  ): Promise<FileArtifact | null>;
 
   delete(id: string): Promise<void>;
 }

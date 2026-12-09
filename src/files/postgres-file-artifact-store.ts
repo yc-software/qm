@@ -235,13 +235,19 @@ export function createPostgresFileArtifactStore(
       );
     },
 
-    async replaceContent(tenant, held, data, maxBytes) {
+    async replaceContent(tenant, held, data, maxBytes, editedBy) {
       const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes });
       const rows = await forTenant(tenant).q(
-        `UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
-          WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 AND owner_scope_id = $8
-          RETURNING *`,
-        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, held.ownerScopeId],
+        `WITH edited AS (
+           UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
+            WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 AND owner_scope_id = $8
+           RETURNING *
+         ), audited AS (
+           INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label)
+           SELECT tenant_id, updated_at, $9, 'file.edit', path, COALESCE(created_in_scope, owner_scope_id) FROM edited
+         )
+         SELECT * FROM edited`,
+        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, held.ownerScopeId, editedBy],
       );
       return rows[0] ? rowToArtifact(rows[0]) : null;
     },

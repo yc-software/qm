@@ -1,5 +1,5 @@
 import { swallow } from "../../chassis/src/errors";
-import { webFetch, withBase } from "./core-bridge";
+import { fileContentUrl, webFetch, withBase } from "./core-bridge";
 import type { FileItem } from "./file-list";
 import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
 
@@ -20,24 +20,23 @@ export async function uploadFile(file: File, scope: string | null): Promise<void
   const q = new URLSearchParams();
   if (scope) q.set("scope", scope);
   q.set("name", file.name || "file");
-  await sendFile("POST", "/api/files/upload", q, file);
+  await sendFile("POST", withBase("/api/files/upload"), q, file);
 }
 
 export async function saveFileText(id: string, text: string, etag: string): Promise<{ file: FileItem; etag: string }> {
-  const path = `/api/files/${encodeURIComponent(id)}/content`;
-  const r = await sendFile("PUT", path, new URLSearchParams(), new Blob([text]), { "if-match": etag });
+  const r = await sendFile("PUT", fileContentUrl(id), new URLSearchParams(), new Blob([text]), { "if-match": etag });
   return { file: ((await r.json()) as { file: FileItem }).file, etag: r.headers.get("etag") ?? "" };
 }
 
 async function sendFile(
   method: string,
-  path: string,
+  url: string,
   q: URLSearchParams,
   file: Blob,
   headers: Record<string, string> = {},
 ): Promise<Response> {
   q.set("sha", await fileSha256(file));
-  const r = await webFetch(withBase(`${path}?${q.toString()}`), {
+  const r = await webFetch(`${url}?${q.toString()}`, {
     method,
     headers: { "content-type": file.type || "application/octet-stream", ...headers },
     body: file,

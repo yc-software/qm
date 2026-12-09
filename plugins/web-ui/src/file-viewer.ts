@@ -3,6 +3,7 @@ import "./file-viewer.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Check, Copy, Pencil } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 import { webFetch } from "./core-bridge";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
 import { parseTable } from "./file-peek";
@@ -27,7 +28,8 @@ type ViewerKind = Exclude<FileKind, "image" | "video">;
 interface Reading {
   text: string | null;
   source: { etag: string; bom: string } | null;
-  draft: string | null;
+  draft: (() => string) | null;
+  changed: boolean;
   saving: boolean;
   notice: string;
   error: string;
@@ -39,6 +41,7 @@ const unread = (): Reading => ({
   text: null,
   source: null,
   draft: null,
+  changed: false,
   saving: false,
   notice: "",
   error: "",
@@ -96,14 +99,18 @@ async function tableBody(text: string, kind: "csv" | "tsv"): Promise<Pick<Readin
 async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
   const response = await webFetch(file.href, { signal });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
-  const blob = await response.blob();
-  const text = await blob.text();
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\ufeff" : "";
-  const encoded = new TextEncoder().encode(bom + text);
+  const bytes = new Uint8Array(await response.arrayBuffer());
   const etag = response.headers.get("etag");
-  const exact = encoded.length === bytes.length && encoded.every((byte, at) => byte === bytes[at]);
-  return { text, source: etag && exact ? { etag, bom } : null, ...(await textBody(text, kind, blob.size)) };
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\ufeff" : "";
+  let text: string;
+  let source: Reading["source"] = null;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (etag) source = { etag, bom };
+  } catch {
+    text = new TextDecoder().decode(bytes);
+  }
+  return { text, source, ...(await textBody(text, kind, bytes.length)) };
 }
 
 async function textBody(text: string, kind: ViewerKind, size: number): Promise<Pick<Reading, "notice" | "body">> {
@@ -124,7 +131,7 @@ interface ViewerView {
   reading: Reading;
   content: HTMLElement;
   copy: () => void;
-  edit: (draft: string | null) => void;
+  edit: (editing: boolean) => void;
   save: () => void;
   close: () => void;
   index: number;
@@ -148,13 +155,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
     : nothing;
   const pencil =
     file.save && reading.source
-      ? html`<button
-          type="button"
-          class="mv-btn"
-          aria-label="Edit"
-          ${tip("Edit")}
-          @click=${() => view.edit(reading.text)}
-        >
+      ? html`<button type="button" class="mv-btn" aria-label="Edit" ${tip("Edit")} @click=${() => view.edit(true)}>
           ${icon(Pencil, 18)}
         </button>`
       : nothing;
@@ -165,13 +166,13 @@ function viewerTpl(view: ViewerView): TemplateResult {
             type="button"
             class="file-viewer-action"
             ?disabled=${reading.saving}
-            @click=${() => view.edit(null)}
+            @click=${() => view.edit(false)}
           >
             Cancel</button
           ><button
             type="button"
-            class="file-viewer-action primary"
-            ?disabled=${reading.saving || reading.draft === reading.text}
+            class="btn primary file-viewer-save"
+            ?disabled=${reading.saving || !reading.changed}
             @click=${view.save}
           >
             ${reading.saving ? "Saving…" : "Save"}
@@ -190,7 +191,11 @@ function viewerTpl(view: ViewerView): TemplateResult {
       }}
     >
       <article class="file-viewer-sheet ${kind === "audio" ? "card audio" : ""}">
-        ${reading.notice ? html`<p class="file-viewer-notice" role="status">${reading.notice}</p>` : nothing}
+        ${
+          reading.notice && reading.draft === null
+            ? html`<p class="file-viewer-notice" role="status">${reading.notice}</p>`
+            : nothing
+        }
         ${reading.error ? html`<p class="file-viewer-notice" role="alert">${reading.error}</p>` : nothing}
         ${view.content}
       </article>
@@ -232,7 +237,10 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   const morph = (opening: boolean): Animation | null => morphSheet(dialog, options.originOf?.(index), opening);
 
   const keepsDraft = (): boolean =>
-    reading.draft !== null && reading.draft !== reading.text && !window.confirm("Discard your unsaved changes?");
+    reading.draft !== null &&
+    reading.changed &&
+    reading.draft() !== reading.text &&
+    !window.confirm("Discard your unsaved changes?");
 
   const close = (): void => {
     if (closing || keepsDraft()) return;
@@ -251,7 +259,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
 
   const copy = async (): Promise<void> => {
     const live = request.signal;
-    const text = reading.draft ?? reading.text;
+    const text = reading.draft ? reading.draft() : reading.text;
     if (text === null) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -274,9 +282,10 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
         reading,
         content,
         copy: () => void copy(),
-        edit: (draft) => {
-          if (draft === null && keepsDraft()) return;
-          Object.assign(reading, { draft, error: "" });
+        edit: (editing) => {
+          if (!editing && keepsDraft()) return;
+          const text = reading.text ?? "";
+          Object.assign(reading, { draft: editing ? () => text : null, changed: false, error: "" });
           void present().then(draw);
         },
         save: () => void save(),
@@ -302,13 +311,15 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (live.aborted) return;
     const stop = await mountFileEditor(
       content,
-      draft ?? reading.text ?? "",
+      draft ? draft() : (reading.text ?? ""),
       file.name,
       baseMime(file.mimetype),
       draft === null
         ? undefined
-        : (text) => {
-            reading.draft = text;
+        : (edited) => {
+            reading.draft = edited;
+            if (reading.changed) return;
+            reading.changed = true;
             draw();
           },
     );
@@ -319,27 +330,38 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   const save = async (): Promise<void> => {
     const file = files[index]!;
     const live = request.signal;
-    const { draft, source } = reading;
-    if (draft === null || draft === reading.text || !source || reading.saving || !file.save) return;
+    const { draft: edited, source } = reading;
+    if (!edited || !reading.changed || !source || reading.saving || !file.save) return;
+    const draft = edited();
     Object.assign(reading, { saving: true, error: "" });
     draw();
     try {
-      const etag = await file.save(source.bom + draft, source.etag);
-      if (live.aborted) return;
-      const body = await textBody(draft, viewerKind(file), new Blob([draft]).size);
-      if (live.aborted) return;
-      Object.assign(reading, { text: draft, source: { ...source, etag }, copied: false, ...body });
-      if (reading.draft === draft) {
-        reading.draft = null;
-        await present();
-      }
+      const etag = draft === reading.text ? source.etag : await file.save(source.bom + draft, source.etag);
+      Object.assign(reading, { text: draft, source: { ...source, etag }, copied: false });
     } catch (err) {
-      if (live.aborted) return;
-      reading.error = `Couldn't save: ${errMessage(err, "the file was not updated.")}`;
+      if (live.aborted) return reportHandledError("web:file_viewer_save", err);
+      Object.assign(reading, {
+        saving: false,
+        error: `Couldn't save: ${errMessage(err, "the file was not updated.")}`,
+      });
+      return draw();
     }
     if (live.aborted) return;
     reading.saving = false;
-    draw();
+    if (reading.draft === edited) Object.assign(reading, { draft: null, changed: false });
+    try {
+      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size));
+      if (live.aborted) return;
+      if (reading.draft === null) await present();
+    } catch (err) {
+      if (live.aborted) return reportHandledError("web:file_viewer_preview", err);
+      Object.assign(reading, {
+        body: html`<pre class="file-viewer-text">${draft}</pre>`,
+        error: `Saved, but the preview couldn't be shown: ${errMessage(err, "reopen the file to see it.")}`,
+      });
+      if (reading.draft === null) await present();
+    }
+    if (!live.aborted) draw();
   };
 
   const load = async (): Promise<void> => {

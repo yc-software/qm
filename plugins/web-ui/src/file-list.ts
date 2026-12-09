@@ -10,10 +10,10 @@ export interface FileItem {
   sizeBytes: number;
   direction: "in" | "out";
   createdAt: number;
-  updatedAt: number;
   createdInScope?: string;
   ownerScopeId?: string;
   openable: boolean;
+  etag?: string;
   editable?: boolean;
 }
 

@@ -539,7 +539,7 @@ export interface App {
   listFilesForViewer(
     tenant: Tenant,
     principalId: string,
-    opts?: ListOwnedOptions & { markEditable?: boolean },
+    opts?: ListOwnedOptions & { withEditing?: boolean },
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
     capability?: CapabilityClaims | null,
@@ -997,9 +997,9 @@ interface FileListItem {
   sizeBytes: number;
   direction: "in" | "out";
   createdAt: number;
-  updatedAt: number;
   createdInScope?: ScopeId;
   openable: boolean;
+  etag?: string;
   editable?: true;
 }
 
@@ -1051,7 +1051,6 @@ export function toFileItem(a: FileArtifact): FileListItem {
     sizeBytes: a.sizeBytes,
     direction: a.direction,
     createdAt: a.createdAt,
-    updatedAt: a.updatedAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
   };

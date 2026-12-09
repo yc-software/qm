@@ -12,6 +12,7 @@ import {
 } from "../../persistence/blob-transfer.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { tenantOf, usesBrowserSession } from "./route.ts";
+import { withCleanup } from "../../util/errors.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
 import { extendBodyDeadline, headerValue, sendJson, verifyOrReject } from "../http.ts";
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
@@ -163,16 +164,17 @@ async function withStagedFile(ctx: ApiCtx, use: (data: Readable) => Promise<void
   if (!staged) return;
   const opened = await deps.blobTransfer.open(staged.blobId);
   if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
-  try {
-    await use(opened.stream);
-  } catch (e) {
-    if (e instanceof ByteSourceTooLargeError)
-      return sendJson(res, 413, { error: "payload_too_large", message: e.message });
-    throw e;
-  } finally {
-    opened.stream.destroy();
-    await deps.blobTransfer.delete(staged.blobId);
-  }
+  return withCleanup(
+    () =>
+      use(opened.stream).catch((e: unknown) => {
+        if (!(e instanceof ByteSourceTooLargeError)) throw e;
+        sendJson(res, 413, { error: "payload_too_large", message: e.message });
+      }),
+    async () => {
+      opened.stream.destroy();
+      await deps.blobTransfer.delete(staged.blobId);
+    },
+  );
 }
 
 function uploadFile(ctx: ApiCtx): Promise<void> {

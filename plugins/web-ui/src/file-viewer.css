@@ -98,10 +98,8 @@ dialog.file-viewer[open] {
   background: rgb(255 255 255 / 0.12);
   color: #fff;
 }
-.file-viewer-action.primary,
-.file-viewer-action.primary:hover:not(:disabled) {
-  background: #fff;
-  color: #111;
+.file-viewer-save {
+  margin: 2px 0 2px 6px;
 }
 .file-viewer-action:disabled {
   opacity: 0.45;

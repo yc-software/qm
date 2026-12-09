@@ -16,7 +16,6 @@ const row = (name: string, mimetype: string, source: FileRow["source"] = "added"
   sizeBytes: 1,
   direction: source === "made" ? "out" : "in",
   createdAt: 0,
-  updatedAt: 0,
   openable: true,
   source,
 });

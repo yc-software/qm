@@ -846,22 +846,20 @@ export function createSessionMethods(
     },
 
     async editFileForViewer(tenant, id, principalId, input) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, false);
-      if (!art) return "not_found";
-      if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
+      const art = await deps.files.get(id);
+      if (!art || !(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) {
+        const seen =
+          art &&
+          (await fileArtifactForViewer(tenant, id, principalId, false, undefined, { artifact: async () => art }));
+        return seen ? "forbidden" : "not_found";
+      }
       const edited =
         fileEtag(art) === input.ifMatch
-          ? await deps.files.replaceContent(tenant, art, input.data, MAX_ATTACHMENT_BYTES)
+          ? await deps.files.replaceContent(tenant, art, input.data, MAX_ATTACHMENT_BYTES, principalId)
           : null;
       if (!edited) return "stale";
-      deps.auditLog?.record(tenant, {
-        at: Date.now(),
-        principalId,
-        action: "file.edit",
-        resource: edited.path,
-        scopeLabel: edited.createdInScope ?? edited.ownerScopeId,
-      });
-      return { file: { ...toFileItem(edited), editable: true }, etag: fileEtag(edited) };
+      const etag = fileEtag(edited);
+      return { file: { ...toFileItem(edited), etag, editable: true }, etag };
     },
 
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {

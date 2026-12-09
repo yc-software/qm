@@ -24,7 +24,7 @@ import {
   scopeId,
   personalScope,
 } from "../types.ts";
-import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
+import { fileEtag, type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
 import type {
   RunSignal,
@@ -718,11 +718,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     tenant: Tenant,
     principalId: string,
     ownScopeBotWork: boolean,
-    opts?: ListOwnedOptions & { markEditable?: boolean },
+    opts?: ListOwnedOptions & { withEditing?: boolean },
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
   ): Promise<FileListPage> {
-    const { markEditable, ...listed } = opts ?? {};
+    const { withEditing, ...listed } = opts ?? {};
     const listOptions = { ...listed, ...(inScope ? { createdInScope: inScope } : {}) };
     const listPage = async (
       scopes: readonly ScopeId[],
@@ -731,14 +731,19 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     ): Promise<FileListPage> => {
       const page = await deps.files.listDocuments(scopes, refs, listOptions);
       const rules =
-        markEditable && page.files.length
+        withEditing && page.files.length
           ? await snapshotRules(tenant, principalId, [...new Set(page.files.map((f) => f.ownerScopeId))])
           : null;
       const files = await Promise.all(
         page.files.map(async (f) => ({
           ...toFileItem(f),
-          ...(rules && (await rules.managesArtifactHome(f.ownerScopeId, f.createdBy, principalId))
-            ? { editable: true as const }
+          ...(rules && f.blobKey
+            ? {
+                etag: fileEtag(f),
+                ...((await rules.managesArtifactHome(f.ownerScopeId, f.createdBy, principalId))
+                  ? { editable: true as const }
+                  : {}),
+              }
             : {}),
         })),
       );

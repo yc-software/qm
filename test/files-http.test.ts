@@ -9,6 +9,7 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const ORG = "default-org";
@@ -29,7 +30,6 @@ function makeUploadApp(
   botRoles: Record<string, "owner" | "write" | "read"> = {},
   channelLookups: string[] = [],
   rosterLookups: string[] = [],
-  audits: { action: string; principalId: string; resource: string }[] = [],
 ) {
   const personas = {
     list: async (principalId: string) => ({ status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }),
@@ -56,7 +56,7 @@ function makeUploadApp(
     ),
   };
   const sessions = { listByParticipant: async (_p: string) => [], participantScopes: async (_p: string) => [] };
-  const auditLog = { record: (_tenant: unknown, event: (typeof audits)[number]) => void audits.push(event) };
+  const auditLog = { record: () => undefined };
   const crons = { list: async () => [] };
   const webhooks = { list: async () => [] };
   const skills = { list: async () => [] };
@@ -304,15 +304,15 @@ test("uploadFileForViewer to a shared context is visible to another context memb
 });
 
 test("a bot's files follow the bot's access list: members read, editors add, others get nothing", async () => {
-  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const database = testDatabaseUrl();
+  const files = createPostgresFileArtifactStore(database, createMemoryDurableByteStore());
   let resolves = 0;
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
     resolveFiles: (refs) => (resolves++, files.resolveByIds(refs)),
   });
   const lookups: string[] = [];
   const rosters: string[] = [];
-  const audits: Parameters<typeof makeUploadApp>[5] = [];
-  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U5: "read" }, lookups, rosters, audits);
+  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U5: "read" }, lookups, rosters);
   const bot = scopeId("persona", "B1");
   const upload = (who: string, scope?: ScopeId) =>
     app.uploadFileForViewer(tenant, who, { ...(scope ? { scopeId: scope } : {}), name: "a.md", data: chunks(PNG) });
@@ -341,7 +341,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 
   const listed = async (who: string) =>
-    (await app.listFilesForViewer(tenant, who, { ownerScope: bot, markEditable: true })).owned[0]!;
+    (await app.listFilesForViewer(tenant, who, { ownerScope: bot, withEditing: true })).owned[0]!;
   const opened = (await app.openFileForViewer(tenant, file!.id, "U2", false))!;
   const edit = (who: string) =>
     app.editFileForViewer(tenant, file!.id, who, { ifMatch: opened.etag, data: chunks(Buffer.from("# new")) });
@@ -351,8 +351,12 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   assert.ok(typeof edited !== "string" && edited.etag !== opened.etag);
   assert.deepEqual([edited.file.sizeBytes, (await listed("U2")).sizeBytes, await edit("U1")], [5, 5, "stale"]);
   assert.deepEqual(
-    audits.filter((event) => event.action === "file.edit").map((event) => [event.principalId, event.resource]),
-    [["U1", `artifacts/${file!.id}/a.md`]],
+    (await createPostgresAuditLog(database).tail(tenant, { limit: 9 })).map((event) => [
+      event.action,
+      event.principalId,
+      event.scopeLabel,
+    ]),
+    [["file.edit", "U1", bot]],
   );
   const moved = await app.editFileForViewer(tenant, file!.id, "U1", {
     ifMatch: edited.etag,
