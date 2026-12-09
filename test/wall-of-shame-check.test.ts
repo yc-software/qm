@@ -105,6 +105,18 @@ test("over-testing is counted from the diff, whatever the report says", () => {
     row("Over-testing", "Accept", "Covers an untested path."),
   ]);
   assert.deepEqual(wallOfShameProblems(spec, security, head, diff("9\t0\ttest/a.test.ts"), true), []);
+  const repair = "28\t21\ttest/e2e/live.test.ts";
+  const ordinary = body(
+    head,
+    reviewed.map((lens) => row(lens)),
+  );
+  const testFix = (...entries: string[]) =>
+    wallOfShameProblems(spec, ordinary, head, diff(repair, ...entries), false, "fix(test): bind the live test tenant");
+  assert.deepEqual(problems(ordinary, diff(repair)), [overTested(7, 0)]);
+  assert.deepEqual(testFix(), []);
+  assert.deepEqual(testFix("2\t0\ttest/new.test.ts"), [overTested(9, 0)]);
+  assert.deepEqual(testFix("1\t1\tsrc/a.ts"), [overTested(7, 1)]);
+  assert.deepEqual(testFix(...moved), [overTested(9, 0)]);
   assert.deepEqual(problems(security, diff("9\t0\ttest/a.test.ts")), [overTested(9, 0)]);
   const mismarked = spec.replace("### Regex", "### Regex (checked by CI)");
   assert.deepEqual(problems(accepted, "", mismarked), [

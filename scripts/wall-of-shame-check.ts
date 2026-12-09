@@ -27,20 +27,24 @@ export function wallOfShameLenses(spec: string) {
 
 const lockfiles = ["package-lock.json", "Cargo.lock", "Package.resolved"];
 
-function overTesting(numstat: string) {
+function overTesting(numstat: string, bugFix: boolean) {
   let tests = 0;
   let source = 0;
+  let onlyTestEdits = true;
   const fields = numstat.split("\0");
   for (let i = 0; i < fields.length; i++) {
     const [added, removed, ...path] = fields[i]!.split("\t");
     if (removed === undefined) continue;
-    const dirs = (path.join("\t") || fields[(i += 2)]!).split("/");
+    const file = path.join("\t");
+    const dirs = (file || fields[(i += 2)]!).split("/");
     const name = dirs.pop()!;
-    if (name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests")))
-      tests += (Number(added) || 0) - (Number(removed) || 0);
+    const isTest =
+      name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests"));
+    onlyTestEdits &&= isTest && !!file && Number(added) > 0 && Number(removed) > 0;
+    if (isTest) tests += (Number(added) || 0) - (Number(removed) || 0);
     else if (!name.endsWith(".md") && !lockfiles.includes(name)) source += Number(added) || 0;
   }
-  if (tests > source)
+  if (tests > source && !(bugFix && onlyTestEdits))
     return `net test lines added (${tests}) exceed source lines added (${source}). Remove or reshape tests until they do not.`;
 }
 
@@ -52,6 +56,7 @@ export function wallOfShameProblems(
   headSha: string,
   numstat: string,
   securityPatch = false,
+  title = "",
 ) {
   const report = section(lines(body), "## Wall of shame review report");
   const problems = report ? [] : ["PR description has no `## Wall of shame review report` section."];
@@ -81,7 +86,9 @@ export function wallOfShameProblems(
     }
     if (computed.includes(lens)) {
       const check = computedLenses.get(lens);
-      const finding = check ? !waived && check(numstat) : "marked checked by CI, but this check does not compute it.";
+      const finding = check
+        ? !waived && check(numstat, title.startsWith("fix(test): "))
+        : "marked checked by CI, but this check does not compute it.";
       const accepted = lens === "Over-testing" && securityPatch && verdict?.toLowerCase() === "accept" && assessment;
       if (finding && !accepted) problems.push(`${lens}: ${finding}`);
       continue;
@@ -108,6 +115,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.env.HEAD_SHA ?? "",
     readFileSync(0, "utf8"),
     event.pull_request?.labels?.some((label: { name: string }) => label.name === "security") ?? false,
+    event.pull_request?.title ?? "",
   );
   if (problems.length) {
     console.error("Wall of shame review incomplete (see AGENTS.md):");
