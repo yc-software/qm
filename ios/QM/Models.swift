@@ -124,7 +124,8 @@ struct Conversation: Codable, Identifiable, Hashable {
   }
   var needsInput: Bool { awaitingInput == true || (subagents?.waiting ?? 0) > 0 }
   var isSubagent: Bool { parentSessionId?.isEmpty == false }
-  var canAttachFiles: Bool { surface != "partner-chat" }
+  var isLinkedRootConversation: Bool { surface == "partner-chat" && !isSubagent }
+  var canAttachFiles: Bool { !isLinkedRootConversation }
   var canReply: Bool { localOnly == true || canContinue == true }
 }
 

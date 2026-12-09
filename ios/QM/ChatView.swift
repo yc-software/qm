@@ -719,8 +719,7 @@ struct ChatView: View {
       if model.conversation.canReply, !composerFocused, !dictation.busy {
         QueuedRunsView(
           model: model.queue,
-          allowsSteering: model.conversation.surface != "partner-chat"
-            || model.conversation.isSubagent
+          allowsSteering: !model.conversation.isLinkedRootConversation
         )
       }
       if let error = model.error {

@@ -84,6 +84,7 @@ import {
   splitPinned,
   upsertSessions,
   withPendingSession,
+  isLinkedRootConversation,
   withoutUnsentPending,
   type RecentItem,
   type ChatBrowseStatus,
@@ -2443,7 +2444,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true && !(s.surface === "partner-chat" && appState.me?.impersonatedBy)) {
+  if (s.canContinue === true && !(isLinkedRootConversation(s) && appState.me?.impersonatedBy)) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,

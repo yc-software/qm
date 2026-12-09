@@ -244,7 +244,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
     await t.test("linked conversations queue follow-ups and hide queued-message steering", async () => {
       const threadRef = "partner-chat:7001:dm:88";
       ctx.chat.state.threadRef = threadRef;
-      ctx.chat.state.forkSession = {
+      const linkedSession: NonNullable<ConvCtx["chat"]["state"]["forkSession"]> = {
         id: "s",
         threadRef,
         scopeId: "personal:tester",
@@ -252,6 +252,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
         surface: "partner-chat",
         createdAt: 1,
       };
+      ctx.chat.state.forkSession = linkedSession;
       setAlwaysSteer(true);
       await send("linked follow-up");
       setAlwaysSteer(false);
@@ -265,6 +266,12 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
         [...host.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Steer"),
         false,
       );
+      const form = document.createElement("div");
+      render(composer!.composerForm(agent), form);
+      assert.equal(form.querySelector('[aria-label="Attach files"]'), null);
+      ctx.chat.state.forkSession = { ...linkedSession, parentSessionId: "linked-root" };
+      render(composer!.composerForm(agent), form);
+      assert.ok(form.querySelector('[aria-label="Attach files"]'));
     });
   } finally {
     composer?.dispose?.();

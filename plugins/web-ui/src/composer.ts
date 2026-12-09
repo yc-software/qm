@@ -666,7 +666,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function allowsFileAttachments(): boolean {
-    return ctx.chat.state.forkSession?.surface !== "partner-chat";
+    return !isLinkedRootConversation(ctx.chat.state.forkSession);
   }
 
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
