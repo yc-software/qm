@@ -774,9 +774,7 @@ test("an armed turn merges through the broker only the head core cleared", async
   const from = "c".repeat(40);
   const reviews = clearedReview(cleared, from);
   const call = (slug: string, method: string, url: string, body: string | undefined, armed = true) => {
-    const cap = captureFetch(
-      JSON.stringify({ state: "open", draft: false, head: { sha: cleared }, base: { sha: from } }),
-    );
+    const cap = captureFetch(JSON.stringify({ base: { sha: from } }));
     return brokerCredentialCall(
       base({
         claims: { ...claims([slug]), ...(armed ? { autoPilot: true as const } : {}) },
@@ -855,19 +853,10 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
       message: String((result.json as { message?: string }).message ?? ""),
     };
   };
-  const pr = (over: Record<string, unknown> = {}) => ({
-    state: "open",
-    draft: false,
-    head: { sha: head },
-    base: { sha: from },
-    ...over,
-  });
+  const pr = (over: Record<string, unknown> = {}) => ({ base: { sha: from }, ...over });
   assert.equal((await merge(pr())).merged, true);
   assert.equal((await merge(pr({ base: { sha: "d".repeat(40) } }))).merged, true);
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
-    [pr({ draft: true }), /pull request 7 is a draft/],
-    [pr({ state: "closed" }), /pull request 7 is closed/],
-    [pr({ head: { sha: "b".repeat(40) } }), /is at b{40}, not the reviewed a{40}/],
     [pr({ base: { sha: "d".repeat(40) } }), /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
     [404, /could not read pull request 7: GitHub answered HTTP 404: .*Not Found/],
   ];

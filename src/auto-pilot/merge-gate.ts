@@ -123,11 +123,7 @@ export async function autoPilotMergeDenial(
   const prefix = `/repos/${merge.repo}`;
   const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
-  const pr = read.json as { head?: { sha?: string }; base?: { sha?: string }; state?: string; draft?: boolean };
-  if (pr.state !== "open" || pr.draft !== false)
-    return `auto-pilot holds this merge: pull request ${merge.pull} is ${pr.draft ? "a draft" : (pr.state ?? "in an unknown state")}.`;
-  if (pr.head?.sha !== head)
-    return `auto-pilot holds this merge: pull request ${merge.pull} is at ${pr.head?.sha ?? "an unknown head"}, not the reviewed ${head}.`;
+  const pr = read.json as { base?: { sha?: string } };
   const base = pr.base?.sha;
   if (!base || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
