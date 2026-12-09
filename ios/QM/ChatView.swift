@@ -717,7 +717,10 @@ struct ChatView: View {
         NativeSkillSuggestions(client: model.client, draft: $model.draft).disabled(model.sending)
       }
       if model.conversation.canReply, !composerFocused, !dictation.busy {
-        QueuedRunsView(model: model.queue)
+        QueuedRunsView(
+          model: model.queue,
+          allowsSteering: !model.conversation.isLinkedRootConversation
+        )
       }
       if let error = model.error {
         HStack {
@@ -868,11 +871,13 @@ struct ChatView: View {
           NativeDictationDiscardButton(model: dictation)
             .transition(.opacity)
         } else {
-          AttachmentPicker(
-            uploading: model.uploading, error: $model.error, onSelect: model.addAttachments
-          )
-          .disabled(model.sending)
-          .transition(.opacity)
+          if model.conversation.canAttachFiles {
+            AttachmentPicker(
+              uploading: model.uploading, error: $model.error, onSelect: model.addAttachments
+            )
+            .disabled(model.sending)
+            .transition(.opacity)
+          }
           if !dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact {
             modelSelector.transition(.opacity)
           }
@@ -951,7 +956,7 @@ struct ChatView: View {
     return ComposerField(
       text: $model.draft, focused: $composerFocused, placeholder: placeholder,
       maxLines: verticalSizeClass == .compact ? 1 : dynamicTypeSize.isAccessibilitySize ? 3 : 8,
-      onPasteImages: model.addAttachments
+      acceptsImagePaste: model.conversation.canAttachFiles, onPasteImages: model.addAttachments
     )
     .overlay(alignment: .topLeading) {
       if model.draft.isEmpty {

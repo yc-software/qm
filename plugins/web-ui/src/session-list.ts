@@ -31,6 +31,10 @@ export function surfaceOf(s: Pick<CoreSession, "surface">): "web" | "chat" | "co
   return chatSurfaceOf(s) ? "chat" : "core";
 }
 
+export function isLinkedRootConversation(session: Pick<CoreSession, "surface" | "parentSessionId"> | null): boolean {
+  return session?.surface === "partner-chat" && !session.parentSessionId;
+}
+
 export function repliesAsViewer(s: Pick<CoreSession, "surface">): boolean {
   return s.surface === "slack";
 }
