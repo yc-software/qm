@@ -19,7 +19,7 @@ import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import type { AskResolutionNotice, KeychainManifestEntry } from "../../credentials/keychain.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
-import type { LabeledLine } from "./prompt-snapshot.ts";
+import { promptSectionLabel, type LabeledLine } from "./prompt-snapshot.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
   `${m.displayName} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
@@ -155,18 +155,23 @@ export function peopleToScreen(
   });
 }
 
+const ROSTER_SECTION = "Who's in this conversation";
+const CREDENTIALS_SECTION = "Credentials";
+
 export function environmentLabelsForTurn(input: {
   promptDeltaAdded: readonly LabeledLine[];
   rosterMembers?: readonly DirectoryMember[];
   manifestEntries?: readonly KeychainManifestEntry[];
   askNotice?: AskResolutionNotice;
 }): EnvironmentLabels | undefined {
+  const rosterHeading = promptSectionLabel(ROSTER_SECTION);
+  const credentialsPrefix = `${promptSectionLabel(CREDENTIALS_SECTION)} › `;
   const addedRoster = new Set(
-    input.promptDeltaAdded.filter((line) => line.label === "Who's in this conversation").map((line) => line.text),
+    input.promptDeltaAdded.filter((line) => line.label === rosterHeading).map((line) => line.text),
   );
   const addedCredentials = new Set(
     input.promptDeltaAdded
-      .filter((line) => line.label.startsWith("Credentials › "))
+      .filter((line) => line.label.startsWith(credentialsPrefix))
       .map((line) => pairKey(line.label, line.text)),
   );
   const speakersByKey = new Map<string, { id: string; name: string }>();
@@ -190,7 +195,8 @@ export function environmentLabelsForTurn(input: {
   };
   if (addedCredentials.size) {
     for (const entry of input.manifestEntries ?? []) {
-      if (!addedCredentials.has(pairKey(`Credentials › ${entry.ownerName}`, entry.text))) continue;
+      if (!addedCredentials.has(pairKey(promptSectionLabel(CREDENTIALS_SECTION, entry.ownerName), entry.text)))
+        continue;
       addSpeaker(entry.ownerId, entry.ownerName);
       if (entry.credential) addCredential(entry.credential);
     }
@@ -204,6 +210,79 @@ export function environmentLabelsForTurn(input: {
   );
   if (!speakers.length && !credentials.length) return undefined;
   return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
+}
+
+export function lastUserTimestamp(items: readonly Item[]): number | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (isUserItem(item) && item.body.overheard !== true && item.body.slackReplyReceipt !== true) return item.createdAt;
+    if (item.kind === "ContextCompaction" && typeof item.body.lastUserAt === "number") return item.body.lastUserAt;
+  }
+  return undefined;
+}
+
+export function compactionScreeningCarry(items: readonly Item[]): {
+  environmentLabels?: EnvironmentLabels;
+  screenedLabels?: ScreenedLabels;
+  lastUserAt?: number;
+} {
+  const speakersByKey = new Map<string, { id: string; name: string }>();
+  const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
+  const addSpeaker = (id: unknown, name: unknown) => {
+    const trimmedId = typeof id === "string" ? id.trim() : "";
+    const trimmedName = typeof name === "string" ? name.trim() : "";
+    if (!trimmedId || !trimmedName || isSystemActor(trimmedId)) return;
+    const key = pairKey(personKey(trimmedId), trimmedName);
+    if (!speakersByKey.has(key)) speakersByKey.set(key, { id: trimmedId, name: trimmedName });
+  };
+  const addCred = (id: unknown, ownerId: unknown, label: unknown) => {
+    const tid = typeof id === "string" ? id.trim() : "";
+    const towner = typeof ownerId === "string" ? ownerId.trim() : "";
+    const tlabel = typeof label === "string" ? label.trim() : "";
+    if (!tid || !towner || !tlabel) return;
+    const key = pairKey(tid, tlabel);
+    if (!credsByKey.has(key)) credsByKey.set(key, { id: tid, ownerId: towner, label: tlabel });
+  };
+  let screenedLabels: ScreenedLabels | undefined;
+  let lastUserAt: number | undefined;
+  for (const item of items) {
+    if (item.body.overheard === true || item.body.slackReplyReceipt === true) continue;
+    if (isUserItem(item)) {
+      lastUserAt = Math.max(lastUserAt ?? -Infinity, item.createdAt);
+      const name = typeof item.body.name === "string" ? item.body.name.trim() : "";
+      const speakerId =
+        (typeof item.body.speakerId === "string" && item.body.speakerId.trim()) ||
+        (!item.hidden || name ? item.author : null);
+      addSpeaker(speakerId, name);
+    } else if (item.kind === "ContextCompaction" && typeof item.body.lastUserAt === "number") {
+      lastUserAt = Math.max(lastUserAt ?? -Infinity, item.body.lastUserAt);
+    }
+    const env = item.body.environmentLabels as EnvironmentLabels | undefined;
+    if (env && typeof env === "object") {
+      for (const s of Array.isArray(env.speakers) ? env.speakers : []) addSpeaker(s?.id, s?.name);
+      for (const c of Array.isArray(env.credentials) ? env.credentials : []) addCred(c?.id, c?.ownerId, c?.label);
+    }
+    if (
+      (isUserItem(item) || item.kind === "ContextCompaction") &&
+      item.body.screenedLabels &&
+      typeof item.body.screenedLabels === "object"
+    ) {
+      screenedLabels = item.body.screenedLabels as ScreenedLabels;
+    }
+  }
+  const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
+  const credentials = [...credsByKey.values()].sort(
+    (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
+  );
+  const environmentLabels =
+    speakers.length || credentials.length
+      ? { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) }
+      : undefined;
+  return {
+    ...(environmentLabels ? { environmentLabels } : {}),
+    ...(screenedLabels ? { screenedLabels } : {}),
+    ...(lastUserAt !== undefined ? { lastUserAt } : {}),
+  };
 }
 
 export function membershipEvent(

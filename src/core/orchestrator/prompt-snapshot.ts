@@ -39,6 +39,10 @@ export function snapshotLastBody(snapshot: Pick<PromptSnapshot, "body" | "lastBo
   return snapshot.lastBody ?? snapshot.body;
 }
 
+export function promptSectionLabel(section: string, group?: string): string {
+  return [section, group].filter(Boolean).join(" › ");
+}
+
 function parsePrompt(prompt: string): ParsedPrompt {
   let section = "";
   let group = "";
@@ -48,14 +52,14 @@ function parsePrompt(prompt: string): ParsedPrompt {
     if (token.type === "heading" && token.depth <= 3) {
       if (token.depth === 3) {
         group = token.text;
-        headings.push([section, group].filter(Boolean).join(" › "));
+        headings.push(promptSectionLabel(section, group));
       } else {
         [section, group] = [token.text, ""];
         headings.push(section);
       }
       continue;
     }
-    const label = [section, group].filter(Boolean).join(" › ");
+    const label = promptSectionLabel(section, group);
     for (const text of token.raw.split("\n")) {
       if (text.trim()) lines.push({ label, text });
     }

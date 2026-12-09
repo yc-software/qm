@@ -227,6 +227,7 @@ import {
   defaultSandboxLoadLine,
   environmentLabelsForTurn,
   environmentNote,
+  lastUserTimestamp,
   nextScreenedLabels,
   peopleToScreen,
   previousRoster,
@@ -263,6 +264,7 @@ import {
   forkTurnEvent,
   keychainCredentialLabels,
   keychainOwners,
+  mergeCredentialLabels,
   replacesReply,
   resolveAskNotice,
   rewriteTargets,
@@ -823,11 +825,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const keychainNames = keychainOwners(keychainView, boundGrants, preScreenedAskNotice?.owners ?? []);
       const currentCredentialLabels = keychainCredentialLabels(boundGrants);
-      const allCredentialLabels: Array<{ id: string; ownerId: string; label: string }> = [...currentCredentialLabels];
-      for (const extra of [...(preScreenedAskNotice?.credentials ?? []), ...screeningState.credentials]) {
-        if (!allCredentialLabels.some((item) => item.id === extra.id && item.label === extra.label))
-          allCredentialLabels.push(extra);
-      }
+      const allCredentialLabels = mergeCredentialLabels(
+        currentCredentialLabels,
+        preScreenedAskNotice?.credentials ?? [],
+        screeningState.credentials,
+      );
       const otherCredentialLabels = allCredentialLabels.filter((c) => !samePerson(c.ownerId, actor.id));
       const unscreenedCredentials = unscreenedCredentialLabels(otherCredentialLabels, screeningState.screened);
       const shownPeople = peopleToScreen(
@@ -2314,7 +2316,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ],
           input.text,
         );
-        const lastUserAt = visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))?.createdAt;
+        const lastUserAt = lastUserTimestamp(visibleHistory);
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
         const speakerLine = (speaker: Speaker, said: string) =>
           senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf, said);

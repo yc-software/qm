@@ -40,6 +40,12 @@ The migration stops without changing application data if it finds any of these c
 - **A stored access list or scope record has an invalid shape.** Repair the named field on the previous release and retry. An explicit JSON `null` is not evidence that an audience has no members.
 - **Moving an asset would overwrite another row.** Reconcile entries at the reported destination, or duplicate active skill names or duplicate memory bindings within the Project, on the previous version. A pinned Bot keeps its own assets; the migration never chooses between two rows for the new Bot.
 
+## Clearing untracked environment deltas (0038)
+
+Migration 0038 clears pre-upgrade replayable `items.body.environment` deltas that lack `environmentLabels`, resets their `prompt_snapshots` rows so the next turn re-emits and screens current labels cleanly, and backfills `environmentLabels`, `screenedLabels`, and `lastUserAt` onto pre-upgrade `ContextCompaction` rows. It scopes its `items` update exception to its own transaction via `SET LOCAL qm.migration_0038 = 'on'` rather than toggling table triggers, so concurrent `INSERT`s are not blocked.
+
+Because 0038 runs once at migration time, drain and stop old-version writers before applying it so previous-release instances do not write new untracked deltas or unbackfilled compaction rows after it finishes. If you roll back to a previous release and those writers create more old-format rows, re-run the cleanup before returning to the new release.
+
 ## Adding a change
 
 1. Add `db/migrations/NNNN-what-it-does.sql`, numbered after the last file.

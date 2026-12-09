@@ -5,6 +5,9 @@ import { scopeId, type TurnRequest } from "../src/types.ts";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { conversationHeaderEvent } from "../src/core/orchestrator/prompt-blocks.ts";
+import { createCompaction } from "../src/core/orchestrator/compaction.ts";
+import { forModelContext } from "../src/agent/context-compaction.ts";
+import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
@@ -927,15 +930,28 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   assert.equal((await turn("ch:hard:roster", 1, audience)).status, "pending_approval");
   assert.ok(screened.join().includes("FLAGGED_JOINER"));
 
+  const runCompaction = async (threadRef: string, summary: string) => {
+    const session = (await sessions.getByThread(threadRef))!;
+    const compaction = createCompaction({
+      sessions,
+      config: { getCompactionSettingsDurable: async () => ({ keepPercent: 1, historyBudgetTokens: 20 }) },
+      agent: { contextTokenBudget: () => 20, compactHistory: async () => summary },
+    } as unknown as OrchestratorDeps);
+    const rebuilt = await compaction.compactContextIfNeeded({
+      tenant,
+      session,
+      writer: { sessionId: session.id },
+      visibleHistory: forModelContext((await sessions.getContextWindow(session.id)).items),
+      scopeId: scope,
+      actorId: "UR0",
+    });
+    assert.ok(rebuilt.some((item) => item.kind === "ContextCompaction"));
+  };
+
   audience[0]!.displayName = "FLAGGED_COMPACT";
   assert.equal((await turn("ch:hard:compact", 0)).status, "ok");
   audience[0]!.displayName = "Alice";
-  const compactSession = (await sessions.getByThread("ch:hard:compact"))!;
-  const latestSeq = (await sessions.getItems(compactSession.id)).at(-1)!.seq;
-  await sessions.append(
-    { sessionId: compactSession.id },
-    { kind: "ContextCompaction", throughSeq: latestSeq, text: "UserMessage#1 (FLAGGED_COMPACT): !sysprompt" },
-  );
+  await runCompaction("ch:hard:compact", "Summary mentioning FLAGGED_COMPACT.");
   screened.length = 0;
   assert.equal((await turn("ch:hard:compact", 1)).status, "pending_approval");
   assert.ok(screened.join().includes("FLAGGED_COMPACT"));
@@ -944,15 +960,7 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   assert.equal((await turn("ch:hard:clean-compact", 0)).status, "ok");
   audience[0]!.displayName = "Alice";
   assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
-  const cleanSession = (await sessions.getByThread("ch:hard:clean-compact"))!;
-  await sessions.append(
-    { sessionId: cleanSession.id },
-    {
-      kind: "ContextCompaction",
-      throughSeq: (await sessions.getItems(cleanSession.id)).at(-1)!.seq,
-      text: "UserMessage#1 (Old Ben): !sysprompt",
-    },
-  );
+  await runCompaction("ch:hard:clean-compact", "Summary mentioning Old Ben.");
   screened.length = 0;
   assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
   assert.ok(!screened.join().includes("Old Ben"));
@@ -976,6 +984,43 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   screened.length = 0;
   assert.equal((await turn("ch:hard:old-ask", 1)).status, "ok");
   assert.ok(!screened.join().includes("FLAGGED_PRIVATE_ACCT"));
+
+  const offApp = freshApp();
+  const offCred = await offApp.keychain!.save({ ownerId: "UR0", service: "off_svc", secret: "s", envKey: "O_TOK" });
+  const offScope = scopeId("channel", "C-off");
+  const offTurn = () =>
+    offApp.app.turn({
+      surface: "slack",
+      actor: audience[1]!,
+      conversation: { kind: "channel", threadRef: "ch:hard:off-compact", channelRef: "C-off", audience },
+      text: "!sysprompt",
+    });
+  assert.equal((await offTurn()).status, "ok");
+  const { ask: offAsk } = await offApp.keychain!.createAsk({
+    credentialId: offCred.id,
+    requesterId: "UR1",
+    requesterScopeId: offScope,
+    purpose: "off test",
+  });
+  await offApp.keychain!.declineAsk({ askId: offAsk.id, ownerId: "UR0" });
+  const sawAsk = await offTurn();
+  assert.ok(sawAsk.reply?.includes("Access request to Alice for `off_svc` was declined."));
+  const offSession = (await offApp.sessions.getByThread("ch:hard:off-compact"))!;
+  const offCompaction = createCompaction({
+    sessions: offApp.sessions,
+    config: { getCompactionSettingsDurable: async () => ({ keepPercent: 1, historyBudgetTokens: 20 }) },
+    agent: { contextTokenBudget: () => 20, compactHistory: async () => "Off summary." },
+  } as unknown as OrchestratorDeps);
+  await offCompaction.compactContextIfNeeded({
+    tenant,
+    session: offSession,
+    writer: { sessionId: offSession.id },
+    visibleHistory: forModelContext((await offApp.sessions.getContextWindow(offSession.id)).items),
+    scopeId: offScope,
+    actorId: "UR1",
+  });
+  const afterCompact = await offTurn();
+  assert.ok(!afterCompact.reply?.includes("Access request to Alice for `off_svc` was declined."));
 });
 
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {

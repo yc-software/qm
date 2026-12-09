@@ -309,18 +309,28 @@ test("latest visible prompt excludes hidden continuations and automatic wakes", 
 });
 
 test(
-  "migration 0038 clears replayable untracked environment deltas and restores append-only trigger",
+  "migration 0038 clears untracked deltas, backfills compactions, and does not block concurrent appends",
   { skip },
   async () => {
     await withSchema("mig_0038", async ({ raw, store }) => {
       const session = await store.getOrCreateByThread("ch:mig0038", "channel", scopeId("channel", "C1"));
+      const other = await store.getOrCreateByThread("ch:mig0038-other", "channel", scopeId("channel", "C1"));
       const writer = { sessionId: session.id };
       const pre = await store.append(writer, {
         kind: "UserMessage",
+        author: "U_PRE",
         text: "pre",
-        body: { environment: 'Added to "Credentials › Alice":\n- `env:1` — old' },
+        body: {
+          name: "Pre Speaker",
+          screenedLabels: { people: [["u_pre", "Pre Speaker"]], credentials: [] },
+          environment: 'Added to "Credentials › Alice":\n- `env:1` — old',
+        },
       });
-      await store.append(writer, { kind: "ContextCompaction", throughSeq: pre.seq, text: "summary" });
+      const compaction = await store.append(writer, {
+        kind: "ContextCompaction",
+        throughSeq: pre.seq,
+        text: "summary",
+      });
       const delta = await store.append(writer, {
         kind: "UserMessage",
         text: "delta",
@@ -340,15 +350,27 @@ test(
         new globalThis.URL("../db/migrations/0038-clear-untracked-environment-deltas.sql", import.meta.url),
         "utf8",
       );
+      const concurrent = await raw.connect();
       const client = await raw.connect();
       try {
+        await concurrent.query("BEGIN");
+        await concurrent.query(
+          "INSERT INTO items (tenant_id, session_id, seq, created_at, kind, text, body) VALUES ($1, $2, 1, NOW(), 'UserMessage', 'live', '{}'::jsonb)",
+          [tenantId, other.id],
+        );
         await client.query("BEGIN");
         await client.query(sql);
         await client.query("COMMIT");
+        await concurrent.query("COMMIT");
       } finally {
+        concurrent.release();
         client.release();
       }
       const items = await store.getItems(session.id);
+      const compacted = items.find((i) => i.seq === compaction.seq);
+      assert.deepEqual(compacted?.body.environmentLabels, { speakers: [{ id: "U_PRE", name: "Pre Speaker" }] });
+      assert.deepEqual(compacted?.body.screenedLabels, { people: [["u_pre", "Pre Speaker"]], credentials: [] });
+      assert.equal(compacted?.body.lastUserAt, pre.createdAt);
       assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");
       assert.equal(items.find((i) => i.seq === delta.seq)?.body.environment, undefined);
       assert.equal(items.find((i) => i.seq === delta.seq)?.body.memoryRecall, undefined);

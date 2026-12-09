@@ -440,31 +440,52 @@ export function createSessionItems(deps: {
     async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
       const speakerExpr =
         "NULLIF(BTRIM(COALESCE(NULLIF(u.body ->> 'speakerId', ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
+      const latestCompaction = `SELECT c.seq, c.through_seq, c.kind, c.created_at, c.author, c.hidden, c.body
+        FROM items c
+        WHERE c.tenant_id = $1 AND c.session_id = $2
+          AND c.kind = 'ContextCompaction'
+          AND c.through_seq IS NOT NULL AND c.text IS NOT NULL
+        ORDER BY c.seq DESC LIMIT 1`;
       const [screenedRows, labelRows] = await Promise.all([
         db.forTenant(tenant).q(
-          `SELECT i.body -> 'screenedLabels' AS screened_labels
-           FROM items i
-           WHERE i.tenant_id = $1 AND i.session_id = $2
-             AND ${userTurn("i")}
-             AND i.body ? 'screenedLabels'
-           ORDER BY i.seq DESC LIMIT 1`,
+          `WITH compaction AS (${latestCompaction})
+           SELECT body -> 'screenedLabels' AS screened_labels
+           FROM (
+             SELECT i.seq, i.body
+             FROM items i
+             WHERE i.tenant_id = $1 AND i.session_id = $2
+               AND i.seq >= COALESCE((SELECT through_seq + 1 FROM compaction), 0)
+               AND ${userTurn("i")}
+               AND i.body ? 'screenedLabels'
+             UNION ALL
+             SELECT c.seq, c.body
+             FROM compaction c
+             WHERE c.body ? 'screenedLabels'
+           ) s
+           ORDER BY s.seq DESC LIMIT 1`,
           [tenant.id, sessionId],
         ),
         db.forTenant(tenant).q(
-          `WITH user_items AS (
-             SELECT i.created_at, i.author, i.hidden, i.body
+          `WITH compaction AS (${latestCompaction}),
+           window_items AS (
+             SELECT i.kind, i.created_at, i.author, i.hidden, i.body
              FROM items i
              WHERE i.tenant_id = $1 AND i.session_id = $2
+               AND i.seq >= COALESCE((SELECT through_seq + 1 FROM compaction), 0)
                AND ${userTurn("i")}
                AND NOT (i.body @> '{"slackReplyReceipt":true}')
+             UNION ALL
+             SELECT c.kind, c.created_at, c.author, c.hidden, c.body
+             FROM compaction c
            )
            SELECT DISTINCT 'speaker'::text AS kind, speaker_id AS id, NULL::text AS owner_id, name AS label, NULL::double precision AS last_user_at
            FROM (
              SELECT ${speakerExpr} AS speaker_id, NULLIF(BTRIM(u.body ->> 'name'), '') AS name
-             FROM user_items u
+             FROM window_items u
+             WHERE u.kind <> 'ContextCompaction'
              UNION ALL
              SELECT NULLIF(BTRIM(s ->> 'id'), ''), NULLIF(BTRIM(s ->> 'name'), '')
-             FROM user_items u,
+             FROM window_items u,
                LATERAL jsonb_array_elements(
                  CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'speakers') = 'array'
                    THEN u.body -> 'environmentLabels' -> 'speakers'
@@ -479,7 +500,7 @@ export function createSessionItems(deps: {
              NULLIF(BTRIM(c ->> 'ownerId'), '') AS owner_id,
              NULLIF(BTRIM(c ->> 'label'), '') AS label,
              NULL::double precision AS last_user_at
-           FROM user_items u,
+           FROM window_items u,
              LATERAL jsonb_array_elements(
                CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'credentials') = 'array'
                  THEN u.body -> 'environmentLabels' -> 'credentials'
@@ -490,8 +511,14 @@ export function createSessionItems(deps: {
              AND NULLIF(BTRIM(c ->> 'ownerId'), '') IS NOT NULL
              AND NULLIF(BTRIM(c ->> 'label'), '') IS NOT NULL
            UNION ALL
-           SELECT 'meta'::text AS kind, NULL::text, NULL::text, NULL::text, MAX(${msOf("u.created_at")}) AS last_user_at
-           FROM user_items u`,
+           SELECT 'meta'::text AS kind, NULL::text, NULL::text, NULL::text,
+             MAX(
+               CASE
+                 WHEN u.kind <> 'ContextCompaction' THEN ${msOf("u.created_at")}
+                 WHEN jsonb_typeof(u.body -> 'lastUserAt') = 'number' THEN (u.body ->> 'lastUserAt')::double precision
+               END
+             ) AS last_user_at
+           FROM window_items u`,
           [tenant.id, sessionId, includeSpeakers],
         ),
       ]);

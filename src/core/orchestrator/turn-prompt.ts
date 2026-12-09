@@ -2,7 +2,7 @@ import { samePerson, personKey } from "../../directory/person.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import {
   renderAskResolutions,
-  renderKeychainManifestWithEntries,
+  renderKeychainManifest,
   resolvedAsksSince,
   visibleCredentialLabel,
   type AskResolutionNotice,
@@ -265,7 +265,6 @@ export async function resolveAskNotice(
   }
   return renderAskResolutions(
     resolved,
-    since,
     (id) => nameOf(id) ?? id,
     (id) => byId.get(id),
   );
@@ -307,6 +306,22 @@ export function keychainCredentialLabels(
   return labels;
 }
 
+export function mergeCredentialLabels(
+  ...groups: ReadonlyArray<ReadonlyArray<{ id: string; ownerId: string; label: string }>>
+): Array<{ id: string; ownerId: string; label: string }> {
+  const seen = new Set<string>();
+  const merged: Array<{ id: string; ownerId: string; label: string }> = [];
+  for (const group of groups) {
+    for (const item of group) {
+      const key = `${item.id}\0${item.label}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 export async function addConversationBlocks(turn: {
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
@@ -316,7 +331,7 @@ export async function addConversationBlocks(turn: {
   turnContextBlocks: SystemContextBlocks;
   credentialDescriptions: CredentialCatalog["credentialDescriptions"];
   openOwnerKeychain: CredentialCatalog["openOwnerKeychain"];
-  scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifestWithEntries>[0]["scopeGrants"]>;
+  scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifest>[0]["scopeGrants"]>;
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
@@ -384,7 +399,7 @@ export async function addConversationBlocks(turn: {
           entry.ownerId === "Organization" ||
           allowedIds.has(entry.credentialId))),
   );
-  const manifest = renderKeychainManifestWithEntries({
+  const manifest = renderKeychainManifest({
     scopeId,
     conversationKind: conversation.kind,
     openOwnerKeychain,

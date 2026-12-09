@@ -1929,7 +1929,7 @@ export interface KeychainManifestEntry {
   credential?: { id: string; ownerId: string; label: string };
 }
 
-export function renderKeychainManifestWithEntries(
+export function renderKeychainManifest(
   input: KeychainManifestInput,
   now: number = Date.now(),
 ): { text: string; entries: KeychainManifestEntry[] } {
@@ -2010,10 +2010,6 @@ export function renderKeychainManifestWithEntries(
   return { text: lines.join("\n"), entries: manifestEntries };
 }
 
-export function renderKeychainManifest(input: KeychainManifestInput, now: number = Date.now()): string {
-  return renderKeychainManifestWithEntries(input, now).text;
-}
-
 export interface AskResolutionNotice {
   text: string;
   owners: Array<{ id: string; name: string }>;
@@ -2027,12 +2023,10 @@ export function resolvedAsksSince(asks: readonly KeychainAsk[], since: number): 
 }
 
 export function renderAskResolutions(
-  asks: readonly KeychainAsk[],
-  since: number,
+  resolved: readonly KeychainAsk[],
   ownerName: (ownerId: string) => string,
   credential: (id: string) => KeychainCredentialMeta | undefined,
 ): AskResolutionNotice {
-  const resolved = resolvedAsksSince(asks, since);
   const owners: Array<{ id: string; name: string }> = [];
   const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
   const lines = resolved.map((ask) => {
@@ -2045,21 +2039,4 @@ export function renderAskResolutions(
     return `Access request to ${owner} for ${what} was ${ask.status}.`;
   });
   return { text: lines.join("\n"), owners, credentials };
-}
-
-export async function askResolutionEvents(
-  asks: readonly KeychainAsk[],
-  since: number,
-  ownerName: (ownerId: string) => string,
-  credential: (id: string) => Promise<KeychainCredentialMeta | null>,
-): Promise<string> {
-  const resolved = resolvedAsksSince(asks, since);
-  const creds = new Map<string, KeychainCredentialMeta>();
-  await Promise.all(
-    [...new Set(resolved.map((ask) => ask.credentialId))].map(async (id) => {
-      const cred = await credential(id);
-      if (cred) creds.set(id, cred);
-    }),
-  );
-  return renderAskResolutions(resolved, since, ownerName, (id) => creds.get(id)).text;
 }
