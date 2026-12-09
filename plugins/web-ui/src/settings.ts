@@ -4,6 +4,7 @@ import "./slack-account";
 import "./model-connect";
 import {
   alwaysSteer,
+  api,
   botRouting,
   fetchUiState,
   pinLatestPrompt,
@@ -18,7 +19,8 @@ import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
-import { brandName } from "./ui";
+import { brandName, fieldSelect } from "./ui";
+import { reportHandledError } from "./browser-errors";
 import { modKey } from "./composer-input";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
@@ -425,6 +427,82 @@ function sidebarGroupingRow(): TemplateResult {
   );
 }
 
+interface VoiceChoice {
+  id: string;
+  name: string;
+  description: string;
+}
+
+const voiceSetting = { requested: false, voice: "", voices: [] as VoiceChoice[], error: "" };
+
+async function loadVoiceSetting(): Promise<void> {
+  try {
+    const settings = await api<{ voice?: string; voices?: VoiceChoice[] }>("/api/voice");
+    voiceSetting.voice = settings.voice ?? "";
+    voiceSetting.voices = settings.voices ?? [];
+  } catch (error) {
+    reportHandledError("web:voice_settings", error);
+    voiceSetting.error = `Could not load the voices: ${errMessage(error)}`;
+  }
+  drawSettings();
+}
+
+async function chooseVoice(id: string): Promise<void> {
+  const previous = voiceSetting.voice;
+  voiceSetting.voice = id;
+  voiceSetting.error = "";
+  drawSettings();
+  try {
+    voiceSetting.voice = (
+      await api<{ voice: string }>("/api/voice", { method: "PUT", body: JSON.stringify({ voice: id }) })
+    ).voice;
+  } catch (error) {
+    reportHandledError("web:voice_choose", error);
+    voiceSetting.voice = previous;
+    voiceSetting.error = `Could not change the voice: ${errMessage(error)}`;
+  }
+  drawSettings();
+}
+
+function voiceRow(): TemplateResult {
+  if (!voiceSetting.requested) {
+    voiceSetting.requested = true;
+    void loadVoiceSetting();
+  }
+  return html`
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Talk to ${brandName()} voice</div>
+        <div class="settings-row-note">
+          ${
+            voiceSetting.error
+              ? html`<span class="settings-row-error">${voiceSetting.error}</span>`
+              : `How ${brandName()} sounds when you talk to it. Applies from your next call.`
+          }
+        </div>
+      </div>
+      ${
+        voiceSetting.voices.length > 1
+          ? fieldSelect({
+              ariaLabel: "Voice",
+              options: voiceSetting.voices.map(
+                (voice) =>
+                  html`<option
+                    value=${voice.id}
+                    title=${voice.description}
+                    ?selected=${voice.id === voiceSetting.voice}
+                  >
+                    ${voice.name}
+                  </option>`,
+              ),
+              onChange: (id) => void chooseVoice(id),
+            })
+          : nothing
+      }
+    </div>
+  `;
+}
+
 function desktopRow(): TemplateResult {
   return html`
     <div class="settings-row">
@@ -549,6 +627,7 @@ function generalPane(): TemplateResult {
     <div class="settings-general">
       ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)} ${titledSection("Appearance", themeRow())}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
+      ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection(
