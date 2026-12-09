@@ -11,19 +11,22 @@ export function hiddenMessage(message: AgentMessage): boolean {
   return Boolean(opener || resumeAnchor);
 }
 
+export function speakerKey(agents: boolean, message: AgentMessage): string | undefined {
+  const { role, speaker, speakerId, personaId } = message as {
+    role?: string;
+    speaker?: string;
+    speakerId?: string;
+    personaId?: string;
+  };
+  if (role === "user" || role === "user-with-attachments") return speakerId || speaker;
+  return agents && role === "assistant" ? `assistant:${personaId ?? ""}` : undefined;
+}
+
 export function continuedSpeakers(agents: boolean, rows: readonly AgentMessage[]): Set<AgentMessage> {
   const continued = new Set<AgentMessage>();
   let previous: string | undefined;
   for (const message of rows) {
-    const { role, speaker, speakerId, personaId } = message as {
-      role?: string;
-      speaker?: string;
-      speakerId?: string;
-      personaId?: string;
-    };
-    let key: string | undefined;
-    if (role === "user" || role === "user-with-attachments") key = speakerId || speaker;
-    else if (agents && role === "assistant") key = `assistant:${personaId ?? ""}`;
+    const key = speakerKey(agents, message);
     if (key && key === previous) continued.add(message);
     previous = key;
   }

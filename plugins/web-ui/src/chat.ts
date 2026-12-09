@@ -165,7 +165,14 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
 import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
-import { collectReactions, continuedSpeakers, hiddenMessage, slackBranchStatus, slackRows } from "./slack-view";
+import {
+  collectReactions,
+  continuedSpeakers,
+  hiddenMessage,
+  slackBranchStatus,
+  slackRows,
+  speakerKey,
+} from "./slack-view";
 import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
 import { charForName } from "./emoji-picker";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
@@ -366,7 +373,7 @@ export function createChatSurface(
   const inlineSteers = new Map<number, { message: AgentMessage; index: number }>();
   let continuedSpeakerRows = new Set<AgentMessage>();
   let versions = replyVersions([]);
-  let workRows = coalesceWork([], () => "nothing");
+  let workRows = coalesceWork([], rowShows, () => undefined);
   let slackReactions = collectReactions([], messageText);
   const slackOutbox = new SlackOutbox();
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
@@ -402,7 +409,7 @@ export function createChatSurface(
     slackReactions = collectReactions(isReadOnlySlackView() ? messages : [], (message) =>
       message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message),
     );
-    workRows = coalesceWork(messages, rowShows);
+    workRows = coalesceWork(messages, rowShows, (message) => speakerKey(isReadOnlySlackView(), message));
     continuedSpeakerRows = continuedSpeakers(
       isReadOnlySlackView(),
       messages.filter(

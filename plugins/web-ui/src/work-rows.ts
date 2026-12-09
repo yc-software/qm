@@ -29,12 +29,26 @@ export function joinWork(works: WorkBlock[]): WorkBlock {
     earlier += Math.max(0, to - Math.max(from, counted));
     counted = Math.max(counted, to);
   }
-  const work = { ...last, activity: works.flatMap((part) => part.activity), startedAt: start - earlier };
+  const all = <T>(pick: (part: WorkBlock) => T[] | undefined): T[] | undefined => {
+    const found = works.flatMap((part) => pick(part) ?? []);
+    return found.length ? found : undefined;
+  };
+  const work = {
+    ...last,
+    activity: works.flatMap((part) => part.activity),
+    reasoning: all((part) => part.reasoning),
+    pendingApprovals: all((part) => part.pendingApprovals),
+    startedAt: start - earlier,
+  };
   joins.set(last, { parts, work });
   return work;
 }
 
-export function coalesceWork(messages: readonly AgentMessage[], shows: (message: AgentMessage) => RowShows): WorkRows {
+export function coalesceWork(
+  messages: readonly AgentMessage[],
+  shows: (message: AgentMessage) => RowShows,
+  speaker: (message: AgentMessage) => string | undefined,
+): WorkRows {
   const absorbed = new Set<AgentMessage>();
   const folded = new Map<AgentMessage, AssistantWork>();
   let run: Row[] = [];
@@ -51,7 +65,7 @@ export function coalesceWork(messages: readonly AgentMessage[], shows: (message:
     const kind = shows(message);
     if (kind === "nothing") continue;
     const row = message as Row;
-    if (kind === "other" || (run[0] && run[0].personaId !== row.personaId)) close();
+    if (kind === "other" || (run[0] && speaker(run[0]) !== speaker(message))) close();
     if (kind === "other") continue;
     run.push(row);
     if (kind === "reply") close();
