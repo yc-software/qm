@@ -1276,15 +1276,14 @@ test("a card names no allowed clicker when the owner's chat identity is unknown 
     assert.ok((await card(owner))!.actions.every((a) => !a.userIds));
 });
 
-test("a command approval card includes summaryDetail when present", async () => {
-  const rec = { command: "bots reply", reason: "ok", createdAt: 1, summaryDetail: "To: #general\nSources: memory" };
+test("a command approval card renders summaryDetail only for parsed tool calls", async () => {
   const destination = { type: "partner-chat", target: `${CONTAINER}:1002`, commandApprovalId: "r1" };
-  const getApproval = async () => rec as never;
-  const card = await genericChatCard(
-    { app: { getApproval } },
-    { destination, idempotencyKey: "command-approval:r1:1" },
-  );
-  assert.match(card!.body, /To: #general\nSources: memory/);
+  const d = { destination, idempotencyKey: "command-approval:r1:1" };
+  const mk = (r: object) => genericChatCard({ app: { getApproval: async () => ({ createdAt: 1, ...r }) as never } }, d);
+  const a = await mk({ command: 'bots {"a":1}', summary: "bots", summaryDetail: "To: #g\nSrc: mem" });
+  const b = await mk({ command: "release quarantined x", summary: "B", summaryDetail: "FLAGGED_BODY" });
+  assert.match(a!.body, /To: #g\nSrc: mem/);
+  assert.doesNotMatch(b!.body, /FLAGGED_BODY/);
 });
 
 test("a status post becomes the final reply in place, and the agent can revise or delete what it posted", async () => {
