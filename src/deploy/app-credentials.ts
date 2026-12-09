@@ -4,7 +4,7 @@ import type { PublicServiceCredential } from "../credentials/keychain.ts";
 import { onTeam, type TeamStore } from "../teams/teams.ts";
 import { isManageableCreationScope, parseScopeId, personalScope, scopeId, type ScopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
-import type { PublishedApp } from "./deploy-store.ts";
+import { isPublicApp, type PublishedApp } from "./deploy-store.ts";
 
 export interface AppCredentialAccess {
   tenant: Tenant;
@@ -25,7 +25,7 @@ export async function appCredentialGrants(
   const slugsOf = (audience: readonly ReadonlySet<ScopeId>[]) =>
     new Set(grants.filter(grantedToEvery(audience)).map((g) => parseRef(g.ref).id));
   const orgWide = slugsOf([new Set([orgScope])]);
-  if (app.public || (slug && orgWide.has(slug))) return orgWide;
+  if (isPublicApp(app) || (slug && orgWide.has(slug))) return orgWide;
   const teamIds = grants.flatMap((g) => {
     const grantee = parseScopeId(g.granteeScopeId);
     return grantee.kind === "team" ? [grantee.ref] : [];

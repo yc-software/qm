@@ -80,6 +80,7 @@ async function deliver(
       replies: probe,
       history: probe,
     },
+    users: { lookupByEmail: async () => ({ user: { id: "U9" } }) },
     files: {
       uploadV2: async (args: Record<string, unknown>) => {
         uploads.push(args);
@@ -494,26 +495,16 @@ test("delegated approvals recover native buttons from durable records", async ()
   assert.deepEqual(second.acknowledgements, ["D1"]);
 });
 
-test("an approval from a linked principal is posted to the Slack user who asked", async () => {
-  const approval = {
-    requestId: "A1",
-    command: "publish",
-    reason: "approval",
-    request: {
-      actor: { externalId: "oidc:linked-principal" },
-      surfaceOrigin: { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" },
-    },
-  };
-  const { posts, conversationsOpened } = await deliver(
-    { type: "principal", target: "U9", commandApprovalId: "A1" },
-    undefined,
-    undefined,
-    "Approval needed",
-    { approval },
-  );
-  assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
-  assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
-});
+for (const target of ["U9", "person@example.com"])
+  test(`an approval addressed to ${target} is posted to the Slack user who asked`, async () => {
+    const surfaceOrigin = { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" };
+    const request = { actor: { externalId: "person@example.com" }, surfaceOrigin };
+    const approval = { requestId: "A1", command: "publish", reason: "approval", request };
+    const destination = { type: "principal", target, commandApprovalId: "A1" };
+    const { posts, conversationsOpened } = await deliver(destination, undefined, undefined, "Approval", { approval });
+    assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
+    assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
+  });
 
 test("an approval too long for Slack links its Deny-only card to the web even with chat web links off", async () => {
   const approval = {

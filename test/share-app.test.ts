@@ -543,7 +543,7 @@ test("republish, rename and rollback never change visibility; only the separate 
 });
 
 test("transferAppOwner clears public on non-personal scopes and keeps it across personal owners", async () => {
-  const { deploy, audits } = makeDeploy();
+  const { deploy, acl, audits } = makeDeploy();
   const make = (name: string) =>
     deploy.deploy({ ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", files: [], name });
   const first = await make("to-org");
@@ -562,6 +562,17 @@ test("transferAppOwner clears public on non-personal scopes and keeps it across 
     const moved = await deploy.transferAppOwner(app.id, scopeId(kind, "X"), { callerId: "U1" });
     assert.deepEqual([moved.ownerScopeId, moved.public], [scopeId(kind, "X"), undefined]);
   }
+  const failRevoke = await make("revoke-fails");
+  await deploy.setAppPublic(failRevoke.id, true, { createdBy: "U1", signOff: approved });
+  await deploy.shareApp(failRevoke.id, scopeId("personal", "U2"), "read", { createdBy: "U1" });
+  acl.revoke = async () => {
+    throw new Error("acl down");
+  };
+  await assert.rejects(
+    () => deploy.transferAppOwner(failRevoke.id, scopeId("org", "fail"), { callerId: "U1" }),
+    /acl down/,
+  );
+  assert.ok(audits.some((e) => e.action === "deploy_public_disable" && e.scopeLabel === scopeId("org", "fail")));
 });
 
 test("transferAppOwner is home authority — a write ('manage') grantee cannot give the app away", async () => {

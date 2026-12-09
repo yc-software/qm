@@ -22,6 +22,7 @@ import {
   deployCurrentGitRef,
   inPublisherLibrary,
   isPersonalOwnerScope,
+  isPublicApp,
   type DeployStore,
   type PublishedApp,
   type DeployEndpoint,
@@ -1202,9 +1203,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           { ownerScopeId: toScope, ref, granteeScopeId: fromScope, permission: "write", grantedBy: newOwnerId },
           d.createdBy,
         );
-        const clearedPublic = d.public === true && !isPersonalOwnerScope(toScope);
+        const clearedPublic = isPublicApp(d) && !isPersonalOwnerScope(toScope);
         await deps.deployStore.setOwnerScope(d.id, toScope);
-        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId, oldOwnerId, d.createdBy);
         if (clearedPublic) {
           deps.auditLog.record(tenant, {
             at: Date.now(),
@@ -1215,6 +1215,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             detail: "cleared: the app moved to a non-personal owner",
           });
         }
+        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId, oldOwnerId, d.createdBy);
         deps.auditLog.record(tenant, {
           at: Date.now(),
           principalId: actor.callerId,

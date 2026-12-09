@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createPostgresMapFactory, type PostgresArtifactMaps } from "../src/persistence/durable-map.ts";
 import { migrateDatabase } from "../src/persistence/pg-pool.ts";
 import { ownerUrl } from "./support/test-tenant.ts";
-import { createDeployStore, type PublishedApp, type DeployStore } from "../src/deploy/deploy-store.ts";
+import { createDeployStore, isPublicApp, type PublishedApp, type DeployStore } from "../src/deploy/deploy-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testDeployBackings } from "./support/test-database.ts";
 
@@ -216,7 +216,7 @@ test("version setters from two instances keep each other's writes on Postgres", 
   assert.equal((await blob()).versions.length, 2 + landed);
 });
 
-test("0038 clears non-personal public rows, bumps map version once, and is idempotent", { skip }, async () => {
+test("0039 clears non-personal public rows, bumps map version once, and is idempotent", { skip }, async () => {
   const { store } = makeStore();
   const [keep, org, bot] = await Promise.all([
     store.create(createInput("keep-personal")),
@@ -243,7 +243,7 @@ test("0038 clears non-personal public rows, bumps map version once, and is idemp
     };
     const rerun = async () => {
       await c.query(
-        "DELETE FROM public.qm_schema_migrations WHERE id = 'migrations/0038-clear-non-personal-public-apps'",
+        "DELETE FROM public.qm_schema_migrations WHERE id = 'migrations/0039-clear-non-personal-public-apps'",
       );
       await migrateDatabase(admin);
     };
@@ -256,8 +256,19 @@ test("0038 clears non-personal public rows, bumps map version once, and is idemp
       got.map((d) => d?.public),
       [true, undefined, undefined],
     );
+    const logs = await c.query(
+      "SELECT resource FROM public.audit_log WHERE action = 'deploy_public_disable' ORDER BY resource",
+    );
+    assert.deepEqual(
+      logs.rows.map((r) => r.resource),
+      [`deployment:${bot.id}`, `deployment:${org.id}`].sort(),
+    );
     await rerun();
     assert.equal(await ver(), v1);
+    await store.setPublic(org.id, true);
+    assert.equal(isPublicApp(await store.get(org.id)), false);
+    await store.setOwnerScope(org.id, scopeId("personal", "U9"));
+    assert.equal((await store.get(org.id))?.public, undefined);
   } finally {
     await c.end();
   }
