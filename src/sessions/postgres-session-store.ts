@@ -369,14 +369,22 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     unshareChat: (tenant, sessionIds, memberId) => participants.removeParticipants(sessionIds, [memberId], tenant),
 
-    async deleteSession(sessionId): Promise<void> {
-      await withPgTransaction(await pool(), async (client) => {
+    async deleteSession(sessionId): Promise<boolean> {
+      return withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);
         const gone = await client.query<{ thread_ref: string }>(
-          "DELETE FROM sessions WHERE id = $1 RETURNING thread_ref",
+          `DELETE FROM sessions
+            WHERE id = $1
+              AND NOT EXISTS (
+                SELECT 1 FROM runs
+                 WHERE tenant_id = ${TENANT} AND session_id = sessions.thread_ref AND status IN ('pending', 'running')
+              )
+           RETURNING thread_ref`,
           [sessionId],
         );
+        if (gone.rowCount === 0) return false;
         await purgeSessionRows(client, sessionId, gone.rows[0]?.thread_ref);
+        return true;
       });
     },
 

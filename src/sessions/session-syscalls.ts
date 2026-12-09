@@ -32,7 +32,7 @@ import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
-import { stopRun, type Run, type RunStore } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
   classifySteerResult,
@@ -651,11 +651,13 @@ export async function stopSessionRuns(
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    const withdrawn = await stopRun(deps.runs, deps.signals, run, {
-      reason: stop.reason,
-      scope: stop.scope,
-      unstartedOnly: sparesDescendants(stop.scope),
+    await deps.signals.send(run.id, {
+      kind: "abort",
+      ...(stop.reason ? { reason: stop.reason } : {}),
+      ...(stop.scope ? { scope: stop.scope } : {}),
     });
+    const withdrawn =
+      run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
     stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
   }
   return stopped;

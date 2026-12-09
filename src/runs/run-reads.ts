@@ -10,7 +10,6 @@ export function createRunReads(
   | "requestSources"
   | "activeForThreads"
   | "activeForThread"
-  | "inFlightForThreads"
   | "inFlightForThread"
   | "inFlight"
   | "activeSessionIds"
@@ -23,7 +22,6 @@ export function createRunReads(
     | "requestSources"
     | "activeForThreads"
     | "activeForThread"
-    | "inFlightForThreads"
     | "inFlightForThread"
     | "inFlight"
     | "activeSessionIds"
@@ -75,17 +73,12 @@ export function createRunReads(
       return (await reads.activeForThreads([sessionId])).get(sessionId) ?? null;
     },
 
-    async inFlightForThreads(threadRefs: readonly string[]): Promise<Run[]> {
-      if (!threadRefs.length) return [];
+    async inFlightForThread(sessionId: string): Promise<Run[]> {
       const { rows } = await q(
-        `SELECT * FROM runs WHERE session_id = ANY($1::text[]) AND status IN ('pending','running') ORDER BY (status = 'running') DESC, ${turnOrder("runs")}`,
-        [[...new Set(threadRefs)]],
+        `SELECT * FROM runs WHERE session_id = $1 AND status IN ('pending','running') ORDER BY (status = 'running') DESC, ${turnOrder("runs")}`,
+        [sessionId],
       );
       return rows.map(rowToRun);
-    },
-
-    async inFlightForThread(sessionId: string): Promise<Run[]> {
-      return reads.inFlightForThreads([sessionId]);
     },
 
     async inFlight(tenant, actorIds) {

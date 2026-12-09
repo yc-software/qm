@@ -281,6 +281,17 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       return (rowCount ?? 0) > 0;
     },
 
+    async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {
+      if (!threadRefs.length) return 0;
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          `DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status = 'pending' RETURNING ${NOTIFY_SESSION_AVAILABLE}`,
+          [tenant.id, [...new Set(threadRefs)]],
+        );
+      return rows.length;
+    },
+
     async steerQueued(queuedRunId, targetRunId, signal, signals) {
       await signals.runForDedupeKey(signal.dedupeKey!);
       const { rows } = await q(

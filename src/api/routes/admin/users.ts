@@ -537,7 +537,7 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
     for (const run of inFlightActor) if (run.request.conversation.kind === "dm") threads.add(run.sessionId);
     if (threads.size) {
       const targetThreads = [...threads];
-      await stopThreadsRuns(deps.runs, deps.signals, targetThreads, "user_reset");
+      await stopThreadsRuns(tenantOf(ctx), deps.runs, deps.signals, targetThreads, "user_reset");
       await waitForNoRunningRuns(deps.runs, targetThreads, STOP_RUN_WAIT_MS);
       own = await deps.sessions.listByScope(personal);
       const remaining = [...new Set([...targetThreads, ...own.map((s) => s.threadRef)])];
@@ -554,8 +554,13 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
   let deletedSessions = 0;
   if (deps.sessions) {
     for (const s of own) {
-      await deps.sessions.deleteSession(s.id);
-      deletedSessions++;
+      if (await deps.sessions.deleteSession(s.id)) deletedSessions++;
+      else if (await deps.sessions.get(s.id)) {
+        return sendJson(res, 409, {
+          error: "in_flight",
+          message: "User has runs still stopping; retry reset shortly.",
+        });
+      }
     }
   }
   audit(ctx, {

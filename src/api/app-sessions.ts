@@ -1385,12 +1385,12 @@ export function createSessionMethods(
       const visible = await sessionForViewer(session.id, principalId);
       if (!visible) return { deleted: false, reason: "not_found" };
       await deps.sessions.markEphemeralExpired(tenant, session.id);
-      await stopThreadsRuns(deps.runs, deps.signals, [threadRef]);
+      await stopThreadsRuns(tenant, deps.runs, deps.signals, [threadRef]);
       await waitForNoRunningRun(deps.runs, threadRef, STOP_RUN_WAIT_MS).catch((err: unknown) =>
         reportFailure("ephemeral.delete.wait", err),
       );
-      if ((await deps.runs.inFlightForThread(threadRef)).length) return { deleted: false, reason: "in_flight" };
-      await deps.sessions.deleteSession(session.id);
+      if (!(await deps.sessions.deleteSession(session.id)))
+        return { deleted: false, reason: (await deps.sessions.get(session.id)) ? "in_flight" : "not_found" };
       return { deleted: true };
     },
 
@@ -1412,9 +1412,7 @@ export function createSessionMethods(
           async (id: string) => {
             const session = await deps.sessions.get(id);
             if (!session?.ephemeral) return;
-            if ((await deps.runs.inFlightForThread(session.threadRef)).length) return;
-            await deps.sessions.deleteSession(session.id);
-            purged++;
+            if (await deps.sessions.deleteSession(session.id)) purged++;
           },
         );
         if (count < batchSize || lastId === afterId) break;
@@ -1431,7 +1429,8 @@ export function createSessionMethods(
       const tree = [...dependents, session];
       if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
       if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
-      for (const s of tree) await deps.sessions.deleteSession(s.id);
+      for (const s of tree)
+        if (!(await deps.sessions.deleteSession(s.id)) && (await deps.sessions.get(s.id))) return "in_flight";
       h.recordAudit({
         at: Date.now(),
         principalId,
@@ -1446,7 +1445,6 @@ export function createSessionMethods(
     async discardSession(sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session) return false;
-      if ((await deps.runs.inFlightForThread(session.threadRef)).length) return false;
       if (!(await deps.sessions.deleteSessionIfEmpty(sessionId))) return false;
       h.recordAudit({
         at: Date.now(),

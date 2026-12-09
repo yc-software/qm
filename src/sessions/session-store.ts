@@ -503,7 +503,7 @@ export interface SessionStore {
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
-  deleteSession(sessionId: string): Promise<void>;
+  deleteSession(sessionId: string): Promise<boolean>;
   markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;
   claimExpiredEphemeral(
