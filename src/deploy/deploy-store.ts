@@ -1,6 +1,6 @@
 import { trimTrailingSlashes } from "../util/text.ts";
 import { randomUUID } from "node:crypto";
-import { scopeId, type ScopeId } from "../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
@@ -105,6 +105,15 @@ export interface PublishedApp {
   lastAccessAt?: number;
   appliedVersion?: number;
   versions: AppVersion[];
+}
+
+export function isPersonalOwnerScope(ownerScopeId: ScopeId): boolean {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "personal" && ref.length > 0;
+}
+
+export function isPublicApp(d: Pick<PublishedApp, "ownerScopeId" | "public"> | null | undefined): boolean {
+  return d?.public === true && isPersonalOwnerScope(d.ownerScopeId);
 }
 
 export function inPublisherLibrary(d: Pick<PublishedApp, "ownerScopeId" | "createdBy">): boolean {
@@ -426,7 +435,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await writeNamed(name, () => backingMap.merge(id, { name }));
     },
     async setOwnerScope(id, ownerScopeId) {
-      await backingMap.merge(id, { ownerScopeId });
+      await backingMap.update(id, (d) => {
+        const next: PublishedApp = { ...d, ownerScopeId };
+        if (!isPublicApp(d) || !isPersonalOwnerScope(ownerScopeId)) delete next.public;
+        return next;
+      });
     },
     async setDisplayName(id, displayName) {
       await backingMap.merge(id, { displayName: displayName || undefined });

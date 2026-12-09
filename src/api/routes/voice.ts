@@ -21,6 +21,7 @@ import {
   transcribe,
   VoiceProviderError,
 } from "../../voice/voice.ts";
+import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -68,9 +69,13 @@ function reportVoiceError(error: unknown, code: string, aborted = false): void {
   if (!aborted) reportBackendError(error, code, detail);
 }
 
+export function voiceUsable(ctx: Pick<ApiCtx, "actor" | "deps">): boolean {
+  return !ctx.actor?.imp && Boolean(ctx.deps.openaiApiKey?.trim());
+}
+
 export function voiceKey(ctx: ApiCtx): string | undefined {
   ctx.res.setHeader("cache-control", "no-store");
-  return ctx.actor?.imp ? undefined : ctx.deps.openaiApiKey?.trim() || undefined;
+  return voiceUsable(ctx) ? ctx.deps.openaiApiKey?.trim() : undefined;
 }
 
 type UploadKind = "voice" | "dictation" | "meeting";
@@ -235,7 +240,9 @@ async function voiceSettings(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, {
     enabled,
     model: LIVE_MODEL,
-    ...(enabled ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES } : {}),
+    ...(enabled
+      ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES, prompts: VOICE_PROMPTS }
+      : {}),
   });
 }
 

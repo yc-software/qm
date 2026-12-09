@@ -1287,8 +1287,12 @@ textarea.bot-inline-instructions:focus {
   font-size: var(--font-12);
 }
 
-.route-bot {
+.route-pick {
   position: relative;
+  flex: none;
+  display: inline-flex;
+}
+.route-bot {
   flex: none;
   width: var(--composer-control-size, 34px);
   height: var(--composer-control-size, 34px);
@@ -1299,8 +1303,20 @@ textarea.bot-inline-instructions:focus {
   align-items: center;
   justify-content: center;
   background: none;
+  color: var(--muted-foreground);
   cursor: pointer;
-  animation: route-bot-in 200ms cubic-bezier(0.3, 1.5, 0.5, 1);
+  transition:
+    opacity 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.route-bot[data-picked="false"] {
+  opacity: 0.5;
+}
+.route-bot[data-picked="false"]:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  opacity: 1;
+  background: var(--secondary);
+  color: var(--foreground);
 }
 .route-bot:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
@@ -1309,13 +1325,14 @@ textarea.bot-inline-instructions:focus {
 .route-bot .bot-avatar {
   width: 100%;
   height: 100%;
+  animation: route-bot-in 200ms cubic-bezier(0.3, 1.5, 0.5, 1);
 }
 .route-bot .bot-avatar-tile {
   transition:
     transform 0.2s ease,
     filter 0.15s ease;
 }
-.route-bot:is(:hover, :focus-visible) .bot-avatar-tile {
+.route-pick:has(.route-bot-x:is(:hover, :focus-visible)) .bot-avatar-tile {
   filter: saturate(0.35);
   transform: scale(0.92);
 }
@@ -1325,7 +1342,10 @@ textarea.bot-inline-instructions:focus {
   right: -5px;
   width: 16px;
   height: 16px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1336,8 +1356,34 @@ textarea.bot-inline-instructions:focus {
     opacity 0.12s ease,
     transform 0.12s ease;
 }
-.route-bot:is(:hover, :focus-visible) .route-bot-x {
+.route-bot-x::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.route-bot-x:is(:hover, :focus-visible) {
   transform: scale(1.12);
+}
+.route-menu .menu-option {
+  align-items: center;
+  gap: 8px;
+}
+.route-menu .menu-option-copy {
+  flex: 1;
+}
+.route-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  color: var(--muted-foreground);
+}
+.route-menu-head {
+  padding: 3px 8px 2px;
+  font-size: var(--font-12);
+  color: var(--muted-foreground);
 }
 .route-note {
   position: absolute;
@@ -1528,9 +1574,18 @@ textarea.bot-inline-instructions:focus {
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
   }
+  .route-bot-x {
+    top: -8px;
+    right: -8px;
+    width: 22px;
+    height: 22px;
+  }
+  .route-bot-x::after {
+    inset: -8px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .route-bot {
+  .route-bot .bot-avatar {
     animation: none;
   }
   .new-bot-quick-chip {

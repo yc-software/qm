@@ -24,7 +24,8 @@ const apps = await packager({
   appBundleId: "com.qm.desktop",
   protocols: [{ name: "QM", schemes: ["qm-desktop"] }],
   extendInfo: {
-    NSMicrophoneUsageDescription: "QM uses the microphone to transcribe meetings you record.",
+    NSMicrophoneUsageDescription:
+      "QM uses the microphone for dictation, talking with QM, and transcribing meetings you record.",
     NSAudioCaptureUsageDescription:
       "QM captures your computer's audio to transcribe the other people in meetings you record.",
   },

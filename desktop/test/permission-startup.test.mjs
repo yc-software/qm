@@ -70,6 +70,7 @@ test("pending permission setup takes activation and does not open a workspace af
       powerMonitor: new EventEmitter(),
       shell: {},
       session: { fromPartition: () => ({}) },
+      systemPreferences: {},
       dialog: { showErrorBox: (...args) => errors.push(args) },
     },
   });
