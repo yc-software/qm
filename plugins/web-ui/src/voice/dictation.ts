@@ -1,4 +1,5 @@
 import { api, ApiError } from "../core-bridge.ts";
+import { reportHandledError } from "../browser-errors.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import { meterStream, microphoneSupported, openMicrophone, stopStream, type LevelMeter } from "./audio.ts";
 
@@ -102,6 +103,7 @@ export function createDictation(opts: { onChange: () => void }): Dictation {
         set({ phase: "recording", startedAt: Date.now() });
       } catch (error) {
         if (current !== generation) return;
+        reportHandledError("web:dictation_microphone", error);
         release();
         set({ phase: "error", message: errMessage(error) });
       }
@@ -125,6 +127,7 @@ export function createDictation(opts: { onChange: () => void }): Dictation {
         return text;
       } catch (error) {
         if (current !== generation) return null;
+        reportHandledError("web:dictation_transcribe", error);
         set({ phase: "error", message: errMessage(error) });
         return null;
       }

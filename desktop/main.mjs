@@ -231,9 +231,11 @@ async function showInstance(url) {
         headers: { origin, "x-qm-client": "desktop" },
         signal: AbortSignal.timeout(10_000),
       });
+      if (!response.ok) console.error("QM desktop microphone denied: /me returned", response.status);
       const permissions = response.ok ? (await response.json()).permissions : undefined;
       voice = Array.isArray(permissions) && permissions.includes("voice");
-    } catch {
+    } catch (error) {
+      console.error("QM desktop microphone denied: /me failed", error);
       voice = false;
     }
     return voice;
