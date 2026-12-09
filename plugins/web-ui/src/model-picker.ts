@@ -23,6 +23,7 @@ import {
   type LoadoutEntry,
 } from "./composer-loadout.ts";
 import { tip } from "./tooltip.ts";
+import { closeFormMenus } from "./ui.ts";
 import { isPhone } from "./viewport.ts";
 import { burstEffortConfetti } from "./effort-confetti.ts";
 
@@ -503,6 +504,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         }}
         @click=${(e: Event) => {
           e.stopPropagation();
+          closeFormMenus();
           cancelLoadoutClose();
           loadoutSection = null;
           loadoutSectionHovered = false;

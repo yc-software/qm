@@ -306,11 +306,13 @@ export function actionSnippet(action: string): string {
   return s.length > 48 ? `${s.slice(0, 47)}…` : s || "(no action)";
 }
 
+const FORM_MENU_TRIGGER = ".menu-button, [aria-haspopup]";
+
 export function closeFormMenus(): boolean {
   let closed = false;
   document.querySelectorAll<HTMLElement>(".form-menu-control.open").forEach((control) => {
     control.classList.remove("open");
-    control.querySelector<HTMLButtonElement>(".menu-button")?.setAttribute("aria-expanded", "false");
+    control.querySelector<HTMLButtonElement>(FORM_MENU_TRIGGER)?.setAttribute("aria-expanded", "false");
     const menu = control.querySelector<HTMLElement>(".menu-popover");
     if (menu) {
       menu.hidden = true;
@@ -349,7 +351,7 @@ export function toggleFormMenu(e: Event): void {
   closeFormMenus();
   control.classList.toggle("open", !wasOpen);
   const open = !wasOpen;
-  control.querySelector<HTMLButtonElement>(".menu-button")?.setAttribute("aria-expanded", open ? "true" : "false");
+  control.querySelector<HTMLButtonElement>(FORM_MENU_TRIGGER)?.setAttribute("aria-expanded", open ? "true" : "false");
   const menu = control.querySelector<HTMLElement>(".menu-popover");
   if (!menu) return;
   menu.hidden = !open;

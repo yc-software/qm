@@ -18,7 +18,7 @@ const { vite, dom, close } = await browserEnv({
 });
 after(close);
 
-test("a pause in typing nominates a bot, clicking it declines for that message, and declining offers the off switch", async () => {
+test("the bot picker is always shown: a typing pause suggests a bot, X declines it, and the menu picks one by hand", async () => {
   const { createBotRoute } = await vite.ssrLoadModule("/src/bot-route.ts");
   const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
   const { botRouting } = await vite.ssrLoadModule("/src/core-bridge.ts");
@@ -26,7 +26,13 @@ test("a pause in typing nominates a bot, clicking it declines for that message, 
   personasState.list = [{ id: "p1", name: "Atlas", description: "Books travel", icon: { kind: "emoji", value: "🧭" } }];
   const host = dom.window.document.createElement("div");
   const draw = (): void => render(html`${route.button()}${route.notice()}`, host);
-  const route = createBotRoute(draw);
+  const route = createBotRoute(draw, () => false);
+  const pick = (name: string): void =>
+    [...host.querySelectorAll<HTMLButtonElement>(".route-menu .menu-option")]
+      .find((option) => option.textContent?.includes(name))!
+      .click();
+  draw();
+  assert.ok(host.querySelector(".route-bot"), "the picker is there before any bot is suggested");
 
   route.consider("book a fl", true);
   route.consider("book a flight", true);
@@ -41,7 +47,7 @@ test("a pause in typing nominates a bot, clicking it declines for that message, 
   await pause(500);
   assert.equal(route.target()?.name, "Atlas");
 
-  host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  host.querySelector<HTMLButtonElement>(".route-bot-x")!.click();
   assert.equal(route.target(), null);
   assert.match(host.textContent ?? "", /Not sending to Atlas\./);
   route.consider("book a flight to nyc", true);
@@ -55,4 +61,14 @@ test("a pause in typing nominates a bot, clicking it declines for that message, 
     [{ key: "bot-routing", value: false }],
   );
   assert.match(host.textContent ?? "", /Bot suggestions are off/);
+
+  pick("Atlas");
+  assert.equal(route.target()?.name, "Atlas");
+  assert.match(host.querySelector(".route-note")?.textContent ?? "", /^Sending to Atlas\.$/);
+  route.consider("book a flight to nyc tomorrow", true);
+  await pause(500);
+  assert.equal(asked.length, 2, "a bot picked by hand is not second-guessed");
+  assert.equal(route.target()?.name, "Atlas");
+  pick("No bot");
+  assert.equal(route.target(), null);
 });
