@@ -1,3 +1,4 @@
+import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
 import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
 import { takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
 import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
@@ -7,7 +8,6 @@ import type { ScopeId } from "../types.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import {
   CapabilityUnsupportedError,
-  SANDBOX_BACKEND_NAMES,
   SandboxProvisionCleanupError,
   supportsBlobStaging,
   supportsProcessSessions,

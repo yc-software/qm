@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseRenderSandboxImage, RENDER_SANDBOX_TTL_SEC } from "./render-limits.ts";
-import { parseSandboxProviderConfig, type SandboxProviderConfig } from "./sandbox-provider-config.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
-import { SANDBOX_BACKEND_NAMES } from "./sandbox.ts";
 import { parseScopeId } from "../types.ts";
 import { numEnvStrict, optNum } from "../util/env.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -23,7 +21,7 @@ export interface SandboxSettings {
   sandboxImages: SandboxImages;
   porterSandbox: PorterSandboxEnv;
   renderSandbox: RenderSandboxEnv;
-  sandboxProviders: SandboxProviderConfig[];
+  sandboxProviderEnv: NodeJS.ProcessEnv;
 }
 
 interface AwsSandboxEnv {
@@ -506,8 +504,21 @@ export function enabledSandboxBackends(config: SandboxSettings): SandboxBackendN
 
 function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACKEND"): SandboxBackendName {
   if (value === undefined || value.trim() === "") return "local";
-  const backend = SANDBOX_BACKEND_NAMES.find((known) => known === value.trim());
-  if (backend) return backend;
+  const backend = value.trim();
+  if (
+    backend === "aws" ||
+    backend === "local" ||
+    backend === "sprites" ||
+    backend === "smolmachines" ||
+    backend === "e2b" ||
+    backend === "modal" ||
+    backend === "agent37" ||
+    backend === "superserve" ||
+    backend === "do-managed-agents" ||
+    backend === "porter" ||
+    backend === "render"
+  )
+    return backend;
   throw new Error(
     `${name}=${JSON.stringify(value)} is not recognized — use aws, local, sprites, smolmachines, e2b, modal, porter, agent37, superserve, do-managed-agents, or render, or unset it.`,
   );
@@ -609,6 +620,6 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     managedAgentsSandbox: managedAgentsSandboxEnv(env),
     modalSandbox: modalSandboxEnv(env),
     sandboxImages: sandboxImagesEnv(env.SANDBOX_IMAGES),
-    sandboxProviders: parseSandboxProviderConfig(env.SANDBOX_PROVIDER_CONFIG, env),
+    sandboxProviderEnv: env,
   };
 }

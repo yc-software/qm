@@ -1083,24 +1083,3 @@ test("rotating with a previous secret requires a separate CAPABILITY_SECRET", ()
   assert.throws(() => loadConfig({ CORE_SIGNING_SECRET: "core-new", CAPABILITY_SECRET_PREVIOUS: "x" }), /separate/);
   assert.equal(loadConfig({ ...env, CAPABILITY_SECRET: "cap-new" }).capabilitySecretPrevious, undefined);
 });
-
-test("SANDBOX_PROVIDER_CONFIG names a deployment's own sandbox providers", () => {
-  const entry = { id: "pool", url: "https://pool.example.com/v1/", tokenEnv: "POOL_TOKEN", homeDir: "/home/dev" };
-  const load = (provider: object, env: Record<string, string> = { POOL_TOKEN: "secret" }) =>
-    loadConfig({ SANDBOX_PROVIDER_CONFIG: JSON.stringify({ providers: [provider] }), ...env }).sandboxProviders;
-  assert.deepEqual(loadConfig({}).sandboxProviders, []);
-  assert.deepEqual(load(entry), [
-    { id: "pool", url: "https://pool.example.com/v1", token: "secret", homeDir: "/home/dev", actsAsCreator: false },
-  ]);
-  assert.deepEqual(load({ ...entry, actsAsCreator: true, maxExecSec: 240 })[0], {
-    ...load(entry)[0],
-    actsAsCreator: true,
-    maxExecSec: 240,
-  });
-  assert.throws(() => load({ ...entry, id: "e2b" }), /sandbox provider id e2b is already a sandbox backend name/);
-  assert.throws(() => load({ ...entry, id: "Pool" }), /must be 1 to 63 lowercase letters/);
-  assert.throws(() => load(entry, {}), /sandbox provider pool requires POOL_TOKEN/);
-  assert.throws(() => load({ ...entry, url: "http://pool.example.com" }), /must use HTTPS/);
-  assert.throws(() => load({ ...entry, homeDir: "home/dev" }), /homeDir must be an absolute directory path/);
-  assert.throws(() => load({ ...entry, image: "custom" }), /SANDBOX_PROVIDER_CONFIG is invalid/);
-});

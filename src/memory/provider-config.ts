@@ -90,7 +90,7 @@ const trimTrailing = (value: string, char: string): string => {
 export const isPrivateHost = (hostname: string): boolean =>
   namedPrivateHost(trimTrailing(hostname, ".")) || isPrivateNetworkIp(hostname);
 
-export function providerServiceUrl(value: unknown, at: string, allowedOrigins: ReadonlySet<string>): string {
+function privateMcpUrl(value: unknown, at: string, allowedOrigins: ReadonlySet<string>): string {
   const raw = string(value, at);
   let url: URL;
   try {
@@ -175,7 +175,7 @@ export function parseMemoryProviderConfig(
     return {
       id,
       type: "mcp" as const,
-      url: providerServiceUrl(raw.url, `memory provider ${id}.url`, allowedOrigins),
+      url: privateMcpUrl(raw.url, `memory provider ${id}.url`, allowedOrigins),
       timeoutMs,
       attestActor: raw.attestActor === true,
       read: operation(raw.read, `memory provider ${id}.read`, env),

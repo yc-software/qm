@@ -235,7 +235,7 @@ import { createLocalSandbox } from "./sandbox/local-sandbox.ts";
 import { createSpritesSandbox, type StoredSprite } from "./sandbox/sprites-sandbox.ts";
 import { createSmolmachinesSandbox, type StoredSmolmachinesSandbox } from "./sandbox/smolmachines-sandbox.ts";
 import { createAgent37Sandbox } from "./sandbox/agent37-sandbox.ts";
-import { createProviderSandbox } from "./sandbox/provider-sandbox.ts";
+import { buildSandboxProviders } from "./sandbox/sandbox-providers.ts";
 import {
   createConfigEpochResolver,
   createSuperserveSandbox,
@@ -1214,16 +1214,19 @@ export function buildApp(
   for (const name of Object.keys(buildBackend) as Array<Config["sandboxBackend"]>) {
     if (name !== config.sandboxBackend && enabledBackends.has(name)) sandboxBackends[name] = buildBackend[name]();
   }
-  for (const provider of config.sandboxProviders)
-    sandboxBackends[provider.id] = createProviderSandbox({
-      provider,
-      creatorOf: (scope) => sandboxResources.creatorOf(scope),
+  Object.assign(
+    sandboxBackends,
+    buildSandboxProviders({
+      env: config.sandboxProviderEnv,
       defaultTimeoutSec: Math.ceil(config.execTimeoutDefaultMs / 1000),
       credentialPaths: deploymentLayer.credentialPaths,
-      blobTransfer,
-      ...controlPlaneOpts(config),
+      advertisedTools: deploymentLayer.advertisedTools,
+      installFiles: () => deploymentLayer.installFiles,
+      blobStaging: { blobTransfer, ...controlPlaneOpts(config) },
+      creatorOf: (scope) => sandboxResources.creatorOf(scope),
       onError: sandboxOnError,
-    });
+    }),
+  );
   const sandboxRecords = artifactMap<SandboxResource>("sandbox_resources");
   const sandboxDefaults = artifactMap<SandboxDefault>("sandbox_defaults");
   const sandboxResources = createSandboxResources({
