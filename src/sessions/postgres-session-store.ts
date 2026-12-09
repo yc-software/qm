@@ -100,14 +100,21 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   async function deleteSessions(
     sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
   ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }> {
     const sorted = [...new Set(sessionIds)].sort();
     if (!sorted.length) return { outcome: "not_found", deleted: 0 };
     return withPgTransaction(await pool(), async (client) => {
       for (const id of sorted) await lockSession(client, id);
       const found = await client.query<{ id: string; tenant_id: string; thread_ref: string }>(
-        `SELECT id, tenant_id, thread_ref FROM sessions WHERE tenant_id = ${TENANT} AND id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
-        [sorted],
+        `SELECT id, tenant_id, thread_ref
+           FROM sessions
+          WHERE tenant_id = ${TENANT}
+            AND id = ANY($1::text[])
+            AND ($2::text IS NULL OR scope_id = $2)
+          ORDER BY id
+            FOR UPDATE`,
+        [sorted, opts?.scopeId ?? null],
       );
       if (!found.rows.length) return { outcome: "not_found", deleted: 0 };
       const tenantId = found.rows[0]!.tenant_id;

@@ -506,6 +506,7 @@ export interface SessionStore {
   deleteSession(sessionId: string): Promise<boolean>;
   deleteSessions(
     sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
   ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }>;
   markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;

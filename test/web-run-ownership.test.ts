@@ -196,6 +196,11 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
     deleted: 0,
   });
   assert.ok(await built.sessions.get(parentSess.id));
+  assert.deepEqual(await built.sessions.deleteSessions([parentSess.id], { scopeId: scopeId("personal", "bob") }), {
+    outcome: "not_found",
+    deleted: 0,
+  });
+  assert.ok(await built.sessions.get(parentSess.id));
 
   const orphanRef = `web:alice:${crypto.randomUUID()}`;
   const { run: orphan } = await built.runs.enqueue({
@@ -224,11 +229,24 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
       .forTenant(testTenant)
       .q("SELECT count(*)::int AS n FROM run_signals WHERE run_id = $1", [run.id]);
     assert.equal(leftSigs[0]?.n, 0);
+    const liveBadRef = `web:alice:${crypto.randomUUID()}`;
+    const liveBadSess = await built.sessions.getOrCreateByThread(liveBadRef, "dm", scopeId("personal", "alice"));
+    const { run: liveBad } = await built.runs.enqueue({
+      sessionId: liveBadRef,
+      request: { ...run.request, conversation: { kind: "dm", threadRef: liveBadRef, audience: [] } },
+    });
+    const liveBadClaim = (await built.runs.claimById(liveBad.id, "test-worker", 60_000))!;
+    await built.runs.complete(liveBad.id, liveBadClaim.leaseToken!, {
+      status: "ok",
+      sessionId: liveBadSess.id,
+      reply: "ok",
+    });
+    await built.signals.send("already-gone-run-id", { kind: "steer", text: "stale signal" });
     await pgPool
       .forTenant(testTenant)
       .q("UPDATE runs SET result = $2 WHERE id = $1", [
-        orphan.id,
-        '{"status":"ok","sessionId":"gone-id","reply":"nul\\u0000byte"}',
+        liveBad.id,
+        '{"status":"ok","sessionId":"' + liveBadSess.id + '","reply":"lone\\ud83d\\u0000"}',
       ]);
     await pgPool
       .forTenant(testTenant)
@@ -239,6 +257,11 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
     await pgPool.forTenant(testTenant).transaction(async (client) => {
       await client.query(readFileSync("db/migrations/0038-purge-orphaned-session-runs.sql", "utf8"));
     });
+    const orphanSigs = await pgPool
+      .forTenant(testTenant)
+      .q("SELECT count(*)::int AS n FROM run_signals WHERE run_id = 'already-gone-run-id'");
+    assert.equal(orphanSigs[0]?.n, 0);
+    assert.ok(await built.runs.get(liveBad.id));
   } finally {
     await pgPool.close();
   }

@@ -552,7 +552,10 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
   }
   let deletedSessions = 0;
   if (deps.sessions && own.length) {
-    const resDel = await deps.sessions.deleteSessions(own.map((s) => s.id));
+    const resDel = await deps.sessions.deleteSessions(
+      own.map((s) => s.id),
+      { scopeId: personal },
+    );
     if (resDel.outcome === "in_flight") {
       return sendJson(res, 409, {
         error: "in_flight",

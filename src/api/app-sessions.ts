@@ -1395,7 +1395,7 @@ export function createSessionMethods(
       await waitForNoRunningRuns(tenant, deps.runs, [threadRef], STOP_RUN_WAIT_MS).catch((err: unknown) =>
         reportFailure("ephemeral.delete.wait", err),
       );
-      const { outcome } = await deps.sessions.deleteSessions([session.id]);
+      const { outcome } = await deps.sessions.deleteSessions([session.id], { scopeId: session.scopeId });
       return outcome === "deleted" ? { deleted: true } : { deleted: false, reason: outcome };
     },
 
@@ -1435,7 +1435,10 @@ export function createSessionMethods(
       if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
       if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
       const liveDependents = await deps.sessions.dependentsOf(tenant, sessionId);
-      const { outcome } = await deps.sessions.deleteSessions([...liveDependents, session].map((s) => s.id));
+      const { outcome } = await deps.sessions.deleteSessions(
+        [...liveDependents, session].map((s) => s.id),
+        { scopeId: session.scopeId },
+      );
       if (outcome !== "deleted") return outcome;
       h.recordAudit({
         at: Date.now(),
