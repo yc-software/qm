@@ -3,7 +3,7 @@ import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { pageHeader, skeletonCards } from "./shared.ts";
-import { saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
+import { saveButton, settingStatus, saveFooter, reviewChange, switchField } from "./setting-controls.ts";
 import { SettingState, putSetting } from "./setting-state.ts";
 import {
   credentialsCard,
@@ -123,7 +123,11 @@ export function load(data: Data, scope: string, only?: string) {
       s.draft = { value: data.historyBudgetTokens ? String(data.historyBudgetTokens) : "" };
       s.available = scope.startsWith("org:") && "historyBudgetTokens" in data;
     } else if (key === "soul") {
-      s.draft = { content: data.soul || "", expectedVersion: data.soulVersion || 0 };
+      s.draft = {
+        content: data.soul || "",
+        expectedVersion: data.soulVersion || 0,
+        replacesShared: data.soulReplacesShared === true,
+      };
       s.history = data.soulHistory || [];
       s.editing = false;
       s.available = true;
@@ -155,7 +159,11 @@ function updateCatalog(data: Data) {
 function refreshSoul(data: Data) {
   const s = states.get("soul")!;
   s.draft.expectedVersion = data.soulVersion || 0;
-  s.baseline = JSON.stringify({ content: data.soul || "", expectedVersion: s.draft.expectedVersion });
+  s.baseline = JSON.stringify({
+    content: data.soul || "",
+    expectedVersion: s.draft.expectedVersion,
+    replacesShared: data.soulReplacesShared === true,
+  });
   s.history = data.soulHistory || [];
   s.changed();
 }
@@ -224,7 +232,11 @@ async function restoreSoul(revision: Data) {
   });
   if (!confirmed || !view.current()) return;
   Object.assign(s, { saving: true, message: "Restoring…", tone: "saving" }).render();
-  const r = await view.api("PUT", scopeUrl("/soul"), { content: revision.content, expectedVersion });
+  const r = await view.api("PUT", scopeUrl("/soul"), {
+    content: revision.content,
+    expectedVersion,
+    replacesShared: revision.replacesShared === true,
+  });
   s.saving = false;
   if (!view.current()) return;
   if (!r.ok) {
@@ -393,9 +405,21 @@ function modelsCard(s: SettingsState) {
     ${saveFooter(s)}
   </section>`;
 }
+function sharedSoul(s: SettingsState) {
+  const shared = s.context.sharedSoul;
+  if (typeof shared !== "string") return nothing;
+  return html`<div class="body">
+    <details class="soul-shared" id="soul-shared">
+      <summary>${s.draft.replacesShared ? "Shared prompt · replaced by this organization" : "Shared prompt"}</summary>
+      <pre>${shared}</pre>
+    </details>
+  </div>`;
+}
 function soulCard(s: SettingsState) {
   const saved = JSON.parse(s.baseline).content || "";
   const content = s.draft.content || "";
+  const inherits = typeof s.context.sharedSoul === "string" && !s.draft.replacesShared;
+  const label = inherits ? "Added after the shared prompt" : "Standing instructions";
   return html`<section
     class=${classMap({ card: true, "sv-customize": true, "is-editing": s.editing, dirty: s.dirty })}
     id="card-soul"
@@ -407,14 +431,26 @@ function soulCard(s: SettingsState) {
         revision; restoring an older revision creates a new one.
       </p>
     </div>
+    ${sharedSoul(s)}
     <div class="body soul-preview-body">
-      <div class="soul-preview-label" id="soul-preview-label">Standing instructions</div>
+      <div class="soul-preview-label" id="soul-preview-label">${label}</div>
       <p class="soul-preview" id="soul-preview" aria-labelledby="soul-preview-label">
         ${saved || "No saved instructions"}
       </p>
     </div>
     <div class="body soul-workbench">
-      <label for="soul">Standing instructions</label
+      ${
+        typeof s.context.sharedSoul === "string"
+          ? switchField(
+              "soul-replaces-shared",
+              "Replace the shared prompt",
+              "",
+              s.draft.replacesShared === true,
+              (on) => s.change("replacesShared", on),
+            )
+          : nothing
+      }
+      <label for="soul">${label}</label
       ><textarea
         id="soul"
         maxlength="100000"
@@ -450,7 +486,7 @@ ${content === saved ? "No draft changes" : content || "Instructions will be clea
                 (r) =>
                   html`<div class="soul-revision">
                     <p>
-                      Version ${r.version}<small
+                      Version ${r.version}${r.replacesShared ? " · replaces shared prompt" : ""}<small
                         >${r.updatedBy || "Author unavailable"} ·
                         ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "Time unavailable"}</small
                       >
@@ -487,7 +523,7 @@ ${content === saved ? "No draft changes" : content || "Instructions will be clea
         id="soul-edit"
         @click=${() => {
           s.editing = !s.editing;
-          if (!s.editing) s.draft.content = saved;
+          if (!s.editing) Object.assign(s.draft, JSON.parse(s.baseline));
           s.changed();
           if (s.editing) document.getElementById("soul")?.focus();
         }}

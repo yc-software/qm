@@ -7,6 +7,7 @@ import { audienceEgressFloor } from "./audience-floor.ts";
 import { entitledScopes } from "./context-filter.ts";
 import { resolveSecurityPolicy, type SecurityScreenMode } from "../security/security-posture.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { effectiveOrgSoul } from "./soul.ts";
 
 export interface ResolutionService {
   scopeFor(conversation: Conversation, actor: Principal): ScopeId;
@@ -68,7 +69,7 @@ export function createResolutionService(
         ? []
         : [orgScope, ...((isDm ? actor.teamIds : conversation.teamIds) ?? []).map((tid) => scopeId("team", tid))];
 
-      const orgSoul = external ? "" : (config.getSoul(orgScope) ?? "");
+      const orgSoul = external ? "" : effectiveOrgSoul(config.orgSoulParts());
       const soulScopeId = external || ownScopeBotWork ? undefined : scope;
       const scopeSoul = soulScopeId ? config.getSoul(soulScopeId) : null;
       const systemPrompt = composeSoul(orgSoul, scopeSoul);

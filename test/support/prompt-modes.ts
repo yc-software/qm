@@ -76,7 +76,7 @@ export async function buildOrchestrator(
   } = {},
 ) {
   const config = opts.config ?? testConfigStore(ORG);
-  if (opts.orgSoul !== undefined) await config.setSoul(scopeId("org", ORG), opts.orgSoul);
+  if (opts.orgSoul !== undefined) await config.setSoul(scopeId("org", ORG), opts.orgSoul, undefined, undefined, true);
   if (opts.branding) await config.setBranding(scopeId("org", ORG), opts.branding);
 
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));

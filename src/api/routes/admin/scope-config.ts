@@ -463,12 +463,16 @@ export async function getScopeConfig(ctx: ApiCtx): Promise<void> {
       "[admin-settings] load budget exceeded",
       JSON.stringify({ view, durationMs: Math.round(elapsed), timings }),
     );
+  const orgSoul = deps.config.orgSoulParts();
   return sendJson(res, 200, {
     scopeId: targetScope,
     ...environmentMetadata,
     ...values,
     ...(includes("customize")
       ? { soulVersion: deps.config.soulVersion(targetScope), soulHistory: deps.config.soulHistory(targetScope) }
+      : {}),
+    ...(includes("customize") && targetScope === orgScope(deps)
+      ? { sharedSoul: orgSoul.shared, soulReplacesShared: orgSoul.replacesShared }
       : {}),
     ...(includes("credentials")
       ? { serviceCredentials, directoryMembers: directoryMembers ?? [], directoryChannels: directoryChannels ?? [] }

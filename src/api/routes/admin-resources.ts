@@ -213,16 +213,26 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "soul",
     get: (deps, scope) => deps.config.getSoul(scope),
     apply: async (ctx, actor, scope) => {
-      const body = ctx.body as { content?: unknown; expectedVersion?: unknown };
+      const body = ctx.body as { content?: unknown; expectedVersion?: unknown; replacesShared?: unknown };
       if (typeof body.content !== "string") return { error: "soul requires { content: string }" };
       if (body.content.length > MAX_SOUL_CHARS) return { error: `SOUL must be at most ${MAX_SOUL_CHARS} characters` };
+      const replacesShared = body.replacesShared;
+      if (replacesShared !== undefined && (typeof replacesShared !== "boolean" || parseScopeId(scope).kind !== "org"))
+        return { error: "replacesShared must be a boolean and applies only to the organization scope" };
       if (body.expectedVersion === undefined) {
-        await ctx.deps.config.setSoul(scope, body.content, actor.id);
+        await ctx.deps.config.setSoul(scope, body.content, actor.id, undefined, replacesShared);
         return { ok: true };
       }
       if (typeof body.expectedVersion !== "number")
         return { error: "expectedVersion must be a number", code: "bad_version" };
-      const version = await ctx.deps.config.setSoulIfVersion(scope, body.expectedVersion, body.content, actor.id);
+      const version = await ctx.deps.config.setSoulIfVersion(
+        scope,
+        body.expectedVersion,
+        body.content,
+        actor.id,
+        undefined,
+        replacesShared,
+      );
       if (version === null) {
         return {
           error: "SOUL changed after this draft was loaded. Reload before saving.",

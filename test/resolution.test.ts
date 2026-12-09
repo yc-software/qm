@@ -5,7 +5,8 @@ import { egressDecision } from "../src/resolution/egress-policy.ts";
 import { egressClaimAllowingControlPlane } from "../src/core/orchestrator/turn-helpers.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { scopeId, type Conversation, type Principal } from "../src/types.ts";
-import type { PersistedEgressPolicy, PersistedSoul } from "../src/resolution/config-store.ts";
+import type { PersistedEgressPolicy } from "../src/resolution/config-store.ts";
+import type { PersistedSoul } from "../src/resolution/soul.ts";
 import { testConfigStore, testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -162,6 +163,25 @@ test("SOUL composition keeps organization precedence without duplicating identic
   const composed = composeSoul("Org policy", "Scope policy");
   assert.ok(composed.indexOf("Org policy") < composed.indexOf("Scope policy"));
   assert.ok(composed.includes("organization instructions take precedence"));
+});
+
+test("the organization prompt inherits the live shared prompt unless the organization replaces it", async () => {
+  let shared = "SHARED_V1";
+  const config = testConfigStore("default-org", { sharedOrgSoul: () => shared });
+  const res = createResolutionService(
+    "default-org",
+    config,
+    createAclStore(createPostgresGrantStore(testDatabaseUrl())),
+  );
+  const conv: Conversation = { kind: "dm", threadRef: "dm:U1:t1", audience: [actor] };
+  const prompt = async () => (await res.resolve(tenant, conv, actor, false, false)).systemPrompt;
+  assert.equal(await prompt(), "## Organization instructions\nSHARED_V1");
+  await config.setSoul(scopeId("org", "default-org"), "ORG_ADDITION");
+  shared = "SHARED_V2\n";
+  assert.equal(await prompt(), "## Organization instructions\nSHARED_V2\n\nORG_ADDITION");
+  await config.setSoul(scopeId("org", "default-org"), "ORG_OWN", undefined, undefined, true);
+  await config.setSoul(scopeId("org", "default-org"), "ORG_OWN_EDIT");
+  assert.equal(await prompt(), "## Organization instructions\nORG_OWN_EDIT");
 });
 
 test("external audiences receive no organization or scope policy", async () => {

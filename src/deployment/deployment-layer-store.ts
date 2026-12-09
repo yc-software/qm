@@ -24,6 +24,7 @@ export interface DeploymentLayerBundle {
   contract: 1;
   tools: DeploymentLayerFile[];
   skills: DeploymentLayerFile[];
+  orgPrompt?: string;
 }
 
 export interface StoredDeploymentLayer {
@@ -76,9 +77,21 @@ const pathOrder = (a: DeploymentLayerFile, b: DeploymentLayerFile): number => {
   return 0;
 };
 
+function assertStorableText(text: string, what: string): void {
+  if (text.includes("\u0000")) {
+    throw new Error(`deployment layer ${what} contains a NUL character, which the store cannot persist`);
+  }
+  if (!text.isWellFormed()) {
+    throw new Error(`deployment layer ${what} contains an unpaired Unicode surrogate, which the store cannot persist`);
+  }
+}
+
 function normalizedBundle(input: DeploymentLayerBundle): DeploymentLayerBundle {
   if (input.contract !== 1 || !Array.isArray(input.tools) || !Array.isArray(input.skills)) {
     throw new Error("deployment layer requires contract: 1, tools[], and skills[]");
+  }
+  if (input.orgPrompt !== undefined && typeof input.orgPrompt !== "string") {
+    throw new Error("deployment layer orgPrompt must be a string");
   }
   const normalize = (kind: "tools" | "skills", files: DeploymentLayerFile[]): DeploymentLayerFile[] => {
     const seen = new Set<string>();
@@ -87,16 +100,7 @@ function normalizedBundle(input: DeploymentLayerBundle): DeploymentLayerBundle {
         if (!file || typeof file.path !== "string" || typeof file.content !== "string") {
           throw new Error(`deployment layer ${kind} entries require string path and content`);
         }
-        if (file.path.includes("\u0000") || file.content.includes("\u0000")) {
-          throw new Error(
-            `deployment layer ${kind} entry contains a NUL character, which the store cannot persist: ${file.path}`,
-          );
-        }
-        if (!file.path.isWellFormed() || !file.content.isWellFormed()) {
-          throw new Error(
-            `deployment layer ${kind} entry contains an unpaired Unicode surrogate, which the store cannot persist: ${file.path}`,
-          );
-        }
+        for (const text of [file.path, file.content]) assertStorableText(text, `${kind} entry ${file.path}`);
         const path = safeSkillFilePath(file.path);
         if (!path.startsWith(`${kind}/`))
           throw new Error(`deployment layer ${kind} path must start with ${kind}/: ${path}`);
@@ -106,7 +110,14 @@ function normalizedBundle(input: DeploymentLayerBundle): DeploymentLayerBundle {
       })
       .sort(pathOrder);
   };
-  return { contract: 1, tools: normalize("tools", input.tools), skills: normalize("skills", input.skills) };
+  const orgPrompt = input.orgPrompt?.trim() ? input.orgPrompt : undefined;
+  if (orgPrompt) assertStorableText(orgPrompt, "orgPrompt");
+  return {
+    contract: 1,
+    tools: normalize("tools", input.tools),
+    skills: normalize("skills", input.skills),
+    ...(orgPrompt ? { orgPrompt } : {}),
+  };
 }
 
 function toolDescriptors(files: DeploymentLayerFile[]): { tools: ToolDescriptor[]; installFiles: LayerInstallFile[] } {
@@ -229,7 +240,7 @@ function validateBundle(
   const bundle = normalizedBundle(input);
   const { tools, installFiles } = toolDescriptors(bundle.tools);
   const manifests = skillManifests(bundle.skills);
-  return { bundle, manifests, runtime: resolvedDeploymentLayer(dir, tools, installFiles) };
+  return { bundle, manifests, runtime: resolvedDeploymentLayer(dir, tools, installFiles, bundle.orgPrompt) };
 }
 
 export function createDeploymentLayerStore(opts: {

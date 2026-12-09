@@ -83,6 +83,9 @@ test("loadDeploymentLayer: a dir with no tools/ is a valid, empty layer", () => 
   const layer = loadDeploymentLayer(dir);
   assert.deepEqual(layer.tools, []);
   assert.deepEqual(layer.advertisedTools, []);
+  assert.equal(layer.orgPrompt, "");
+  writeFileSync(join(dir, "org-prompt.md"), "Shared organization prompt.");
+  assert.equal(loadDeploymentLayer(dir).orgPrompt, "Shared organization prompt.");
 });
 
 test("loadDeploymentLayer throws when the configured dir itself is missing", () => {
