@@ -143,6 +143,7 @@ import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory }
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
+import { showSlackInstallReturn } from "./slack-install-return";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
 import { resetScopeLabels } from "./scope-labels";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
@@ -1421,6 +1422,7 @@ export async function boot(): Promise<void> {
   warmDeferredChunks();
   const connectedProvider = params.get("status") === "connected" ? params.get("connector") : null;
   if (connectedProvider) markConnectorConnected(connectedProvider);
+  showSlackInstallReturn();
   const viewIntent = isView(wanted) && canView(wanted) && wanted !== "chats";
   const restoreLast = viewIntent || !(await openNewChatFetch);
   if (restoreLast) loadPersistedSplit();
