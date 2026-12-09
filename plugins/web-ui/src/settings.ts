@@ -474,7 +474,11 @@ function voiceRow(): TemplateResult {
       <div class="settings-row-copy">
         <div class="settings-row-title">Talk to ${brandName()} voice</div>
         <div class="settings-row-note">
-          ${voiceSetting.error || `How ${brandName()} sounds when you talk to it. Applies from your next call.`}
+          ${
+            voiceSetting.error
+              ? html`<span class="settings-row-error">${voiceSetting.error}</span>`
+              : `How ${brandName()} sounds when you talk to it. Applies from your next call.`
+          }
         </div>
       </div>
       ${
