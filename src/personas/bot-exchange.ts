@@ -618,7 +618,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
                 "Question blocked: it contains secret-shaped text. Remove credentials, keys, or tokens before asking another bot.",
             };
           const askCallerLabel =
-            audience.privateSidebar || (!sharedAccess && (audience.inOwnPrivate || !isSharedScope(binding.scopeId)))
+            audience.privateSidebar || audience.inOwnPrivate || !isSharedScope(binding.scopeId)
               ? "private chat"
               : callerTitle;
           const askId = `ask-${randomBytes(8).toString("hex")}`;

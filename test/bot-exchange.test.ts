@@ -184,6 +184,8 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   const qaSess = (await built.sessions.getByThread(dmRef(ALICE, "qa-pin")))!;
   await built.sessions.pinSession(tenant, scopeId("persona", qa.id), qaSess.id, ALICE);
 
+  const aliceMain = await built.sessions.getOrCreateByThread(dmRef(ALICE, "main"), "dm", ps(ALICE), undefined, "web");
+  await built.sessions.updateTitle(aliceMain.id, "Secret Alice Personal Sidebar");
   let sameOwnerAskId = "";
   handler = async ({ call }) => {
     const res = await call("bots", { action: "ask", bot: "QA Bot", question: "Are tests green?" });
@@ -208,6 +210,8 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   handler = async ({ call }) => {
     const listed = await call("bots", { action: "list" });
     assert.match(listed.text, new RegExp(sameOwnerAskId));
+    assert.match(listed.text, /from: private chat/);
+    assert.doesNotMatch(listed.text, /Secret Alice Personal Sidebar/);
     assert.match(listed.text, /Are tests green\?/);
     const replied = await call("bots", { action: "reply", askId: sameOwnerAskId, text: "All 30 checks are green." });
     assert.equal(replied.isError, false, replied.text);
