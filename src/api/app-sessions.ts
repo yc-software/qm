@@ -33,7 +33,13 @@ import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../a
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
-import { STOP_RUN_WAIT_MS, stopThreadsRuns, waitForNoRunningRun, type Run } from "../runs/run-store.ts";
+import {
+  STOP_RUN_WAIT_MS,
+  stopThreadsRuns,
+  waitForNoRunningRun,
+  waitForNoRunningRuns,
+  type Run,
+} from "../runs/run-store.ts";
 import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
@@ -1386,12 +1392,11 @@ export function createSessionMethods(
       if (!visible) return { deleted: false, reason: "not_found" };
       await deps.sessions.markEphemeralExpired(tenant, session.id);
       await stopThreadsRuns(tenant, deps.runs, deps.signals, [threadRef]);
-      await waitForNoRunningRun(deps.runs, threadRef, STOP_RUN_WAIT_MS).catch((err: unknown) =>
+      await waitForNoRunningRuns(tenant, deps.runs, [threadRef], STOP_RUN_WAIT_MS).catch((err: unknown) =>
         reportFailure("ephemeral.delete.wait", err),
       );
-      if (!(await deps.sessions.deleteSession(session.id)))
-        return { deleted: false, reason: (await deps.sessions.get(session.id)) ? "in_flight" : "not_found" };
-      return { deleted: true };
+      const { outcome } = await deps.sessions.deleteSessions([session.id]);
+      return outcome === "deleted" ? { deleted: true } : { deleted: false, reason: outcome };
     },
 
     async purgeExpiredEphemeralSessions(cutoffMs, opts) {
@@ -1429,15 +1434,16 @@ export function createSessionMethods(
       const tree = [...dependents, session];
       if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
       if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
-      for (const s of tree)
-        if (!(await deps.sessions.deleteSession(s.id)) && (await deps.sessions.get(s.id))) return "in_flight";
+      const liveDependents = await deps.sessions.dependentsOf(tenant, sessionId);
+      const { outcome } = await deps.sessions.deleteSessions([...liveDependents, session].map((s) => s.id));
+      if (outcome !== "deleted") return outcome;
       h.recordAudit({
         at: Date.now(),
         principalId,
         action: "session.delete",
         resource: sessionId,
         scopeLabel: session.scopeId,
-        detail: `dependents=${dependents.length}`,
+        detail: `dependents=${liveDependents.length}`,
       });
       return "deleted";
     },

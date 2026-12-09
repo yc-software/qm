@@ -158,6 +158,8 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
   assert.ok(await built.sessions.get(session.id));
   const claimed = (await built.runs.claimById(run.id, "test-worker", 60_000))!;
   assert.equal(await built.sessions.deleteSession(session.id), false);
+  const consumedSig = (await built.signals.send(run.id, { kind: "steer", text: "consumed steer" }))!;
+  await built.signals.acknowledge(run.id, consumedSig);
   await built.runs.complete(run.id, claimed.leaseToken!, { status: "ok", sessionId: session.id, reply: "secret" });
   await built.signals.send(run.id, { kind: "steer", text: "late steer" });
   assert.equal((await fetch(`${coreBase}/api/runs/${run.id}`, browser("alice"))).status, 200);
@@ -181,6 +183,20 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
   assert.equal(await built.sessions.deleteSessionIfEmpty(empty.id), true);
   assert.equal(await built.runs.get(emptyRun.id), null);
 
+  const parentRef = `web:alice:${crypto.randomUUID()}`;
+  const childRef = `web:alice:${crypto.randomUUID()}`;
+  const parentSess = await built.sessions.getOrCreateByThread(parentRef, "dm", scopeId("personal", "alice"));
+  const childSess = await built.sessions.getOrCreateByThread(childRef, "dm", scopeId("personal", "alice"));
+  await built.runs.enqueue({
+    sessionId: childRef,
+    request: { ...run.request, conversation: { kind: "dm", threadRef: childRef, audience: [] } },
+  });
+  assert.deepEqual(await built.sessions.deleteSessions([childSess.id, parentSess.id]), {
+    outcome: "in_flight",
+    deleted: 0,
+  });
+  assert.ok(await built.sessions.get(parentSess.id));
+
   const orphanRef = `web:alice:${crypto.randomUUID()}`;
   const { run: orphan } = await built.runs.enqueue({
     sessionId: orphanRef,
@@ -188,6 +204,13 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
   });
   const orphanClaim = (await built.runs.claimById(orphan.id, "test-worker", 60_000))!;
   await built.runs.complete(orphan.id, orphanClaim.leaseToken!, { status: "ok", sessionId: "gone-id", reply: "old" });
+  const retiredRef = `web:alice:${crypto.randomUUID()}`;
+  const { run: retired } = await built.runs.enqueue({
+    sessionId: retiredRef,
+    request: { ...run.request, conversation: { kind: "dm", threadRef: retiredRef, audience: [] } },
+  });
+  const retiredClaim = (await built.runs.claimById(retired.id, "test-worker", 60_000))!;
+  await built.runs.fail(retired.id, retiredClaim.leaseToken!, "err", { retry: false });
   const { run: pendingPreSession } = await built.runs.enqueue({
     sessionId: `web:alice:${crypto.randomUUID()}`,
     request: { ...run.request, conversation: { kind: "dm", threadRef: orphanRef, audience: [] } },
@@ -197,6 +220,22 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
   const { testTenant } = await import("./support/test-tenant.ts");
   const pgPool = createPgPool(databaseUrl);
   try {
+    const leftSigs = await pgPool
+      .forTenant(testTenant)
+      .q("SELECT count(*)::int AS n FROM run_signals WHERE run_id = $1", [run.id]);
+    assert.equal(leftSigs[0]?.n, 0);
+    await pgPool
+      .forTenant(testTenant)
+      .q("UPDATE runs SET result = $2 WHERE id = $1", [
+        orphan.id,
+        '{"status":"ok","sessionId":"gone-id","reply":"nul\\u0000byte"}',
+      ]);
+    await pgPool
+      .forTenant(testTenant)
+      .q("UPDATE runs SET status = 'failed', result = $2 WHERE id = $1", [
+        retired.id,
+        JSON.stringify({ status: "error", sessionId: retiredRef }),
+      ]);
     await pgPool.forTenant(testTenant).transaction(async (client) => {
       await client.query(readFileSync("db/migrations/0038-purge-orphaned-session-runs.sql", "utf8"));
     });
@@ -204,6 +243,7 @@ test("session deletion refuses in-flight runs and atomically purges terminal run
     await pgPool.close();
   }
   assert.equal(await built.runs.get(orphan.id), null);
+  assert.equal(await built.runs.get(retired.id), null);
   assert.equal((await fetch(`${coreBase}/api/runs/${orphan.id}`, browser("alice"))).status, 404);
   assert.ok(await built.runs.get(pendingPreSession.id));
 });

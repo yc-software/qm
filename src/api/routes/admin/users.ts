@@ -526,20 +526,21 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
   if (!actor) return;
   const { principalId, user } = await resolveAdminUser(deps, params.principalId!);
   const personal = makeScopeId("personal", principalId);
-  let own = deps.sessions ? await deps.sessions.listByScope(personal) : [];
+  const tenant = tenantOf(ctx);
+  let own = deps.sessions ? await deps.sessions.listByScope(personal, { includeEphemeral: true }) : [];
   if (deps.sessions && deps.runs) {
     const actorIds = [...new Set([principalId, params.principalId!, ...(user?.aliases ?? [])])];
     const [activeOwn, inFlightActor] = await Promise.all([
       own.length ? deps.runs.activeForThreads(own.map((s) => s.threadRef)) : new Map<string, Run>(),
-      deps.runs.inFlight(tenantOf(ctx), actorIds),
+      deps.runs.inFlight(tenant, actorIds),
     ]);
     const threads = new Set<string>(activeOwn.keys());
     for (const run of inFlightActor) if (run.request.conversation.kind === "dm") threads.add(run.sessionId);
     if (threads.size) {
       const targetThreads = [...threads];
-      await stopThreadsRuns(tenantOf(ctx), deps.runs, deps.signals, targetThreads, "user_reset");
-      await waitForNoRunningRuns(deps.runs, targetThreads, STOP_RUN_WAIT_MS);
-      own = await deps.sessions.listByScope(personal);
+      await stopThreadsRuns(tenant, deps.runs, deps.signals, targetThreads, "user_reset");
+      await waitForNoRunningRuns(tenant, deps.runs, targetThreads, STOP_RUN_WAIT_MS);
+      own = await deps.sessions.listByScope(personal, { includeEphemeral: true });
       const remaining = [...new Set([...targetThreads, ...own.map((s) => s.threadRef)])];
       if ((await deps.runs.activeForThreads(remaining)).size) {
         return sendJson(res, 409, {
@@ -549,20 +550,19 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
       }
     }
   }
+  let deletedSessions = 0;
+  if (deps.sessions && own.length) {
+    const resDel = await deps.sessions.deleteSessions(own.map((s) => s.id));
+    if (resDel.outcome === "in_flight") {
+      return sendJson(res, 409, {
+        error: "in_flight",
+        message: "User has runs still stopping; retry reset shortly.",
+      });
+    }
+    deletedSessions = resDel.deleted;
+  }
   const today = new Date().toISOString().slice(0, 10);
   await setOnboardingStatus(deps.memory, personal, "not_started", today, { actorId: actor.id, context: "admin" });
-  let deletedSessions = 0;
-  if (deps.sessions) {
-    for (const s of own) {
-      if (await deps.sessions.deleteSession(s.id)) deletedSessions++;
-      else if (await deps.sessions.get(s.id)) {
-        return sendJson(res, 409, {
-          error: "in_flight",
-          message: "User has runs still stopping; retry reset shortly.",
-        });
-      }
-    }
-  }
   audit(ctx, {
     principalId: actor.id,
     action: "user.reset",

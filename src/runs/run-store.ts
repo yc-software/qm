@@ -157,6 +157,7 @@ export interface RunStore {
   rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
+  hasRunningForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<boolean>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   pendingReturns(limit?: number, afterId?: string, threadRefs?: readonly string[]): Promise<Run[]>;
   terminalFinished(after: TerminalCursor, beforeMs: number, limit: number): Promise<Run[]>;
@@ -241,15 +242,13 @@ export async function waitForNoRunningRun(
 export const STOP_RUN_WAIT_MS = 5_000;
 
 export async function waitForNoRunningRuns(
-  runs: Pick<RunStore, "activeForThreads">,
+  tenant: Tenant,
+  runs: Pick<RunStore, "hasRunningForThreads">,
   threadRefs: readonly string[],
   budgetMs: number,
 ): Promise<boolean> {
   if (!threadRefs.length) return true;
-  return pollUntilIdle(
-    async () => [...(await runs.activeForThreads(threadRefs)).values()].some((run) => run.status === "running"),
-    budgetMs,
-  );
+  return pollUntilIdle(() => runs.hasRunningForThreads(tenant, threadRefs), budgetMs);
 }
 
 export async function stopThreadsRuns(
