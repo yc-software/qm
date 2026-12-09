@@ -13,6 +13,7 @@ import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraf
 import { botDropHandlers } from "./bot-drop";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
+import { navigationInFlight } from "./url-history";
 import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
@@ -424,7 +425,7 @@ export function routePersonasHistory(personaId: string | null): void {
 }
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
-  if (appState.currentView !== "personas") return;
+  if (appState.currentView !== "personas" || navigationInFlight()) return;
   const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);

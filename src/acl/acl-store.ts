@@ -62,7 +62,7 @@ export interface AclStore {
     changedBy: string,
     authoredBy?: string,
   ): Promise<boolean>;
-  handlesFor(tenant: Tenant, scopeIds: readonly ScopeId[], ownerScopeId?: ScopeId): Promise<GrantedHandle[]>;
+  handlesFor(tenant: Tenant, scopeIds: readonly ScopeId[]): Promise<GrantedHandle[]>;
   handlesForAudience(
     tenant: Tenant,
     audience: readonly Principal[],
@@ -209,9 +209,8 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
       await validateFileGrants(replacement);
       return persist.replaceForResourceIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
-    async handlesFor(tenant, scopeIds, ownerScopeId) {
-      const owned = ownerScopeId ? { ownerScopeId } : {};
-      return handles((await persist.find(tenant, { granteeScopeIds: scopeIds, ...owned })).filter(isFileGrant));
+    async handlesFor(tenant, scopeIds) {
+      return handles((await persist.find(tenant, { granteeScopeIds: scopeIds })).filter(isFileGrant));
     },
     async handlesForAudience(tenant, audience, sessionScopeId, orgScopeId, entitled) {
       if (audience.length === 0) return [];

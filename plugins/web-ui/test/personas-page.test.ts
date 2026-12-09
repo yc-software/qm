@@ -687,7 +687,7 @@ test("a bot's Files button opens the Files page at that bot's address, where onl
     return {
       asked: calls.find((call) => call.path.startsWith("/api/files?"))?.path,
       names: [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent),
-      back: main.querySelector(".context-back")!.textContent!.trim(),
+      back: main.querySelector(".context-back")?.textContent?.trim() ?? null,
       canAdd: Boolean(main.querySelector(".list-page-action")),
     };
   };
@@ -702,9 +702,14 @@ test("a bot's Files button opens the Files page at that bot's address, where onl
     canAdd: true,
   });
   assert.equal(`${location.pathname}${location.search}`, "/files?owner=persona%3Ap-bo");
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "nomatch";
+  search.dispatchEvent(new window.Event("input"));
+  const beforeBack = history.length;
   main.querySelector<HTMLButtonElement>(".context-back")!.click();
   await settle();
   assert.equal(main.querySelector(".bot-head-name")!.textContent, "Bo");
+  assert.equal(history.length, beforeBack + 1);
   calls = [];
   history.pushState(null, "", "/files?owner=persona%3Ap-cy");
   window.dispatchEvent(new window.Event("popstate"));
@@ -714,6 +719,11 @@ test("a bot's Files button opens the Files page at that bot's address, where onl
     back: "Cy",
     canAdd: false,
   });
+  calls = [];
+  history.pushState(null, "", "/files?owner=personal%3Atester");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), { asked: "/api/files?limit=60", names: ["plan.md"], back: null, canAdd: true });
+  assert.equal(`${location.pathname}${location.search}`, "/files");
 });
 
 test("a reader sees their role, the owners to ask, and no controls", async () => {

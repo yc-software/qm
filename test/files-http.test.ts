@@ -28,14 +28,10 @@ function makeUploadApp(
   acl: ReturnType<typeof createAclStore>,
   botRoles: Record<string, "owner" | "write" | "read"> = {},
   channelLookups: string[] = [],
+  rosterLookups: string[] = [],
 ) {
-  const enabledFor = async (principalId: string) => principalId !== "U4";
   const personas = {
-    enabledFor,
-    list: async (principalId: string) =>
-      (await enabledFor(principalId))
-        ? { status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }
-        : { status: "disabled" },
+    list: async (principalId: string) => ({ status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }),
     role: async (principalId: string, personaId: string) => (personaId === "B1" ? botRoles[principalId] : undefined),
   };
   const identity = {
@@ -49,6 +45,10 @@ function makeUploadApp(
     },
     channelMember: async (channelId: string, principalId: string) =>
       channelId === "C1" && (principalId === "U1" || principalId === "U2"),
+    conversationMembers: async (_kind: string, id: string) => (
+      rosterLookups.push(id),
+      [{ principalId: "U1", type: "internal" }]
+    ),
   };
   const sessions = { listByParticipant: async (_p: string) => [], participantScopes: async (_p: string) => [] };
   const auditLog = { record: () => undefined };
@@ -300,41 +300,66 @@ test("uploadFileForViewer to a shared context is visible to another context memb
 
 test("a bot's files follow the bot's access list: members read, editors add, others get nothing", async () => {
   const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  let resolves = 0;
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
-    resolveFiles: (refs) => files.resolveByIds(refs),
+    resolveFiles: (refs) => (resolves++, files.resolveByIds(refs)),
   });
   const lookups: string[] = [];
-  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U4: "read", U5: "read" }, lookups);
+  const rosters: string[] = [];
+  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U5: "read" }, lookups, rosters);
   const bot = scopeId("persona", "B1");
   const upload = (who: string, scope?: ScopeId) =>
     app.uploadFileForViewer(tenant, who, { ...(scope ? { scopeId: scope } : {}), name: "a.md", data: chunks(PNG) });
   const held = async (who: string) => {
-    const page = await app.listFilesForViewer(tenant, who, { ownerScope: bot });
-    return [...page.owned, ...page.shared].map((f) => f.id);
+    const p = await app.listFilesForViewer(tenant, who, { ownerScope: bot });
+    return [...p.owned, ...p.shared].map((f) => f.id);
   };
-  const grant = (owner: ScopeId, id: string) =>
+  const grant = (ownerScopeId: ScopeId, ref: string) =>
     acl.grant(tenant, {
-      ownerScopeId: owner,
-      ref: id,
+      ownerScopeId,
+      ref,
       granteeScopeId: scopeId("personal", "U3"),
       permission: "read",
       grantedBy: "U1",
     });
 
-  const mine = await upload("U1");
-  const file = await upload("U1", bot);
+  const [mine, file] = [await upload("U1"), await upload("U1", bot)];
   assert.equal(file!.ownerScopeId, bot);
   assert.deepEqual([await upload("U2", bot), await upload("U3", bot)], [null, null]);
   lookups.length = 0;
-  assert.deepEqual([await held("U1"), await held("U2"), await held("U3")], [[file!.id], [file!.id], []]);
-  assert.deepEqual([await held("U4"), await held("U5")], [[], []]);
-  assert.deepEqual(lookups, ["U3", "U4"]);
+  assert.deepEqual([await held("U1"), await held("U2")], [[file!.id], [file!.id]]);
   assert.ok(await app.openFileForViewer(tenant, file!.id, "U2", false));
+  assert.deepEqual(lookups, []);
+  assert.deepEqual([await held("U3"), await held("U5")], [[], []]);
+  assert.deepEqual(lookups, ["U3"]);
   assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 
   await grant(scopeId("personal", "U1"), mine!.id);
   await grant(bot, file!.id);
+  resolves = 0;
   assert.deepEqual(await held("U3"), [file!.id]);
+  assert.equal(resolves, 0);
+
+  const roomFile = await files.put({
+    id: fileArtifactId("room-own", "in", 0),
+    ownerScopeId: channel,
+    createdBy: "U1",
+    name: "room.md",
+    path: "artifacts/room-own/room.md",
+    mimetype: "text/markdown",
+    data: Buffer.from("room"),
+    direction: "in",
+  });
+  const cap = {
+    actorId: "U1",
+    scopeId: channel,
+    audienceScopeId: channel,
+    internalAudience: true,
+    aud: "qm-control",
+    exp: Date.now() + 60_000,
+  };
+  const room = await app.listFilesForViewer(tenant, "U1", { ownerScope: channel }, undefined, false, cap);
+  assert.deepEqual([room.owned.map((f) => f.id), rosters], [[roomFile.artifact.id], []]);
 });
 
 test("scoped file listing pages within the requested context", async () => {

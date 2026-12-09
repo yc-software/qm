@@ -587,8 +587,12 @@ export function openFileById(id: string): void {
   linkedFileId = id;
 }
 
+function personaOwner(owner: string | null): string | null {
+  return owner && owner.startsWith("persona:") && owner.slice("persona:".length).trim() ? owner : null;
+}
+
 export function openFilesOwnedBy(owner: string | null): void {
-  wantedOwner = owner;
+  wantedOwner = personaOwner(owner);
 }
 
 export function filesOwnerShown(): string | null {
@@ -646,6 +650,7 @@ export async function renderFiles(): Promise<void> {
     filesOwner = wantedOwner;
     wantedOwner = null;
     contextsState.selected = null;
+    filesFilters = { query: "", facet: null, source: null };
     fileRows = [];
     filesNextCursor = null;
     syncUrlFromState();

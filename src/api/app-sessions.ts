@@ -360,7 +360,7 @@ export function createSessionMethods(
     }
     const myScopes = await (cached?.myScopes
       ? cached.myScopes()
-      : currentResourceScopesForViewer(principalId, ownScopeBotWork));
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId));
     if (myScopes.includes(art.ownerScopeId)) return art;
     return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
   };
@@ -902,9 +902,9 @@ export function createSessionMethods(
                 roomAudience: getRoomAudience,
               }
             : {}),
-          myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
           ...(batch
             ? {
+                myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
                 artifact: async (fileId) => (await loadBatch()).artifacts.get(fileId) ?? null,
                 grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.id)) ?? [],
               }

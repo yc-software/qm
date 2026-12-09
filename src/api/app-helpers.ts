@@ -722,10 +722,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
   ): Promise<FileListPage> {
-    const toRefs = (handles: ReadonlyArray<{ ownerScopeId: ScopeId; fileId: string }>) =>
-      handles
-        .filter((h) => loadsScopeContext(principalId, h.ownerScopeId, ownScopeBotWork))
-        .map((h) => ({ ownerScopeId: h.ownerScopeId, id: h.fileId }));
     const toPage = (
       page: Awaited<ReturnType<typeof deps.files.listDocuments>>,
       isOwned: (ownerScopeId: ScopeId) => boolean,
@@ -737,14 +733,23 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const owner = opts?.ownerScope;
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
-      const myScopes =
-        owner && (await holdsBot(principalId, owner, ownScopeBotWork))
-          ? [owner]
-          : await currentResourceScopesForViewer(principalId, ownScopeBotWork);
+      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork, owner);
       const ownedScopes = new Set(myScopes);
-      const handles = owner && ownedScopes.has(owner) ? [] : await deps.acl.handlesFor(tenant, myScopes, owner);
+      const grants =
+        !myScopes.length || (owner && ownedScopes.has(owner))
+          ? []
+          : await deps.acl.find(tenant, { granteeScopeIds: myScopes, ...(owner ? { ownerScopeId: owner } : {}) });
+      const refs = [
+        ...new Map(
+          grants
+            .filter(
+              (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
+            )
+            .map((g) => [`${g.ownerScopeId}\n${g.ref}`, { ownerScopeId: g.ownerScopeId, id: g.ref }] as const),
+        ).values(),
+      ];
       return toPage(
-        await deps.files.listDocuments(myScopes, toRefs(handles), {
+        await deps.files.listDocuments(myScopes, refs, {
           ...opts,
           ...(inScope ? { createdInScope: inScope } : {}),
         }),
@@ -753,6 +758,15 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
     if (!roomScope || (inScope && inScope !== roomScope) || !(await authorizesAudienceScope(capability!, roomScope))) {
       return { owned: [], shared: [] };
+    }
+    if (owner === roomScope) {
+      return toPage(
+        await deps.files.listDocuments([roomScope], [], {
+          ...opts,
+          ...(inScope ? { createdInScope: inScope } : {}),
+        }),
+        () => true,
+      );
     }
     const orgScope = scopeId("org", orgIdOf());
     const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
@@ -785,14 +799,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
-  async function holdsBot(principalId: string, scope: ScopeId, ownScopeBotWork: boolean): Promise<boolean> {
-    if (parseScopeId(scope).kind !== "persona" || !loadsScopeContext(principalId, scope, ownScopeBotWork)) return false;
-    const actor = deps.identity?.classify(principalId);
-    if (actor && !deps.identity?.isInternal(actor)) return false;
-    return (await deps.personas?.enabledFor(principalId)) === true && principalCanReadScope(principalId, scope);
-  }
-
-  async function currentResourceScopesForViewer(principalId: string, ownScopeBotWork: boolean): Promise<ScopeId[]> {
+  async function currentResourceScopesForViewer(
+    principalId: string,
+    ownScopeBotWork: boolean,
+    owner?: ScopeId,
+  ): Promise<ScopeId[]> {
     const actor = deps.identity?.classify(principalId);
     if (actor && !deps.identity?.isInternal(actor)) return [];
     const scopes = new Set<ScopeId>([
@@ -801,6 +812,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       scopeId("org", orgIdOf()),
     ]);
     try {
+      if (
+        owner &&
+        loadsScopeContext(principalId, owner, ownScopeBotWork) &&
+        (scopes.has(owner) ||
+          (parseScopeId(owner).kind === "persona" && (await principalCanReadScope(principalId, owner))))
+      ) {
+        return [owner];
+      }
       const [sessionScopes, channels, groups, personas] = await Promise.all([
         deps.sessions ? scopesForViewer(principalId) : Promise.resolve([]),
         deps.directory ? deps.directory.listChannelsFor(principalId) : Promise.resolve([]),
