@@ -60,14 +60,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.voice-pick {
-  flex: none;
-}
-.split-canvas:not(.single-pane) :is(.voice-call-note, .voice-pick) {
+.split-canvas:not(.single-pane) .voice-call-note {
   display: none;
 }
 @container chat (max-width: 540px) {
-  :is(.voice-call-note, .voice-pick) {
+  .voice-call-note {
     display: none;
   }
 }

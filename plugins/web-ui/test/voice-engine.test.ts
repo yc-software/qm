@@ -196,7 +196,6 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   assert.equal(voiceCallSupported(), true);
   const call = createVoiceCall({ threadRef: "web:dana:t1", scopeId: "personal:dana", onChange: () => {} });
   await call.load();
-  assert.equal(call.voice, "marin");
   await call.start();
   const peer = FakePeer.last;
   const offer = media.calls.find((entry) => entry.path === "/api/voice/sessions")!;

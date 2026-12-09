@@ -31,26 +31,17 @@ import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from ".
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
-interface VoiceOption {
-  id: string;
-  name: string;
-  description: string;
-}
-
 export interface VoiceCall {
   readonly phase: VoiceCallPhase;
   readonly muted: boolean;
   readonly working: boolean;
   readonly message: string | null;
-  readonly voices: ReadonlyArray<VoiceOption>;
-  readonly voice: string | null;
   inputLevel(): number;
   outputLevel(): number;
   load(): Promise<void>;
   start(): Promise<void>;
   finish(): void;
   setMuted(muted: boolean): void;
-  chooseVoice(id: string): Promise<void>;
   dispose(): void;
 }
 
@@ -131,8 +122,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   let message: string | null = null;
   let enabled = false;
   let loaded = false;
-  let voices: VoiceOption[] = [];
-  let voice: string | null = null;
   let prompts: VoicePrompts | null = null;
   let revision = "";
   let session = new AbortController();
@@ -470,16 +459,9 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
 
   const load = async (): Promise<void> => {
     try {
-      const settings = await api<{
-        enabled?: boolean;
-        voice?: string;
-        voices?: VoiceOption[];
-        prompts?: VoicePrompts;
-      }>("/api/voice");
+      const settings = await api<{ enabled?: boolean; prompts?: VoicePrompts }>("/api/voice");
       prompts = settings.prompts ?? null;
       enabled = settings.enabled === true && prompts !== null;
-      voices = settings.voices ?? [];
-      voice = settings.voice ?? null;
       loaded = true;
       if (!enabled && phase === "idle") message = "Voice is not enabled for this account.";
     } catch (error) {
@@ -576,12 +558,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     get message() {
       return message;
     },
-    get voices() {
-      return voices;
-    },
-    get voice() {
-      return voice;
-    },
     inputLevel: () => (muted ? 0 : (inputMeter?.level() ?? 0)),
     outputLevel: () => outputMeter?.level() ?? 0,
     load,
@@ -593,21 +569,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       for (const track of microphone?.getAudioTracks() ?? []) track.enabled = !mute;
       if (bridge) send(bridge.event(mute ? "session.input_audio.mute" : "session.input_audio.unmute"));
       flush();
-      changed();
-    },
-    async chooseVoice(id) {
-      if (id === voice || !voices.some((option) => option.id === id)) return;
-      const previous = voice;
-      voice = id;
-      changed();
-      try {
-        voice = (await api<{ voice: string }>("/api/voice", { method: "PUT", body: JSON.stringify({ voice: id }) }))
-          .voice;
-      } catch (error) {
-        reportHandledError("web:voice_choose", error);
-        voice = previous;
-        message = `Could not change the voice: ${errMessage(error)}`;
-      }
       changed();
     },
     dispose() {

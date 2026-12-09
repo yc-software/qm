@@ -6,7 +6,7 @@ import { AudioLines, Check, Mic, MicOff, X } from "lucide";
 import { icon } from "./icons";
 import { can } from "./shell-state";
 import { tip } from "./tooltip";
-import { brandName, fieldSelect, sheenLabel } from "./ui";
+import { brandName, sheenLabel } from "./ui";
 import { voiceCallSupported, type VoiceCall } from "./voice/call";
 import { createDictation, dictationSupported, type Dictation } from "./voice/dictation";
 
@@ -229,20 +229,6 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
         <span class="voice-call-status" role="status">${callStatus(active)}</span>
         <span class="voice-call-note">Audio goes to OpenAI while connected. Tasks stay in ${brandName()}.</span>
       </div>
-      ${
-        active.voices.length > 1
-          ? fieldSelect({
-              ariaLabel: "Voice",
-              compact: true,
-              className: "voice-pick",
-              value: active.voice ?? "",
-              options: active.voices.map(
-                (voice) => html`<option value=${voice.id} title=${voice.description}>${voice.name}</option>`,
-              ),
-              onChange: (id) => void active.chooseVoice(id),
-            })
-          : nothing
-      }
       <button
         class="icon-btn"
         type="button"
