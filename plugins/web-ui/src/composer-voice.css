@@ -1,30 +1,28 @@
-.composer-wrap.voice-active :is(.composer-input, .composer-mention-layer, .composer-toolbar) {
+.composer-wrap.voice-active :is(.composer-input, .composer-mention-layer, .composer-toolbar:not(.composer-voice)) {
   display: none;
 }
 .composer-voice-btn {
   flex: none;
 }
-.composer-voice {
-  display: flex;
+.composer-wrap .composer-toolbar.composer-voice,
+.split-canvas:not(.single-pane) .composer-wrap .composer-toolbar.composer-voice {
+  grid-column: 1 / -1;
   align-items: center;
-  gap: 10px;
-  min-height: 88px;
   outline: 0;
-}
-.composer-voice.calling {
-  gap: 12px;
-  padding-inline: 6px 2px;
 }
 .voice-track {
   position: relative;
   flex: 1;
+  align-self: stretch;
   min-width: 0;
-  height: 48px;
+  min-height: 28px;
 }
 .voice-wave {
-  display: block;
+  position: absolute;
+  inset: 0;
+  margin: auto 0;
   width: 100%;
-  height: 100%;
+  height: min(100%, 48px);
   color: var(--foreground);
   transition: opacity 0.2s ease;
 }
@@ -41,23 +39,10 @@
   font-size: var(--font-13);
   pointer-events: none;
 }
-.voice-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: voice-spin 0.7s linear infinite;
-}
-@keyframes voice-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .voice-mark {
   flex: none;
   width: 44px;
-  height: 40px;
+  height: 28px;
   color: var(--foreground);
 }
 .voice-call-text {
@@ -81,19 +66,6 @@
 .voice-pick {
   flex: none;
 }
-.voice-end {
-  width: auto;
-  padding: 0 14px;
-  font: inherit;
-  font-size: var(--font-13);
-  font-weight: 500;
-}
-.composer-wrap.compact .voice-call-note,
-.composer-wrap.compact .voice-pick {
+.composer-wrap.compact :is(.voice-call-note, .voice-pick) {
   display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .voice-spinner {
-    animation-duration: 2s;
-  }
 }

@@ -446,6 +446,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       requestAnimationFrame(() =>
         ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true }),
       ),
+    restingHeight: () => {
+      const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
+        const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();
+        return row ? [row] : [];
+      });
+      if (!rows.length) return 0;
+      return Math.max(...rows.map((row) => row.bottom)) - Math.min(...rows.map((row) => row.top));
+    },
     talkable: () => !options.prepareSubmit && !ctx.chat.state.ephemeral && Boolean(ctx.chat.state.threadRef),
     call: (onChange) =>
       createVoiceCall({ threadRef: ctx.chat.state.threadRef!, scopeId: ctx.chat.state.scopeId, onChange }),

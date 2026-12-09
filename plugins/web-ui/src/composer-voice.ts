@@ -1,11 +1,12 @@
 import "./composer-voice.css";
 import { html, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { styleMap } from "lit/directives/style-map.js";
 import { AudioLines, Check, Mic, MicOff, X } from "lucide";
 import { icon } from "./icons";
 import { can } from "./shell-state";
 import { tip } from "./tooltip";
-import { brandName, fieldSelect } from "./ui";
+import { brandName, fieldSelect, sheenLabel } from "./ui";
 import { voiceCallSupported, type VoiceCall } from "./voice/call";
 import { createDictation, dictationSupported, type Dictation } from "./voice/dictation";
 
@@ -99,6 +100,7 @@ export interface ComposerVoiceHost {
   redraw(): void;
   insert(text: string): void;
   focus(): void;
+  restingHeight(): number;
   talkable(): boolean;
   call(onChange: () => void): VoiceCall;
 }
@@ -115,6 +117,7 @@ export interface ComposerVoice {
 export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
   let dictation: Dictation | null = null;
   let call: VoiceCall | null = null;
+  let height = 0;
   let waveRef = animated(wave(() => 0));
   const markRef = animated(mark(() => call));
   const focusPanel = (panel: Element | undefined) => {
@@ -128,6 +131,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
   async function dictate(): Promise<void> {
     if (dictating() || calling()) return;
     call = null;
+    height = host.restingHeight();
     dictation ??= createDictation({ onChange: host.redraw });
     const recorder = dictation;
     waveRef = animated(wave(() => recorder.level()));
@@ -151,6 +155,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
     if (dictating() || calling()) return;
     dictation?.cancel();
     call?.dispose();
+    height = host.restingHeight();
     call = host.call(host.redraw);
     await call.start();
   }
@@ -177,7 +182,8 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
     if (now === "requesting") status = "Waiting for the microphone…";
     if (now === "transcribing") status = "Transcribing…";
     return html`<div
-      class="composer-voice dictating ${now}"
+      class="composer-toolbar composer-voice ${now}"
+      style=${styleMap({ minHeight: `${height}px` })}
       role="group"
       aria-label="Dictation"
       tabindex="-1"
@@ -189,7 +195,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
       </button>
       <div class="voice-track">
         <canvas class="voice-wave" aria-hidden="true" ${ref(waveRef)}></canvas>
-        <span class="voice-status" role="status">${status}</span>
+        <span class="voice-status" role="status">${status ? sheenLabel(status, true) : nothing}</span>
       </div>
       <button
         class="send-btn"
@@ -199,20 +205,25 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
         ?disabled=${now !== "recording"}
         @click=${() => void finish()}
       >
-        ${now === "transcribing" ? html`<span class="voice-spinner" aria-hidden="true"></span>` : icon(Check, 16)}
+        ${icon(Check, 16)}
       </button>
     </div>`;
   }
 
-  function callStatus(active: VoiceCall): string {
-    if (active.phase === "connecting") return "Connecting…";
-    if (active.muted) return "Muted";
-    return active.working ? "Working on it…" : "Listening";
+  function callStatus(active: VoiceCall): TemplateResult {
+    if (active.phase === "connecting") return sheenLabel("Connecting…", true);
+    if (active.muted) return sheenLabel("Muted", false);
+    return active.working ? sheenLabel("Working on it…", true) : sheenLabel("Listening", false);
   }
 
   function callPanel(active: VoiceCall): TemplateResult {
     const live = active.phase === "live";
-    return html`<div class="composer-voice calling" role="group" aria-label=${`Talk to ${brandName()}`}>
+    return html`<div
+      class="composer-toolbar composer-voice"
+      style=${styleMap({ minHeight: `${height}px` })}
+      role="group"
+      aria-label=${`Talk to ${brandName()}`}
+    >
       <canvas class="voice-mark" aria-hidden="true" ${ref(markRef)}></canvas>
       <div class="voice-call-text">
         <span class="voice-call-status" role="status">${callStatus(active)}</span>
@@ -243,7 +254,9 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
       >
         ${icon(active.muted ? MicOff : Mic, 18)}
       </button>
-      <button class="stop-btn voice-end" type="button" @click=${hangUp}>End</button>
+      <button class="stop-btn" type="button" aria-label="End voice" ${tip("End")} @click=${hangUp}>
+        ${icon(X, 16)}
+      </button>
     </div>`;
   }
 
