@@ -194,16 +194,19 @@ test("feature flags search people by name, enable on pick and list who has it", 
   const admin = await mountPage("/settings/customize", {
     "/scopes/org:acme": {
       featureFlags: [
-        { featureName: "alpha", label: "Alpha", enabledScopes: ["personal:bo"] },
+        { featureName: "alpha", label: "Alpha", teamRollout: true, enabledScopes: ["personal:bo"] },
         { featureName: "solo", label: "Solo", personalOnly: true, enabledScopes: [] },
       ],
     },
-    "/users": {
-      users: [
-        { scopeId: "personal:ann", label: "Ann" },
-        { scopeId: "personal:bo", label: "Bo" },
-      ],
-    },
+    "/users": ({ url }) =>
+      url.searchParams.get("view") === "team-picker"
+        ? { status: 503, body: { message: "Team lookup unavailable" } }
+        : {
+            users: [
+              { scopeId: "personal:ann", label: "Ann" },
+              { scopeId: "personal:bo", label: "Bo" },
+            ],
+          },
     "/api/scope-labels": { labels: { "personal:bo": "personal:bo" }, names: { "personal:bo": "Bo" } },
     "/scopes": {
       scopes: [
@@ -226,7 +229,9 @@ test("feature flags search people by name, enable on pick and list who has it", 
   assert.deepEqual(names(card + " .project-member-name"), ["Ops bot"]);
   type(admin, "#feature-flag-search", "AN");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann", "#annex"]);
+  assert.deepEqual(names(card + ' [role="alert"]'), ["Team lookup unavailable"]);
   type(admin, "#feature-flag-name", "solo", "change");
+  assert.deepEqual(names(card + ' [role="alert"]'), []);
   type(admin, "#feature-flag-search", "an");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
   type(admin, "#feature-flag-name", "alpha", "change");
@@ -252,15 +257,13 @@ test("an org owner can target a roster member or an eligible team", async () => 
         featureFlags: [
           { featureName: "solo", label: "Solo", personalOnly: true },
           { featureName: "pilot", label: "Pilot", teamRollout: true },
+          { featureName: "team_scopes", label: "Team scopes", orgOnly: true },
         ],
       },
       "/users": ({ url }) =>
         url.searchParams.get("view") === "picker"
-          ? {
-              users: [{ scopeId: "personal:u1", principalId: "ann@example.com", label: "Ann" }],
-              teams: [{ scopeId: "team:design", label: "Design team" }],
-            }
-          : { status: 400 },
+          ? { users: [{ scopeId: "personal:u1", principalId: "ann@example.com", label: "Ann" }] }
+          : { teams: [{ scopeId: "team:design", label: "Design team" }] },
       "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
     },
     { fullAdmin: false },
@@ -273,7 +276,7 @@ test("an org owner can target a roster member or an eligible team", async () => 
   type(admin, "#feature-flag-search", "example.com");
   await admin.settle();
   assert.equal(
-    admin.requests.some(({ path }) => path === "/scopes"),
+    admin.requests.some(({ path, url }) => path === "/scopes" || url.searchParams.get("view") === "team-picker"),
     false,
   );
   assert.equal(admin.document.querySelectorAll("#card-feature-flags .project-member-result").length, 1);
@@ -285,9 +288,15 @@ test("an org owner can target a roster member or an eligible team", async () => 
   assert.equal(admin.document.querySelector("#card-feature-flags .project-member-result"), null);
   type(admin, "#feature-flag-name", "pilot", "change");
   type(admin, "#feature-flag-search", "Design team");
+  await admin.settle();
   click(admin, "#card-feature-flags .project-member-result");
   await admin.settle();
   assert.deepEqual(plain(saves).at(-1), { featureName: "pilot", scopeId: "team:design", on: true });
+  type(admin, "#feature-flag-name", "team_scopes", "change");
+  assert.equal(admin.document.querySelector("#feature-flag-search"), null);
+  click(admin, "#card-feature-flags .feature-flag-editor > button");
+  await admin.settle();
+  assert.deepEqual(plain(saves).at(-1), { featureName: "team_scopes", scopeId: "org:acme", on: true });
   admin.close();
 });
 

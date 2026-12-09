@@ -153,12 +153,6 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ownerActorId: environment.ownerActorId,
     attachedScopes: attachments.map((attachment) => attachment.scopeId).sort(),
   }));
-  const environmentById = new Map(environments.map((environment) => [environment.id, environment]));
-  const attachmentByScope = new Map(
-    environments.flatMap((environment) =>
-      environment.attachedScopes.map((attachedScope) => [attachedScope, environment] as const),
-    ),
-  );
   const owners = [
     ...crons.map((c) => c.ownerScopeId),
     ...publishedApps.map((d) => d.ownerScopeId),
@@ -166,7 +160,18 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ...environments.map((environment) => environment.id),
     ...environments.flatMap((environment) => environment.attachedScopes),
   ];
-  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners);
+  const flagTargets = ctx.url.searchParams.get("view") === "flag-targets";
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets });
+  if (flagTargets)
+    return sendJson(res, 200, {
+      scopes: [...labels].map(([scopeId, label]) => ({ scopeId, label: label || scopeId })),
+    });
+  const environmentById = new Map(environments.map((environment) => [environment.id, environment]));
+  const attachmentByScope = new Map(
+    environments.flatMap((environment) =>
+      environment.attachedScopes.map((attachedScope) => [attachedScope, environment] as const),
+    ),
+  );
   const activity = scopeActivity(deps.sessions);
   const countBy = (ids: string[]): Map<string, number> => {
     const m = new Map<string, number>();

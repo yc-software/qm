@@ -82,13 +82,17 @@ test("an owner can roll out a feature to a team's current members", async () => 
     assert.equal((await flag("team_scopes", ORG)).status, 200);
     assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
     assert.equal((await updateTeam({ name: "Pilot team", addMembers: ["rollout-member"] })).status, 200);
-    const picker = await req(s.base, "GET", "/v1/admin/users?view=picker", OWNER_ACTOR);
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=team-picker", OWNER_ACTOR);
     assert.deepEqual(((await picker.json()) as { teams: unknown }).teams, [
       { scopeId: "team:pilot", label: "Pilot team" },
     ]);
     assert.equal((await flag("inbox_loops", "team:pilot")).status, 200);
     assert.equal((await flag("ui_canvas", "team:pilot")).status, 400);
-    assert.equal((await flag("external_app_sharing", "team:pilot")).status, 400);
+    assert.equal((await flag("external_app_sharing", "team:pilot")).status, 200);
+    await withTenant(tenant.id, async () => {
+      assert.equal(await s.built.featureFlags.enabled("external_app_sharing", "team:pilot"), true);
+      assert.equal(await s.built.featureFlags.enabled("external_app_sharing", personalScope("rollout-member")), false);
+    });
     assert.equal(await eligible("rollout-member"), true);
     assert.equal(await eligible("nonmember"), false);
     assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);

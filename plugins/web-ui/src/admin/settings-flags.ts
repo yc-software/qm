@@ -10,6 +10,12 @@ import { tip } from "../tooltip.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 type FlagTarget = { scopeId: string; label: string; principalId?: string };
+const sources = {
+  users: { path: "/api/users?view=picker", label: "people" },
+  teams: { path: "/api/users?view=team-picker", label: "teams" },
+  scopes: { path: "/api/scopes?view=flag-targets", label: "shared scopes" },
+};
+type Source = keyof typeof sources;
 
 const state = {
   rows: [] as any[],
@@ -19,18 +25,14 @@ const state = {
   query: "",
   open: false,
   saving: false,
-  loading: 0,
-  rosterRequested: false,
-  sharedRequested: false,
+  reads: {} as Partial<Record<Source, { pending: boolean; error?: string }>>,
   message: "",
-  loadError: "",
   choices: [] as FlagTarget[],
 };
 function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
 function canAdd(scopeId: string, row: ReturnType<typeof feature>): boolean {
-  if (row?.orgOnly) return scopeId === page.orgScope;
   if (scopeId.startsWith("personal:")) return true;
   if (scopeId.startsWith("team:")) return row?.teamRollout === true;
   return page.fullAdmin && row?.personalOnly !== true;
@@ -81,10 +83,7 @@ export function loadFlags(data: any, scope: string) {
   state.available = scope === view.orgScope && "featureFlags" in data;
   state.rows = data.featureFlags || [];
   state.choices = [{ scopeId: view.orgScope, label: "org-wide" }];
-  state.loading = 0;
-  state.rosterRequested = false;
-  state.sharedRequested = false;
-  state.loadError = "";
+  state.reads = {};
   if (!feature()) state.feature = state.rows[0]?.featureName ?? "";
   void resolveLabels();
 }
@@ -96,52 +95,32 @@ async function resolveLabels() {
   }
 }
 
+function relevantSources(row: ReturnType<typeof feature>): Source[] {
+  if (row?.orgOnly) return [];
+  const result: Source[] = ["users"];
+  if (row?.teamRollout) result.push("teams");
+  if (page.fullAdmin && !row?.personalOnly) result.push("scopes");
+  return result;
+}
+
 function loadChoices() {
-  const row = feature();
-  if (!state.available || row?.orgOnly) return;
+  if (state.available) for (const source of relevantSources(feature())) void loadSource(source);
+}
+
+async function loadSource(source: Source) {
+  if (state.reads[source]) return;
   const view = page;
-  const load = async (read: Promise<{ choices: FlagTarget[]; error?: string }>) => {
-    state.loading++;
-    try {
-      const { choices, error } = await read;
-      if (!view.current()) return;
-      state.choices.push(...choices);
-      if (error) state.loadError = [state.loadError, error].filter(Boolean).join(" ");
-    } finally {
-      if (view.current()) {
-        state.loading--;
-        redraw();
-      }
-    }
+  const { path, label } = sources[source];
+  state.reads[source] = { pending: true };
+  const reply = await view.api<Partial<Record<Source, FlagTarget[]>> & { message?: string }>("GET", path);
+  if (!view.current()) return;
+  state.reads[source] = {
+    pending: false,
+    error: reply.ok ? undefined : reply.data?.message || `Could not load ${label} (HTTP ${reply.status}).`,
   };
-  if (!state.rosterRequested) {
-    state.rosterRequested = true;
-    void load(
-      view
-        .api<{ users?: FlagTarget[]; teams?: FlagTarget[]; teamsError?: string; message?: string }>(
-          "GET",
-          "/api/users?view=picker",
-        )
-        .then((r) => ({
-          choices: [...(r.data?.users ?? []), ...(r.data?.teams ?? [])],
-          error: r.ok ? r.data?.teamsError : r.data?.message || `Could not load people or teams (HTTP ${r.status}).`,
-        })),
-    );
-  }
-  if (view.fullAdmin && !row?.personalOnly && !state.sharedRequested) {
-    state.sharedRequested = true;
-    void load(
-      view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes").then((r) => ({
-        choices: (r.data?.scopes ?? [])
-          .filter(
-            ({ scopeId }) =>
-              !scopeId.startsWith("personal:") && !scopeId.startsWith("team:") && scopeId !== view.orgScope,
-          )
-          .map(({ scopeId, label }) => ({ scopeId, label: label || scopeId })),
-        error: r.ok ? undefined : r.data?.message || `Could not load scopes (HTTP ${r.status}).`,
-      })),
-    );
-  }
+  if (reply.ok)
+    state.choices.push(...(reply.data?.[source] ?? []).filter((choice) => choice.scopeId !== view.orgScope));
+  redraw();
 }
 async function update(scopeId: string, on: boolean) {
   if (state.saving) return;
@@ -180,14 +159,20 @@ export function flagsCard() {
   const row = feature();
   const enabled: string[] = row?.enabledScopes || [];
   const searching = state.query.trim() !== "";
-  const targets = [
-    "people",
-    ...(row?.teamRollout ? ["teams"] : []),
-    ...(page.fullAdmin && !row?.personalOnly ? ["shared scopes"] : []),
-  ];
-  const targetLabel = row?.orgOnly
-    ? "organization"
-    : new Intl.ListFormat("en", { type: "disjunction" }).format(targets);
+  const activeSources = relevantSources(row);
+  const targetLabel = new Intl.ListFormat("en", { type: "disjunction" }).format(
+    activeSources.map((key) => sources[key].label),
+  );
+  const loadError = activeSources
+    .map((key) => state.reads[key]?.error)
+    .filter(Boolean)
+    .join(" ");
+  const loading = activeSources.some((key) => state.reads[key]?.pending);
+  const orgEnable = enabled.includes(page.orgScope)
+    ? nothing
+    : html`<button type="button" class="btn" ?disabled=${state.saving} @click=${() => void update(page.orgScope, true)}>
+        Enable org-wide
+      </button>`;
   const results = matches(enabled, row);
   return html`<section
     class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
@@ -247,46 +232,50 @@ export function flagsCard() {
             : html`<span class="hint">Not enabled for anyone yet.</span>`
         }
       </div>
-      <div>
-        <div class="project-member-search-row">
-          ${icon(Search, 16)}<input
-            id="feature-flag-search"
-            type="search"
-            autocomplete="off"
-            aria-label=${`Add ${targetLabel}`}
-            placeholder=${`Add ${targetLabel} by name`}
-            .value=${live(state.query)}
-            @focus=${() => {
-              state.open = true;
-              void loadChoices();
-              redraw();
-            }}
-            @blur=${() => {
-              state.open = false;
-              redraw();
-            }}
-            @keydown=${(e: KeyboardEvent) => {
-              if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
-            }}
-            @input=${(e: Event) => {
-              state.query = (e.currentTarget as HTMLInputElement).value;
-              void loadChoices();
-              redraw();
-            }}
-          />
-        </div>
-        <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
-          ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
-        </div>
-        ${
-          searching && !state.loading && !state.loadError && !results.length
-            ? html`<p class="hint">No matching ${targetLabel}.</p>`
-            : nothing
-        }
-      </div>
+      ${
+        row?.orgOnly
+          ? orgEnable
+          : html`<div>
+              <div class="project-member-search-row">
+                ${icon(Search, 16)}<input
+                  id="feature-flag-search"
+                  type="search"
+                  autocomplete="off"
+                  aria-label=${`Add ${targetLabel}`}
+                  placeholder=${`Add ${targetLabel} by name`}
+                  .value=${live(state.query)}
+                  @focus=${() => {
+                    state.open = true;
+                    void loadChoices();
+                    redraw();
+                  }}
+                  @blur=${() => {
+                    state.open = false;
+                    redraw();
+                  }}
+                  @keydown=${(e: KeyboardEvent) => {
+                    if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  @input=${(e: Event) => {
+                    state.query = (e.currentTarget as HTMLInputElement).value;
+                    void loadChoices();
+                    redraw();
+                  }}
+                />
+              </div>
+              <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
+                ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
+              </div>
+              ${
+                searching && !loading && !loadError && !results.length
+                  ? html`<p class="hint">No matching ${targetLabel}.</p>`
+                  : nothing
+              }
+            </div>`
+      }
     </div>
     <div class="foot">
-      ${state.loadError ? html`<span class="status" role="alert">${state.loadError}</span>` : nothing}
+      ${loadError ? html`<span class="status" role="alert">${loadError}</span>` : nothing}
       <span class="status" id="st-feature-flags">${state.message}</span>
     </div>
   </section>`;

@@ -326,7 +326,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if (on && "orgOnly" in FEATURES[feature] && target !== scope)
         return { error: "this feature must target the organization" };
       if (on && parsed.kind === "team") {
-        if (!allowsTeamRollout(feature)) return { error: "this feature does not support team rollout" };
+        if (!allowsTeamRollout(feature) && feature !== "external_app_sharing")
+          return { error: "this feature does not support team rollout" };
         const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
         if (!names?.has(parsed.ref)) return { error: "team not found or team scopes are disabled" };
       }
