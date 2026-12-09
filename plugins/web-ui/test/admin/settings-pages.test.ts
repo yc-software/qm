@@ -230,15 +230,23 @@ test("feature flags search people by name, enable on pick and list who has it", 
   admin.close();
 });
 
-test("an org owner can turn on a flag for a roster member without a conversation", async () => {
+test("an org owner can target a roster member or an eligible team", async () => {
   const saves: unknown[] = [];
   const admin = await mountPage(
     "/settings/customize",
     {
-      "/scopes/org:acme": { featureFlags: [{ featureName: "solo", label: "Solo", personalOnly: true }] },
+      "/scopes/org:acme": {
+        featureFlags: [
+          { featureName: "solo", label: "Solo", personalOnly: true },
+          { featureName: "pilot", label: "Pilot", teamRollout: true },
+        ],
+      },
       "/users": ({ url }) =>
         url.searchParams.get("view") === "picker"
-          ? { users: [{ scopeId: "personal:u1", principalId: "ann@example.com", label: "Ann" }] }
+          ? {
+              users: [{ scopeId: "personal:u1", principalId: "ann@example.com", label: "Ann" }],
+              teams: [{ scopeId: "team:design", label: "Design team" }],
+            }
           : { status: 400 },
       "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
     },
@@ -255,6 +263,13 @@ test("an org owner can turn on a flag for a roster member without a conversation
   await admin.settle();
   assert.deepEqual(plain(saves), [{ featureName: "solo", scopeId: "personal:u1", on: true }]);
   assert.equal(admin.document.querySelector("#feature-flag-list .scope-chip span")?.textContent, "Ann");
+  type(admin, "#feature-flag-search", "Design team");
+  assert.equal(admin.document.querySelector("#card-feature-flags .project-member-result"), null);
+  type(admin, "#feature-flag-name", "pilot", "change");
+  type(admin, "#feature-flag-search", "Design team");
+  click(admin, "#card-feature-flags .project-member-result");
+  await admin.settle();
+  assert.deepEqual(plain(saves).at(-1), { featureName: "pilot", scopeId: "team:design", on: true });
   admin.close();
 });
 

@@ -35,6 +35,10 @@ export const FEATURES = {
 export type FeatureName = keyof typeof FEATURES;
 export const FEATURE_NAMES = Object.keys(FEATURES) as FeatureName[];
 
+export function allowsTeamRollout(featureName: FeatureName): boolean {
+  return featureName !== "team_scopes" && !("personalOnly" in FEATURES[featureName]);
+}
+
 export interface FeatureFlagRecord {
   featureName: FeatureName;
   enabledScopes: ScopeId[];
@@ -52,23 +56,40 @@ export interface FeatureFlagStore {
 
 export function createFeatureFlagStore(
   backing: DurableMap<FeatureFlagRecord>,
-  opts: { now?: () => number } = {},
+  opts: {
+    now?: () => number;
+    memberTeams?: (person: string, teamIds: readonly string[]) => Promise<ReadonlySet<string>>;
+  } = {},
 ): FeatureFlagStore {
   const orgScope = scopeId("org", configOrgId());
   const now = opts.now ?? Date.now;
   const key = (featureName: FeatureName) => featureName;
   const list = async () => (await backing.all()).filter((row) => FEATURE_NAMES.includes(row.featureName));
-  const enabledFor = async (scope: ScopeId): Promise<ReadonlySet<FeatureName>> =>
-    new Set(
-      (await list())
-        .filter((row) => row.enabledScopes.includes(orgScope) || row.enabledScopes.includes(scope))
-        .map((row) => row.featureName),
-    );
+  const enabledForRows = async (scope: ScopeId, rows: FeatureFlagRecord[]): Promise<ReadonlySet<FeatureName>> => {
+    const { kind, ref } = parseScopeId(scope);
+    const direct = new Set<FeatureName>();
+    const inherited = new Map<FeatureName, string[]>();
+    for (const row of rows) {
+      if (row.enabledScopes.includes(orgScope) || row.enabledScopes.includes(scope)) direct.add(row.featureName);
+      else if (kind === "personal" && opts.memberTeams && allowsTeamRollout(row.featureName)) {
+        const teams = row.enabledScopes.filter((id) => id.startsWith("team:")).map((id) => parseScopeId(id).ref);
+        if (teams.length) inherited.set(row.featureName, teams);
+      }
+    }
+    if (inherited.size && opts.memberTeams) {
+      const membership = await opts.memberTeams(ref, [...new Set([...inherited.values()].flat())]);
+      for (const [name, teams] of inherited) if (teams.some((id) => membership.has(id))) direct.add(name);
+    }
+    return direct;
+  };
   return {
     list,
     get: (featureName) => backing.get(key(featureName)),
-    enabled: async (featureName, scope) => (await enabledFor(scope)).has(featureName),
-    enabledFor,
+    async enabled(featureName, scope) {
+      const row = await backing.get(key(featureName));
+      return !!row && (await enabledForRows(scope, [row])).has(featureName);
+    },
+    enabledFor: async (scope) => enabledForRows(scope, await list()),
     async setEnabled(featureName, scope, on, updatedBy) {
       if (!updatedBy.trim()) throw new Error("feature flag updater must not be empty");
       const current = await backing.get(key(featureName));

@@ -11,7 +11,7 @@ import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
 import { externalMemberActive, validEmail, type ExternalMember } from "../../../identity/external-members.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
-import { errMessage } from "../../../util/errors.ts";
+import { errMessage, reportFailure } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
 import { detectOnboardingStatus, setOnboardingStatus, type OnboardingStatus } from "../../../onboarding/onboarding.ts";
 import { sendJson } from "../../http.ts";
@@ -45,17 +45,25 @@ export async function listUsers(ctx: ApiCtx): Promise<void> {
     const people = (await deps.admin.users.list()).filter(
       (user) => user.kind === "person" && !user.offboardedAt && !deps.identity.deactivationSource(user.principalId),
     );
-    const nameOf = await personNamer(
-      ctx.app,
-      deps,
-      people.map((user) => user.principalId),
-    );
+    const [nameOf, teams] = await Promise.all([
+      personNamer(
+        ctx.app,
+        deps,
+        people.map((user) => user.principalId),
+      ),
+      deps.teams?.list(tenantOf(ctx)).catch((error: unknown) => {
+        reportFailure("admin: load team rollout targets", error);
+        return null;
+      }) ?? [],
+    ]);
     return sendJson(res, 200, {
       users: people.map(({ id, principalId, displayName }) => ({
         scopeId: makeScopeId("personal", id),
         principalId,
         label: displayName || nameOf(principalId) || principalId,
       })),
+      teams: (teams ?? []).map(({ id, name }) => ({ scopeId: makeScopeId("team", id), label: name })),
+      ...(teams === null ? { teamsError: "Could not load teams." } : {}),
     });
   }
   const [roster, activity, grants] = await Promise.all([

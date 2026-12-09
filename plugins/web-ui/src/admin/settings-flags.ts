@@ -26,30 +26,37 @@ const state = {
 function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
-function peopleOnly(): boolean {
-  return !page.fullAdmin || feature()?.personalOnly === true;
+function canAdd(scopeId: string, row: ReturnType<typeof feature>): boolean {
+  if (scopeId.startsWith("personal:")) return true;
+  if (scopeId.startsWith("team:")) return row?.teamRollout === true;
+  return page.fullAdmin && row?.personalOnly !== true;
 }
 function label(scopeId: string): string {
   return state.choices.find((row) => row.scopeId === scopeId)?.label ?? scopeId;
 }
-function matches(enabled: readonly string[], personal: boolean) {
+function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
   const term = state.query.trim().toLowerCase();
   if (!state.open && !term) return [];
   const enabledScopes = new Set(enabled);
   return state.choices
-    .filter((choice) => !personal || choice.scopeId.startsWith("personal:"))
+    .filter((choice) => canAdd(choice.scopeId, row))
     .filter((choice) => !enabledScopes.has(choice.scopeId))
     .filter((choice) =>
       [choice.label, choice.scopeId, choice.principalId].some((value) => value?.toLowerCase().includes(term)),
     )
+    .sort((a, b) => Number(b.label.toLowerCase() === term) - Number(a.label.toLowerCase() === term))
     .slice(0, LISTED_PEOPLE)
-    .map((choice) => ({
-      principalId: choice.scopeId,
-      scopeId: choice.scopeId,
-      displayName: choice.label,
-      detail: choice.principalId !== choice.label ? choice.principalId : undefined,
-      type: "scope",
-    }));
+    .map((choice) => {
+      const team = choice.scopeId.startsWith("team:");
+      const principal = choice.principalId !== choice.label ? choice.principalId : undefined;
+      return {
+        principalId: choice.scopeId,
+        scopeId: choice.scopeId,
+        displayName: choice.label,
+        detail: team ? "Team" : principal,
+        type: team ? "team" : "scope",
+      };
+    });
 }
 export async function loadFlags(data: any, scope: string) {
   const view = page;
@@ -70,10 +77,15 @@ export async function loadFlags(data: any, scope: string) {
   const scopesRead = view.fullAdmin
     ? view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes")
     : undefined;
-  const roster = await view.api<{ users?: FlagTarget[]; message?: string }>("GET", "/api/users?view=picker");
+  const roster = await view.api<{ users?: FlagTarget[]; teams?: FlagTarget[]; teamsError?: string; message?: string }>(
+    "GET",
+    "/api/users?view=picker",
+  );
   if (!view.current()) return;
-  if (roster.ok) state.choices = roster.data?.users || [];
-  else state.loadError = roster.data?.message || `Could not load people (HTTP ${roster.status}).`;
+  if (roster.ok) {
+    state.choices = [...(roster.data?.users || []), ...(roster.data?.teams || [])];
+    state.loadError = roster.data?.teamsError || "";
+  } else state.loadError = roster.data?.message || `Could not load people or teams (HTTP ${roster.status}).`;
   state.loading = !!scopesRead;
   redraw();
   if (!scopesRead) return;
@@ -83,7 +95,7 @@ export async function loadFlags(data: any, scope: string) {
     state.choices = [
       ...state.choices,
       ...(scopes.data?.scopes || [])
-        .filter((row) => !row.scopeId.startsWith("personal:"))
+        .filter((row) => !row.scopeId.startsWith("personal:") && !row.scopeId.startsWith("team:"))
         .map(({ scopeId, label }) => ({ scopeId, label: label || scopeId })),
     ];
   } else {
@@ -130,8 +142,13 @@ export function flagsCard() {
   const row = feature();
   const enabled: string[] = row?.enabledScopes || [];
   const searching = state.query.trim() !== "";
-  const peoplePicker = peopleOnly();
-  const results = matches(enabled, peoplePicker);
+  const targets = [
+    "people",
+    ...(row?.teamRollout ? ["teams"] : []),
+    ...(page.fullAdmin && !row?.personalOnly ? ["channels"] : []),
+  ];
+  const targetLabel = new Intl.ListFormat("en", { type: "disjunction" }).format(targets);
+  const results = matches(enabled, row);
   return html`<section
     class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
     id="card-feature-flags"
@@ -171,7 +188,7 @@ export function flagsCard() {
                   html`<span class="scope-chip">
                     <span dir="auto">${label(scopeId)}</span>
                     ${
-                      page.fullAdmin || scopeId.startsWith("personal:")
+                      page.fullAdmin || scopeId.startsWith("personal:") || scopeId.startsWith("team:")
                         ? html`<button
                             class="chip-x"
                             type="button"
@@ -195,8 +212,8 @@ export function flagsCard() {
             id="feature-flag-search"
             type="search"
             autocomplete="off"
-            aria-label=${peoplePicker ? "Add people" : "Add people or channels"}
-            placeholder=${peoplePicker ? "Add people by name" : "Add people or channels by name"}
+            aria-label=${`Add ${targetLabel}`}
+            placeholder=${`Add ${targetLabel} by name`}
             .value=${live(state.query)}
             @focus=${() => {
               state.open = true;
@@ -220,7 +237,7 @@ export function flagsCard() {
         </div>
         ${
           searching && !state.loading && !state.loadError && !results.length
-            ? html`<p class="hint">${peoplePicker ? "No matching people." : "No matching people or channels."}</p>`
+            ? html`<p class="hint">No matching ${targetLabel}.</p>`
             : nothing
         }
       </div>

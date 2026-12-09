@@ -197,6 +197,7 @@ import {
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
   currentSharedScopesOf,
+  currentTeamMemberships,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -730,8 +731,14 @@ export function buildApp(
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
-  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"));
-  const teams = createPostgresTeamStore(databaseUrl, featureFlags, scopeId("org", config.orgId));
+  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"), {
+    memberTeams: (person, ids) => currentTeamMemberships({ identity, teams }, person, ids),
+  });
+  const teams: ReturnType<typeof createPostgresTeamStore> = createPostgresTeamStore(
+    databaseUrl,
+    featureFlags,
+    scopeId("org", config.orgId),
+  );
   const decisions = createPostgresDecisionStore(databaseUrl);
   const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
   const slackInstallation = createSlackInstallationStore(

@@ -13,6 +13,7 @@ import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts"
 import { memberBrainId, putMemberBrain } from "../src/memory/registry.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { scopeId, personalScope } from "../src/types.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
@@ -67,6 +68,37 @@ const req = (base: string, method: string, path: string, actor: string, body?: u
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
+
+test("an owner can roll out a feature to a team's current members", async () => {
+  const s = await start();
+  const org = `/v1/admin/scopes/${encodeURIComponent(ORG)}`;
+  const flag = (featureName: string, target: string) =>
+    req(s.base, "PUT", `${org}/feature-flags`, OWNER_ACTOR, { featureName, scopeId: target, on: true });
+  const updateTeam = (change: object) => req(s.base, "PUT", `${org}/teams`, OWNER_ACTOR, { id: "pilot", ...change });
+  const eligible = (person: string) =>
+    withTenant(tenant.id, () => s.built.featureFlags.enabled("inbox_loops", personalScope(person)));
+  try {
+    assert.equal((await flag("team_scopes", ORG)).status, 200);
+    assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
+    assert.equal((await updateTeam({ name: "Pilot team", addMembers: ["rollout-member"] })).status, 200);
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=picker", OWNER_ACTOR);
+    assert.deepEqual(((await picker.json()) as { teams: unknown }).teams, [
+      { scopeId: "team:pilot", label: "Pilot team" },
+    ]);
+    assert.equal((await flag("inbox_loops", "team:pilot")).status, 200);
+    assert.equal((await flag("ui_canvas", "team:pilot")).status, 400);
+    assert.equal(await eligible("rollout-member"), true);
+    assert.equal(await eligible("nonmember"), false);
+    assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);
+    assert.equal(await eligible("rollout-member"), false);
+    assert.equal(await eligible("nonmember"), true);
+    assert.equal((await updateTeam({ remove: true })).status, 200);
+    assert.equal((await updateTeam({ addMembers: ["nonmember"] })).status, 200);
+    assert.equal(await eligible("nonmember"), false);
+  } finally {
+    await s.close();
+  }
+});
 
 test("owner whoami, org management, private-read denial, and privilege-escalation refusal", async () => {
   const s = await start();
