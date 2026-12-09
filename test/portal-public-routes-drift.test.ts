@@ -12,10 +12,7 @@ const NON_PASSTHROUGH = new Set([
   "GET /v1/public-shares/:token/files/:fileId",
   "GET /v1/web/shares/external/:token",
 ]);
-const MATCH_SAMPLES: ReadonlyArray<readonly [string, string]> = [
-  ["GET", "/v1/connectors/oauth/google/callback"],
-  ["GET", "/v1/apps/demo/git/info/refs"],
-];
+const MATCH_SAMPLES: ReadonlyArray<readonly [string, string]> = [["GET", "/v1/apps/demo/git/info/refs"]];
 
 test("every auth:public core route is forwarded by portal or listed as non-passthrough", () => {
   const seen = new Set<string>();

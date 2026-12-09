@@ -131,6 +131,18 @@ export const OTHER_WORKSPACE = {
   body: "Sign in to the workspace where the agent asked for it, then open the link again.",
 };
 
+export const PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+export function connectSignInRequiredHtml(): string {
+  return connectPage({
+    title: "Sign in required",
+    body: "Sign in to the account that started this connection, then start connecting again.",
+    action: `<a class="btn primary" href="/auth/login">Sign in</a>`,
+    icon: LOCK_ICON,
+  });
+}
+
 export function connectErrorHtml(detail: string): string {
   return connectPage({ title: "Can't connect", body: detail });
 }

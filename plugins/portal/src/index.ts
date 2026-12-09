@@ -21,9 +21,11 @@ import {
   cardPage,
   connectErrorHtml,
   connectPage,
+  connectSignInRequiredHtml,
   connectWrongRecipientHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
+  PAGE_CSP,
   noWorkspaceHtml,
   notConfiguredHtml,
   serveCardScene,
@@ -92,6 +94,7 @@ import {
   FORWARD_AGENT_API_HEADERS,
   FORWARD_APP_GIT_HEADERS,
   FORWARD_DEPLOYMENT_LAYER_HEADERS,
+  FORWARD_OAUTH_HEADERS,
   FORWARD_BROKER_HEADERS,
   INTERNAL_HEADERS,
 } from "./proxy.ts";
@@ -390,9 +393,6 @@ function identityUnavailable(req: IncomingMessage, res: ServerResponse): void {
   json(res, 503, { error: "identity_unavailable", message: "could not confirm your identity, try again in a moment" });
 }
 
-const PAGE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-
 function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_CSP): void {
   sendBuffered(
     res,
@@ -493,6 +493,47 @@ async function linkIdentity(
   const workspace = await linkWorkspace(CORE, CORE_SIGNING_SECRET, link, signedIn);
   if (workspace === null) return null;
   return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
+}
+
+function isConnectorOAuthCallback(pathname: string): boolean {
+  if (!pathname.startsWith("/v1/connectors/oauth/") || !pathname.endsWith("/callback")) return false;
+  const provider = pathname.slice("/v1/connectors/oauth/".length, -"/callback".length);
+  return provider.length > 0 && !provider.includes("/");
+}
+
+async function handleConnectorCallback(
+  req: IncomingMessage,
+  res: ServerResponse,
+  o: {
+    pathname: string;
+    search: string;
+    state: string;
+    session: SessionClaims | null;
+    staleSession: SessionClaims | null;
+  },
+): Promise<void> {
+  if (o.staleSession) return identityUnavailable(req, res);
+  if (!o.session) return sendHtml(res, 401, connectSignInRequiredHtml());
+  let identity: Record<string, string> | null;
+  try {
+    const state = o.state.trim();
+    identity = state
+      ? await linkIdentity(req, o.session, { kind: "oauth_flow", id: state })
+      : portalIdentityHeaders(o.session.sub, o.session.t);
+  } catch (error) {
+    console.warn(`[portal] connector callback workspace lookup failed: ${errMessage(error)}`);
+    return sendHtml(
+      res,
+      502,
+      connectErrorHtml("We couldn't reach the connection service. Please try connecting again in a moment."),
+    );
+  }
+  if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+  const pathWithQuery = `${o.pathname}${o.search}`;
+  return proxyToUpstream(req, res, { baseUrl: CORE, path: o.pathname, search: o.search }, FORWARD_OAUTH_HEADERS, {
+    ...signedHeaders(CORE_SIGNING_SECRET, "GET", pathWithQuery),
+    ...identity,
+  });
 }
 
 async function handleConsentRedeem(
@@ -1013,6 +1054,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       { baseUrl: CORE, path: pathname, search: passthrough.forwardSearch ? url.search : "" },
       passthrough.headers,
     );
+  }
+
+  if (method === "GET" && isConnectorOAuthCallback(pathname)) {
+    return handleConnectorCallback(req, res, {
+      pathname,
+      search: url.search,
+      state: url.searchParams.get("state") ?? "",
+      session,
+      staleSession,
+    });
   }
 
   const consentBounce = (): void => {

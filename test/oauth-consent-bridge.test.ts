@@ -88,7 +88,7 @@ async function redeem(base: string, path: string, clicker?: string): Promise<Res
       ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: clicker, exp: Date.now() + 60_000 }, SECRET) }
       : {}),
   };
-  return fetch(`${base}${path}`, { headers });
+  return fetch(`${base}${path}`, { headers, redirect: "manual" });
 }
 
 async function mint(base: string, cap: string, body: Record<string, unknown>): Promise<Response> {
@@ -135,7 +135,7 @@ test("mint → intended teammate redeems → callback connects them; the link is
     );
 
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
+    const cbRes = await redeem(srv.base, cb, "U1");
     assert.equal(cbRes.status, 302);
     assert.match(cbRes.headers.get("location") ?? "", /^\/keychain\/google\?connector=google&status=connected/);
     assert.equal(exchanged, 1);
@@ -221,7 +221,7 @@ test("connecting from a channel never re-grants a previously private connector",
     assert.equal(decision.status, "authorize");
     const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`;
-    assert.equal((await fetch(`${srv.base}${cb}`, { redirect: "manual" })).status, 302);
+    assert.equal((await redeem(srv.base, cb, "U1")).status, 302);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
     assert.equal((await srv.built.keychain!.materializeStanding("channel:C9")).length, 0);
   } finally {
@@ -261,7 +261,7 @@ test("on an API-only host (no PUBLIC_WEB_URL) the callback does NOT default to t
     };
     const consent = new URL(decision.authorizeUrl);
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
+    const cbRes = await redeem(srv.base, cb, "U1");
     assert.equal(cbRes.status, 200);
     const body = (await cbRes.json()) as { ok: boolean; provider: string };
     assert.equal(body.ok, true);

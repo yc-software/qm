@@ -256,6 +256,10 @@ test("a signed-in user keeps their last known identity while core cannot answer 
     }
     const drop = await fetch(`${base}/drop/abc/form`, { headers: { cookie: sessionCookie("U-flaky") } });
     assert.equal(drop.status, 503, "routes core does not re-verify never act on a stale identity");
+    const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+      headers: { cookie: sessionCookie("U-flaky") },
+    });
+    assert.equal(cb.status, 503);
     const app = await fetch(`${base}/d/demo/`, { headers: { cookie: sessionCookie("U-flaky") } });
     assert.equal(app.status, 503);
     const impersonate = await fetch(`${base}/auth/impersonate?target=U2`, {
@@ -425,12 +429,26 @@ test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", 
   assert.equal((await fetch(`${base}/v1/webhooks`, { method: "POST" })).status, 404);
 });
 
-test("the provider callback still passes through publicly with NO session/cookie", async () => {
-  const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
+test("the provider callback requires a signed-in session and forwards a verified portal identity to core", async () => {
+  const noSession = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
+  assert.equal(noSession.status, 401);
+  assert.match(noSession.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await noSession.text(), /Sign in required/);
+  const withCap = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { "x-agent-capability": VALID_AGENT_CAPABILITY },
+    redirect: "manual",
+  });
+  assert.equal(withCap.status, 401);
+  const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { cookie: sessionCookie("U1"), "x-portal-identity": "spoofed" },
+    redirect: "manual",
+  });
   assert.equal(cb.status, 200);
-  const cbb = (await cb.json()) as { url: string; cookie: string | null };
+  const cbb = (await cb.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
   assert.equal(cbb.url, "/v1/connectors/oauth/google/callback?code=c&state=s");
   assert.equal(cbb.cookie, null);
+  assert.equal(principalOf(cbb.headers["x-portal-identity"]), "U1");
+  assert.ok(cbb.headers["x-timestamp"] && cbb.headers["x-signature"]);
 });
 
 test("the legacy /v1 browser-leg aliases are gone: the portal no longer serves them, /v1 stays private", async () => {

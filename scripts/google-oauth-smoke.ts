@@ -192,9 +192,15 @@ try {
   const state = authorize.searchParams.get("state");
   if (!state) throw new Error("Google consent URL is missing state");
 
-  const forged = await fetch(
+  const unauth = await fetch(
     `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,
     { redirect: "manual" },
+  );
+  if (unauth.status !== 401)
+    throw new Error(`web callback route did not refuse unauthenticated callback (HTTP ${unauth.status})`);
+  const forged = await fetch(
+    `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,
+    { headers: identity, redirect: "manual" },
   );
   if (forged.status !== 400)
     throw new Error(`web callback route did not forward/reject forged callback as expected (HTTP ${forged.status})`);

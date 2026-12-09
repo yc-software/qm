@@ -10,6 +10,7 @@ import { createServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import {
   PROVIDERS,
   createSecretClientResolver,
@@ -36,6 +37,15 @@ function sign(method: string, pathWithQuery: string, body = ""): Record<string, 
   };
 }
 
+async function signAs(pathWithQuery: string, principalId?: string): Promise<Record<string, string>> {
+  return {
+    ...sign("GET", pathWithQuery),
+    ...(principalId
+      ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: principalId, exp: Date.now() + 60_000 }, SECRET) }
+      : {}),
+  };
+}
+
 function start(
   fetchImpl: FetchLike,
   opts: { oauthEnv?: NodeJS.ProcessEnv } = {},
@@ -57,7 +67,7 @@ function start(
   return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test("OAuth start, unsigned callback, status, and revoke are principal-bound", async () => {
+test("OAuth start, signed-in callback, status, and revoke are principal-bound", async () => {
   let exchanged = false;
   const fetchImpl: FetchLike = async (url, init) => {
     exchanged = true;
@@ -85,10 +95,23 @@ test("OAuth start, unsigned callback, status, and revoke are principal-bound", a
     assert.equal(consent.searchParams.get("client_id"), "gid");
 
     const callbackPath = `/v1/connectors/oauth/google/callback?code=code-123&state=${encodeURIComponent(state)}`;
-    const callbackRes = await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" });
+    assert.equal((await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" })).status, 401);
+    const noIdentity = await fetch(`${srv.base}${callbackPath}`, {
+      headers: await signAs(callbackPath),
+      redirect: "manual",
+    });
+    assert.equal(noIdentity.status, 401);
+    assert.match(noIdentity.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(await noIdentity.text(), /Sign in required/);
+    assert.equal(exchanged, false);
+
+    const callbackRes = await fetch(`${srv.base}${callbackPath}`, {
+      headers: await signAs(callbackPath, "U1"),
+      redirect: "manual",
+    });
     assert.equal(callbackRes.headers.get("location"), "/keychain/google?connector=google&status=connected");
     assert.equal(exchanged, true);
-    const replay = await fetch(`${srv.base}${callbackPath}`);
+    const replay = await fetch(`${srv.base}${callbackPath}`, { headers: await signAs(callbackPath, "U1") });
     assert.equal(replay.status, 400);
     assert.match(((await replay.json()) as { message: string }).message, /already used|invalid OAuth state/);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
@@ -171,14 +194,87 @@ test("OAuth status reports expired non-refreshable connectors as reconnect-neede
   }
 });
 
-test("OAuth callback rejects forged state even without source-auth", async () => {
+test("OAuth callback rejects forged state and provider mismatch, and refuses unauthenticated calls", async () => {
   const srv = start(async () => {
     throw new Error("must not exchange forged state");
   });
   try {
-    const res = await fetch(`${srv.base}/v1/connectors/oauth/google/callback?code=abc&state=forged`);
+    const forgedPath = "/v1/connectors/oauth/google/callback?code=abc&state=forged";
+    assert.equal((await fetch(`${srv.base}${forgedPath}`)).status, 401);
+    const res = await fetch(`${srv.base}${forgedPath}`, { headers: await signAs(forgedPath, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /oauth_callback_failed/);
+
+    const redirectUri = `${srv.base}/v1/connectors/oauth/google/callback`;
+    const startPath = `/v1/connectors/oauth/google/start?principalId=U1&redirectUri=${encodeURIComponent(redirectUri)}`;
+    const { authorizeUrl } = (await (
+      await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) })
+    ).json()) as {
+      authorizeUrl: string;
+    };
+    const state = new URL(authorizeUrl).searchParams.get("state")!;
+    const wrongProvider = `/v1/connectors/oauth/github/callback?code=abc&state=${encodeURIComponent(state)}`;
+    const mismatch = await fetch(`${srv.base}${wrongProvider}`, { headers: await signAs(wrongProvider, "U1") });
+    assert.equal(mismatch.status, 400);
+    assert.match(await mismatch.text(), /OAuth provider mismatch/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("OAuth callback refuses a different or impersonated signed-in identity without saving tokens", async () => {
+  let exchanged = false;
+  const srv = start(async () => {
+    exchanged = true;
+    return { ok: true, status: 200, json: async () => ({ access_token: "leaked", expires_in: 3600 }) };
+  });
+  try {
+    const startForU1 = async () => {
+      const redirectUri = `${srv.base}/v1/connectors/oauth/google/callback`;
+      const startPath = `/v1/connectors/oauth/google/start?principalId=U1&redirectUri=${encodeURIComponent(redirectUri)}`;
+      const { authorizeUrl } = (await (
+        await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) })
+      ).json()) as { authorizeUrl: string };
+      return `/v1/connectors/oauth/google/callback?code=victim-code&state=${encodeURIComponent(new URL(authorizeUrl).searchParams.get("state")!)}`;
+    };
+
+    const viaPortal = await startForU1();
+    const refused = await fetch(`${srv.base}${viaPortal}`, {
+      headers: await signAs(viaPortal, "U2"),
+      redirect: "manual",
+    });
+    assert.equal(refused.status, 403);
+    assert.match(refused.headers.get("content-type") ?? "", /text\/html/);
+    const html = await refused.text();
+    assert.match(html, /started by someone else/);
+    assert.match(html, /No tokens were saved/);
+
+    const viaCookie = await startForU1();
+    const cookieRefused = await fetch(`${srv.base}${viaCookie}`, {
+      headers: { cookie: browserSessionCookie("U2") },
+      redirect: "manual",
+    });
+    assert.equal(cookieRefused.status, 403);
+    assert.match(cookieRefused.headers.get("content-type") ?? "", /text\/html/);
+
+    const viaImp = await startForU1();
+    const impRefused = await fetch(`${srv.base}${viaImp}`, {
+      headers: {
+        ...sign("GET", viaImp),
+        [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity(
+          { p: "U1", imp: "U-admin", exp: Date.now() + 60_000 },
+          SECRET,
+        ),
+      },
+      redirect: "manual",
+    });
+    assert.equal(impRefused.status, 403);
+    assert.match(impRefused.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(await impRefused.text(), /impersonating/);
+
+    assert.equal(exchanged, false);
+    assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), null);
+    assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U2"), null);
   } finally {
     await srv.close();
   }
@@ -237,12 +333,18 @@ test("authorize state stays inside the tightest provider limit and still carries
     assert.ok(consent.searchParams.get("code_challenge"));
 
     const callbackPath = `/v1/connectors/oauth/x/callback?code=code-x&state=${encodeURIComponent(state)}`;
-    const cb = await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" });
+    const cb = await fetch(`${srv.base}${callbackPath}`, {
+      headers: await signAs(callbackPath, "person@acme-corp.com"),
+      redirect: "manual",
+    });
     assert.equal(cb.status, 302, await cb.text());
     assert.equal(cb.headers.get("location"), "/keychain?connector=x&status=connected");
     assert.match(body, /code_verifier=/);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("api.x.com", "person@acme-corp.com"), "at-x");
-    const replayed = await fetch(`${srv.base}${callbackPath}`, { redirect: "manual" });
+    const replayed = await fetch(`${srv.base}${callbackPath}`, {
+      headers: await signAs(callbackPath, "person@acme-corp.com"),
+      redirect: "manual",
+    });
     assert.equal(replayed.status, 400, "the state is single-use");
   } finally {
     await srv.close();
@@ -332,7 +434,7 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
       const state = consent.searchParams.get("state")!;
       const done = await fetch(
         `${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`,
-        { redirect: "manual" },
+        { headers: { cookie: browserSessionCookie("U1") }, redirect: "manual" },
       );
       assert.equal(done.headers.get("location"), landed);
     }
