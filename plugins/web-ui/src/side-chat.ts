@@ -41,8 +41,8 @@ const EASE = { id: "side-chat-ease", duration: 400, easing: "cubic-bezier(0.32, 
 
 const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-function workingLine(since?: number) {
-  return html`<div class="side-chat-working work-head">
+function workingLine(since?: number, role?: "status") {
+  return html`<div class="side-chat-working work-head" role=${role ?? nothing}>
     ${workingMark()}${sheenLabel("Working", true)}${
       since === undefined
         ? nothing
@@ -309,7 +309,8 @@ export function createSideChatController(ctx: ConvCtx) {
   };
 
   function settle(working: boolean) {
-    const next = working && !conversation?.activePendingApprovals().length;
+    const sent = waiting || Boolean(conversation?.state.pendingSend);
+    const next = working && sent && !conversation?.activePendingApprovals().length;
     if (next === waiting) return;
     const host = panelHost();
     const panel = host?.closest<HTMLElement>(".side-chat-panel");
@@ -817,6 +818,7 @@ export function createSideChatController(ctx: ConvCtx) {
                   aria-label=${maximized ? "Collapse side chat" : "Expand side chat"}
                   @click=${() => {
                     maximized = !maximized;
+                    painted = 0;
                     redraw();
                   }}
                 >
@@ -882,7 +884,7 @@ export function createSideChatController(ctx: ConvCtx) {
                   : nothing
               }
               <div class="side-chat-conversation" ?hidden=${pendingQuote !== null} ${ref(watchPanelSize)}></div>
-              ${waiting && !maximized ? workingLine() : nothing}
+              ${waiting && !maximized ? workingLine(undefined, "status") : nothing}
             </aside>`
           : nothing
       }`;

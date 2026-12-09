@@ -49,7 +49,20 @@
 .side-chat-panel:not(.maximized) > .side-chat-conversation {
   align-self: start;
 }
-.side-chat-panel.waiting :is(.assistant-row.streaming, .live-work-status, .chat-bottom-dock) {
+.side-chat-panel.waiting
+  > .side-chat-conversation
+  > .custom-chat
+  > .side-chat-layout
+  > .custom-chat-shell
+  > .chat-bottom-dock,
+.side-chat-panel.waiting
+  > .side-chat-conversation
+  > .custom-chat
+  > .side-chat-layout
+  > .custom-chat-shell
+  > .chat-scroll
+  > .message-stack
+  > :is(.assistant-row.streaming, .live-work-status) {
   display: none;
 }
 .side-chat-header {

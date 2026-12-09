@@ -71,6 +71,7 @@ test("a sent side-chat comment stays a quiet comment until the reply arrives", a
       result: { status: "ok", reply: "Restarts lose memory." },
     };
     await until(() => !panel().classList.contains("waiting"));
+    await until(() => document.activeElement === panel().querySelector("textarea"));
     await until(() =>
       [...panel().querySelectorAll<Element & { content?: string }>("qm-markdown")].some((reply) =>
         reply.content?.includes("Restarts lose memory."),

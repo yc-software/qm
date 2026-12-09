@@ -95,18 +95,13 @@ test("a side chat shows as working while its turn is sent or running, collapsed 
     assert.doesNotMatch(collapsed()!.textContent ?? "", /No reply|Loading/, "a running side chat shows its work");
     collapsed()!.querySelector<HTMLElement>(".side-chat-working")!.click();
     await until(() => panel()?.textContent?.includes("Why?") === true);
-    await until(() => panel()!.classList.contains("waiting"));
-    assert.match(panel()!.querySelector(":scope > .side-chat-working")!.textContent!, /Working/);
-    panel()!.querySelector<HTMLButtonElement>('[aria-label="Expand side chat"]')!.click();
-    assert.equal(panel()!.classList.contains("waiting"), false, "the expanded view shows the live turn");
     const head = () => panel()?.querySelector("summary.work-head")?.textContent ?? "";
     for (let i = 0; i < 20; i++) {
       assert.doesNotMatch(panel()!.textContent ?? "", /Worked/, "a running turn must not render as finished");
       assert.match(head(), /Reproduce the import error[\s\S]*3m/, "the running step and its elapsed time show");
+      assert.equal(panel()!.classList.contains("waiting"), false, "an opened running turn is not folded away");
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    panel()!.querySelector<HTMLButtonElement>('[aria-label="Collapse side chat"]')!.click();
-    assert.ok(panel()!.classList.contains("waiting"));
     releaseRun();
     escape();
     const lists = () => h.requests.filter((path) => path === "/api/sessions/source/side-chats").length;
