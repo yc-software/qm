@@ -44,7 +44,11 @@ fn hw_capture(id: u32) -> Option<CGImage> {
     let main_sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"SLSMainConnectionID".as_ptr()) };
     let cap_sym = unsafe {
         let p = libc::dlsym(libc::RTLD_DEFAULT, c"SLSHWCaptureWindowList".as_ptr());
-        if p.is_null() { libc::dlsym(libc::RTLD_DEFAULT, c"CGSHWCaptureWindowList".as_ptr()) } else { p }
+        if p.is_null() {
+            libc::dlsym(libc::RTLD_DEFAULT, c"CGSHWCaptureWindowList".as_ptr())
+        } else {
+            p
+        }
     };
     if main_sym.is_null() || cap_sym.is_null() {
         return None;
@@ -123,7 +127,9 @@ fn plan(content: &SCShareableContent, id: u32, above: &[u32], panels: &[u32], fr
     let target = windows.iter().find(|w| unsafe { w.windowID() } == id).ok_or("The window is not available to capture.")?;
     if !unsafe { target.isOnScreen() } {
         let Some(image) = hw_capture(id) else {
-            return Err("The window is not visible on the current Space and off-Space capture is unavailable; show it before capturing.".into());
+            return Err(
+                "The window is not visible on the current Space and off-Space capture is unavailable; show it before capturing.".into()
+            );
         };
         tx.send(Ok(Part::Plan { area: frame, pieces: 1 })).map_err(|e| e.to_string())?;
         tx.send(Ok(Part::Piece(Piece { image, at: frame }))).map_err(|e| e.to_string())?;
