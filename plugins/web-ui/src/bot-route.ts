@@ -18,7 +18,7 @@ interface BotRoute {
   button(): TemplateResult;
   notice(): TemplateResult | typeof nothing;
   reset(): void;
-  restore(): void;
+  keep(botId: string): void;
 }
 
 const keepFocus = (e: Event): void => e.preventDefault();
@@ -30,10 +30,6 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   let nominated: string | null = null;
   let chosen: string | null | undefined;
   let declined: string | null = null;
-  let lastChoice: { chosen: string | null | undefined; declined: string | null } = {
-    chosen: undefined,
-    declined: null,
-  };
   let switchedOff = false;
   let inflight: AbortController | undefined;
 
@@ -195,13 +191,12 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     },
     reset() {
       stop();
-      lastChoice = { chosen, declined };
       chosen = undefined;
       declined = null;
       switchedOff = false;
     },
-    restore() {
-      ({ chosen, declined } = lastChoice);
+    keep(botId) {
+      if (chosen === undefined && declined === null) chosen = botId;
     },
   };
 }

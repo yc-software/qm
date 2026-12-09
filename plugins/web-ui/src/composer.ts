@@ -1639,7 +1639,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);
-    botRoute.restore();
   }
 
   async function enqueueTurn(
@@ -1944,7 +1943,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
-      if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
+      if (agent !== ctx.chat.state.agent) return;
+      botRoute.keep(bot.id);
+      ctx.chat.drawActiveChat(agent);
     }
   }
 
