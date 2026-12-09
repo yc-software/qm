@@ -1201,6 +1201,7 @@ class PaneTab implements ITabRenderer {
     const background = paneBackground(panel);
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
+    const extra = paneHeaderExtra(paneSession(panel)?.id);
     render(
       html`
         ${working ? workingMark() : nothing}
@@ -1229,7 +1230,7 @@ class PaneTab implements ITabRenderer {
             : nothing
         }
         <span class="split-pane-title-text" dir="auto">${title}</span>
-        ${paneHeaderExtra(paneSession(panel)?.id) ?? sessionPersonaChip(paneSession(panel))}
+        ${extra ? html`<span class="split-tab-extra">${extra}</span>` : sessionPersonaChip(paneSession(panel))}
         ${paneSession(panel)?.fireAndForget ? fireAndForgetMark() : nothing}
         ${
           background
