@@ -1962,8 +1962,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
         const personAuthority = carriesPersonAuthority(runtimeClaims);
-        const listTurnMcpTools = (listing = listConnectorTools()) =>
-          mcpSource ? listing : connectorTurn ? context.mcpTools(personAuthority, listing) : undefined;
+        const listTurnMcpTools = (listing = listConnectorTools()) => {
+          if (mcpSource) return listing;
+          return connectorTurn ? context.mcpTools(personAuthority, listing) : undefined;
+        };
         const turnMcpTools = listTurnMcpTools(mcpToolsReady);
         const baseTools = createToolContext({
           tenant,

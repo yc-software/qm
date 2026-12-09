@@ -1357,17 +1357,19 @@ export function buildApp(
     config.brokerCredentials ?? [],
   );
   const genericChat = config.genericChat;
+  const boundConnectorOrganization = () =>
+    genericChat && sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
   const mcpToolService = createMcpToolService({
     servers: mcpServers,
     audit: auditLog,
     ...(genericChat
       ? {
           organizationBearer: async () => {
-            const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
+            const org = await boundConnectorOrganization();
             return org && genericChatOrganizationBearer(genericChat.secret, org);
           },
           organizationSourceBearer: async ({ account, chatId, messageId }) => {
-            const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
+            const org = await boundConnectorOrganization();
             const sourceAccount = parseGenericChatAccount(account);
             if (!org) throw new Error("Scoped connector requires an organization linked to this workspace");
             if (sourceAccount?.id !== org)
