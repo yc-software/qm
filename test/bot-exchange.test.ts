@@ -1307,6 +1307,15 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     },
   );
   assert.match(removedErr, /Only internal conversations|Only current room members/i);
+  await built.sessions.addParticipants([subParent.id], [CAROL]);
+  const kr = [
+    { scopeId: ps(BOB), role: "owner" as const },
+    { scopeId: ps(CAROL), role: "read" as const },
+  ];
+  ok(await personas.setAccess(BOB, teamBot.id, kr));
+  const askK = async (c: any) => (await c("bots", { action: "ask", bot: teamBot.id, question: "After kick?" })).text;
+  const { out: kickedAsk } = await runBot(boardReq(CAROL, "k", { conversation: dm(CAROL, "k") }), askK);
+  assert.match(kickedAsk, /doesn't have an owner-only pinned chat yet/);
 
   const ac = new AbortController();
   ac.abort();

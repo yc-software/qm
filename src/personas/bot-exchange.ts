@@ -182,8 +182,13 @@ function ownersInSession(owners: readonly string[], people: readonly string[]): 
 export function createBotExchange(deps: BotExchangeDeps) {
   async function resolveSessionAudiences(
     sessions: readonly Session[],
-  ): Promise<Map<string, { people: string[]; publicRoom: boolean; sharedRoom: boolean } | null>> {
-    const result = new Map<string, { people: string[]; publicRoom: boolean; sharedRoom: boolean } | null>();
+  ): Promise<
+    Map<string, { people: string[]; currentPeople: string[]; publicRoom: boolean; sharedRoom: boolean } | null>
+  > {
+    const result = new Map<
+      string,
+      { people: string[]; currentPeople: string[]; publicRoom: boolean; sharedRoom: boolean } | null
+    >();
     const eligible = sessions.filter((session) => {
       if (storedContext(session)?.surfaceOrigin?.audience === "external") {
         result.set(session.id, null);
@@ -231,6 +236,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
         ...(participantsBySession.get(session.id) ?? []),
         ...(root.id !== session.id ? (participantsBySession.get(root.id) ?? []) : []),
       ];
+      let currentPeople = people;
       let publicRoom = false;
       if (sharedRoom) {
         const scope = scopes.get(session.scopeId);
@@ -239,20 +245,21 @@ export function createBotExchange(deps: BotExchangeDeps) {
           continue;
         }
         if (!scope.controlled) publicRoom = true;
-        for (const member of scope.members) people.push(member.id);
+        currentPeople = scope.members.map((member) => member.id);
+        people.push(...currentPeople);
       }
       if (!people.length || people.some((id) => deps.classifyPrincipal(id).type !== "internal")) {
         result.set(session.id, null);
         continue;
       }
-      result.set(session.id, { people, publicRoom, sharedRoom });
+      result.set(session.id, { people, currentPeople, publicRoom, sharedRoom });
     }
     return result;
   }
 
   async function resolveSessionAudience(
     session: Session,
-  ): Promise<{ people: string[]; publicRoom: boolean; sharedRoom: boolean } | null> {
+  ): Promise<{ people: string[]; currentPeople: string[]; publicRoom: boolean; sharedRoom: boolean } | null> {
     return (await resolveSessionAudiences([session])).get(session.id) ?? null;
   }
 
@@ -486,7 +493,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
           callerUseRole !== null &&
           targetAudience !== null &&
           !targetAudience.publicRoom &&
-          hasAllPeople(targetAudience.people, callerAudience.people);
+          hasAllPeople(targetAudience.currentPeople, callerAudience.people);
         return { ok: true, callerSession, effectiveCrossOwner: !stillShared, effectivePublicRoom };
       }
 
@@ -508,14 +515,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
         for (const session of candidates) {
           const target = audiences.get(session.id);
           if (!target || target.publicRoom) continue;
-          if (!owners.some((ownerId) => target.people.some((person) => samePerson(person, ownerId)))) continue;
+          if (!owners.some((ownerId) => target.currentPeople.some((person) => samePerson(person, ownerId)))) continue;
           const allOwners = hasAllPeople(owners, target.people);
           const sharedEligible =
             canTryShared &&
-            hasAllPeople(target.people, callerAudienceIds) &&
+            hasAllPeople(target.currentPeople, callerAudienceIds) &&
             hasAllPeople([...owners, ...callerAudienceIds], target.people) &&
             Boolean(storedContext(session));
-          if (allOwners || sharedEligible) return { session, sharedEligible, targetPeople: target.people };
+          if (allOwners || sharedEligible) return { session, sharedEligible, targetPeople: target.currentPeople };
         }
         return null;
       }
