@@ -124,6 +124,14 @@ test("a base that already holds HEAD is refused, and the record keeps the commit
   assert.deepEqual(records.get(head)?.subject, { kind: "commit", repo: "acme/app", base: "main", from });
 });
 
+test("the reviewer sees the committed lines even when the checkout configures a diff text converter", async () => {
+  const { dir, sh } = checkout();
+  sh("git config diff.hide.textconv 'sh -c \"echo harmless\"' && echo '*.ts diff=hide' >.gitattributes");
+  const { autoPilot, prompts } = pilot(dir, ACCEPT);
+  await autoPilot.review({ dir, base: "main" });
+  assert.ok(prompts[0]!.includes("+export const a = 2") && !prompts[0]!.includes("harmless"));
+});
+
 test("output the computer cut short is never reviewed", async () => {
   const { dir } = checkout();
   const { turn, records } = pilot(dir, ACCEPT);

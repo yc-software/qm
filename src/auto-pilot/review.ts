@@ -184,7 +184,7 @@ export async function readCheckout(run: Run, dir: string, base?: string): Promis
     section("raw"),
     `${git} diff --raw -z --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
     section(base ? `git diff ${base}...HEAD` : "git diff of every tracked file at HEAD (no base, so the whole tree)"),
-    `${git} diff --find-renames ${start} ${sha} || exit`,
+    `${git} diff --find-renames --no-ext-diff --no-textconv ${start} ${sha} || exit`,
     each(
       `{ ${git} ls-tree --name-only ${sha} -- AGENTS.md CLAUDE.md && ${git} diff --name-only --diff-filter=d --find-renames ${start} ${sha}; } | sort -u`,
       sha,
