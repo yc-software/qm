@@ -29,6 +29,7 @@ interface Reading {
   text: string | null;
   source: { etag: string; bom: string; save: (text: string, etag: string) => Promise<string> } | null;
   draft: (() => string) | null;
+  saved: () => boolean;
   changed: boolean;
   saving: boolean;
   stale: boolean;
@@ -42,6 +43,7 @@ const unread = (): Reading => ({
   text: null,
   source: null,
   draft: null,
+  saved: () => false,
   changed: false,
   saving: false,
   stale: false,
@@ -325,9 +327,8 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       baseMime(file.mimetype),
       draft === null
         ? undefined
-        : (edited, differs) => {
-            reading.draft = edited;
-            const changed = differs || reading.text !== opened;
+        : (edited, changed, saved) => {
+            Object.assign(reading, { draft: edited, saved });
             if (reading.changed === changed) return;
             reading.changed = changed;
             draw();
@@ -340,7 +341,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   const save = async (): Promise<void> => {
     const file = files[index]!;
     const live = request.signal;
-    const { draft: edited, source } = reading;
+    const { draft: edited, saved, source } = reading;
     if (!edited || !reading.changed || !source || reading.saving || reading.stale) return;
     const draft = edited();
     Object.assign(reading, { saving: true, error: "" });
@@ -362,7 +363,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     }
     reading.saving = false;
     if (reading.draft === edited) Object.assign(reading, { draft: null, changed: false });
-    else if (reading.draft) reading.changed = reading.draft() !== draft;
+    else if (reading.draft) reading.changed = saved();
     try {
       Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
       if (live.aborted) return;

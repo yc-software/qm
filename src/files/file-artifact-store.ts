@@ -107,6 +107,7 @@ export interface FileArtifactStore {
     data: ByteSource,
     maxBytes: number,
     editedBy: string,
+    impersonatedBy?: string,
   ): Promise<FileArtifact | null>;
 
   delete(id: string): Promise<void>;

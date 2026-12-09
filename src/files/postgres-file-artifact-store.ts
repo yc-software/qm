@@ -3,6 +3,7 @@ import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
 import type { DurableByteStore } from "./durable-byte-store.ts";
+import { completePublishedUpload } from "./file-upload-store.ts";
 import {
   FileArtifactDeletedError,
   clampLimit,
@@ -235,7 +236,7 @@ export function createPostgresFileArtifactStore(
       );
     },
 
-    async replaceContent(tenant, held, data, maxBytes, editedBy) {
+    async replaceContent(tenant, held, data, maxBytes, editedBy, impersonatedBy) {
       const { blobKey, sizeBytes, sha256 } = await byteStore.put(data, { maxBytes });
       const rows = await forTenant(tenant).q(
         `WITH edited AS (
@@ -243,15 +244,24 @@ export function createPostgresFileArtifactStore(
             WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 AND owner_scope_id = $8
            RETURNING *
          ), audited AS (
-           INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label)
-           SELECT tenant_id, updated_at, $9, 'file.edit', path, COALESCE(created_in_scope, owner_scope_id) FROM edited
+           INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label, impersonated_by)
+           SELECT tenant_id, updated_at, $9, 'file.edit', path, COALESCE(created_in_scope, owner_scope_id), $10 FROM edited
          ), published AS (
-           UPDATE file_uploads u SET state = 'complete' FROM edited e
-            WHERE u.tenant_id = e.tenant_id AND u.id = e.id AND u.state = 'completing'
-              AND $7 = 'files/uploads/' || e.id AND u.actor_id = e.created_by AND u.data->>'scopeId' = e.owner_scope_id
+           ${completePublishedUpload("edited", "$7")}
          )
          SELECT * FROM edited`,
-        [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, held.ownerScopeId, editedBy],
+        [
+          tenant.id,
+          held.id,
+          blobKey,
+          sha256,
+          sizeBytes,
+          Date.now(),
+          held.blobKey,
+          held.ownerScopeId,
+          editedBy,
+          impersonatedBy ?? null,
+        ],
       );
       return rows[0] ? rowToArtifact(rows[0]) : null;
     },

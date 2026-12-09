@@ -41,6 +41,13 @@ export class FileUploadError extends Error {
   }
 }
 
+export const UPLOAD_BLOB_PREFIX = "files/uploads/";
+export const uploadBlobKey = (id: string): string => UPLOAD_BLOB_PREFIX + id;
+export const completePublishedUpload = (editedFiles: string, heldBlobKey: string): string =>
+  `UPDATE file_uploads u SET state = 'complete' FROM ${editedFiles} f
+    WHERE u.tenant_id = f.tenant_id AND u.id = f.id AND u.state = 'completing'
+      AND ${heldBlobKey} = '${UPLOAD_BLOB_PREFIX}' || f.id AND u.actor_id = f.created_by AND u.data->>'scopeId' = f.owner_scope_id`;
+
 export const MAX_ACTIVE_UPLOADS = 4;
 const MAX_ACTIVE_UPLOAD_BYTES = 500 * 1024 ** 3;
 const HOLDS_QUOTA =

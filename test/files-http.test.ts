@@ -357,7 +357,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     data: AsyncIterable<Uint8Array> = chunks(Buffer.from("# new")),
     roleDuringUpload = botRoles[who],
   ) => {
-    const save = await app.editFileForViewer(tenant, file!.id, who, etag);
+    const save = await app.editFileForViewer(tenant, file!.id, who, etag, "U9");
     const role = botRoles[who];
     Object.assign(botRoles, { [who]: roleDuringUpload });
     const result = typeof save === "string" ? save : await save(data);
@@ -370,7 +370,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   assert.equal("etag" in (await app.fileForViewer(tenant, file!.id, "U1", false))!, false);
   assert.deepEqual([await edit("U2"), await edit("U3")], ["forbidden", "not_found"]);
   roleReads.length = 0;
-  const edited = await edit("U1");
+  const edited = await edit("U1", `W/${opened.etag}`);
   assert.ok(typeof edited !== "string" && edited.etag !== opened.etag);
   assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1", "U1"]]);
   assert.deepEqual([edited.file.sizeBytes, (await listed("U2")).sizeBytes, await edit("U1")], [5, 5, "stale"]);
@@ -380,8 +380,9 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
       event.action,
       event.principalId,
       event.scopeLabel,
+      event.impersonatedBy,
     ]),
-    [["file.edit", "U1", bot]],
+    [["file.edit", "U1", bot, "U9"]],
   );
   const moved = await edit(
     "U1",

@@ -18,7 +18,13 @@ import {
   type FileArtifact,
   type FileArtifactStore,
 } from "./file-artifact-store.ts";
-import { FileUploadError, type FileUpload, type FileUploadStore } from "./file-upload-store.ts";
+import {
+  FileUploadError,
+  UPLOAD_BLOB_PREFIX,
+  uploadBlobKey,
+  type FileUpload,
+  type FileUploadStore,
+} from "./file-upload-store.ts";
 import { safeAttachmentName, mimeFromName } from "../core/attachments.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -75,7 +81,7 @@ export function createDirectFileUploads(options: {
   const { store, files } = options;
   const target = (row: FileUpload) => ({
     Bucket: options.bucket,
-    Key: `${options.prefix ?? ""}files/uploads/${row.id}`,
+    Key: `${options.prefix ?? ""}${uploadBlobKey(row.id)}`,
   });
   async function requireRow(id: string): Promise<FileUpload> {
     const row = await store.get(id);
@@ -231,7 +237,7 @@ export function createDirectFileUploads(options: {
         const artifact = await files.get(id, { includeDisabled: true });
         if (!artifact) throw new FileUploadError("published file was deleted", 410);
         if (
-          artifact.blobKey !== `files/uploads/${id}` ||
+          artifact.blobKey !== uploadBlobKey(id) ||
           artifact.ownerScopeId !== row.scopeId ||
           artifact.createdBy !== row.actorId
         )
@@ -290,7 +296,7 @@ export function createDirectFileUploads(options: {
           name: row.name,
           path: artifactPath(id, row.name),
           mimetype: row.mimetype,
-          blobKey: `files/uploads/${id}`,
+          blobKey: uploadBlobKey(id),
           sizeBytes: row.sizeBytes,
           sha256: null,
           direction: "out",
@@ -303,7 +309,7 @@ export function createDirectFileUploads(options: {
         throw new FileUploadError("published file was deleted", 410);
       }
       if (
-        artifact.blobKey !== `files/uploads/${id}` ||
+        artifact.blobKey !== uploadBlobKey(id) ||
         artifact.ownerScopeId !== row.scopeId ||
         artifact.createdBy !== row.actorId
       )
@@ -346,7 +352,7 @@ export function createDirectFileUploads(options: {
         const page = (await client.send(
           new ListMultipartUploadsCommand({
             Bucket: options.bucket,
-            Prefix: `${options.prefix ?? ""}files/uploads/`,
+            Prefix: `${options.prefix ?? ""}${UPLOAD_BLOB_PREFIX}`,
             MaxUploads: 100,
             ...(keyMarker ? { KeyMarker: keyMarker } : {}),
             ...(uploadMarker ? { UploadIdMarker: uploadMarker } : {}),
@@ -365,7 +371,7 @@ export function createDirectFileUploads(options: {
             upload.Initiated.getTime() > now() - UPLOAD_TTL_MS
           )
             continue;
-          const id = upload.Key.slice(`${options.prefix ?? ""}files/uploads/`.length);
+          const id = upload.Key.slice(`${options.prefix ?? ""}${UPLOAD_BLOB_PREFIX}`.length);
           if (!/^[0-9a-f]{32}$/.test(id)) continue;
           const held = await claimThenBind(
             () => store.claimById(id),

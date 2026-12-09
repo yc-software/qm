@@ -860,19 +860,27 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
-    async editFileForViewer(tenant, id, principalId, ifMatch) {
+    async editFileForViewer(tenant, id, principalId, ifMatch, impersonatedBy) {
+      const opened = ifMatch.startsWith("W/") ? ifMatch.slice(2) : ifMatch;
       const admit = async () => {
         const held = await artifactForEditor(tenant, id, principalId);
         if (!held?.art.blobKey) return "not_found";
         if (!held.editable) return "forbidden";
-        return fileEtag(held.art) === ifMatch ? held.art : "stale";
+        return fileEtag(held.art) === opened ? held.art : "stale";
       };
       const admitted = await admit();
       if (typeof admitted === "string") return admitted;
       return async (data) => {
         const art = await admit();
         if (typeof art === "string") return art;
-        const edited = await deps.files.replaceContent(tenant, art, data, MAX_ATTACHMENT_BYTES, principalId);
+        const edited = await deps.files.replaceContent(
+          tenant,
+          art,
+          data,
+          MAX_ATTACHMENT_BYTES,
+          principalId,
+          impersonatedBy,
+        );
         if (!edited) return "stale";
         return { file: toFileItem(edited, { withEtag: true }), etag: fileEtag(edited) };
       };

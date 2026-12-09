@@ -560,6 +560,7 @@ export interface App {
     id: string,
     principalId: string,
     ifMatch: string,
+    impersonatedBy?: string,
   ): Promise<
     | FileEditRefusal
     | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | FileEditRefusal>)

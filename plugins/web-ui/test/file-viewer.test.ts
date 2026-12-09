@@ -63,7 +63,7 @@ test("an editable text file saves its edit with the byte order mark and line end
     Object.assign(dom.window, {
       requestAnimationFrame: () => 0,
       cancelAnimationFrame: () => undefined,
-      confirm: () => Boolean(++asked),
+      confirm: () => ++asked !== 2,
     });
     let asked = 0;
     const saved: string[][] = [];
@@ -112,9 +112,12 @@ test("an editable text file saves its edit with the byte order mark and line end
     assert.deepEqual([dialog.getAttribute("aria-label"), asked, button("Next")], ["plan.csv", 1, undefined]);
     finish();
     await until(() => asked === 2);
+    editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
+    await until(() => button("Save")!.disabled);
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight" }));
     for (const name of ["latin.csv", "fixed.csv"]) {
       await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
-      assert.deepEqual(saved, [["\ufeffa,1\r\nb,2\r\n", '"v1"']]);
+      assert.deepEqual([saved, asked], [[["\ufeffa,1\r\nb,2\r\n", '"v1"']], 2]);
       assert.equal(button("Edit"), undefined);
       if (name === "latin.csv") button("Next")!.click();
     }
