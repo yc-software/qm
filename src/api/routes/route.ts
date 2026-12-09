@@ -1,6 +1,7 @@
 import type { UpgradeTarget } from "../../../plugins/chassis/src/websocket-relay.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readCookie } from "../../../plugins/portal/src/session.ts";
+import { hasPersonalToken } from "../../auth/personal-access-token.ts";
 import { CAPABILITY_HEADER } from "../contract.ts";
 import { compilePath, findRoute } from "../../../plugins/chassis/src/router.ts";
 
@@ -98,6 +99,6 @@ export function usesBrowserSession(req: IncomingMessage, route: Pick<Route, "bro
     route?.browser !== undefined &&
     req.headers[CAPABILITY_HEADER] === undefined &&
     req.headers["x-signature"] === undefined &&
-    readCookie(req.headers.cookie, "portal_session") !== null
+    (hasPersonalToken(req) || readCookie(req.headers.cookie, "portal_session") !== null)
   );
 }

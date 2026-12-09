@@ -23,6 +23,7 @@ import { runEventRoutes } from "./run-events.ts";
 import { turnRoutes } from "./turns.ts";
 import { webTurnRoutes } from "./web-turns.ts";
 import { webEventRoutes } from "./web-events.ts";
+import { personalTokenRoutes } from "./personal-tokens.ts";
 import { webMeRoutes } from "./web-me.ts";
 import { pushDeviceRoutes } from "./push-devices.ts";
 import { voiceRoutes } from "./voice.ts";
@@ -137,6 +138,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...webTurnRoutes,
   ...webEventRoutes,
   ...webMeRoutes,
+  ...personalTokenRoutes,
   ...pushDeviceRoutes,
   ...voiceRoutes,
   ...meetingRoutes,

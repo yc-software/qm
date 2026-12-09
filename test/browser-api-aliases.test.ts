@@ -209,7 +209,14 @@ test("the public front door hands every browser request to core in-process", asy
     PORTAL_IDENTITY_SECRET: PORTAL_IDENTITY,
   });
   const qm = await startQm(
-    testConfig({ port, publicPort, publicWebUrl, signingSecret: SIGNING, portalIdentitySecret: PORTAL_IDENTITY }),
+    testConfig({
+      port,
+      publicPort,
+      publicWebUrl,
+      signingSecret: SIGNING,
+      portalIdentitySecret: PORTAL_IDENTITY,
+      anthropicApiKey: "test-anthropic-key",
+    }),
     { agent: createMockAgent(), env: process.env },
   );
   t.after(() => qm.stop());
@@ -242,6 +249,37 @@ test("the public front door hands every browser request to core in-process", asy
       headers: { cookie, origin: publicWebUrl, "content-type": "application/json" },
       body,
     });
+  const created = await write(
+    "POST",
+    "/api/personal-tokens",
+    JSON.stringify({ name: "Local client", expiresAt: new Date(Date.now() + 86400000).toISOString() }),
+  );
+  assert.equal(created.status, 201);
+  const { id, token } = await created.json();
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const call = (path: string, init: RequestInit = {}) => fetch(`${publicWebUrl}/api/${path}`, { headers, ...init });
+  const listing = await call("personal-tokens");
+  assert.equal(listing.status, 200);
+  assert.deepEqual(Object.keys((await listing.json()).tokens[0]).sort(), ["expiresAt", "id", "name"]);
+  const turn = await call("turn", { method: "POST", body: JSON.stringify({ text: "Hello" }) });
+  const result = await turn.json();
+  assert.equal(turn.status, 202, JSON.stringify(result));
+  const { runId } = result;
+  const events = await call(`runs/${runId}/events`, { signal: AbortSignal.timeout(15000) });
+  assert.equal(events.status, 200);
+  assert.match(await events.text(), /RUN_FINISHED/);
+  assert.equal((await call("sessions?principalId=bob")).status, 403);
+  assert.equal(
+    (
+      await fetch(`${publicWebUrl}/api/personal-tokens/${id}`, {
+        method: "DELETE",
+        headers: { cookie: browserSessionCookie("bob"), origin: publicWebUrl },
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await write("DELETE", `/api/personal-tokens/${id}`)).status, 200);
+  assert.equal((await call("sessions")).status, 401);
   const migratedWrite = await write("POST", "/api/personas");
   assert.equal(migratedWrite.status, 400);
   assert.equal(((await migratedWrite.json()) as { message?: string }).message, "name required");

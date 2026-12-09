@@ -724,6 +724,7 @@ function renewSessionCookie(req: IncomingMessage, res: ServerResponse): SessionC
 
 export interface CoreHandoff {
   serves(method: string, pathname: string): boolean;
+  personalTokenRequest?(req: IncomingMessage, method: string, pathname: string): boolean;
   handle(req: IncomingMessage, res: ServerResponse): void;
   shell(req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
@@ -1102,6 +1103,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (/^\/assets\/[a-zA-Z0-9_.-]+$/.test(pathname)) return core.shell(withoutInternalHeaders(req), res);
   }
 
+  if (core?.personalTokenRequest?.(req, method, pathname)) return core.handle(withoutInternalHeaders(req), res);
   if (!isAppPath) session ??= staleSession;
   if (!session) {
     if (staleSession) return identityUnavailable(req, res);
