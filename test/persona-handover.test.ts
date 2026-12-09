@@ -14,7 +14,6 @@ import { scopeId } from "../src/types.ts";
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 
 const SECRET = "persona-handover-test-secret".repeat(2);
-const ORG = scopeId("org", "default-org");
 const ANN = "ann@example.com";
 const BOB = "bob@example.com";
 const CY = "cy@example.com";
@@ -44,7 +43,6 @@ async function setup() {
     { principalId: DAN, displayName: "Dan", type: "internal" },
     { principalId: ADMIN, displayName: "Alice Admin", type: "internal" },
   ]);
-  await built.featureFlags.setEnabled("personas", ORG, true, ADMIN);
   const personas = built.app.personas!;
   const ada = ok(await personas.create(ANN, { name: "Ada" }));
   ok(

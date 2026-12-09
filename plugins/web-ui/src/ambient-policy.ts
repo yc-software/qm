@@ -177,7 +177,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
       <div class="context-panel-heading">
         <div>
           <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
-          <p class="context-panel-copy">Choose what this project should notice and act on.</p>
+          <p class="context-panel-copy">Choose what this context should notice and act on.</p>
         </div>
       </div>
       <div class="ambient-group">

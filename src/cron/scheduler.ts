@@ -88,6 +88,7 @@ export interface SchedulerDeps {
   };
   sweepAsks?: (now: number) => Promise<void>;
   jobQueue?: CronJobQueue;
+  personas?: TriggerDeps["personas"];
   sessions?: NonNullable<TriggerDeps["sessions"]>;
   cronOrigin?: (cron: Cron) => Promise<CronOrigin>;
   resolveRecipient?: TriggerDeps["resolveRecipient"];
@@ -226,6 +227,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     identity: deps.identity,
     ...(deps.directory ? { directory: deps.directory } : {}),
     ...(deps.currentScopeMembers ? { currentScopeMembers: deps.currentScopeMembers } : {}),
+    ...(deps.personas ? { personas: deps.personas } : {}),
     ...(deps.sessions ? { sessions: deps.sessions } : {}),
     ...(deps.resolveRecipient ? { resolveRecipient: deps.resolveRecipient } : {}),
   };
@@ -315,9 +317,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
       const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
-      const { personaId, project, persona } = (await deps.cronOrigin?.(cron)) ?? {};
-      const withProject = cron.destination && project ? { ...cron.destination, project } : cron.destination;
-      const destination = withProject && persona ? wornOn(withProject, persona) : withProject;
+      const { personaId, persona } = (await deps.cronOrigin?.(cron)) ?? {};
+      const destination = cron.destination && persona ? wornOn(cron.destination, persona) : cron.destination;
       const refusedDelivery =
         previous && cron.destination
           ? (await deps.deliveries.listBySourceSession(previous.sessionId ?? "", previous.threadRef))

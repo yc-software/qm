@@ -79,4 +79,4 @@ export function canView(view: View): boolean {
   return true;
 }
 
-export const personasState = { enabled: false, list: [] as PersonaView[] };
+export const personasState = { list: [] as PersonaView[] };

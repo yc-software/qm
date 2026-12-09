@@ -1683,6 +1683,14 @@ BEGIN
   DELETE FROM personal_scope_tally;
 END $_$;
 
+CREATE FUNCTION public.qm_refuse_project_write() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'Projects moved to Bots; stop the old writer and upgrade it' USING ERRCODE = '55000';
+END
+$$;
+
 CREATE FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -3026,6 +3034,16 @@ CREATE TABLE public.process_sessions (
     bot_actor text
 );
 
+CREATE TABLE public.project_bot_map (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    project_id text NOT NULL,
+    bot_id text,
+    action text NOT NULL,
+    migrated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_bot_map_action_check CHECK ((action = ANY (ARRAY['create'::text, 'skip'::text]))),
+    CONSTRAINT project_bot_map_check CHECK (((action = 'skip'::text) = (bot_id IS NULL)))
+);
+
 CREATE TABLE public.projects (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3904,6 +3922,9 @@ ALTER TABLE ONLY public.porter_deploy_bodies
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_pkey PRIMARY KEY (tenant_id, process_id);
 
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_pkey PRIMARY KEY (tenant_id, project_id);
+
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4486,6 +4507,8 @@ CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEM
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
+CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
+
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
 CREATE TRIGGER sessions_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF id, scope_id, origin, thread_ref, parent_session_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.invalidate_session_spend();
@@ -4843,6 +4866,9 @@ ALTER TABLE ONLY public.porter_deploy_bodies
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5243,6 +5269,8 @@ ALTER TABLE public.porter_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.process_sessions ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.project_bot_map ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.prompt_snapshots ENABLE ROW LEVEL SECURITY;
@@ -5547,6 +5575,8 @@ CREATE POLICY tenant_isolation ON public.porter_deploy_bodies USING ((tenant_id 
 
 CREATE POLICY tenant_isolation ON public.process_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.project_bot_map USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.prompt_snapshots USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5718,3 +5748,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');

@@ -76,7 +76,6 @@ struct Conversation: Codable, Identifiable, Hashable {
     if let channelName, !channelName.isEmpty { return channelName }
     switch ScopeKind(scopeId: scopeId) {
     case .personal: return nil
-    case .project: return "Project conversation"
     case .group: return "Group conversation"
     case .channel: return "Slack channel"
     case nil: return "Shared conversation"

@@ -9,7 +9,7 @@ test("compact server results link to each resource without downloading lists", (
         { id: "skill/1", kind: "skills", title: "Review", snippet: "Changes" },
         { id: "cron1", kind: "crons", title: "Daily", snippet: "Digest" },
         { id: "app1", kind: "apps", title: "Sales", snippet: "Tracker" },
-        { id: "group:team", kind: "contexts", title: "Team", snippet: "Project" },
+        { id: "group:team", kind: "contexts", title: "Team", snippet: "Group" },
         { id: "hook1", kind: "webhooks", title: "Review", snippet: "GitHub" },
       ],
       failed: ["crons"],

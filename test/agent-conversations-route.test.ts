@@ -19,7 +19,6 @@ import type { Item } from "../src/sessions/items.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 import { signOffs } from "./support/signed-off-action.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { projectGroupRef } from "../src/projects/project-store.ts";
 
 const asU1 = { actorId: "U1" };
 
@@ -796,33 +795,6 @@ test("native session tools enforce live room audience, person-key matching, meta
   assert.equal((await turnTools.get("web:U1:dm-own")!.sessionSyscalls!.read({ target: dmGrand.id })).ok, true);
   assert.equal(fetched.includes(dmChild.id), false);
   built.sessions.get = origGet;
-  const proj = (await built.app.createProject("alice@example.com", "LiveProj"))!;
-  await built.app.addProjectMember(proj.id, "alice@example.com", "U2");
-  const pOpts = { kind: "group" as const, channelRef: projectGroupRef(proj.id), surface: "web" };
-  assert.ok((await turn("web:U1:proj-1", "p1", pOpts)).sessionId);
-  const projPeerId = (await turn("web:U1:proj-2", "p2", pOpts)).sessionId!;
-  await Promise.all([built.sessions.addParticipant(projPeerId, "U1"), built.sessions.addParticipant(projPeerId, "U2")]);
-  const projSyscalls = turnTools.get("web:U1:proj-1")!.sessionSyscalls!;
-  assert.equal((await built.projects.listForMember("U1", [proj.id])).length, 1);
-  assert.equal(await built.projects.membership(projectGroupRef(proj.id), "U1"), true);
-  assert.equal((await built.projects.rename(proj.id, "U1", "LiveProj2")).status, "ok");
-  assert.ok(await built.app.getSessionForViewer(projPeerId, { actorId: "U1" }));
-  assert.equal((await projSyscalls.read({ target: projPeerId, peer: true })).ok, true);
-  await built.app.upsertChannels(
-    [{ channelId: "C-PROJ", name: "proj", isPrivate: true }],
-    ["U1", "U3"].map((principalId) => ({ channelId: "C-PROJ", principalId })),
-    Date.now(),
-    ["C-PROJ"],
-  );
-  assert.equal((await built.app.setProjectSlackChannel(proj.id, "U1", "C-PROJ")).status, "ok");
-  const verBeforeAlias = (await built.projects.get(proj.id))!.updatedAt;
-  assert.equal((await built.projects.members(projectGroupRef(proj.id)))!.length, 3);
-  await built.projects.syncChannelMembers(proj.id, ["alice@example.com", "U3"], "proj");
-  assert.equal((await built.projects.get(proj.id))!.updatedAt, verBeforeAlias);
-  assert.equal((await projSyscalls.read({ target: projPeerId, peer: true })).ok, false);
-  assert.equal((await built.app.setProjectSlackChannel(proj.id, "U1", null)).status, "ok");
-  assert.ok(await built.sessions.getForParticipant(projPeerId, "alice@example.com"));
-  assert.equal(await built.sessions.getForParticipant(projPeerId, "U3"), null);
   await syncRoom(["alice@example.com", "U2"]);
   const botRes = await turn("slack:C-LIVE:bot", "bot", { actor: "U2", botActor: true });
   await built.sessions.addParticipant(botRes.sessionId!, "U1");

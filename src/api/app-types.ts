@@ -110,7 +110,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { Environment, EnvironmentAttachment, EnvironmentStore } from "../environments/environment-store.ts";
 import type { ModelProviderAvailability } from "../model/pi-models.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
-import { type Project, type ProjectIcon, type ProjectStore } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import type { ManagedGroups, SharedChats } from "../sessions/shared-chat.ts";
 import type { CoreSearch } from "../search/core-search.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
@@ -129,7 +129,7 @@ export interface AppView {
   createdInScope?: ScopeId;
   name?: string;
   displayName?: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   currentVersion: number;
   appliedVersion?: number;
   status: PublishedApp["status"];
@@ -237,24 +237,6 @@ type ChatMembersMutation =
   | { status: "ok"; chat: ChatMembers | null }
   | { status: "confirm_audience"; gains: Array<{ principalId: string; displayName: string }> }
   | { status: "not_found" | "forbidden" | "invalid_member" };
-
-export type ProjectView = Project & {
-  scopeId: ScopeId;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-};
-
-type ProjectViewMutation =
-  | { status: "ok"; project: ProjectView; changed: boolean }
-  | {
-      status:
-        | "not_found"
-        | "forbidden"
-        | "invalid_member"
-        | "invalid_name"
-        | "invalid_icon"
-        | "invalid_channel"
-        | "channel_in_use";
-    };
 
 export interface AppGitUrl {
   url: string;
@@ -471,13 +453,6 @@ export interface App {
     sinceCursor: number,
   ): Promise<SessionBackgroundOutput | null>;
   listContexts(principalId: string): Promise<ContextSummary[]>;
-  listProjects(principalId: string): Promise<ProjectView[]>;
-  createProject(principalId: string, name: string): Promise<ProjectView | null>;
-  addProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  removeProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  setProjectSlackChannel(id: string, principalId: string, channel: string | null): Promise<ProjectViewMutation>;
-  renameProject(id: string, principalId: string, name: string): Promise<ProjectViewMutation>;
-  setProjectIcon(id: string, principalId: string, icon: ProjectIcon | null): Promise<ProjectViewMutation>;
   updateSession(
     sessionId: string,
     viewer: SessionViewer,
@@ -592,7 +567,7 @@ export interface App {
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   roomAudience(
     capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
@@ -847,7 +822,7 @@ export interface App {
   ): Promise<boolean>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
-  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: Icon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
@@ -966,7 +941,6 @@ export interface AppDeps {
   directory: DirectoryStore;
   teams?: TeamStore;
   emailAuthMembers?: DirectoryMember[];
-  projects: ProjectStore;
   managedGroups: ManagedGroups;
   sharedChats: SharedChats;
   deploy: DeployService;
@@ -1005,7 +979,6 @@ export interface ContextSummary {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: ProjectView;
   groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 

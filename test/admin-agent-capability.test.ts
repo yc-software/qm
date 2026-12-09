@@ -942,7 +942,6 @@ test("org admin can set and clear another user's session persona", async () => {
   const s = await start();
   try {
     const [adminCap, memberCap] = await Promise.all([capFor("admin-alice"), capFor("U1")]);
-    await s.built.featureFlags.setEnabled("personas", ORG, true, "admin-alice");
     const created = await s.built.app.personas!.create("admin-alice", { name: "Helper" });
     assert.equal(created.status, "ok");
     const session = await s.built.sessions.getOrCreateByThread(

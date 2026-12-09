@@ -1099,8 +1099,6 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
 
 test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async () => {
   const { built, control } = setup();
-  for (const who of ["U1", "U2", "U3"])
-    await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
   const created = await built.app.personas!.create("U1", { name: "Ada" });
   const personaId = (created as { value: { id: string } }).value.id;
   const cron = { schedule: { everyMs: 60_000 }, action: "digest" };
@@ -1205,8 +1203,6 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
 
 test("a persona's writers give it a webhook and a file; its readers get them and can add nothing", async () => {
   const { built, control } = setup();
-  const people = ["U1", "U2", "U3", "U4"];
-  for (const who of people) await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
   const personaId = ((await built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } }).value.id;
   const home = scopeId("persona", personaId);
   await built.app.personas!.setAccess("U1", personaId, [
@@ -1262,7 +1258,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
     const page = await built.app.listFilesForViewer(tenant, who);
     return [page.owned, page.shared].map((files) => files.some((f) => f.id === file.id));
   };
-  assert.deepEqual(await Promise.all(people.map(sees)), [
+  assert.deepEqual(await Promise.all(["U1", "U2", "U3", "U4"].map(sees)), [
     [true, false],
     [true, false],
     [true, false],

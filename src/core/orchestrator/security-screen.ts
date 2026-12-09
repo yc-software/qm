@@ -251,7 +251,6 @@ export interface InboundScreenTurn {
   input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
-  homeChannelName: string | undefined;
   people: readonly string[];
   scopeId: ScopeId;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
@@ -281,7 +280,6 @@ export function screenedFields(
     surface?: string;
     conversation: { kind: string };
   },
-  homeChannel: string | undefined,
   people: readonly string[],
 ) {
   const dm = request.conversation.kind === "dm";
@@ -292,7 +290,6 @@ export function screenedFields(
     place: {
       ...shownPlace(request.surface, request.gatewayContext, dm),
       ...(destinations.length ? { destinations } : {}),
-      ...(homeChannel ? { homeChannel } : {}),
       ...(people.length ? { people } : {}),
     },
     overheard: request.overheard ?? [],
@@ -305,7 +302,7 @@ const contentKey = (bytes: Buffer) => createHash("sha256").update(bytes).digest(
 
 async function buildInboundScreen(turn: InboundScreenTurn) {
   const { deps, input, actor, conversation, scopeId, screenInbound, ambientTurn, sessionTurn, swarmBinding } = turn;
-  const screened = screenedFields(input, turn.homeChannelName, turn.people);
+  const screened = screenedFields(input, turn.people);
   const blobTransfer = deps.blobTransfer;
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {

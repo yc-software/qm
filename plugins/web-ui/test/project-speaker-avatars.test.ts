@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 
-test("project speaker photos follow authenticated identity, not duplicate or reassigned names", async () => {
+test("group speaker photos follow authenticated identity, not duplicate or reassigned names", async () => {
   const session = {
     ...SESSION,
     type: "group" as const,
     createdAt: 1000,
-    scopeId: "group:project",
-    threadRef: "web:project:chat",
+    scopeId: "group:G1",
+    threadRef: "web:group:chat",
   };
   const speakers = [
     { name: "Alex", speakerId: "person-a" },
@@ -29,23 +29,16 @@ test("project speaker photos follow authenticated identity, not duplicate or rea
       {
         scopeId: session.scopeId,
         kind: "group",
-        name: "Project",
+        name: "Group",
         sessionCount: 1,
         lastActivityAt: 1000,
-        project: {
-          id: "project",
-          name: "Project",
-          ownerId: "person-a",
-          memberIds: ["person-a", "person-b", "person-c", "person-d", "person-e"],
-          scopeId: session.scopeId,
-          members: [
-            { principalId: "person-a", displayName: "Alex", avatarUrl: "https://example.com/a.png" },
-            { principalId: "person-b", displayName: "Alex", avatarUrl: "https://example.com/b.png" },
-            { principalId: "person-c", displayName: "New Name", avatarUrl: "https://example.com/c.png" },
-            { principalId: "person-d", displayName: "Old Name", avatarUrl: "https://example.com/d.png" },
-            { principalId: "person-e", displayName: "Departed", avatarUrl: "https://example.com/e.png" },
-          ],
-        },
+        groupMembers: [
+          { principalId: "person-a", displayName: "Alex", avatarUrl: "https://example.com/a.png" },
+          { principalId: "person-b", displayName: "Alex", avatarUrl: "https://example.com/b.png" },
+          { principalId: "person-c", displayName: "New Name", avatarUrl: "https://example.com/c.png" },
+          { principalId: "person-d", displayName: "Old Name", avatarUrl: "https://example.com/d.png" },
+          { principalId: "person-e", displayName: "Departed", avatarUrl: "https://example.com/e.png" },
+        ],
       },
     ],
     items: [

@@ -234,7 +234,6 @@ import {
   renderSandboxProviders,
   sharedFilesSystemSection,
   unscreenedCredentialLabels,
-  renderProjectHomeChannel,
   type SystemContextBlocks,
 } from "./orchestrator/prompt-blocks.ts";
 import { createCompaction } from "./orchestrator/compaction.ts";
@@ -503,7 +502,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       return block("strict-verdict", verdict?.reason);
     },
 
-    async regenerateTitle(sessionId, principalId, personal) {
+    async regenerateTitle(sessionId, principalId) {
       const session = await deps.sessions.get(sessionId);
       if (!session) return null;
       Object.assign(currentModelRequestContext(), {
@@ -516,11 +515,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (items.length === 0) return null;
       const transcript = renderTitleTranscript(items);
       const fallbackEntry = items.find((item) => isUserItem(item) && !isOverheard(item));
-      const title = await titles.generateAndStore(session.id, session.scopeId, transcript, {
-        ...(personal ? { principalId } : {}),
-        ...(fallbackEntry ? { fallbackText: visibleTitleEntryText(fallbackEntry) } : {}),
-      });
-      return { title: title ?? (personal ? null : (session.title ?? null)) };
+      const title = await titles.generateAndStore(
+        session.id,
+        session.scopeId,
+        transcript,
+        fallbackEntry ? { fallbackText: visibleTitleEntryText(fallbackEntry) } : {},
+      );
+      if (title) await deps.sessions.updateParticipantView(session.id, principalId, { title: null });
+      return { title: title ?? session.title ?? null };
     },
 
     async suggestNextPrompt(tenant, sessionId, principalId) {
@@ -706,12 +708,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const noApprover = botRequester || isSystemActor(actor.id);
       const issueApproval = async (
         requestId: string,
-        fields: Omit<PendingApprovalRecord, "createdAt" | "request" | "homeChannel">,
+        fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
       ): Promise<PendingApproval> => {
         const record = newApprovalRecord(
           {
             ...fields,
-            homeChannel: homeChannel?.channelName,
             ...(fields.kind !== "input" && releasedAttachments?.length
               ? { classifiedAttachments: releasedAttachments }
               : {}),
@@ -755,12 +756,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         thread: conversation.threadRef,
         ...(input.runId ? { runId: input.runId } : {}),
       } as const;
-      const homeChannel =
-        conversation.kind === "group" && conversation.channelRef
-          ? await deps.managedGroups
-              ?.slackChannel?.(conversation.channelRef)
-              .catch(swallowAs("orchestrator: project home channel read", undefined))
-          : undefined;
       const childFloor = delegatedSession?.spawnMeta?.readOnly === true;
       const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
       const hasRoster = !external && conversation.kind !== "dm";
@@ -835,8 +830,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const heldPeople = new Set(approvalRecord?.people);
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
-        canonicalJson(screenedFields(approvalRecord.request, approvalRecord.homeChannel, [])) ===
-          canonicalJson(screenedFields(input, homeChannel?.channelName, []));
+        canonicalJson(screenedFields(approvalRecord.request, [])) === canonicalJson(screenedFields(input, []));
       const approvalReplaysOwnRequest =
         !!approvalSession && approvalRecord?.sessionId === approvalSession.id && approvalReplaysFlaggedRequest;
       const heldInputAllowedBy =
@@ -880,7 +874,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         input,
         actor,
         conversation,
-        homeChannelName: homeChannel?.channelName,
         people,
         scopeId,
         resolution,
@@ -1081,7 +1074,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         skills: deps.skills,
         auditLog: deps.auditLog,
         directory: deps.directory,
-        projects: deps.projects,
         surfaceCache: deps.surfaceCache,
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
@@ -1259,7 +1251,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         isWeb ? appLabel : undefined,
       );
       if (gatewayBlock) turnContextBlocks["Where you are"] = gatewayBlock;
-      if (homeChannel) turnContextBlocks["Project home channel"] = renderProjectHomeChannel(homeChannel.channelName);
       turnContextBlocks["Where scheduled tasks post"] = cronBlock;
       const sharedFilesBlock = sharedFilesSystemSection(resolution.grantedHandles);
       if (sharedFilesBlock) turnContextBlocks["Files"] = sharedFilesBlock;
