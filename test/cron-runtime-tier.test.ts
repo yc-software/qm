@@ -105,8 +105,17 @@ test("loops and cron-spawned subagents keep their purposes", () => {
 test("a session's stored runtime serves turns with no model, below requested and purpose runtimes", async () => {
   const config = await setup();
   await config.setRuntimeSelection(SCOPE, { modelId: "gpt-6-luna", effortLevel: "medium" });
-  const resolve = (requested: Partial<RuntimeChoice>, purpose?: "cron", sessionModelId?: string) =>
-    resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, purpose, sessionModelId);
+  const resolve = (requested: Partial<RuntimeChoice>, purpose?: "cron", modelId?: string) =>
+    resolveRuntimeChoice(
+      config,
+      ORG,
+      SCOPE,
+      fallback,
+      requested,
+      undefined,
+      purpose,
+      modelId ? { modelId } : undefined,
+    );
   const turn = { effortLevel: "high" } as Partial<RuntimeChoice>;
   assert.equal((await resolve(turn, undefined, "claude-opus-5-5")).modelId, "claude-opus-5-5");
   assert.equal((await resolve(turn, undefined, "no-such-model-anywhere")).modelId, "gpt-6-luna");

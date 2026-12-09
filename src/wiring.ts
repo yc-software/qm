@@ -1528,7 +1528,7 @@ export function buildApp(
       requested,
       hydrateModelCatalog,
       route.runtimePurpose,
-      route.session?.runtime?.modelId,
+      route.session?.runtime,
     );
   const resolveSessionRuntime = async (route: SessionRoute): Promise<RuntimeChoice> => {
     if (!route.runtimePinned || !route.runtime?.modelId) return resolveRequestedRuntime(route, route.runtime);
