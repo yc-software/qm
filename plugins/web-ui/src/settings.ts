@@ -485,9 +485,15 @@ function voiceRow(): TemplateResult {
         voiceSetting.voices.length > 1
           ? fieldSelect({
               ariaLabel: "Voice",
-              value: voiceSetting.voice,
               options: voiceSetting.voices.map(
-                (voice) => html`<option value=${voice.id} title=${voice.description}>${voice.name}</option>`,
+                (voice) =>
+                  html`<option
+                    value=${voice.id}
+                    title=${voice.description}
+                    ?selected=${voice.id === voiceSetting.voice}
+                  >
+                    ${voice.name}
+                  </option>`,
               ),
               onChange: (id) => void chooseVoice(id),
             })
