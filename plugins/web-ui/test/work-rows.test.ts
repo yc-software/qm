@@ -11,13 +11,13 @@ const opening = [
   item("AgentMessage", { seq: 1, createdAt: at + 1000, text: "Building." }),
 ];
 
-function wake(seq: number, start: number, reply = "", personaId = `t${seq}`) {
+function wake(seq: number, start: number, reply = "", body: object = {}) {
   const turnId = `t${seq}`;
   const tool = (n: number, name: string, body: Record<string, unknown>) => [
     item("ToolCall", { seq: seq + n, createdAt: start, turnId, tool: name, callId: `c${seq + n}`, body }),
     item("ToolResult", { seq: seq + n + 1, createdAt: start, turnId, tool: name, callId: `c${seq + n}`, body }),
   ];
-  const timing = { workStartedAt: start, workFinishedAt: start + 10_000, personaId };
+  const timing = { workStartedAt: start, workFinishedAt: start + 10_000, personaId: turnId, ...body };
   return [
     item("UserMessage", { seq, createdAt: start, turnId, text: "A delegated task finished.", hidden: true }),
     ...tool(1, "execute", { command: `ls ${turnId}` }),
@@ -27,11 +27,22 @@ function wake(seq: number, start: number, reply = "", personaId = `t${seq}`) {
   ];
 }
 
-type View = { shown?: string; live?: object; approvals?: unknown[]; session?: CoreSession; later?: unknown[] };
+const startedAt = Date.now() - 5000;
+const step = item("ToolCall", { seq: 40, createdAt: startedAt, tool: "execute", callId: "c", body: {} });
+const running = { shown: ".work-working", live: { startedAt, activity: [{ item: step }] } };
+
+type View = {
+  shown?: string;
+  live?: object;
+  ends?: object;
+  approvals?: unknown[];
+  session?: CoreSession;
+  later?: unknown[];
+};
 
 async function workBlocks(loaded: unknown[], view: View = {}) {
   const items = [...loaded];
-  const { shown = "details.work", live, approvals = [], session, later = [] } = view;
+  const { shown = "details.work", live, ends, approvals = [], session, later = [] } = view;
   const run = { status: "running", alive: true, attempt: 1, result: null, ...live };
   const h = await harness({
     path: `/s/${SESSION.id}`,
@@ -53,18 +64,19 @@ async function workBlocks(loaded: unknown[], view: View = {}) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   const first = document.querySelector(shown);
   items.push(...later);
+  Object.assign(run, ends);
   if (later.length) h.visibleConversation().onDelivery(SESSION.threadRef);
-  for (let i = 0; later.length && i < 300 && !first?.textContent!.includes("30s"); i++)
+  const settled = () => (ends ? document.querySelector(".composer-error") : first?.textContent!.includes("30s"));
+  for (let i = 0; (ends || later.length) && i < 600 && !settled(); i++)
     await new Promise((resolve) => setTimeout(resolve, 10));
   const kept = first?.isConnected;
-  const blocks = [...document.querySelectorAll<HTMLDetailsElement>("details.work")].map((block) => {
+  const blocks = [...document.querySelectorAll<HTMLDetailsElement>("details.work, .stopped-work")].map((block) => {
     const row = block.closest(".assistant-row")!;
-    const text = view.session ? row.previousElementSibling : row;
     return {
       open: block.open,
-      label: block.querySelector(".work-head")!.textContent!.trim(),
+      label: block.querySelector("summary")!.textContent!.trim(),
       tools: block.querySelectorAll(".tool-expandable").length,
-      reply: text?.querySelector<Element & { content?: string }>(".streaming-text qm-markdown")?.content,
+      reply: row.querySelector<Element & { content?: string }>(".streaming-text qm-markdown")?.content,
     };
   });
   await h.close();
@@ -84,20 +96,35 @@ test("work with nothing shown in between is one block that counts each wake's ow
   assert.deepEqual(await workBlocks(wakes, { shown: ".ac-card", approvals: [approval] }), [
     { open: true, label: "Worked for 20s", tools: 4, reply: undefined },
   ]);
-  const startedAt = Date.now() - 5000;
-  const step = item("ToolCall", { seq: 40, createdAt: startedAt, tool: "execute", callId: "c", body: {} });
-  const live = await workBlocks(wakes, { shown: ".work-working", live: { startedAt, activity: [{ item: step }] } });
-  assert.deepEqual(
-    live.map((block) => block.tools),
-    [5],
-  );
+  const failed = { status: "failed", result: { status: "error", reason: "boom" } };
+  for (const view of [running, { ...running, ends: failed }])
+    assert.deepEqual(
+      (await workBlocks(wakes, view)).map((block) => block.tools),
+      [5],
+    );
+  const stopped = [...wakes.slice(0, -8), ...wake(20, at + 2 * hour, "", { stopped: true })];
+  assert.deepEqual(await workBlocks(stopped, { shown: ".stopped-work" }), [
+    { open: false, label: "You stopped after 20s", tools: 5, reply: undefined },
+  ]);
 });
 
 test("where a reply's work is drawn under its text, later work joins it there", async () => {
   const session = { ...SESSION, type: "channel" as const, createdAt: 1, surface: "slack", canContinue: false };
-  const after = [2, 3].flatMap((n) => wake(n * 10, at + n * hour, "", "ada"));
-  const thread = [...opening, ...wake(10, at + hour, "First half is up.", "ada"), ...after];
+  const ada = { personaId: "ada" };
+  const first = [...opening, ...wake(10, at + hour, "First half is up.", ada)];
+  const thread = [...first, ...[2, 3].flatMap((n) => wake(n * 10, at + n * hour, "", ada))];
   assert.deepEqual(await workBlocks(thread, { session }), [
     { open: false, label: "Worked for 30s", tools: 6, reply: "First half is up." },
+  ]);
+  const bot = { personaId: undefined };
+  const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];
+  assert.deepEqual(
+    (await workBlocks(live, { ...running, session })).map((block) => [block.tools, block.reply]),
+    [[5, "First half is up."]],
+  );
+  const rewrite = wake(20, at + 2 * hour, "Both halves are up.", { ...ada, supersedes: [17] });
+  assert.deepEqual(await workBlocks([...first, ...rewrite], { session }), [
+    { open: false, label: "Worked for 10s", tools: 2, reply: undefined },
+    { open: false, label: "Worked for 10s", tools: 2, reply: "Both halves are up." },
   ]);
 });

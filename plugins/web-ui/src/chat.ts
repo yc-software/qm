@@ -1759,7 +1759,8 @@ export function createChatSurface(
       messageContent = messages.map((m, i) => {
         const at = workRows.drawn.get(i) ?? i;
         const row = messages[at]!;
-        return html`${settledChatMessage(row, at - inheritedOffset, agent.state.isStreaming && row === agent.state.streamingMessage)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
+        const live = (workRows.tails.get(row) ?? row) === agent.state.streamingMessage;
+        return html`${settledChatMessage(row, at - inheritedOffset, agent.state.isStreaming && live)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
       });
     }
     const tier = ctx.density();
@@ -2270,6 +2271,7 @@ export function createChatSurface(
       const work = (msg as AssistantWork).work;
       const text = assistantDisplayText(messageText(msg)).trim();
       const hasText = Boolean(text);
+      const typing = isStreaming && (workRows.tails.get(message) ?? message) === message;
       const showWork =
         (msg as AssistantWork & { approvalDecision?: string }).approvalDecision !== "denied" &&
         shouldShowWork(work, isStreaming || msg.stopReason === "error" || msg.stopReason === "aborted" ? "" : text);
@@ -2277,7 +2279,8 @@ export function createChatSurface(
       let workView: TemplateResult | typeof nothing =
         work && steeringOnly.length ? html`${steeringOnly.map((item) => renderTimelineItem(item, work))}` : nothing;
       if (showWork) {
-        const workText = isStreaming ? messageText(msg) : text;
+        const settled = isStreaming ? "" : text;
+        const workText = typing ? messageText(msg) : settled;
         workView = workBlock(
           work,
           isStreaming,
@@ -2342,12 +2345,12 @@ export function createChatSurface(
           }
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
-            ${workBelow ? nothing : workView} ${assistantContent(msg, isStreaming, showWork)}
+            ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork)}
             ${assistantFileList(deliveredFiles)}
             ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
-            ${reactionChips(slackReactions.onMessage.get(message))}
-            ${isStreaming ? nothing : messageMeta(message, index)} ${replyVersionsPanel(versions, message)}
+            ${reactionChips(slackReactions.onMessage.get(message))} ${typing ? nothing : messageMeta(message, index)}
+            ${replyVersionsPanel(versions, message)}
           </div>
         </article>
       `;
@@ -2521,19 +2524,20 @@ export function createChatSurface(
   }
 
   function absorbedRow(message: AgentMessage): boolean {
-    return versions.absorbed.has(message) || workRows.absorbed.has(message);
+    return workRows.absorbed.has(message) || (versions.absorbed.has(message) && rowShows(message) === "nothing");
   }
 
   function rowShows(message: AgentMessage): RowShows {
     if (hiddenMessage(message) || slackReactions.reactionRows.has(message) || rendersInsideWork(message))
       return "nothing";
     const row = message as AssistantWork & { approvalDecision?: string };
-    if (row.role !== "assistant") return versions.absorbed.has(message) ? "nothing" : "other";
+    if (versions.absorbed.has(message)) return row.work ? "work" : "nothing";
+    if (row.role !== "assistant" || row.approvalDecision) return "other";
     if (row.retryableSend) return "nothing";
-    if (row.stopReason !== "stop" || row.approvalDecision) return "other";
     const text = versions.superseded.has(message) ? "" : assistantDisplayText(messageText(row)).trim();
-    if (!versions.absorbed.has(message) && (text || row.deliveredFiles?.length || row.continuing))
+    if (text || row.deliveredFiles?.length || row.continuing || row.stopReason === "error")
       return workBelowReply() ? "reply then work" : "work then reply";
+    if (row.stopReason === "aborted") return "work then reply";
     return row.work ? "work" : "nothing";
   }
 
