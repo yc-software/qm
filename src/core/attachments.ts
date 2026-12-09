@@ -297,15 +297,17 @@ export async function materializeInbound(
       ...(a.sourceId ? { sourceId: a.sourceId } : {}),
       artifactId: registered.id,
     });
-    if (VISION_MIME_TYPES.has(mimetype) && bytes.length > 0 && bytes.length <= MAX_VISION_IMAGE_BYTES) {
-      const imageBytes = await downscaleVisionImage(bytes, mimetype);
+    const imageBytes =
+      VISION_MIME_TYPES.has(mimetype) && bytes.length <= MAX_VISION_IMAGE_BYTES
+        ? await downscaleVisionImage(bytes, mimetype)
+        : undefined;
+    if (imageBytes)
       images.push({
         name,
         mimeType: mimetype,
         dataBase64: Buffer.from(imageBytes).toString("base64"),
         artifactId: registered.id,
       });
-    }
   }
   return {
     metas,

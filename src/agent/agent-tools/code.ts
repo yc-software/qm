@@ -12,7 +12,7 @@ import {
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { isVisionAttachment, MAX_VISION_IMAGE_BYTES } from "../../core/attachments.ts";
-import { downscaleVisionImage, sniffImageDimensions } from "../../core/image-downscale.ts";
+import { downscaleVisionImage, isCompleteImage, sniffImageDimensions } from "../../core/image-downscale.ts";
 import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
@@ -224,7 +224,15 @@ export function codeTools(kit: ToolKit) {
     const size = sniffImageDimensions(bytes);
     if (!size) throw new CodeError(`${path} is not a readable png, jpeg, gif or webp image; inspect it with execute`);
     const mimeType = `image/${size.format}`;
+    if (!isCompleteImage(bytes, size.format))
+      throw new CodeError(
+        `${path} is an incomplete ${size.format} image, so it was not shown; it may still be being written, so read it again once the program writing it has finished`,
+      );
     const shown = await downscaleVisionImage(bytes, mimeType);
+    if (!shown)
+      throw new CodeError(
+        `${path} is ${size.width}x${size.height} and could not be downscaled for viewing, so it was not shown; shrink a copy with execute and read that`,
+      );
     const scaled = shown === bytes ? undefined : sniffImageDimensions(shown);
     const image: ImageContent = { type: "image", mimeType, data: Buffer.from(shown).toString("base64") };
     return {
