@@ -207,6 +207,24 @@ test("regenerateTitle retitles from the visible transcript; a stranger gets null
   assert.equal((await app.getSessionForViewer(sid, { actorId: "U1" }))?.session.title, refreshed.title);
   assert.equal(await app.regenerateTitle(sid, "intruder"), null);
   assert.equal(await app.regenerateTitle("does-not-exist", "U1"), null);
+
+  await app.upsertDirectory([
+    { principalId: "U1", displayName: "One", type: "internal" },
+    { principalId: "U2", displayName: "Two", type: "internal" },
+  ]);
+  const shared = (await app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
+  assert.equal((await app.addSessionParticipants(testTenant, shared.id, "U1", ["U2"], ["U2"])).status, "ok");
+  await app.turn({
+    surface: "web",
+    actor: { externalId: "U1" },
+    conversation: { kind: "group", channelRef: shared.threadRef, threadRef: shared.threadRef },
+    text: "Plan the shared migration rollout",
+  });
+  await app.updateSession(shared.id, { actorId: "U1" }, { title: "Personal override" }, testTenant);
+  const sharedRefreshed = await app.regenerateTitle(shared.id, "U1");
+  assert.equal(sharedRefreshed?.title, "Chat: Plan the shared migration rollout");
+  assert.equal((await app.getSessionForViewer(shared.id, { actorId: "U1" }))?.session.title, sharedRefreshed.title);
+  assert.equal((await app.getSessionForViewer(shared.id, { actorId: "U2" }))?.session.title, sharedRefreshed.title);
 });
 
 test("the title lands even when the turn pauses on approval (early titling off the first message)", async () => {
