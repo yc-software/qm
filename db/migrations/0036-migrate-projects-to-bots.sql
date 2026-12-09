@@ -704,6 +704,35 @@ BEGIN
     SELECT t_id, p.bot, a.grantee, CASE WHEN starts_with(a.grantee, 'channel:') THEN 'read' ELSE 'write' END, p.owner_id
     FROM _pm_project p JOIN _pm_audience a ON a.project_id = p.id WHERE p.bot IS NOT NULL
     ON CONFLICT DO NOTHING;
+    INSERT INTO public.persona_access(tenant_id, persona_id, grantee_scope_id, role, granted_by, pinned)
+    SELECT DISTINCT ON (access.persona_id, target.grantee)
+      t_id,
+      access.persona_id,
+      target.grantee,
+      CASE WHEN starts_with(target.grantee, 'channel:') THEN 'read' ELSE access.role END,
+      access.granted_by,
+      false
+    FROM public.persona_access access
+    JOIN _pm_project p ON p.old_scope = access.grantee_scope_id AND p.bot IS NOT NULL
+    JOIN (
+      SELECT id AS project_id, 'personal:' || owner_id::text AS grantee FROM _pm_project WHERE bot IS NOT NULL
+      UNION
+      SELECT project_id, grantee FROM _pm_audience
+    ) target ON target.project_id = p.id
+    WHERE access.tenant_id = t_id AND access.persona_id <> p.bot
+    ORDER BY
+      access.persona_id,
+      target.grantee,
+      CASE WHEN starts_with(target.grantee, 'channel:') THEN 1 WHEN access.role = 'owner' THEN 3 WHEN access.role = 'write' THEN 2 ELSE 1 END DESC,
+      access.granted_at ASC,
+      p.id ASC
+    ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE SET
+      role = CASE
+        WHEN (CASE EXCLUDED.role WHEN 'owner' THEN 3 WHEN 'write' THEN 2 ELSE 1 END)
+           > (CASE public.persona_access.role WHEN 'owner' THEN 3 WHEN 'write' THEN 2 ELSE 1 END)
+        THEN EXCLUDED.role
+        ELSE public.persona_access.role
+      END;
     DELETE FROM public.persona_access access USING _pm_project x
     WHERE access.tenant_id = t_id AND access.grantee_scope_id = x.old_scope;
     DELETE FROM public.soul_configs s USING _pm_project x WHERE s.tenant_id = t_id AND s.id = x.old_scope;

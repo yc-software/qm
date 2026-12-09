@@ -561,7 +561,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           SELECT id,1,name,description,instructions,created_by,created_at FROM public.personas WHERE tenant_id=public.qm_bound_tenant();
         INSERT INTO public.persona_access(persona_id,grantee_scope_id,role,granted_by,granted_at,pinned) VALUES
           ('bot-pin','${personalScope(A)}','owner','${aU}',now(),false),('bot-pin','team:t-ab','read','${aU}',now(),false),('bot-pin','${pinSc}','read','${aU}',now(),true),
-          ('bot-priv','${personalScope(C)}','owner','${cU}',now(),false),('bot-priv','${pinSc}','read','${cU}',now(),false),('bot-priv','${chASc}','read','${cU}',now(),false),
+          ('bot-priv','${personalScope(C)}','owner','${cU}',now(),false),('bot-priv','${pinSc}','read','${cU}',now(),false),('bot-priv','${chASc}','write','${cU}',now(),false),
           ('bot-org','${personalScope(A)}','owner','${aU}',now(),false),('bot-org','org:acme','read','${aU}',now(),false),('bot-org','${pinSc}','read','${aU}',now(),false),
           ('bot-ch','${personalScope(A)}','owner','${aU}',now(),false),('bot-ch','channel:C_LINK','read','${aU}',now(),true);
         INSERT INTO public.projects(id,json) VALUES
@@ -635,7 +635,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         SELECT id||'='||name FROM public.personas WHERE tenant_id=$1 => bot-ch=Launch Bot | bot-org=Org Bot | bot-pin=Board Ops | bot-priv=Private Bot | p-ch-a=Launch Bot | p-ch-b=Launch Bot | p-pin=Board Ops
         SELECT instructions||'#'||(icon->>'value') FROM public.personas WHERE tenant_id=$1 AND id='p-pin' => Escalation.#🚨
         SELECT persona_id||':'||max(version) FROM public.persona_versions WHERE tenant_id=$1 GROUP BY persona_id => bot-ch:1 | bot-org:1 | bot-pin:1 | bot-priv:1 | p-ch-a:1 | p-ch-b:1 | p-pin:1
-        SELECT persona_id||':'||grantee_scope_id||':'||role||':'||pinned::int FROM public.persona_access WHERE tenant_id=$1 => bot-ch:channel:C_LINK:read:1 | bot-ch:${personalScope(A)}:owner:0 | bot-org:org:acme:read:0 | bot-org:${personalScope(A)}:owner:0 | bot-pin:${personalScope(A)}:owner:0 | bot-pin:team:t-ab:read:0 | bot-priv:${personalScope(C)}:owner:0 | p-ch-a:channel:C_LINK:read:0 | p-ch-a:${personalScope(A)}:owner:0 | p-ch-a:${personalScope(B)}:write:0 | p-ch-b:channel:C_LINK:read:0 | p-ch-b:${personalScope(A)}:owner:0 | p-ch-b:${personalScope(C)}:write:0 | p-pin:${personalScope(A)}:owner:0 | p-pin:${personalScope(B)}:write:0
+        SELECT persona_id||':'||grantee_scope_id||':'||role||':'||pinned::int FROM public.persona_access WHERE tenant_id=$1 => bot-ch:channel:C_LINK:read:1 | bot-ch:${personalScope(A)}:owner:0 | bot-org:org:acme:read:0 | bot-org:${personalScope(A)}:owner:0 | bot-org:${personalScope(B)}:read:0 | bot-pin:${personalScope(A)}:owner:0 | bot-pin:${personalScope(B)}:read:0 | bot-pin:team:t-ab:read:0 | bot-priv:channel:C_LINK:read:0 | bot-priv:${personalScope(A)}:write:0 | bot-priv:${personalScope(B)}:write:0 | bot-priv:${personalScope(C)}:owner:0 | p-ch-a:channel:C_LINK:read:0 | p-ch-a:${personalScope(A)}:owner:0 | p-ch-a:${personalScope(B)}:write:0 | p-ch-b:channel:C_LINK:read:0 | p-ch-b:${personalScope(A)}:owner:0 | p-ch-b:${personalScope(C)}:write:0 | p-pin:${personalScope(A)}:owner:0 | p-pin:${personalScope(B)}:write:0
         SELECT scope_id||':'||text FROM public.memory_facts WHERE tenant_id=$1 AND deleted_at IS NULL => channel:C_LINK:Slack fact | persona:bot-ch:Channel bot fact | persona:bot-pin:Bot secret | persona:p-pin:Bot secret | persona:p-pin:Project fact
         SELECT id||'='||owner_scope_id FROM public.file_artifacts WHERE tenant_id=$1 => f-cha=persona:p-ch-a | f-chb=persona:p-ch-b | f-pin=persona:p-pin | fa-priv=persona:bot-priv
         SELECT id||':'||(json->>'scopeId')||':'||(json->>'status') FROM public.skills WHERE tenant_id=$1 => sk-b:persona:bot-pin:published | sk-p:persona:p-pin:published
@@ -664,13 +664,15 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         assert.equal(await bots.role(B, "p-ch-a"), "write");
         assert.equal(await bots.role(C, "p-ch-b"), "write");
         assert.equal(await bots.role(EXT, "p-ch-a"), "read");
-        assert.equal(await bots.role(A, "bot-priv"), null);
-        assert.equal(await bots.role(B, "bot-priv"), null);
+        assert.equal(await bots.role(A, "bot-priv"), "write");
+        assert.equal(await bots.role(B, "bot-priv"), "write");
+        assert.equal(await bots.role(EXT, "bot-priv"), "read");
+        assert.equal(await bots.role(C, "bot-priv"), "owner");
         assert.equal(await bots.role(B, "bot-ch"), null);
         assert.equal(await bots.role(B, "bot-pin"), "read");
         assert.equal((await bots.update(B, "bot-pin", { description: "nope" })).status, "forbidden");
         await t.tx(`DELETE FROM public.team_members WHERE team_id='t-ab' AND principal_id='${B}'`);
-        assert.equal(await bots.role(B, "bot-pin"), null);
+        assert.equal(await bots.role(B, "bot-pin"), "read");
         assert.equal(await bots.role(B, "p-pin"), "write");
       });
       await assertClean(h.owner, t.tid);
@@ -767,7 +769,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         await h.migrate();
         await tLive.assertSql(`
           SELECT project_id||':'||action||':'||coalesce(bot_id,'') FROM public.project_bot_map WHERE tenant_id=$1 => p-mate-own:create:p-mate-own | p-org-timed:create:p-org-timed | p-timed-own:create:p-timed-own
-          SELECT persona_id||':'||grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 => bot-org-timed:org:acme:read | bot-org-timed:${personalScope(A)}:owner | p-mate-own:${personalScope(matePerm)}:owner | p-org-timed:${personalScope(A)}:owner | p-org-timed:${personalScope(B)}:write | p-org-timed:${personalScope(matePerm)}:write | p-org-timed:${personalScope(timedOwner)}:write | p-timed-own:${personalScope(timedOwner)}:owner
+          SELECT persona_id||':'||grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 => bot-org-timed:org:acme:read | bot-org-timed:${personalScope(A)}:owner | bot-org-timed:${personalScope(B)}:read | bot-org-timed:${personalScope(matePerm)}:read | bot-org-timed:${personalScope(timedOwner)}:read | p-mate-own:${personalScope(matePerm)}:owner | p-org-timed:${personalScope(A)}:owner | p-org-timed:${personalScope(B)}:write | p-org-timed:${personalScope(matePerm)}:write | p-org-timed:${personalScope(timedOwner)}:write | p-timed-own:${personalScope(timedOwner)}:owner
           SELECT id||'='||owner_scope_id FROM public.file_artifacts WHERE tenant_id=$1 => f-timed=persona:p-org-timed
         `);
         await tInactive.assertSql(`
@@ -865,7 +867,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           );
         });
         await tAdm.assertSql(
-          `SELECT count(*) FROM public.personas WHERE tenant_id=$1 AND id IN ('p-4a','p-4a-off','p-eo-skip') => 0\nSELECT action FROM public.project_bot_map WHERE tenant_id=$1 AND project_id='p-4a' AND bot_id IS NULL => skip\nSELECT (count(*) >= 2)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.skipped_empty_orphaned' => 1`,
+          `SELECT count(*) FROM public.personas WHERE tenant_id=$1 AND id IN ('p-4a','p-4a-off','p-eo-skip') => 0\nSELECT action FROM public.project_bot_map WHERE tenant_id=$1 AND project_id='p-4a' AND bot_id IS NULL => skip\nSELECT grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='bot-stray' => ${personalScope(C)}:owner\nSELECT (count(*) >= 2)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.skipped_empty_orphaned' => 1`,
         );
         await tNoAdm.assertSql(
           `SELECT persona_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND grantee_scope_id='${personalScope("erin-beta@acme.test")}' => p-4b-na:owner\nSELECT (count(*) >= 1)::int FROM public.audit_log WHERE tenant_id=$1 AND action='project.migration.owner_handover_no_admin' => 1`,
