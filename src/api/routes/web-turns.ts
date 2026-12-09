@@ -1,4 +1,4 @@
-import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
+import { canContinueLinkedOnWeb, LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
 import { clientSurfaceOf } from "../../../plugins/chassis/src/client-surface.ts";
@@ -237,6 +237,8 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       !(await ctx.deps.sessions.getForParticipant(session.id, user))
     )
       return sendJson(ctx.res, 403, { error: "forbidden", message: "This linked conversation is read-only here." });
+    if (p.midTurn === "steer")
+      return sendJson(ctx.res, 400, { error: LINKED_CHAT_QUEUE_ONLY.reason, message: LINKED_CHAT_QUEUE_ONLY.why });
     const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
     if (!idempotencyKey || !text.trim() || attachments.length || approval || p.ephemeral || p.fireAndForget)
       return sendJson(ctx.res, 400, {

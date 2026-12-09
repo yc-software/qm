@@ -717,7 +717,11 @@ struct ChatView: View {
         NativeSkillSuggestions(client: model.client, draft: $model.draft).disabled(model.sending)
       }
       if model.conversation.canReply, !composerFocused, !dictation.busy {
-        QueuedRunsView(model: model.queue)
+        QueuedRunsView(
+          model: model.queue,
+          allowsSteering: model.conversation.surface != "partner-chat"
+            || model.conversation.isSubagent
+        )
       }
       if let error = model.error {
         HStack {

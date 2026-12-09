@@ -67,6 +67,7 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
+import { isLinkedRootConversation } from "./session-list.ts";
 import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
 import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
@@ -994,7 +995,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   });
 
   function canSteer(agent: Agent): boolean {
-    return agent.state.isStreaming && !ctx.chat.isStopping() && ctx.chat.hasLiveRun();
+    return (
+      !isLinkedRootConversation(ctx.chat.state.forkSession) &&
+      agent.state.isStreaming &&
+      !ctx.chat.isStopping() &&
+      ctx.chat.hasLiveRun()
+    );
   }
 
   function queuedStrip(agent: Agent): TemplateResult | typeof nothing {
@@ -1060,15 +1066,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
                   <span class="queued-text" dir="auto" ${tip(q.text || "Files, no text")}
                     >${q.text || (q.hasAttachments ? "(files)" : "")}</span
                   >
-                  <button
-                    type="button"
-                    class="queued-steer"
-                    ?disabled=${!steerable}
-                    ${tip(steerTip())}
-                    @click=${() => void steerQueued(agent, q)}
-                  >
-                    ${icon(CornerDownRight, 13)}<span>Steer</span>
-                  </button>
+                  ${
+                    isLinkedRootConversation(ctx.chat.state.forkSession)
+                      ? nothing
+                      : html`<button
+                          type="button"
+                          class="queued-steer"
+                          ?disabled=${!steerable}
+                          ${tip(steerTip())}
+                          @click=${() => void steerQueued(agent, q)}
+                        >
+                          ${icon(CornerDownRight, 13)}<span>Steer</span>
+                        </button>`
+                  }
                   <button
                     type="button"
                     class="queued-steer"

@@ -3,6 +3,16 @@ import { GENERIC_CHAT, parseGenericChatAccount, parseGenericChatRef } from "../s
 import type { Tenant } from "../tenants/context.ts";
 import { scopeId, type Session } from "../types.ts";
 
+export const LINKED_CHAT_QUEUE_ONLY = {
+  reason: "linked_chat_queue_only",
+  why: "Messages in this linked conversation can only be queued.",
+};
+
+export function linkedDirectChatRef(threadRef: string) {
+  const target = parseGenericChatRef(threadRef);
+  return target?.kind === "dm" && !target.thread ? target : null;
+}
+
 export async function canContinueLinkedOnWeb(
   tenant: Tenant,
   deps: Pick<AppDeps, "linkedWebContinuation" | "sessions" | "identity">,
@@ -11,8 +21,8 @@ export async function canContinueLinkedOnWeb(
   decisions?: Map<string, Promise<boolean>>,
 ): Promise<boolean> {
   if (!deps.linkedWebContinuation || session.surface !== GENERIC_CHAT || session.type !== "dm") return false;
-  const target = parseGenericChatRef(session.threadRef);
-  if (!target || target.kind !== "dm" || target.thread) return false;
+  const target = linkedDirectChatRef(session.threadRef);
+  if (!target) return false;
   const actor = deps.identity.classify(principalId);
   if (!deps.identity.isInternal(actor) || session.scopeId !== scopeId("personal", actor.id)) return false;
   const account = parseGenericChatAccount(target.account);

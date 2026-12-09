@@ -1470,21 +1470,52 @@ for (const enabled of [false, true]) {
       });
       assert.equal(pins.status, 200);
       assert.equal(((await pins.json()) as { sessions: { canContinue: boolean }[] }).sessions[0]?.canContinue, enabled);
-      const text = "!preamble Continue here";
-      const response = await fetch(`${base}/api/turn`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: browserSessionDeps.portalUrl, cookie },
-        body: JSON.stringify({ threadRef, text, idempotencyKey: "linked-web-continuation" }),
+      const post = (path: string, body: object) =>
+        fetch(`${base}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: browserSessionDeps.portalUrl, cookie },
+          body: JSON.stringify(body),
+        });
+      const response = await post("/api/turn", {
+        threadRef,
+        text: "!hold linked-steer",
+        idempotencyKey: "linked-web-continuation",
       });
       const result = (await response.json()) as { runId: string };
       assert.equal(response.status, enabled ? 202 : 403, JSON.stringify(result));
       if (!enabled) return;
-      await settle(async () => (await built.runs.get(result.runId))?.status === "done");
-      const run = await built.runs.get(result.runId);
+      await settle(async () => mockHeldTurns.get("linked-steer") !== undefined);
+
+      const followUp = { threadRef, text: "!preamble Continue here", idempotencyKey: "linked-next-message" };
+      const queueOnly = {
+        error: "linked_chat_queue_only",
+        message: "Messages in this linked conversation can only be queued.",
+      };
+      const steer = await post("/api/turn", { ...followUp, midTurn: "steer" });
+      assert.equal(steer.status, 400);
+      assert.deepEqual(await steer.json(), queueOnly);
+
+      const queued = await post("/api/turn", { ...followUp, midTurn: "queue" });
+      assert.equal(queued.status, 202);
+      const { runId: queuedRunId } = (await queued.json()) as { runId: string };
+      const promote = await post(`/api/runs/${result.runId}/signal`, {
+        kind: "steer",
+        text: followUp.text,
+        queuedRunId,
+      });
+      assert.equal(promote.status, 400);
+      const rejected = (await promote.json()) as { error: string; message: string };
+      assert.deepEqual({ error: rejected.error, message: rejected.message }, queueOnly);
+      assert.equal((await built.runs.get(queuedRunId))?.status, "pending");
+
+      mockHeldTurns.release("linked-steer");
+      await settle(async () => (await built.runs.get(queuedRunId))?.status === "done");
+      const run = await built.runs.get(queuedRunId);
       assert.equal(run?.sessionId, threadRef);
       assert.equal(run?.request.linkedWebContinuation, true);
       assert.equal((await built.sessions.getByThread(threadRef))?.id, source.id);
     } finally {
+      mockHeldTurns.release("linked-steer");
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await genericChat.close();
     }

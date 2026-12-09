@@ -21,6 +21,7 @@ import {
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
+import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
@@ -913,6 +914,13 @@ export function createTurnMethods(
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
       if (viewer && !(await viewerMayUseRun(run, viewer))) return { accepted: false, reason: "not_found" };
+      if (
+        signal.kind === "steer" &&
+        viewer &&
+        deps.linkedWebContinuation &&
+        linkedDirectChatRef(run.request.conversation.threadRef)
+      )
+        return { accepted: false, ...LINKED_CHAT_QUEUE_ONLY };
       if (
         signal.kind === "steer" &&
         run.request.surface === "web" &&
