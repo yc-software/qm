@@ -320,15 +320,17 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (draft === null && reading.body) return;
     const { mountFileEditor } = await import("./file-editor");
     if (live.aborted) return;
+    const opened = draft ? draft() : (reading.text ?? "");
     const stop = await mountFileEditor(
       content,
-      draft ? draft() : (reading.text ?? ""),
+      opened,
       file.name,
       baseMime(file.mimetype),
       draft === null
         ? undefined
-        : (edited, changed) => {
+        : (edited, differs) => {
             reading.draft = edited;
+            const changed = reading.text === opened ? differs : edited() !== reading.text;
             if (reading.changed === changed) return;
             reading.changed = changed;
             draw();
@@ -364,6 +366,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     }
     reading.saving = false;
     if (reading.draft === edited) Object.assign(reading, { draft: null, changed: false });
+    else if (reading.draft) reading.changed = reading.draft() !== draft;
     try {
       if (!unchanged) Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
       if (live.aborted) return;
