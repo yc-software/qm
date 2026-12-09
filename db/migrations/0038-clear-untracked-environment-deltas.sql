@@ -1,14 +1,16 @@
 SET LOCAL lock_timeout = '5s';
 
+ALTER TABLE public.items DISABLE TRIGGER items_append_only;
+
 WITH cleared AS (
-  UPDATE items i
+  UPDATE public.items i
   SET body = i.body - 'environment' - 'memoryRecall'
   WHERE i.kind IN ('UserMessage', 'SteeringMessage')
     AND i.body ? 'environment'
     AND NOT (i.body ? 'environmentLabels')
     AND i.seq >= COALESCE((
       SELECT c.through_seq + 1
-      FROM items c
+      FROM public.items c
       WHERE c.tenant_id = i.tenant_id
         AND c.session_id = i.session_id
         AND c.kind = 'ContextCompaction'
@@ -24,6 +26,8 @@ WITH cleared AS (
     )
   RETURNING i.tenant_id, i.session_id
 )
-DELETE FROM prompt_snapshots ps
+DELETE FROM public.prompt_snapshots ps
 USING (SELECT DISTINCT tenant_id, session_id FROM cleared) c
 WHERE ps.tenant_id = c.tenant_id AND ps.id = c.session_id;
+
+ALTER TABLE public.items ENABLE TRIGGER items_append_only;

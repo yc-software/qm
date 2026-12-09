@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLocalDurableByteStore } from "../src/files/durable-byte-store.ts";
@@ -307,3 +307,57 @@ test("latest visible prompt excludes hidden continuations and automatic wakes", 
     assert.equal(await store.latestVisiblePromptAt(session.id, "alice"), receipt.createdAt);
   });
 });
+
+test(
+  "migration 0038 clears replayable untracked environment deltas and restores append-only trigger",
+  { skip },
+  async () => {
+    await withSchema("mig_0038", async ({ raw, store }) => {
+      const session = await store.getOrCreateByThread("ch:mig0038", "channel", scopeId("channel", "C1"));
+      const writer = { sessionId: session.id };
+      const pre = await store.append(writer, {
+        kind: "UserMessage",
+        text: "pre",
+        body: { environment: 'Added to "Credentials › Alice":\n- `env:1` — old' },
+      });
+      await store.append(writer, { kind: "ContextCompaction", throughSeq: pre.seq, text: "summary" });
+      const delta = await store.append(writer, {
+        kind: "UserMessage",
+        text: "delta",
+        body: { environment: 'Added to "Credentials › Alice":\n- `env:2` — leak', memoryRecall: { facts: ["f1"] } },
+      });
+      const ordinary = await store.append(writer, {
+        kind: "UserMessage",
+        text: "ok",
+        body: { environment: "Local time: 2026-12-09" },
+      });
+      const tenantId = (await raw.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
+      await raw.query("INSERT INTO prompt_snapshots (tenant_id, id, json) VALUES ($1, $2, '{}'::jsonb)", [
+        tenantId,
+        session.id,
+      ]);
+      const sql = await readFile(
+        new globalThis.URL("../db/migrations/0038-clear-untracked-environment-deltas.sql", import.meta.url),
+        "utf8",
+      );
+      const client = await raw.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(sql);
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+      const items = await store.getItems(session.id);
+      assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");
+      assert.equal(items.find((i) => i.seq === delta.seq)?.body.environment, undefined);
+      assert.equal(items.find((i) => i.seq === delta.seq)?.body.memoryRecall, undefined);
+      assert.ok(typeof items.find((i) => i.seq === ordinary.seq)?.body.environment === "string");
+      assert.equal((await raw.query("SELECT 1 FROM prompt_snapshots WHERE id = $1", [session.id])).rowCount, 0);
+      await assert.rejects(
+        raw.query("UPDATE items SET text = 'x' WHERE session_id = $1 AND seq = $2", [session.id, ordinary.seq]),
+        /UPDATE on items is forbidden/,
+      );
+    });
+  },
+);
