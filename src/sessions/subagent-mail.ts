@@ -431,6 +431,27 @@ export async function sweepUnreadMailWakes(deps: UnreadMailDeps): Promise<void> 
   });
 }
 
+async function finishFailedBotReply(
+  deps: UnreadMailDeps,
+  tenant: Tenant,
+  parent: Session,
+  message: SessionMessage,
+  reason: string,
+  reopen: boolean,
+): Promise<"handled" | "settled"> {
+  if (deps.onBotReplyFailed) {
+    try {
+      await deps.onBotReplyFailed(tenant, parent, message, reason, reopen);
+      return "handled";
+    } catch (error) {
+      swallowAs("sessions: handle failed bot reply", undefined)(error);
+    }
+  }
+  if (reopen) await deps.mailbox.delete(parent.id, message.id, message.createdAt);
+  else await deps.mailbox.acknowledge(parent.id, [message.id]);
+  return "settled";
+}
+
 async function wakeParentForMail(
   deps: UnreadMailDeps,
   parent: Session,
@@ -477,28 +498,20 @@ async function wakeParentForMail(
                 swallowAs("sessions: verify bot reply", undefined)(error);
                 const attempts = await deps.mailbox.recordVerifyAttempt(parent.id, message.id);
                 if (attempts < Math.max(1, deps.maxAttempts)) return "busy";
-                await deps
-                  .onBotReplyFailed?.(
-                    tenant,
-                    parent,
-                    message,
-                    `Reply verification failed after ${attempts} attempts: ${errMessage(error)}`,
-                    true,
-                  )
-                  .catch(swallowAs("sessions: handle failed bot reply", undefined));
-                await deps.mailbox.delete(parent.id, message.id);
-                return "settled";
+                return finishFailedBotReply(
+                  deps,
+                  tenant,
+                  parent,
+                  message,
+                  `Reply verification failed after ${attempts} attempts: ${errMessage(error)}`,
+                  true,
+                );
               }
-              if (rejected) {
-                await deps
-                  .onBotReplyFailed?.(tenant, parent, message, rejected, false)
-                  .catch(swallowAs("sessions: handle rejected bot reply", undefined));
-                await deps.mailbox.acknowledge(parent.id, [message.id]);
-                return "settled";
-              }
+              if (rejected) return finishFailedBotReply(deps, tenant, parent, message, rejected, false);
             }
             return wakeParent(deps, parent, turn, message.id, wake);
           });
+    if (outcome === "handled") continue;
     if (outcome !== "settled") return outcome;
     await deps.mailbox.settle(parent.id, message.id);
   }

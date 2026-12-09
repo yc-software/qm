@@ -6,7 +6,6 @@ import type { ScopeId } from "../types.ts";
 
 export const PEER_TASK_BANNER =
   "Task handed to you by another conversation (see from/fromSessionId below). Decide whether to do it now, after your current task, or not at all; if you defer or decline it, tell the sender with sessions send_message and wake:false:";
-export const CROSS_OWNER_BOT_ASK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface BotAskMeta {
   askId: string;
@@ -42,7 +41,6 @@ export interface SessionMessage {
   botActor?: boolean;
   text: string;
   createdAt: number;
-  expiresAt?: number;
   consumed?: boolean;
   wake?: true;
   senderRunId?: string;
@@ -52,10 +50,6 @@ export interface SessionMessage {
   verifyAttempts?: number;
   botAsk?: BotAskMeta;
   botReply?: BotReplyMeta;
-}
-
-export function isExpiredBotAsk(row: Pick<SessionMessage, "expiresAt" | "botAsk">, now = Date.now()): boolean {
-  return Boolean(row.botAsk && !row.botAsk.answeredAt && row.expiresAt !== undefined && now >= row.expiresAt);
 }
 
 export function verifyBotAudienceIds(
@@ -118,46 +112,38 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       return updated?.verifyAttempts ?? 0;
     },
     async reopenBotAsk(recipientId: string, id: string): Promise<boolean> {
-      const now = Date.now();
       let reopened = false;
       await backing.update(id, (row) => {
         if (row.recipientId !== recipientId || !row.botAsk?.answeredAt) return row;
         const { answeredAt: _a, ...openAsk } = row.botAsk;
-        if (isExpiredBotAsk({ expiresAt: row.expiresAt, botAsk: openAsk }, now)) return row;
         const { consumed: _c, wake: _w, ...rest } = row;
         reopened = true;
         return { ...rest, botAsk: openAsk };
       });
       return reopened;
     },
-    async delete(recipientId: string, id: string): Promise<void> {
-      await backing.deleteIf(id, (row) => row.recipientId === recipientId);
+    async delete(recipientId: string, id: string, createdAt?: number): Promise<void> {
+      await backing.deleteIf(
+        id,
+        (row) => row.recipientId === recipientId && (createdAt === undefined || row.createdAt === createdAt),
+      );
     },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
-      const now = Date.now();
       const rows = await backing.select({
         where: { field: "recipientId", anyOfFold: recipientIds },
         whereAbsent: ["consumed"],
-        whereNotExpired: { field: "expiresAt", now },
       });
-      return rows
-        .filter((row) => !row.consumed && !isExpiredBotAsk(row, now))
-        .sort((a, b) => a.createdAt - b.createdAt);
+      return rows.filter((row) => !row.consumed).sort((a, b) => a.createdAt - b.createdAt);
     },
     async unansweredBotAsks(recipientId: string): Promise<Array<Omit<SessionMessage, "text">>> {
-      const now = Date.now();
       const rows = await backing.select({
         where: { field: "recipientId", anyOfFold: [recipientId] },
         wherePresent: ["botAsk"],
         whereAbsent: ["botAsk.answeredAt"],
-        whereNotExpired: { field: "expiresAt", now },
         omit: ["text"],
       });
       return rows
-        .filter(
-          (row) =>
-            row.recipientId === recipientId && row.botAsk && !row.botAsk.answeredAt && !isExpiredBotAsk(row, now),
-        )
+        .filter((row) => row.recipientId === recipientId && row.botAsk && !row.botAsk.answeredAt)
         .sort((a, b) => a.createdAt - b.createdAt);
     },
     async unread(recipientId: string, id: string): Promise<boolean> {

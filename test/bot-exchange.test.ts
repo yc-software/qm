@@ -14,7 +14,6 @@ import type { Agent, AgentTurnInput, AgentTurnResult } from "../src/agent/agent.
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 import { approvalMessage } from "../src/slack/approval-cards.ts";
 import { orgId } from "../src/config.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
@@ -669,13 +668,30 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     {
       ...card,
       purpose: "Send to <!here> & <https://evil.example|link>",
-      summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(240)}`,
+      summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(240)}TAIL_SOURCE_MARKER`,
       command: JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" }),
     },
   ]);
-  assert.match(JSON.stringify(longSourcesCard.blocks), /SHORT_ANSWER_VISIBLE/);
-  assert.match(JSON.stringify(longSourcesCard.blocks), /Flagged as:/);
-  assert.doesNotMatch(JSON.stringify(longSourcesCard.blocks), /<!here>/);
+  const longSourcesText = longSourcesCard.blocks
+    .map((b) => (b.text as { text?: string } | undefined)?.text ?? "")
+    .join("");
+  assert.match(longSourcesText, /TAIL_SOURCE_MARKER/);
+  assert.match(longSourcesText, /SHORT_ANSWER_VISIBLE/);
+  assert.match(longSourcesText, /Flagged as:/);
+  assert.doesNotMatch(longSourcesText, /<!here>/);
+  const hugeSourcesCard = approvalMessage([
+    {
+      ...card,
+      summaryDetail: `To: room\nSources read: ${"files read (report.md), ".repeat(900)}`,
+      command: JSON.stringify({ action: "reply", askId: crossAskId, text: "SHORT_ANSWER_VISIBLE" }),
+    },
+  ]);
+  assert.match(JSON.stringify(hugeSourcesCard.blocks), /too long to show in Slack/);
+  const hugeActions = (hugeSourcesCard.blocks.at(-1) as { elements: Array<{ text: { text: string } }> }).elements;
+  assert.deepEqual(
+    hugeActions.map((b) => b.text.text),
+    ["Deny"],
+  );
 
   ok(
     await personas.setAccess(BOB, fin.id, [
@@ -942,37 +958,19 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   assert.doesNotMatch(orgDraft.pendingApprovals![0]!.summaryDetail ?? "", /Confidential Layoff Plan/);
   assert.match(orgDraft.pendingApprovals![0]!.summaryDetail ?? "", /To: private chat/);
 
-  const pg = createPgPool(dbUrl);
-  try {
-    await pg.q("UPDATE session_mailbox SET json = jsonb_set(json, '{expiresAt}', to_jsonb($2::bigint)) WHERE id = $1", [
-      privateDmAskId,
-      Date.now() - 1000,
-    ]);
-  } finally {
-    await pg.close();
-  }
-  let staleNote = "not-empty";
-  let staleList = "";
-  let staleReply = "";
-  let staleDecline = "";
-  handler = async ({ turn, call }) => {
-    staleNote = turn.environment ?? "";
-    staleList = (await call("bots", { action: "list" })).text;
-    staleReply = (await call("bots", { action: "reply", askId: privateDmAskId, text: "Late." })).text;
-    staleDecline = (await call("bots", { action: "decline", askId: privateDmAskId })).text;
-    return "checked stale";
+  let declinedOrg = "";
+  handler = async ({ call }) => {
+    declinedOrg = (await call("bots", { action: "decline", askId: privateDmAskId })).text;
+    return "declined org";
   };
   await app.turn({
     surface: "web",
     actor: { externalId: BOB, displayName: "Bob" },
     conversation: dm(BOB, "org-pin"),
     personaId: orgBot.id,
-    text: "check stale",
+    text: "decline org",
   });
-  assert.doesNotMatch(staleNote, /Pending bot question/);
-  assert.doesNotMatch(staleList, new RegExp(privateDmAskId));
-  assert.match(staleReply, /expired after 7 days/);
-  assert.match(staleDecline, /Declined bot question/);
+  assert.match(declinedOrg, /Declined bot question/);
 
   let depthErr = "";
   handler = async ({ call }) => {

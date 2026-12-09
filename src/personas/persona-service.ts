@@ -1,5 +1,5 @@
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { foldPrincipalId, personIds } from "../directory/person.ts";
+import { foldPrincipalId, personIds, samePerson } from "../directory/person.ts";
 import { ICON_HINT, validIcon } from "../util/icon.ts";
 import type { TeamStore } from "../teams/teams.ts";
 import type { Keychain } from "../credentials/keychain.ts";
@@ -71,6 +71,13 @@ export interface PersonaService {
     contextScope?: ScopeId,
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null>;
+  rolesFor(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    personaIds: readonly string[],
+    contextScope?: ScopeId,
+    opts?: { checkSharedFor?: readonly string[] },
+  ): Promise<Map<string, Map<string, PersonaRole>>>;
   get(id: string): Promise<Persona | null>;
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
@@ -335,9 +342,99 @@ export function createPersonaService(deps: {
     };
   };
 
+  async function rolesFor(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    personaIds: readonly string[],
+    contextScope?: ScopeId,
+    opts?: { checkSharedFor?: readonly string[] },
+  ): Promise<Map<string, Map<string, PersonaRole>>> {
+    const uniquePersonas = [...new Set(personaIds)];
+    const byKey = new Map<string, string>();
+    for (const id of principalIds) {
+      const key = foldPrincipalId(id);
+      if (key && !byKey.has(key)) byKey.set(key, id);
+    }
+    const result = new Map<string, Map<string, PersonaRole>>();
+    if (!uniquePersonas.length || !byKey.size) return result;
+    const grants = await store.grantsForPersonas(tenant, uniquePersonas);
+    const activeEntries = [...byKey.entries()].filter(
+      ([, id]) => Boolean(id.trim()) && !isSystemActor(id) && deps.isActive(id),
+    );
+    const activeKeys = new Set(activeEntries.map(([key]) => key));
+    const hasTeamGrant = grants.some((grant) => parseScopeId(grant.scopeId).kind === "team");
+    const teamRows =
+      hasTeamGrant && activeEntries.length
+        ? ((await deps.teams?.forTurn(
+            tenant,
+            "",
+            activeEntries.map(([, id]) => id),
+          )) ?? [])
+        : [];
+    const teamsByKey = new Map<string, Set<string>>();
+    for (const [key, id] of activeEntries) {
+      const held = new Set<string>();
+      for (const team of teamRows) {
+        if ([...team.present].some((memberId) => samePerson(memberId, id))) held.add(team.id);
+      }
+      if (held.size) teamsByKey.set(key, held);
+    }
+    const sharedScopes = [
+      ...new Set(grants.map((grant) => grant.scopeId).filter((s) => isSharedScope(s) && s !== contextScope)),
+    ];
+    const sharedTargets = opts?.checkSharedFor
+      ? [...byKey.entries()].filter(([, id]) => opts.checkSharedFor!.some((wanted) => samePerson(wanted, id)))
+      : [...byKey.entries()];
+    const sharedByKey = new Map<string, Set<ScopeId>>();
+    if (sharedScopes.length && sharedTargets.length) {
+      const resolved = await Promise.all(
+        sharedTargets.map(async ([key, id]) => [key, new Set(await deps.memberOf(id, sharedScopes))] as const),
+      );
+      for (const [key, held] of resolved) sharedByKey.set(key, held);
+    }
+    const ownLookups = new Map<string, string>();
+    for (const [key, id] of byKey) {
+      const ownId = allowedOwnPersonaId(id);
+      if (ownId && uniquePersonas.includes(ownId)) ownLookups.set(key, ownId);
+    }
+    const ownExists = new Map<string, boolean>();
+    if (ownLookups.size) {
+      const checks = await Promise.all(
+        [...new Set(ownLookups.values())].map(async (ownId) => [ownId, Boolean(await store.get(ownId))] as const),
+      );
+      for (const [ownId, ok] of checks) ownExists.set(ownId, ok);
+    }
+    const sharedContext = isSharedScope(contextScope) ? contextScope : undefined;
+    for (const [key, id] of byKey) {
+      const active = activeKeys.has(key);
+      const personalAliases = active ? personIds(id) : [];
+      const teams = teamsByKey.get(key);
+      const shared = sharedByKey.get(key);
+      const perPersona = new Map<string, PersonaRole>();
+      for (const grant of grants) {
+        const parsed = parseScopeId(grant.scopeId);
+        let applies = false;
+        if (parsed.kind === "personal")
+          applies = active && personalAliases.some((alias) => samePerson(alias, parsed.ref ?? ""));
+        else if (parsed.kind === "org") applies = active && grant.scopeId === deps.orgScope;
+        else if (parsed.kind === "team") applies = active && Boolean(parsed.ref && teams?.has(parsed.ref));
+        else if (parsed.kind === "channel" || parsed.kind === "group")
+          applies = grant.scopeId === sharedContext || Boolean(shared?.has(grant.scopeId));
+        if (!applies) continue;
+        const prev = perPersona.get(grant.personaId);
+        if (!prev || atLeast(grant.role, prev)) perPersona.set(grant.personaId, grant.role);
+      }
+      const ownId = ownLookups.get(key);
+      if (ownId && !perPersona.has(ownId) && ownExists.get(ownId)) perPersona.set(ownId, "read");
+      result.set(key, perPersona);
+    }
+    return result;
+  }
+
   return {
     get: (id) => store.get(id),
     role,
+    rolesFor,
     roles: async (principalId) => {
       const grantees = await granteeScopes(principalId);
       const held = grantees.length ? await store.roles(grantees) : new Map<string, PersonaRole>();

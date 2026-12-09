@@ -451,6 +451,7 @@ export interface SessionSyscallDeps {
     capability: CapabilityClaims,
   ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   canReceiveBotAsk?: (
+    tenant: Tenant,
     actorId: string,
     ask: NonNullable<SessionMessage["botAsk"]>,
     contextScope: ScopeId,
@@ -1019,8 +1020,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   if (!audience) continue;
                   if (
                     message.botAsk &&
-                    (!deps.canReceiveBotAsk ||
+                    (!binding.tenant ||
+                      !deps.canReceiveBotAsk ||
                       !(await deps.canReceiveBotAsk(
+                        binding.tenant,
                         caller.actor.id,
                         message.botAsk,
                         binding.scopeId,

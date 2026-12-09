@@ -273,10 +273,9 @@ snapshot; transient verification errors retry up to `maxAttempts` before deletin
 reply, reopening the ask, and notifying the owner, while audience-growth rejections leave the
 exchange closed and notify the owner.
 
-Unanswered cross-owner questions expire after 7 days (matching the 7-day signal retention
-window) so abandoned questions stop injecting per-turn reminders into the pinned chat's context
-and cannot be answered into a stale conversation; owners can still dismiss an expired question
-with `bots decline`.
+Unanswered cross-owner questions stay pending in the target bot's pinned chat under live
+access and audience checks until an owner answers with `bots reply` or dismisses them with
+`bots decline`.
 
 ## API
 

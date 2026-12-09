@@ -10,7 +10,6 @@ export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   where?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
   wherePresent?: readonly string[];
   whereAbsent?: readonly string[];
-  whereNotExpired?: { field: Extract<keyof T, string>; now: number };
   limit?: number;
   afterId?: string;
 }
@@ -120,12 +119,6 @@ export function createPostgresMap<T>(
     for (const path of query.whereAbsent ?? []) {
       params.push(path.split("."));
       conditions.push(`json #> $${params.length}::text[] IS NULL`);
-    }
-    if (query.whereNotExpired) {
-      params.push(query.whereNotExpired.field, query.whereNotExpired.now);
-      conditions.push(
-        `(json->>$${params.length - 1} IS NULL OR (json->>$${params.length - 1})::double precision > $${params.length})`,
-      );
     }
     if (query.afterId !== undefined) {
       params.push(query.afterId);

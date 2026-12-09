@@ -125,27 +125,38 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     const lines = [heading];
     if (p.summary && !view) lines.push(clip(p.summary, 400));
     if (p.purpose) lines.push(`*Why:* ${escapeSlackText(clip(p.purpose, 400))}`);
-    if (p.summaryDetail) lines.push(escapeSlackText(clip(p.summaryDetail, 400)));
+    const flagLine = `*Flagged as:* ${clip(p.reason, 200)}`;
+    const detailText = p.summaryDetail ? escapeSlackText(p.summaryDetail) : "";
+    const inlineDetail = Boolean(detailText) && [...lines, detailText, flagLine].join("\n").length <= 2900;
+    if (inlineDetail) lines.push(detailText);
+    const detailSections = detailText && !inlineDetail ? slackSectionBlocks(detailText) : [];
     const argOverflow =
       view !== null && Object.values(view.args).some((value) => argText(value).length > ARG_VALUE_MAX);
-    const flagLine = `*Flagged as:* ${clip(p.reason, 200)}`;
     const shownArgs =
       view !== null &&
       !argOverflow &&
+      !detailSections.length &&
       viewArgs.join("\n").length <= INLINE_COMMAND_MAX &&
       [...lines, ...viewArgs, flagLine].join("\n").length <= 2900;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
     const longCommand =
-      p.kind !== "input" && !shownArgs && (argOverflow || view !== null || p.command.length > INLINE_COMMAND_MAX);
-    const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];
-    const shown = sections.length <= COMMAND_SECTIONS_MAX;
+      p.kind !== "input" &&
+      !shownArgs &&
+      (argOverflow || view !== null || detailSections.length > 0 || p.command.length > INLINE_COMMAND_MAX);
+    const commandSections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];
+    const extraSections = [...detailSections, ...commandSections];
+    const shown = extraSections.length <= COMMAND_SECTIONS_MAX;
     const commandHeading = view ? "*Arguments:*" : "*Command:*";
+    const webLink =
+      p.originUrl && /^https?:\/\//.test(p.originUrl)
+        ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>`
+        : "this conversation in QM";
     if (shownArgs) lines.push(...viewArgs);
-    else if (longCommand)
+    else if (longCommand || detailSections.length)
       lines.push(
         shown
           ? commandHeading
-          : `${commandHeading} too long to show in Slack. Open ${p.originUrl && /^https?:\/\//.test(p.originUrl) ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>` : "this conversation in QM"} on the web to review and approve it.`,
+          : `${commandHeading} too long to show in Slack. Open ${webLink} on the web to review and approve it.`,
       );
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
     lines.push(flagLine);
@@ -153,11 +164,11 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
     });
-    if (longCommand && shown) blocks.push(...sections);
+    if (extraSections.length && shown) blocks.push(...extraSections);
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
-      elements: approvalButtons(p, !longCommand || shown).map(slackButton),
+      elements: approvalButtons(p, (!longCommand && !detailSections.length) || shown).map(slackButton),
     });
   }
   return { text, blocks };

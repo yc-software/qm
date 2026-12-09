@@ -10,8 +10,6 @@ import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import {
   botReplyAudienceError,
-  CROSS_OWNER_BOT_ASK_TTL_MS,
-  isExpiredBotAsk,
   verifyBotAudienceIds,
   type BotAskMeta,
   type BotReplyMeta,
@@ -79,9 +77,12 @@ export interface BotExchangeBinding {
 
 export interface BotExchangeDeps {
   mailbox: SessionMailbox;
-  sessions: Pick<SessionStore, "get" | "participantsOf" | "getItems" | "pinnedSessionIds">;
+  sessions: Pick<
+    SessionStore,
+    "get" | "getMany" | "participantsOf" | "participantsOfMany" | "getItems" | "pinnedSessionIds"
+  >;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
-  personas: Pick<PersonaService, "askableFor" | "canAsk" | "role" | "activeOwners">;
+  personas: Pick<PersonaService, "askableFor" | "canAsk" | "role" | "rolesFor" | "activeOwners">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   advisoryLock: AdvisoryLock;
   maxAttempts: number;
@@ -170,22 +171,55 @@ function ownersInSession(owners: readonly string[], people: readonly string[]): 
 }
 
 export function createBotExchange(deps: BotExchangeDeps) {
-  async function resolveSessionAudience(session: Session): Promise<{ people: string[]; publicRoom: boolean } | null> {
-    if (storedContext(session)?.surfaceOrigin?.audience === "external") return null;
-    const participants = await deps.sessions.participantsOf(session.id);
-    const people = [...participants];
-    let publicRoom = false;
-    if (isSharedScope(session.scopeId)) {
-      const [members, controlled] = await Promise.all([
-        deps.currentScopeMembers(session.scopeId),
-        deps.membershipControlsScope ? deps.membershipControlsScope(session.scopeId) : Promise.resolve(true),
-      ]);
-      if (!members?.length || members.some((member) => member.type !== "internal")) return null;
-      if (!controlled) publicRoom = true;
-      for (const member of members) people.push(member.id);
+  async function resolveSessionAudiences(
+    sessions: readonly Session[],
+  ): Promise<Map<string, { people: string[]; publicRoom: boolean } | null>> {
+    const result = new Map<string, { people: string[]; publicRoom: boolean } | null>();
+    const eligible = sessions.filter((session) => {
+      if (storedContext(session)?.surfaceOrigin?.audience === "external") {
+        result.set(session.id, null);
+        return false;
+      }
+      return true;
+    });
+    if (!eligible.length) return result;
+    const sharedScopes = [...new Set(eligible.map((session) => session.scopeId).filter(isSharedScope))];
+    const [participantsBySession, scopeEntries] = await Promise.all([
+      deps.sessions.participantsOfMany(eligible.map((session) => session.id)),
+      Promise.all(
+        sharedScopes.map(async (scope) => {
+          const [members, controlled] = await Promise.all([
+            deps.currentScopeMembers(scope),
+            deps.membershipControlsScope ? deps.membershipControlsScope(scope) : Promise.resolve(true),
+          ]);
+          return [scope, { members, controlled }] as const;
+        }),
+      ),
+    ]);
+    const scopes = new Map(scopeEntries);
+    for (const session of eligible) {
+      const people = [...(participantsBySession.get(session.id) ?? [])];
+      let publicRoom = false;
+      if (isSharedScope(session.scopeId)) {
+        const scope = scopes.get(session.scopeId);
+        if (!scope?.members?.length || scope.members.some((member) => member.type !== "internal")) {
+          result.set(session.id, null);
+          continue;
+        }
+        if (!scope.controlled) publicRoom = true;
+        for (const member of scope.members) people.push(member.id);
+      }
+      if (!people.length || people.some((id) => deps.classifyPrincipal(id).type !== "internal")) {
+        result.set(session.id, null);
+        continue;
+      }
+      result.set(session.id, { people, publicRoom });
     }
-    if (!people.length || people.some((id) => deps.classifyPrincipal(id).type !== "internal")) return null;
-    return { people, publicRoom };
+    return result;
+  }
+
+  async function resolveSessionAudience(session: Session): Promise<{ people: string[]; publicRoom: boolean } | null> {
+    return (await resolveSessionAudiences([session])).get(session.id) ?? null;
   }
 
   async function verifyReplyDelivery(
@@ -205,38 +239,41 @@ export function createBotExchange(deps: BotExchangeDeps) {
     return botReplyAudienceError(reply, allIds, live.publicRoom, deps.classifyPrincipal);
   }
 
+  function audienceCanViewAskWithRoles(
+    actorId: string,
+    ask: Pick<BotAskMeta, "targetPersonaId" | "crossOwner" | "callerAudienceIds">,
+    audienceMemberIds: readonly string[],
+    roles: ReadonlyMap<string, ReadonlyMap<string, PersonaRole>>,
+  ): boolean {
+    const roleOf = (id: string) => roles.get(foldPrincipalId(id))?.get(ask.targetPersonaId) ?? null;
+    const actorRole = roleOf(actorId);
+    if (ask.crossOwner) {
+      if (actorRole !== "owner") return false;
+      return audienceMemberIds.every((id) => samePerson(id, actorId) || roleOf(id) === "owner");
+    }
+    if (!actorRole) return false;
+    return audienceMemberIds.every(
+      (id) => ask.callerAudienceIds.some((callerId) => samePerson(callerId, id)) || roleOf(id) === "owner",
+    );
+  }
+
   async function canAudienceViewBotAsk(
+    tenant: Tenant,
     actorId: string,
     ask: Pick<BotAskMeta, "targetPersonaId" | "crossOwner" | "callerAudienceIds">,
     contextScope: ScopeId,
     audienceMemberIds: readonly string[],
     publicRoom: boolean,
-    roleCache?: Map<string, Promise<PersonaRole | null>>,
   ): Promise<boolean> {
     if (publicRoom || !audienceMemberIds.length) return false;
-    const cache = roleCache ?? new Map<string, Promise<PersonaRole | null>>();
-    const roleOf = (id: string) => {
-      const key = `${ask.targetPersonaId}\0${foldPrincipalId(id)}`;
-      let pending = cache.get(key);
-      if (!pending) {
-        pending = deps.personas.role(id, ask.targetPersonaId, contextScope);
-        cache.set(key, pending);
-      }
-      return pending;
-    };
-    const actorRole = await roleOf(actorId);
-    if (ask.crossOwner) {
-      if (actorRole !== "owner") return false;
-      const others = audienceMemberIds.filter((id) => !samePerson(id, actorId));
-      const roles = await Promise.all(others.map(roleOf));
-      return roles.every((role) => role === "owner");
-    }
-    if (!actorRole) return false;
-    const nonCallers = audienceMemberIds.filter(
-      (id) => !ask.callerAudienceIds.some((callerId) => samePerson(callerId, id)),
+    const roles = await deps.personas.rolesFor(
+      tenant,
+      [actorId, ...audienceMemberIds],
+      [ask.targetPersonaId],
+      contextScope,
+      { checkSharedFor: [actorId] },
     );
-    const roles = await Promise.all(nonCallers.map(roleOf));
-    return roles.every((role) => role === "owner");
+    return audienceCanViewAskWithRoles(actorId, ask, audienceMemberIds, roles);
   }
 
   async function handleFailedReplyDelivery(
@@ -249,14 +286,12 @@ export function createBotExchange(deps: BotExchangeDeps) {
     const reply = message.botReply;
     if (!reply) return;
     await deps.advisoryLock.withLock(`bot-ask:${reply.askId}`, async () => {
+      if (reopen) await deps.mailbox.delete(parent.id, message.id, message.createdAt);
+      else await deps.mailbox.acknowledge(parent.id, [message.id]);
       const askMsg = await deps.mailbox.get(reply.askId);
       const ask = askMsg?.botAsk;
       if (!askMsg || askMsg.recipientId !== message.senderId || !ask) return;
-      let didReopen = false;
-      if (reopen) {
-        await deps.mailbox.delete(parent.id, message.id);
-        didReopen = await deps.mailbox.reopenBotAsk(message.senderId, reply.askId);
-      }
+      const didReopen = reopen ? await deps.mailbox.reopenBotAsk(message.senderId, reply.askId) : false;
       if (!deps.deliveries) return;
       const targetSession = await deps.sessions.get(message.senderId);
       if (!targetSession) return;
@@ -303,25 +338,19 @@ export function createBotExchange(deps: BotExchangeDeps) {
         rows: readonly Omit<SessionMessage, "text">[],
         liveAudience: NonNullable<Awaited<ReturnType<typeof resolveLiveAudience>>>,
       ): Promise<BotAskMeta[]> {
-        if (!rows.length) return [];
+        if (!rows.length || liveAudience.publicRoom) return [];
         const memberIds = liveAudience.members.map((member) => member.id);
-        const roleCache = new Map<string, Promise<PersonaRole | null>>();
-        const checks = await Promise.all(
-          rows.map(async (row) => {
-            const ask = row.botAsk;
-            if (!ask) return null;
-            const ok = await canAudienceViewBotAsk(
-              actorId,
-              ask,
-              binding.scopeId,
-              memberIds,
-              Boolean(liveAudience.publicRoom),
-              roleCache,
-            );
-            return ok ? ask : null;
-          }),
+        if (!memberIds.length) return [];
+        const asks = rows.map((row) => row.botAsk).filter((ask): ask is BotAskMeta => Boolean(ask));
+        if (!asks.length) return [];
+        const roles = await deps.personas.rolesFor(
+          binding.tenant,
+          [actorId, ...memberIds],
+          asks.map((ask) => ask.targetPersonaId),
+          binding.scopeId,
+          { checkSharedFor: [actorId] },
         );
-        return checks.filter((ask): ask is BotAskMeta => ask !== null);
+        return asks.filter((ask) => audienceCanViewAskWithRoles(actorId, ask, memberIds, roles));
       }
 
       async function validateReply(
@@ -354,7 +383,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
         if (!askMsg || askMsg.recipientId !== binding.session.id || !ask)
           return { ok: false, message: `No bot question matches askId "${cleanId}" in this chat.` };
         if (ask.answeredAt) return { ok: false, message: "That bot question was already answered." };
-        if (isExpiredBotAsk(askMsg)) return { ok: false, message: "That bot question expired after 7 days." };
         const role = await deps.personas.role(actorId, ask.targetPersonaId, binding.scopeId);
         if (!role) return { ok: false, message: "You do not have access to answer for that bot." };
         const stillAskable = await deps.personas.canAsk(
@@ -377,6 +405,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
         if (
           !liveTarget ||
           !(await canAudienceViewBotAsk(
+            binding.tenant,
             actorId,
             { ...ask, crossOwner: effectiveCrossOwner },
             binding.scopeId,
@@ -453,12 +482,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
         if (!owners.length) return null;
         const pinnedIds = await deps.sessions.pinnedSessionIds(binding.tenant, scopeId("persona", personaId));
         if (!pinnedIds.length) return null;
-        const sessions = await Promise.all(pinnedIds.map((id) => deps.sessions.get(id)));
-        const candidates = sessions.filter((s): s is Session => Boolean(s && !s.threadRef.startsWith("swarm:")));
-        const audiences = await Promise.all(candidates.map((session) => resolveSessionAudience(session)));
-        for (let i = 0; i < candidates.length; i++) {
-          const session = candidates[i]!;
-          const target = audiences[i];
+        const fetched = await deps.sessions.getMany({ ids: pinnedIds, threadRefs: [] });
+        const byId = new Map(fetched.map((session) => [session.id, session]));
+        const candidates = pinnedIds
+          .map((id) => byId.get(id))
+          .filter((s): s is Session => Boolean(s && !s.threadRef.startsWith("swarm:")));
+        const audiences = await resolveSessionAudiences(candidates);
+        for (const session of candidates) {
+          const target = audiences.get(session.id);
           if (!target || target.publicRoom) continue;
           if (!owners.some((ownerId) => target.people.some((person) => samePerson(person, ownerId)))) continue;
           const allOwners = hasAllPeople(owners, target.people);
@@ -608,7 +639,6 @@ export function createBotExchange(deps: BotExchangeDeps) {
                   : `Asked ${target.name} (askId: ${askId}). Woke its pinned chat directly; its reply will arrive here automatically.`,
             };
           }
-          const createdAt = Date.now();
           await deps.mailbox.send({
             id: askId,
             recipientId: targetSession.id,
@@ -616,8 +646,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
             actor: binding.request.actor,
             ...(binding.request.botActor ? { botActor: true } : {}),
             text: askText,
-            createdAt,
-            expiresAt: createdAt + CROSS_OWNER_BOT_ASK_TTL_MS,
+            createdAt: Date.now(),
             peerDepth: messageDepth,
             botAsk,
           });
