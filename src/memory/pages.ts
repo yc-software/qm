@@ -9,6 +9,7 @@ import {
   type MemoryFact,
 } from "./facts.ts";
 import {
+  captureFact,
   cleanCapturedFact,
   editedFact,
   resolveIds,
@@ -28,6 +29,7 @@ export interface MemoryPage {
   title: string;
   summary: string;
   updatedAt: number;
+  veiled?: boolean;
 }
 
 export type PageChange =
@@ -120,6 +122,7 @@ async function applyPageChanges(
     pages = new Map((await tx.pages()).map((page) => [page.id, page]));
   };
   await load();
+  let stale = false;
   const keys = new Map<string, string>();
   const undo: PageChange[] = [];
   const pageOf = (ref: string | undefined): string | undefined => {
@@ -153,6 +156,10 @@ async function applyPageChanges(
   };
   let written = 0;
   for (const change of changes) {
+    if (stale && change.type !== "restore" && change.type !== "restorePage") {
+      await load();
+      stale = false;
+    }
     switch (change.type) {
       case "page": {
         const { kind, title, summary } = change;
@@ -196,7 +203,7 @@ async function applyPageChanges(
       case "restorePage": {
         if (!(await tx.restorePage(change.id, at)))
           throw new MemoryPageRefused(`No removed memory page ${change.id} here. Nothing was changed.`);
-        await load();
+        stale = true;
         undo.push({ type: "removePage", id: change.id });
         break;
       }
@@ -205,22 +212,27 @@ async function applyPageChanges(
         const provenance = captureProvenance(scopeId, context, written++);
         const cleaned = cleanCapturedFact(change.text);
         if (!cleaned) break;
-        const known = facts.find((fact) => normalizeClaim(fact.text) === normalizeClaim(cleaned));
-        if (known) {
-          if (pageId) await move([known], pageId);
+        const existing = new Map(facts.map((fact) => [normalizeClaim(fact.text), fact]));
+        const { fact, added } = await captureFact(
+          tx,
+          existing,
+          {
+            text: cleaned,
+            ...provenance,
+            ...(author ? { author } : {}),
+            ...(pageId ? { pageId } : {}),
+            createdAt: at,
+            updatedAt: at,
+          },
+          at,
+        );
+        if (added) {
+          facts.push(fact);
+          undo.push({ type: "remove", ids: [fact.id] });
           break;
         }
-        const fact = {
-          text: cleaned,
-          ...provenance,
-          ...(author ? { author } : {}),
-          ...(pageId ? { pageId } : {}),
-          createdAt: at,
-          updatedAt: at,
-        };
-        const id = await tx.insert(fact);
-        facts.push({ ...fact, id });
-        undo.push({ type: "remove", ids: [id] });
+        facts = facts.map((known) => (known.id === fact.id ? fact : known));
+        if (pageId) await move([fact], pageId);
         break;
       }
       case "edit": {
@@ -243,7 +255,7 @@ async function applyPageChanges(
       }
       case "restore":
         await tx.restore(change.ids, at);
-        await load();
+        stale = true;
         undo.push({ type: "remove", ids: change.ids });
         break;
     }

@@ -4,7 +4,7 @@ import { ArrowUp, Copy, Pencil, Search, Trash2 } from "lucide";
 import "./memory.css";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
-import { deepLinkPath, UI_BASE } from "./deep-link";
+import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
 import { appState, replacePanePreservingFocus } from "./shell";
@@ -25,6 +25,7 @@ interface Page {
   title: string;
   summary: string;
   updatedAt: number;
+  veiled?: boolean;
   facts: Fact[];
 }
 
@@ -106,12 +107,11 @@ const personalPlace: MemoryPlace = {
 
 const pagePath = (id: string | null): string => (id ? `${place!.path}/${encodeURIComponent(id)}` : place!.path);
 
-export function memoryPageUnder(path: string): string | null {
-  const rest = location.pathname.startsWith(`${path}/`) ? location.pathname.slice(path.length + 1) : "";
-  return rest ? decodeURIComponent(rest) : null;
+function pageInUrl(): string | null {
+  if (!place || !location.pathname.startsWith(`${place.path}/`)) return null;
+  const link = parseDeepLink(UI_BASE, location.pathname, location.search);
+  return (place.scope ? link.page : link.item) ?? null;
 }
-
-const pageInUrl = (): string | null => (place ? memoryPageUnder(place.path) : null);
 
 function unfiledPage(book: Notebook): Page | null {
   if (!book.unfiled.length) return null;
@@ -301,7 +301,7 @@ function rowTpl(page: Page): TemplateResult {
       <span class="list-row-date">${updated(page.updatedAt)}</span>
     </button>
     ${
-      notebook?.editable && filed
+      notebook?.editable && filed && !page.veiled
         ? html`<span class="chat-row-actions">
             <button
               class="icon-btn"
@@ -404,7 +404,7 @@ function indexTpl(book: Notebook): TemplateResult {
 function detailTpl(page: Page, editable: boolean): TemplateResult {
   const filed = page.id !== UNFILED;
   let action: TemplateResult | typeof nothing = nothing;
-  if (editable && filed)
+  if (editable && filed && !page.veiled)
     action = html`<button
       class="btn"
       type="button"
@@ -413,7 +413,7 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
     >
       Delete
     </button>`;
-  else if (editable) action = organizeButton();
+  else if (editable && !filed) action = organizeButton();
   return html`
     ${listBackLink(place!.title, () => show(null, true))}
     <header class="memory-doc-head">

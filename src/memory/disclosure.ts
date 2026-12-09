@@ -192,17 +192,25 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),
     };
   }
-  let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
-  async function sorted(scope: ScopeId): Promise<{ shown: MemoryFact[]; veiledPages: Set<string> }> {
-    const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
+  type Sorted = { shown: MemoryFact[]; veiledPages: Set<string> };
+  let shared:
+    | { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number; reads: Map<ScopeId, Promise<Sorted>> }
+    | undefined;
+  async function sort(policy: ReturnType<typeof memoryDisclosurePolicy>, scope: ScopeId): Promise<Sorted> {
+    const facts = await listed!(scope);
+    const allowed = await Promise.all(facts.map((fact) => policy.allows(scope, fact)));
+    return {
+      shown: facts.filter((_, index) => allowed[index]),
+      veiledPages: new Set(facts.flatMap((fact, index) => (fact.pageId && !allowed[index] ? [fact.pageId] : []))),
+    };
+  }
+  async function sorted(scope: ScopeId): Promise<Sorted> {
+    const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0, reads: new Map() });
     slot.readers++;
     try {
-      const facts = await listed!(scope);
-      const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
-      return {
-        shown: facts.filter((_, index) => allowed[index]),
-        veiledPages: new Set(facts.flatMap((fact, index) => (fact.pageId && !allowed[index] ? [fact.pageId] : []))),
-      };
+      let read = slot.reads.get(scope);
+      if (!read) slot.reads.set(scope, (read = sort(slot.policy, scope)));
+      return await read;
     } finally {
       if (--slot.readers === 0 && shared === slot) shared = undefined;
     }
@@ -238,7 +246,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
             const filled = new Set(shown.map((fact) => fact.pageId));
             return pages.flatMap((page) => {
               if (!veiledPages.has(page.id)) return [page];
-              return filled.has(page.id) ? [{ ...page, summary: "" }] : [];
+              return filled.has(page.id) ? [{ ...page, summary: "", veiled: true }] : [];
             });
           },
           async changePages(scope, changes, by, context) {

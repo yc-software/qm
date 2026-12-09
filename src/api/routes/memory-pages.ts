@@ -9,8 +9,6 @@ import { memoryForRequest } from "./memory-access.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import { audit, isObj } from "./shared.ts";
 
-const ORGANIZE_PASS_FACTS = 100;
-
 export async function memoryPagesOn(deps: ApiCtx["deps"], principalId: string): Promise<boolean> {
   return (await deps.featureFlags.enabled("hybrid_memory", personalScope(principalId))) === true;
 }
@@ -137,7 +135,7 @@ async function organizePages(ctx: ApiCtx): Promise<void> {
   if (!notebook.unfiled.length) return respond(ctx, access, "read", { undo: [] });
   await carryOut(ctx, access, ORGANIZE_REQUEST, {
     pages: notebook.pages.map((page) => ({ ...page, facts: [] })),
-    unfiled: notebook.unfiled.slice(0, ORGANIZE_PASS_FACTS),
+    unfiled: notebook.unfiled,
   });
 }
 

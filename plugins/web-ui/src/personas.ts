@@ -1,7 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
-import { memoryPageUnder, openMemoryPageById, routeMemoryHistory, showMemory } from "./memory-pages";
+import { openMemoryPageById, routeMemoryHistory, showMemory } from "./memory-pages";
 import "./bots.css";
 import { api, type CoreSession, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
@@ -428,7 +428,7 @@ const memoryPath = (id: string): string => deepLinkPath(UI_BASE, "personas", nul
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
   pendingMode = routeMode();
-  const page = pendingMode === "memory" ? memoryPageUnder(memoryPath(id)) : null;
+  const page = pendingMode === "memory" ? parseDeepLink(UI_BASE, location.pathname, location.search).page : null;
   if (page) openMemoryPageById(page);
 }
 

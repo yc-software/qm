@@ -178,6 +178,13 @@ test("Organize files unfiled facts pass by pass until none are left, and a reade
   assert.equal(main.querySelector(".memory-unfiled"), null);
   assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Every fact is on a page.", "Undo"]);
 
+  book = fresh();
+  book.pages[0] = { ...book.pages[0]!, summary: "", veiled: true } as (typeof book.pages)[0];
+  const veiled = await mount();
+  assert.deepEqual(texts(veiled.querySelectorAll(".memory-row")[1]!, "button[aria-label]"), []);
+  veiled.querySelectorAll<HTMLButtonElement>(".chat-row-open")[1]!.click();
+  assert.deepEqual(texts(veiled, ".memory-doc-head button"), []);
+
   book = { ...fresh(), editable: false };
   const readOnly = await mount("/memory/7");
   assert.equal(readOnly.querySelector(".memory-bar"), null);

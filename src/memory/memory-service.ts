@@ -256,6 +256,27 @@ export function resolveIds(facts: readonly MemoryFact[], ids: readonly string[])
   return wanted.map((id) => byId.get(id)!);
 }
 
+export async function captureFact(
+  tx: FactStoreTx,
+  existing: Map<string, MemoryFact>,
+  fact: Omit<MemoryFact, "id">,
+  at: number,
+): Promise<{ fact: MemoryFact; added: boolean }> {
+  const key = normalizeClaim(fact.text);
+  const duplicate = existing.get(key);
+  if (duplicate) {
+    const merged = mergeProvenance([duplicate, fact], duplicate.sensitivity);
+    if (sameProvenance(merged, duplicate)) return { fact: duplicate, added: false };
+    await tx.update(duplicate.id, merged, at);
+    const updated = { ...duplicate, ...merged };
+    existing.set(key, updated);
+    return { fact: updated, added: false };
+  }
+  const added = { ...fact, id: await tx.insert(fact) };
+  existing.set(key, added);
+  return { fact: added, added: true };
+}
+
 export interface FactStoreTx {
   client?: MemoryCommitClient;
   list(): Promise<MemoryFact[]>;
@@ -299,27 +320,20 @@ export function createNotebookMemory(store: FactStore): MemoryService {
         const existing = new Map((await tx.list()).map((fact) => [normalizeClaim(fact.text), fact]));
         let added = 0;
         for (const { text, provenance } of entries) {
-          const key = normalizeClaim(text);
-          const duplicate = existing.get(key);
-          if (duplicate) {
-            const merged = mergeProvenance([duplicate, provenance], duplicate.sensitivity);
-            if (!sameProvenance(merged, duplicate)) {
-              await tx.update(duplicate.id, merged, at);
-              existing.set(key, { ...duplicate, ...merged });
-            }
-            continue;
-          }
-          const fact = {
-            text,
-            ...provenance,
-            ...(by?.actorId ? { author: by.actorId } : {}),
-            ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
-            createdAt: at,
-            updatedAt: at,
-          };
-          await tx.insert(fact);
-          existing.set(key, { ...fact, id: "" });
-          added++;
+          const captured = await captureFact(
+            tx,
+            existing,
+            {
+              text,
+              ...provenance,
+              ...(by?.actorId ? { author: by.actorId } : {}),
+              ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+              createdAt: at,
+              updatedAt: at,
+            },
+            at,
+          );
+          if (captured.added) added++;
         }
         return added;
       });

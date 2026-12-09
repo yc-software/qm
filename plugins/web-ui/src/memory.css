@@ -37,7 +37,7 @@
 .memory-doc dt {
   margin-top: 20px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--font-12);
 }
 .memory-doc dd {
   margin: 4px 0 0;
