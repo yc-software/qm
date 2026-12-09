@@ -121,7 +121,7 @@ import {
   routePersonasHistory,
 } from "./personas";
 import { onCustomEmojiLoaded } from "./project-icon";
-import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
+import { filesOwnerShown, linkedFileShown, openFileById, openFileLink, openFilesOwnedBy, renderFiles } from "./files";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
@@ -235,6 +235,8 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
   let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
+  const filesOwner = appState.currentView === "files" ? filesOwnerShown() : null;
+  if (filesOwner) next += `?owner=${encodeURIComponent(filesOwner)}`;
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -251,6 +253,7 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
   if (view === "personas" && item) openPersonaById(item);
+  if (view === "files") openFilesOwnedBy(new URLSearchParams(location.search).get("owner"));
   if (view === "keychain") {
     const target = item ?? hashTarget(location.hash);
     if (target) openKeychainItemById(target);

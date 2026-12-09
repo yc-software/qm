@@ -57,6 +57,7 @@ export interface ListOwnedOptions {
   cursor?: string;
   includeDisabled?: boolean;
   createdInScope?: ScopeId;
+  ownerScope?: ScopeId;
   nameQuery?: string;
   name?: string;
 }

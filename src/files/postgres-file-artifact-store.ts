@@ -66,20 +66,29 @@ export function createPostgresFileArtifactStore(
     opts?: ListOwnedOptions,
     sharedRefs?: readonly FileArtifactRef[],
   ): Promise<FilePage> {
-    if (scopes.length === 0 && !sharedRefs?.length) return { files: [] };
+    const owned = opts?.ownerScope != null ? scopes.filter((scope) => scope === opts.ownerScope) : scopes;
+    const refs =
+      opts?.ownerScope != null && sharedRefs !== undefined
+        ? sharedRefs.filter((ref) => ref.ownerScopeId === opts.ownerScope)
+        : sharedRefs;
+    if (owned.length === 0 && !refs?.length) return { files: [] };
     const limit = clampLimit(opts?.limit);
     const cursor = opts?.cursor ? decodeCursor(opts.cursor) : null;
-    const params: unknown[] = [scopes as string[]];
+    const params: unknown[] = [owned as string[]];
     let access = "owner_scope_id = ANY($1::text[])";
-    if (sharedRefs !== undefined) {
-      const ownersIdx = params.push(sharedRefs.map((r) => r.ownerScopeId));
-      const idsIdx = params.push(sharedRefs.map((r) => r.id));
+    if (refs !== undefined) {
+      const ownersIdx = params.push(refs.map((r) => r.ownerScopeId));
+      const idsIdx = params.push(refs.map((r) => r.id));
       access = `(${access} OR (enabled = TRUE AND (owner_scope_id, id) IN (SELECT * FROM unnest($${ownersIdx}::text[], $${idsIdx}::text[]))))`;
     }
     const filters = [access];
     if (opts?.createdInScope != null) {
       params.push(opts.createdInScope);
       filters.push(`created_in_scope = $${params.length}::text`);
+    }
+    if (opts?.ownerScope != null) {
+      params.push(opts.ownerScope);
+      filters.push(`owner_scope_id = $${params.length}::text`);
     }
     if (!opts?.includeDisabled) filters.push("enabled = TRUE");
     if (opts?.nameQuery != null) {

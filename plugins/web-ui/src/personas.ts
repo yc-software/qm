@@ -13,12 +13,14 @@ import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraf
 import { botDropHandlers } from "./bot-drop";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
+import { navigationInFlight } from "./url-history";
 import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
+import { drawFiles, openFilesOwnedBy } from "./files";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -56,6 +58,7 @@ function setPersonaList(list: PersonaView[]): void {
   personasState.list = list;
   renderSidebarTop();
   renderList();
+  drawFiles();
 }
 
 export function personaById(personaId: string | undefined): PersonaView | undefined {
@@ -79,6 +82,17 @@ function openPersonaSkill(skillId: string): void {
 function openPersonaCron(cronId: string): void {
   openCronById(cronId);
   switchView("crons");
+}
+
+function openPersonaFiles(persona: PersonaView): void {
+  const known = personasState.list.some((p) => p.id === persona.id);
+  setPersonaList(
+    known
+      ? personasState.list.map((p) => (p.id === persona.id ? { ...p, name: persona.name, role: persona.role } : p))
+      : [...personasState.list, persona],
+  );
+  openFilesOwnedBy(`persona:${persona.id}`);
+  switchView("files");
 }
 
 export function viewPersona(personaId: string, focusEditor = false): void {
@@ -417,7 +431,7 @@ export function routePersonasHistory(personaId: string | null): void {
 }
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
-  if (appState.currentView !== "personas") return;
+  if (appState.currentView !== "personas" || navigationInFlight()) return;
   const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
@@ -504,6 +518,7 @@ async function openPersona(
             if (field) focusManageField(field);
           }),
         onOpenCron: openPersonaCron,
+        onOpenFiles: openPersonaFiles,
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },

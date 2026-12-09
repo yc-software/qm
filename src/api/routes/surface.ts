@@ -388,12 +388,14 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
   const cursor = url.searchParams.get("cursor");
   const scope = url.searchParams.get("scope");
   const nameQuery = (url.searchParams.get("q") ?? "").trim();
+  const owner = url.searchParams.get("owner");
   const page = await app.listFilesForViewer(
     tenantOf(ctx),
     viewer,
     {
       ...(limitRaw ? { limit: Number(limitRaw) } : {}),
       ...(cursor ? { cursor } : {}),
+      ...(owner ? { ownerScope: owner as ScopeId } : {}),
       ...(nameQuery ? { nameQuery } : {}),
     },
     scope ? (scope as ScopeId) : undefined,

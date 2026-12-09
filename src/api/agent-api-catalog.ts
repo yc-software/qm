@@ -442,7 +442,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/files",
         summary:
-          "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, and limit and cursor page owned files",
+          "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, owner=<scope id> keeps one owner's files (persona:<id> for a bot's), and limit and cursor page owned files",
       },
       { method: "GET", path: "/v1/files/:id", summary: "a file's name, type and size" },
       {

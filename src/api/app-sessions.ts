@@ -75,6 +75,8 @@ function coversTailWindow(items: readonly Item[], tailTurns: number): boolean {
 
 const GOAL_CANCEL_WAIT_MS = 30_000;
 
+const holdsItsFiles = (scope: ScopeId): boolean => parseScopeId(scope).kind === "persona";
+
 const MAX_LISTED_CHILDREN = 500;
 
 export function createSessionMethods(
@@ -358,7 +360,7 @@ export function createSessionMethods(
     }
     const myScopes = await (cached?.myScopes
       ? cached.myScopes()
-      : currentResourceScopesForViewer(principalId, ownScopeBotWork));
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId));
     if (myScopes.includes(art.ownerScopeId)) return art;
     return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
   };
@@ -802,9 +804,10 @@ export function createSessionMethods(
     },
 
     async uploadFileForViewer(tenant, principalId, input) {
-      const ownerScopeId = scopeId("personal", principalId);
-      const createdInScope = input.scopeId ?? ownerScopeId;
+      const personal = scopeId("personal", principalId);
+      const createdInScope = input.scopeId ?? personal;
       if (!(await canUseContext(principalId, createdInScope))) return null;
+      const ownerScopeId = holdsItsFiles(createdInScope) ? createdInScope : personal;
       const name = safeAttachmentName(input.name);
       const mimetype = (input.mimetype ?? mimeFromName(name)).split(";")[0]!.trim().toLowerCase() || mimeFromName(name);
       const id = fileArtifactId(`upload:${principalId}:${createdInScope}:${Date.now()}:${randomUUID()}`, "in", 0);
@@ -899,9 +902,9 @@ export function createSessionMethods(
                 roomAudience: getRoomAudience,
               }
             : {}),
-          myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
           ...(batch
             ? {
+                myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
                 artifact: async (fileId) => (await loadBatch()).artifacts.get(fileId) ?? null,
                 grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.id)) ?? [],
               }
@@ -1613,7 +1616,7 @@ export function createSessionMethods(
         return;
       }
       if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
-      if (type === "file" && parseScopeId(toScope).kind !== "persona")
+      if (type === "file" && !holdsItsFiles(toScope))
         throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
       if (type === "skill") await deps.skills.move(id, toScope);
       else {

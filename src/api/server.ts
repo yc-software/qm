@@ -405,11 +405,13 @@ function rawUrl(req: IncomingMessage): URL {
   return new URL(req.url ?? "/", "http://localhost");
 }
 
+const SCOPE_QUERY_KEYS = ["scope", "scopeId", "owner"] as const;
+
 async function requestUrl(req: IncomingMessage, identity?: { refresh(): Promise<void> }): Promise<URL> {
   const url = rawUrl(req);
-  if (!url.searchParams.has("scope") && !url.searchParams.has("scopeId")) return url;
+  if (!SCOPE_QUERY_KEYS.some((key) => url.searchParams.has(key))) return url;
   if (identity) await identity.refresh();
-  for (const key of ["scope", "scopeId"]) {
+  for (const key of SCOPE_QUERY_KEYS) {
     if (!url.searchParams.has(key)) continue;
     const values = url.searchParams.getAll(key);
     url.searchParams.delete(key);
