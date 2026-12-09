@@ -35,7 +35,15 @@ export type TurnSurfaceOrigin = {
   workspace: string;
   policyNamespace?: string;
   replyThread?: string;
-} & ({ audience: "internal" } | { audience: "external"; access: ExternalAudienceAccess; guests?: true });
+} & (
+  | { audience: "internal" }
+  | {
+      audience: "external";
+      access: ExternalAudienceAccess;
+      guests?: true;
+      connectorSource?: { connector: string; chatId: string; messageId: string };
+    }
+);
 
 export function accountOf(origin: TurnSurfaceOrigin): SurfaceAccount {
   return { id: origin.author.account, workspace: origin.workspace };

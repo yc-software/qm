@@ -1,3 +1,4 @@
+import { SignJWT } from "jose";
 import { z } from "zod";
 import { hmacHex } from "../../webhooks/verifiers.ts";
 import { constantTimeEqual } from "../../util/crypto.ts";
@@ -45,6 +46,7 @@ const eventSchema = z.object({
     user,
     body: z.string(),
     mentions_agent: z.boolean().default(false),
+    scoped_connector: z.string().regex(ID).optional(),
     app_post: z.boolean().default(false),
     files: z.array(file).default([]),
     created_at: z.iso.datetime({ offset: true }),
@@ -114,6 +116,21 @@ export function parseGenericChatAccount(account: string): { id: string; origin?:
 
 export function genericChatOrganizationBearer(secret: string, org: string): string {
   return `qmorg1.${org}.${hmacHex(secret, `qm-org-bearer:v1:${org}`)}`;
+}
+
+export function genericChatScopedBearer(
+  secret: string,
+  org: string,
+  chatId: string,
+  messageId: string,
+): Promise<string> {
+  return new SignJWT({ chatId, messageId })
+    .setProtectedHeader({ alg: "HS256", typ: "qm-organization-source+jwt" })
+    .setSubject(org)
+    .setAudience("qm-organization-source")
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(new TextEncoder().encode(secret));
 }
 
 export function signGenericChat(secret: string, timestamp: string, rawBody: string): string {

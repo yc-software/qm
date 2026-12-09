@@ -412,6 +412,14 @@ export function createGenericChatInbound(deps: {
         trigger: ts,
         body: {
           ...frame,
+          ...(frame.surfaceOrigin.audience === "external" && message.scoped_connector
+            ? {
+                surfaceOrigin: {
+                  ...frame.surfaceOrigin,
+                  connectorSource: { connector: message.scoped_connector, chatId: chat.id, messageId: message.id },
+                },
+              }
+            : {}),
           text: message.body,
           ...(staged?.attachments.length ? { attachments: staged.attachments } : {}),
           ...(staged?.issues.length ? { inboundNotes: staged.issues } : {}),

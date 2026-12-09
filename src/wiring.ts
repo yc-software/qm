@@ -442,7 +442,12 @@ import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
 import { createGenericChatTurns } from "./surfaces/generic-chat/turns.ts";
 import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surfaces/generic-chat/approvals.ts";
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
-import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
+import {
+  GENERIC_CHAT,
+  genericChatOrganizationBearer,
+  genericChatScopedBearer,
+  parseGenericChatAccount,
+} from "./surfaces/generic-chat/protocol.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 
 export interface Runtime {
@@ -1360,6 +1365,15 @@ export function buildApp(
           organizationBearer: async () => {
             const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
             return org && genericChatOrganizationBearer(genericChat.secret, org);
+          },
+          organizationSourceBearer: async ({ account, chatId, messageId }) => {
+            const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
+            const sourceAccount = parseGenericChatAccount(account);
+            if (!org) throw new Error("Scoped connector requires an organization linked to this workspace");
+            if (sourceAccount?.id !== org)
+              throw new Error("Scoped connector source belongs to a different organization");
+            if (sourceAccount.origin) throw new Error("Scoped connector requires the configured host origin");
+            return genericChatScopedBearer(genericChat.secret, org, chatId, messageId);
           },
         }
       : {}),

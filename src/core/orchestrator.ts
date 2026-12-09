@@ -28,6 +28,7 @@ import {
   type DispatchTrace,
 } from "../../plugins/chassis/src/error-reporting.ts";
 import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
@@ -988,10 +989,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
-      const connectorTurn = !external && !appEdit;
+      const mcpSource =
+        !appEdit &&
+        external &&
+        surfaceOrigin.guests &&
+        surfaceOrigin.author.surface === GENERIC_CHAT &&
+        surfaceOrigin.connectorSource
+          ? { ...surfaceOrigin.connectorSource, account: surfaceOrigin.author.account }
+          : undefined;
+      const connectorTurn = !appEdit && (!external || mcpSource !== undefined);
       const listConnectorTools = () =>
         connectorTurn && deps.mcp
-          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
+          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
           : undefined;
       const mcpToolsReady = listConnectorTools();
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
@@ -1953,7 +1962,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
         const personAuthority = carriesPersonAuthority(runtimeClaims);
-        const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
+        const listTurnMcpTools = (listing = listConnectorTools()) =>
+          mcpSource ? listing : connectorTurn ? context.mcpTools(personAuthority, listing) : undefined;
+        const turnMcpTools = listTurnMcpTools(mcpToolsReady);
         const baseTools = createToolContext({
           tenant,
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
@@ -2061,9 +2072,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...((!external || mcpSource) && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
-          ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
+          ...(turnMcpTools ? { mcpTools: async () => listTurnMcpTools() } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
           ...(deps.deploymentLayer
@@ -2097,7 +2108,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
         }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
-        const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
+        const tools = external ? externalTools(baseTools, accessResource, externalDenial, !!mcpSource) : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const script =

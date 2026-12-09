@@ -10,11 +10,14 @@ export function externalTools(
   tools: ToolContext,
   authorizeSandbox?: (id: string) => Promise<unknown>,
   denial: string = PRIVATE_CONTINUATION_DENIAL,
+  allowScopedConnector = false,
 ): ToolContext {
   const denied = (): never => {
     throw new Error(denial);
   };
   const allowed = new Set(["attach", "history", "historyOpen"]);
+  if (allowScopedConnector)
+    for (const method of ["mcpTools", "callMcpTool", "mcpToolNeedsApproval"]) allowed.add(method);
   return new Proxy(tools, {
     get(target, property, receiver) {
       if (property === "sessionSyscalls" || property === "runtime") return undefined;
