@@ -484,13 +484,15 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
   }
 });
 
-test("owner promotes and archives org skills, but neither a member promotes nor the owner archives a member's skill", async () => {
+test("owner promotes and archives own org skills, but cannot touch a member's channel skill", async () => {
   const s = await start();
   try {
     const [pat, bob] = ["owner-pat", "bob@example.com"];
-    const make = (principalId: string) =>
-      s.built.app.createOwnedSkill({ principalId, name: "hb", description: "d", body: "b" }) as Promise<{ id: string }>;
-    const [skill, bobs] = [await make(pat), await make(bob)];
+    const make = (principalId: string, homeScope = personalScope(principalId)) =>
+      s.built.app.createOwnedSkill({ principalId, homeScope, name: "hb", description: "d", body: "b" }) as Promise<{
+        id: string;
+      }>;
+    const [skill, bobs] = [await make(pat), await make(bob, scopeId("channel", "C9"))];
     const as = (sub: string, method: string, path: string, body: object) =>
       fetch(`${s.base}${path}`, {
         method,
@@ -498,8 +500,9 @@ test("owner promotes and archives org skills, but neither a member promotes nor 
         body: JSON.stringify(body),
       });
     assert.equal((await as(bob, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 403);
-    assert.equal((await as(pat, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 200);
+    assert.equal((await as(pat, "POST", `/v1/shares/skill/${bobs.id}`, { scope: ORG })).status, 403);
     assert.equal((await as(pat, "DELETE", `/v1/skills/${bobs.id}`, { principalId: pat })).status, 403);
+    assert.equal((await as(pat, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 200);
     const promoted = (await s.built.app.listSkills()).find((row) => row.scopeId === ORG)!;
     assert.equal((await as(pat, "DELETE", `/v1/skills/${promoted.id}`, { principalId: pat })).status, 200);
   } finally {

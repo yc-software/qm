@@ -1052,12 +1052,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "bad_request",
           message: "a personal cron runs with your whole keychain, so it can't be shared for editing",
         };
-      const ceding = orgSkillCede && personAuthority && (await app.administersScope(capability.actorId, toScope));
-      if (orgSkillCede ? !ceding : !(await mayShare(app, home, cron, capability))) {
+      const ceding = !orgSkillCede || (personAuthority && (await app.administersScope(capability.actorId, toScope)));
+      if (!ceding || !(await mayShare(app, home, cron, capability))) {
         const who = {
           cron: "only the cron's owner can share it",
           deploy: "only the owner can change who can reach this app",
-          skill: orgSkillCede ? "only an org admin or owner can promote a skill org-wide" : undefined,
+          skill: orgSkillCede
+            ? "only an org admin, or an org owner who manages the skill, can promote it org-wide"
+            : undefined,
         }[req.type as string];
         return {
           ok: false,
