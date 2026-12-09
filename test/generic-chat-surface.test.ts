@@ -1276,6 +1276,17 @@ test("a card names no allowed clicker when the owner's chat identity is unknown 
     assert.ok((await card(owner))!.actions.every((a) => !a.userIds));
 });
 
+test("a command approval card includes summaryDetail when present", async () => {
+  const rec = { command: "bots reply", reason: "ok", createdAt: 1, summaryDetail: "To: #general\nSources: memory" };
+  const destination = { type: "partner-chat", target: `${CONTAINER}:1002`, commandApprovalId: "r1" };
+  const getApproval = async () => rec as never;
+  const card = await genericChatCard(
+    { app: { getApproval } },
+    { destination, idempotencyKey: "command-approval:r1:1" },
+  );
+  assert.match(card!.body, /To: #general\nSources: memory/);
+});
+
 test("a status post becomes the final reply in place, and the agent can revise or delete what it posted", async () => {
   const { built, genericChat } = await genericChatApp();
   const deliveries = createDeliveryStore();

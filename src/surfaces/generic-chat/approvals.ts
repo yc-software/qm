@@ -116,6 +116,7 @@ function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined):
     p.summary && !title ? p.summary : "",
     p.purpose ? `**Why:** ${p.purpose}` : "",
     commandDetail(p),
+    p.summaryDetail ? block(p.summaryDetail) : "",
     `**Flagged as:** ${p.reason}`,
   ];
   return {

@@ -638,13 +638,13 @@ export function createBotExchange(deps: BotExchangeDeps) {
             crossOwner: !sharedAccess,
             question,
           };
-          if (isStopped()) return { ok: false, message: "Turn stopped." };
           if (
             isSharedScope(binding.scopeId) &&
             deps.authorizesAudienceScope &&
             !(await deps.authorizesAudienceScope(binding.capability, binding.scopeId))
           )
             return { ok: false, message: "Only current room members can ask other bots." };
+          if (isStopped()) return { ok: false, message: "Turn stopped." };
           const askText = renderBotAsk(botAsk);
           if (sharedAccess) {
             if (messageDepth > SESSION_MESSAGE_DEPTH_CAP)
