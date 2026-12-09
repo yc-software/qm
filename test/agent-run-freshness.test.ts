@@ -218,7 +218,7 @@ test("ack emoji on a Claude subscription token signs the call as a subscription 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const { headers, body } = await ackRequest(input, init);
     seen.push({ headers, system: body.system });
-    return ackStream('{"emoji":"eyes"}');
+    return ackStream("eyes");
   }) as typeof globalThis.fetch;
   try {
     assert.equal(await agent.pickAckEmoji?.("ship it", ["eyes"]), "eyes");
