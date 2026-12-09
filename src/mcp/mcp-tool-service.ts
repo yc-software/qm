@@ -208,8 +208,10 @@ function servesTurn(
   audienceScopeId?: ScopeId,
   turn: AttestingTurn = {},
 ): boolean {
-  if (turn.source && (turn.source.connector !== server.id || server.auth !== "organization" || !server.attestActor))
-    return false;
+  if (turn.source) {
+    const scoped = server.id === turn.source.connector && server.auth === "organization";
+    if (!scoped || !server.attestActor || server.attestAudience !== "guests") return false;
+  }
   if (server.attestActor) return attestsInAudience(server.attestAudience, principalId, audienceScopeId, turn);
   return turn.botActor !== true || server.credentialScope !== "per-user";
 }

@@ -50,7 +50,7 @@ export function ownPrivateConversation(
   return attestableAudience(actorId, scope) && attestableAudience(actorId, audienceScope);
 }
 
-export type AttestAudience = "personal" | "any";
+export type AttestAudience = "personal" | "any" | "guests";
 
 export interface AttestingTurn {
   actAsActor?: boolean;
@@ -67,7 +67,9 @@ export function attestsInAudience(
 ): boolean {
   if (turn.botActor === true) return false;
   if (attestableAudience(actorId, scope)) return true;
-  return audience === "any" && turn.actAsActor === true && !!actorId && !isSystemActor(actorId);
+  return (
+    (audience === "any" || audience === "guests") && turn.actAsActor === true && !!actorId && !isSystemActor(actorId)
+  );
 }
 
 export function attestedPerson(id: string | undefined, callee: string): string {

@@ -331,10 +331,10 @@ test("a guest chat message the host scopes to a connector gets only that connect
     await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
     await settle(async () => mockHeldTurns.get("scoped") !== undefined);
     const { tools } = mockHeldTurns.get("scoped")!;
-    assert.deepEqual(
-      (await tools.mcpTools())?.map((tool) => tool.name),
-      ["records"],
-    );
+    const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
+    assert.deepEqual(await listed(), []);
+    for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
+    assert.deepEqual(await listed(), ["records"]);
     await assert.rejects(tools.callMcpTool("other", { operation: "invoke", tool: "query" }));
     assert.equal(await tools.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
     const call = remote.requests.find((r) => r.rpc === "tools/call");
