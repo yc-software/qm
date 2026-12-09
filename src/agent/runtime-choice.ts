@@ -85,6 +85,13 @@ export async function readChatRuntimeSettings(
   return { org, scoped, catalogModelIds: [scopedStored?.modelId, orgStored?.modelId] };
 }
 
+export async function hydrateRuntimeCandidates(
+  candidates: readonly (string | undefined)[],
+  hydrate?: () => Promise<unknown>,
+): Promise<void> {
+  if (hydrate && candidates.some((modelId) => modelId && !resolveModel(modelId))) await hydrate();
+}
+
 export function effectiveChatSetting(
   { org, scoped }: Awaited<ReturnType<typeof readChatRuntimeSettings>>,
   fallback: RuntimeChoice,
@@ -113,15 +120,10 @@ export async function resolveRuntimeChoice(
     readChatRuntimeSettings(config, orgScopeId, scope, fallback),
     purpose ? config.getPurposeRuntimeDurable(purpose) : undefined,
   ]);
-  if (hydrateModelCatalog) {
-    const candidates = [
-      requested?.modelId,
-      purposeRuntime?.modelId,
-      sessionRuntime?.modelId,
-      ...settings.catalogModelIds,
-    ];
-    if (candidates.some((modelId) => modelId && !resolveModel(modelId))) await hydrateModelCatalog();
-  }
+  await hydrateRuntimeCandidates(
+    [requested?.modelId, purposeRuntime?.modelId, sessionRuntime?.modelId, ...settings.catalogModelIds],
+    hydrateModelCatalog,
+  );
   if (purposeRuntime) {
     const explicit = Object.fromEntries(Object.entries(requested ?? {}).filter(([, value]) => value !== undefined));
     const stored =

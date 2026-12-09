@@ -335,6 +335,7 @@ import { keychainEnvCredential } from "./credentials/keychain-env-credential.ts"
 import { createAgent, agentConfigOptions, oneShot } from "./agent/agent-run.ts";
 import {
   effectiveChatSetting,
+  hydrateRuntimeCandidates,
   readChatRuntimeSettings,
   resolveRuntimeChoice,
   withResolvedRuntime,
@@ -1940,9 +1941,11 @@ export function buildApp(
     memberOf: (principalId, scopes) =>
       currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,
-    settingModelId: async (scope) =>
-      effectiveChatSetting(await readChatRuntimeSettings(configStore, runtimeOrgScope, scope, fallback), fallback)
-        .settingModelId,
+    settingModelId: async (scope) => {
+      const settings = await readChatRuntimeSettings(configStore, runtimeOrgScope, scope, fallback);
+      await hydrateRuntimeCandidates(settings.catalogModelIds, hydrateModelCatalog);
+      return effectiveChatSetting(settings, fallback).settingModelId;
+    },
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot
       ? {
