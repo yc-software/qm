@@ -101,6 +101,11 @@ export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string
   return { kind: isScopeKind(raw) ? raw : null, ref };
 }
 
+export function scopeOwnerFilter(scope: ScopeId): { owner?: ScopeId; includes: (ownerScopeId?: ScopeId) => boolean } {
+  const owner = parseScopeId(scope).kind === "org" ? undefined : scope;
+  return { owner, includes: (ownerScopeId) => owner === undefined || ownerScopeId === owner };
+}
+
 export function canonicalScopeId(id: ScopeId): ScopeId {
   const { kind, ref } = parseScopeId(id);
   return kind === "personal" ? scopeId(kind, ref) : id;

@@ -4421,6 +4421,8 @@ CREATE INDEX sessions_other_background_by_scope_activity ON public.sessions USIN
 
 CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree (tenant_id, COALESCE(last_user_activity, created_at) DESC, id DESC) WHERE ((parent_session_id IS NULL) AND (NOT ephemeral));
 
+CREATE INDEX sessions_scope_channel_name ON public.sessions USING btree (tenant_id, scope_id, channel_name);
+
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
 
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
@@ -5745,4 +5747,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-migrate-projects-to-bots', 'f7389784703bdd835ecd9b4fcb853a3bc8d62114889f5961c50e07c4c30ca42d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'f7389784703bdd835ecd9b4fcb853a3bc8d62114889f5961c50e07c4c30ca42d');

@@ -487,8 +487,10 @@ export async function retention(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "retention.read", resource: "retention", scopeLabel: scope });
-  const sessionCount = (await deps.sessions.countSessions()) ?? 0;
-  const activity = (await deps.admin.users.activity()) ?? [];
-  const report = computeRetention({ sessionCount, activity, nowMs: Date.now() });
+  const [sessionCount, activity] = await Promise.all([
+    deps.sessions.countSessions(),
+    deps.admin.users.activity(tenantOf(ctx)),
+  ]);
+  const report = computeRetention({ sessionCount: sessionCount ?? 0, activity: activity ?? [], nowMs: Date.now() });
   return sendJson(res, 200, { scopeId: scope, ...report });
 }

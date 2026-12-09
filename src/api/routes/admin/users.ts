@@ -42,7 +42,7 @@ export async function listUsers(ctx: ApiCtx): Promise<void> {
   audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
   const [roster, activity, grants] = await Promise.all([
     deps.admin.users.list(),
-    deps.admin.users.activity(),
+    deps.admin.users.activity(tenantOf(ctx), { days: false }),
     deps.admin.listGrants(tenantOf(ctx)),
   ]);
   const now = Date.now();
