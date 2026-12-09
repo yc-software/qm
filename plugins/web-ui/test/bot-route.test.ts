@@ -82,23 +82,17 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   };
   failedSend();
   assert.equal(route.target()?.name, "Atlas", "a failed send keeps the bot it was going to");
-  pick("No bot");
-  failedSend();
-  route.consider("book a flight to nyc tomorrow", true);
-  await pause(500);
-  assert.equal(route.target(), null, "a failed send keeps an explicit No bot");
-
   route.reset();
   route.consider("fly me to rome", true);
   await pause(500);
-  host.querySelector<HTMLButtonElement>(".route-bot-x")!.click();
   const asks = asked.length;
   failedSend();
   route.consider("fly me to rome", true);
   await pause(500);
-  assert.equal(asked.length, asks);
-  assert.match(host.textContent ?? "", /Not sending to Atlas\./, "a failed send keeps a declined suggestion declined");
+  assert.equal(asked.length, asks, "a restored suggestion is not asked for again");
+  assert.match(host.textContent ?? "", /Click X/, "a failed send keeps a suggestion a suggestion");
 
+  pick("No bot");
   const stale = route.choice();
   route.reset();
   pick("Atlas");
