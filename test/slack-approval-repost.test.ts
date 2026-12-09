@@ -79,12 +79,12 @@ function fixture() {
       },
     },
   };
-  const click = async (clickerId: string, actionId = "hilo_allow_once"): Promise<void> => {
+  const click = async (clickerId: string, actionId = "hilo_allow_once", reqId = "req-1"): Promise<void> => {
     const hilo = handlers.find((h) => h.pattern.test(actionId))!;
     await hilo.handler({
       ack: async () => {},
       body: { user: { id: clickerId }, channel: { id: "C1" }, message: { ts: "1.0" } },
-      action: { action_id: actionId, value: "req-1" },
+      action: { action_id: actionId, value: reqId },
       client,
     });
   };
@@ -102,7 +102,7 @@ function fixture() {
       },
     });
   };
-  return { state, submitted, ephemerals, updates, posts, click, rememberStale };
+  return { approvals, state, submitted, ephemerals, updates, posts, click, rememberStale };
 }
 
 test("a click resumes from the stored record, not from whatever the card registry last cached", async () => {
@@ -206,6 +206,39 @@ test("a sealed-out deny never claims the command was denied", async () => {
   await f.click("U2", "hilo_deny");
   assert.equal(f.submitted.length, 2, "the restored card still denies once the conversation is unblocked");
   assert.match(String(f.updates.at(-1)?.text ?? ""), /Denied/);
+});
+
+test("sealedOut preserves summaryDetail and web-only button guard on bare pending_approval", async () => {
+  const f = fixture();
+  f.state.fetchFails = true;
+  f.approvals.rememberSlackApprovals(
+    [
+      {
+        requestId: "req-detail-1",
+        command: 'bots reply {"askId":"a1","text":"hi"}',
+        summary: "bots reply",
+        summaryDetail: `To: #sales\nSources read: ${"memory read, ".repeat(1500)}`,
+        reason: "cross-owner reply",
+      },
+    ],
+    {
+      requesterId: "U2",
+      channel: "C1",
+      approvalChannel: "C1",
+      threadOnly: false,
+      turn: {
+        actor: { externalId: "U2" },
+        conversation: { kind: "channel", threadRef: "ch:C1:1.0", channelRef: "C1", audience: [] },
+        deliveryTarget: "C1",
+        text: "reply",
+      },
+    },
+  );
+  f.state.result = { status: "pending_approval", sessionId: "S1" };
+  await f.click("U2", "hilo_allow_once", "req-detail-1");
+  const blocksJson = JSON.stringify(f.updates.at(-1)?.blocks ?? []);
+  assert.match(blocksJson, /too long to show in Slack/i);
+  assert.doesNotMatch(blocksJson, /hilo_allow_once/);
 });
 
 test("cold delegated approval resumes the child without posting its reply a second time", async () => {

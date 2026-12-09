@@ -1933,10 +1933,12 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
-    orgMembers: async () =>
-      (await directory.list())
+    orgMembers: async () => {
+      const [synced, signedIn] = await Promise.all([directory.list(), signInMembers(signInSources)]);
+      return [...synced, ...signedIn]
         .filter((member) => member.type === "internal" && !member.isBot)
-        .map((member) => member.principalId),
+        .map((member) => member.principalId);
+    },
     memberOf: (principalId, scopes) =>
       currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,

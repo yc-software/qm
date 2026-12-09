@@ -279,4 +279,17 @@ test("a copy of a cron keeps its persona, and the persona's owner lends it to th
   assert.match(note ?? "", /posts as the persona Ada: they now have read access/);
   assert.equal(await app.personas!.role("U2", personaId), "read");
   assert.deepEqual(await app.cronOrigin(copy), { personaId });
+
+  await app.personas!.setAccess("U1", personaId, [
+    { scopeId: personalScope("U1"), role: "owner" },
+    { scopeId: personalScope("U2"), role: "write" },
+  ]);
+  const origRole = app.personas!.role.bind(app.personas!);
+  app.personas!.role = async () => null;
+  try {
+    await app.shareCron(source.id, "U2", "U1");
+  } finally {
+    app.personas!.role = origRole;
+  }
+  assert.equal(await app.personas!.role("U2", personaId), "write");
 });

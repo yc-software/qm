@@ -15,6 +15,7 @@ import {
   type SessionMailbox,
   type SessionMessage,
 } from "../sessions/session-mailbox.ts";
+import { isSharedRoomSession } from "../sessions/session-rows.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { resolveInternalRoomAudience, SESSION_MESSAGE_DEPTH_CAP, storedContext } from "../sessions/session-syscalls.ts";
 import { wakeBotSession } from "../sessions/subagent-mail.ts";
@@ -185,7 +186,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
       return true;
     });
     if (!eligible.length) return result;
-    const sharedScopes = [...new Set(eligible.map((session) => session.scopeId).filter(isSharedScope))];
+    const sharedScopes = [
+      ...new Set(
+        eligible
+          .filter(isSharedRoomSession)
+          .map((session) => session.scopeId)
+          .filter(isSharedScope),
+      ),
+    ];
     const [participantsBySession, scopeEntries] = await Promise.all([
       deps.sessions.participantsOfMany(eligible.map((session) => session.id)),
       Promise.all(
@@ -202,7 +210,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
     for (const session of eligible) {
       const people = [...(participantsBySession.get(session.id) ?? [])];
       let publicRoom = false;
-      if (isSharedScope(session.scopeId)) {
+      if (isSharedScope(session.scopeId) && isSharedRoomSession(session)) {
         const scope = scopes.get(session.scopeId);
         if (!scope?.members?.length || scope.members.some((member) => member.type !== "internal")) {
           result.set(session.id, null);
@@ -233,11 +241,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
       return "Reply blocked: the asking conversation became external.";
     const live = await resolveSessionAudience(parent);
     if (!live) return "Reply blocked: the asking conversation is no longer confirmed internal-only.";
-    const allIds = [
-      ...live.people,
-      ...prepared.conversation.audience.map((person) => person.id),
-      ...(prepared.conversation.publishMembers ?? []).map((person) => person.id),
-    ];
+    const allIds =
+      isSharedScope(parent.scopeId) && !isSharedRoomSession(parent)
+        ? live.people
+        : [
+            ...live.people,
+            ...prepared.conversation.audience.map((person) => person.id),
+            ...(prepared.conversation.publishMembers ?? []).map((person) => person.id),
+          ];
     return botReplyAudienceError(reply, allIds, live.publicRoom, deps.classifyPrincipal);
   }
 
@@ -307,8 +318,21 @@ export function createBotExchange(deps: BotExchangeDeps) {
           deps.sessions.get(binding.session.id),
           resolveInternalRoomAudience(deps.roomAudience, binding),
         ]);
-        if (!liveSession || liveSession.scopeId !== binding.scopeId) return null;
-        return audience;
+        if (!liveSession || liveSession.scopeId !== binding.scopeId || !audience) return null;
+        if (!isSharedScope(liveSession.scopeId) || isSharedRoomSession(liveSession)) return audience;
+        const privateAudience = await resolveSessionAudience(liveSession);
+        if (!privateAudience) return null;
+        const members: Principal[] = [];
+        const seen = new Set<string>();
+        for (const id of [...privateAudience.people, actorId]) {
+          if (deps.classifyPrincipal(id).type !== "internal") return null;
+          const key = foldPrincipalId(id);
+          if (!seen.has(key)) {
+            seen.add(key);
+            members.push({ id, type: "internal" });
+          }
+        }
+        return { members, inOwnPrivate: false, publicRoom: false };
       };
 
       const sharedOnlyScopes = (scope: ScopeId, principalId: string, botActor?: boolean): ScopeId[] | undefined =>
@@ -584,7 +608,10 @@ export function createBotExchange(deps: BotExchangeDeps) {
                 "Question blocked: it contains secret-shaped text. Remove credentials, keys, or tokens before asking another bot.",
             };
           const askCallerLabel =
-            !sharedAccess && (audience.inOwnPrivate || !isSharedScope(binding.scopeId)) ? "private chat" : callerTitle;
+            !sharedAccess &&
+            (audience.inOwnPrivate || !isSharedScope(binding.scopeId) || !isSharedRoomSession(binding.session))
+              ? "private chat"
+              : callerTitle;
           const askId = `ask-${randomBytes(8).toString("hex")}`;
           const botAsk: BotAskMeta = {
             askId,

@@ -333,6 +333,7 @@ export function createApprovals(deps: {
             reason: ctx.reason,
             ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
             ...(ctx.summary ? { summary: ctx.summary } : {}),
+            ...(ctx.summaryDetail ? { summaryDetail: ctx.summaryDetail } : {}),
             ...(ctx.kind ? { kind: ctx.kind } : {}),
             ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
             ...retained,

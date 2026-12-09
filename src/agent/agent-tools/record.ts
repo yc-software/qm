@@ -122,6 +122,9 @@ export function createRecorder(ref: ToolContextRef) {
 
   const resultQueue = createKeyedQueue();
   const quarantinedMessages = new Set<string>();
+  const markQuarantinedMessage = (id: string): void => {
+    quarantinedMessages.add(id);
+  };
   let goalInboxCheckedAt = 0;
   const deliverMessages = async (ret: { content: Array<{ type: string; text?: string }> }) => {
     const delivered: string[] = [];
@@ -339,5 +342,13 @@ export function createRecorder(ref: ToolContextRef) {
   ): Promise<T> =>
     recordResult(callId, summary, ret, isError, sourceScopeId, false, { provenance: "external", source });
 
-  return { logResult, retryMarks, recordCall, recordResult, recordCoreAuthoredResult, recordExternalResult };
+  return {
+    logResult,
+    retryMarks,
+    recordCall,
+    recordResult,
+    recordCoreAuthoredResult,
+    recordExternalResult,
+    markQuarantinedMessage,
+  };
 }

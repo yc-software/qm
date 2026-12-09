@@ -154,9 +154,15 @@ export function createCronShareMethods(
     const detail = await personas.detail(by, personaId);
     if (detail.status === "ok" && detail.value.role === "owner") {
       const recipientScope = scopeId("personal", recipient);
+      const existing = detail.value.access.find((a) => a.scopeId === recipientScope);
+      if (existing && existing.role !== "ask")
+        return {
+          toRecipient: `It posts as the persona ${name}.`,
+          toSharer: `Their copy posts as the persona ${name}.`,
+        };
       const access = [
         ...detail.value.access
-          .filter((a) => a.scopeId !== recipientScope)
+          .filter((a) => !(a.scopeId === recipientScope && a.role === "ask"))
           .map((a) => ({
             scopeId: a.scopeId,
             role: a.role,
