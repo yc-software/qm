@@ -3,7 +3,7 @@ import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
 import type { DurableByteStore } from "./durable-byte-store.ts";
-import { completePublishedUpload } from "./file-upload-store.ts";
+import { COMPLETE_PUBLISHED_UPLOAD } from "./file-upload-store.ts";
 import {
   FileArtifactDeletedError,
   clampLimit,
@@ -242,12 +242,12 @@ export function createPostgresFileArtifactStore(
         `WITH edited AS (
            UPDATE file_artifacts SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = $6
             WHERE tenant_id = $1 AND id = $2 AND enabled = TRUE AND blob_key = $7 AND owner_scope_id = $8
-           RETURNING *
+           RETURNING *, $7::text AS held_blob_key
          ), audited AS (
            INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label, impersonated_by)
            SELECT tenant_id, updated_at, $9, 'file.edit', path, COALESCE(created_in_scope, owner_scope_id), $10 FROM edited
          ), published AS (
-           ${completePublishedUpload("edited", "$7")}
+           ${COMPLETE_PUBLISHED_UPLOAD}
          )
          SELECT * FROM edited`,
         [

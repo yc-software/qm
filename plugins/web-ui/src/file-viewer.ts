@@ -39,11 +39,13 @@ interface Reading {
   body: TemplateResult | null;
 }
 
+const unsaved = (): boolean => false;
+
 const unread = (): Reading => ({
   text: null,
   source: null,
   draft: null,
-  saved: () => false,
+  saved: unsaved,
   changed: false,
   saving: false,
   stale: false,
@@ -295,7 +297,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
           if (editing === (reading.draft !== null) || (!editing && keepsDraft())) return;
           if (reading.stale) return reload();
           const text = reading.text ?? "";
-          Object.assign(reading, { draft: editing ? () => text : null, changed: false, error: "" });
+          Object.assign(reading, { draft: editing ? () => text : null, saved: unsaved, changed: false, error: "" });
           void present().then(draw);
         },
         save: () => void save(),
@@ -362,8 +364,9 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       return draw();
     }
     reading.saving = false;
-    if (reading.draft === edited) Object.assign(reading, { draft: null, changed: false });
-    else if (reading.draft) reading.changed = saved();
+    const changed = saved();
+    if (reading.draft === edited) Object.assign(reading, { draft: null, saved: unsaved, changed: false });
+    else if (reading.draft) reading.changed = changed;
     try {
       Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
       if (live.aborted) return;
