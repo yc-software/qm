@@ -145,7 +145,7 @@ function emptyTpl(filtered: boolean): TemplateResult {
         Show all files
       </button>
     </div>`;
-  const bot = ownerBot();
+  const bot = personaFor(uploadScope());
   if (!canAdd()) return html`<div class="empty compact">${bot?.name ?? "This bot"} has no files yet.</div>`;
   return html`<button class="files-empty" type="button" @click=${pickFiles}>
     <span class="files-fan" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -175,13 +175,19 @@ function uploadScope(): string | null {
   return filesOwner ?? filesScope ?? personalScopeId();
 }
 
+function personaFor(scope: string | null): PersonaView | undefined {
+  return personasState.list.find((bot) => `persona:${bot.id}` === scope);
+}
+
 function ownerBot(): PersonaView | undefined {
-  return personasState.list.find((bot) => `persona:${bot.id}` === filesOwner);
+  return personaFor(filesOwner);
 }
 
 function canAdd(): boolean {
-  const bot = ownerBot();
-  return !filesOwner || (bot !== undefined && canEditPersona(bot.role));
+  const scope = uploadScope();
+  if (!scope?.startsWith("persona:")) return true;
+  const bot = personaFor(scope);
+  return bot !== undefined && canEditPersona(bot.role);
 }
 
 function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
@@ -646,11 +652,12 @@ export async function renderFiles(): Promise<void> {
   if (appState.currentView !== "files") return;
   void openLinkedFile();
   if (wantedOwner || contextsState.selected || filesOwner || filesScope) {
+    const ownerChanged = wantedOwner !== filesOwner;
     filesScope = wantedOwner ? null : contextsState.selected;
     filesOwner = wantedOwner;
     wantedOwner = null;
     contextsState.selected = null;
-    filesFilters = { query: "", facet: null, source: null };
+    if (ownerChanged) filesFilters = { query: "", facet: null, source: null };
     fileRows = [];
     filesNextCursor = null;
     syncUrlFromState();

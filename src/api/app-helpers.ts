@@ -731,6 +731,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     });
     const owner = opts?.ownerScope;
+    const fileGrantGroups = (grants: readonly Grant[]) => [
+      ...Map.groupBy(
+        grants.filter(
+          (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
+        ),
+        resourceKey,
+      ).values(),
+    ];
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork, owner);
@@ -739,15 +747,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         !myScopes.length || (owner && ownedScopes.has(owner))
           ? []
           : await deps.acl.find(tenant, { granteeScopeIds: myScopes, ...(owner ? { ownerScopeId: owner } : {}) });
-      const refs = [
-        ...new Map(
-          grants
-            .filter(
-              (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
-            )
-            .map((g) => [`${g.ownerScopeId}\n${g.ref}`, { ownerScopeId: g.ownerScopeId, id: g.ref }] as const),
-        ).values(),
-      ];
+      const refs = fileGrantGroups(grants).map((group) => ({
+        ownerScopeId: group[0]!.ownerScopeId,
+        id: group[0]!.ref,
+      }));
       return toPage(
         await deps.files.listDocuments(myScopes, refs, {
           ...opts,
@@ -778,13 +781,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       owner && readableScopes.includes(owner)
         ? []
         : await deps.acl.find(tenant, { granteeScopeIds, ...(owner ? { ownerScopeId: owner } : {}) });
-    const fileGrants = grants.filter(
-      (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
-    );
-    const byFile = Map.groupBy(fileGrants, (g) => `${g.ownerScopeId}\n${g.ref}`);
-    const refs = [...byFile.values()]
-      .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, effectiveInternal, audienceSets))
-      .map((grants) => ({ ownerScopeId: grants[0]!.ownerScopeId, id: grants[0]!.ref }));
+    const refs = fileGrantGroups(grants)
+      .filter((group) => grantsReachRoom(group[0]!.ownerScopeId, group, roomScope, effectiveInternal, audienceSets))
+      .map((group) => ({ ownerScopeId: group[0]!.ownerScopeId, id: group[0]!.ref }));
     return toPage(
       await deps.files.listDocuments(readableScopes, refs, {
         ...opts,
