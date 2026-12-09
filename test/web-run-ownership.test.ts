@@ -139,3 +139,71 @@ test("the active-run lookup finds a Slack DM or private-channel run only for som
     assert.deepEqual(await lookup("bob"), { runId: null, run: null }, conversation.kind);
   }
 });
+
+test("deleted sessions purge terminal runs and orphaned runs stay unreadable even if the thread is recreated", async () => {
+  const threadRef = `web:alice:${crypto.randomUUID()}`;
+  const session = await built.sessions.getOrCreateByThread(threadRef, "dm", scopeId("personal", "alice"));
+  const { run } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: {
+      surface: "web",
+      actor: { id: "alice", type: "internal" },
+      origin: { kind: "human" },
+      conversation: { kind: "dm", threadRef, audience: [{ id: "alice", type: "internal" }] },
+      text: "deleted chat prompt",
+    },
+  });
+  const claimed = (await built.runs.claimById(run.id, "test-worker", 60_000))!;
+  await built.runs.complete(run.id, claimed.leaseToken!, { status: "ok", sessionId: session.id, reply: "secret" });
+  await built.signals.send(run.id, { kind: "steer", text: "late steer" });
+  assert.equal((await fetch(`${coreBase}/api/runs/${run.id}`, browser("alice"))).status, 200);
+  await built.sessions.deleteSession(session.id);
+  assert.equal(await built.runs.get(run.id), null);
+  assert.deepEqual(await built.signals.pending(run.id), []);
+  assert.equal((await fetch(`${coreBase}/api/runs/${run.id}`, browser("alice"))).status, 404);
+
+  const emptyRef = `web:alice:${crypto.randomUUID()}`;
+  const empty = await built.sessions.getOrCreateByThread(emptyRef, "dm", scopeId("personal", "alice"));
+  const { run: emptyRun } = await built.runs.enqueue({
+    sessionId: emptyRef,
+    request: { ...run.request, conversation: { kind: "dm", threadRef: emptyRef, audience: [] } },
+  });
+  assert.equal(await built.sessions.deleteSessionIfEmpty(empty.id), false);
+  const emptyClaim = (await built.runs.claimById(emptyRun.id, "test-worker", 60_000))!;
+  await built.runs.complete(emptyRun.id, emptyClaim.leaseToken!, { status: "silent", sessionId: empty.id });
+  assert.equal(await built.sessions.deleteSessionIfEmpty(empty.id), true);
+  assert.equal(await built.runs.get(emptyRun.id), null);
+
+  const orphanRef = `web:alice:${crypto.randomUUID()}`;
+  const { run: orphan } = await built.runs.enqueue({
+    sessionId: orphanRef,
+    request: { ...run.request, conversation: { kind: "dm", threadRef: orphanRef, audience: [] } },
+  });
+  const orphanClaim = (await built.runs.claimById(orphan.id, "test-worker", 60_000))!;
+  await built.runs.complete(orphan.id, orphanClaim.leaseToken!, { status: "ok", sessionId: "gone-id", reply: "old" });
+  assert.equal((await fetch(`${coreBase}/api/runs/${orphan.id}`, browser("alice"))).status, 404);
+  assert.equal((await fetch(`${coreBase}/api/runs/${orphan.id}/events`, browser("alice"))).status, 404);
+  await built.sessions.getOrCreateByThread(orphanRef, "dm", scopeId("personal", "alice"));
+  assert.equal((await fetch(`${coreBase}/api/runs/${orphan.id}`, browser("alice"))).status, 404);
+
+  const liveOrphanRef = `web:alice:${crypto.randomUUID()}`;
+  const { run: liveOrphan } = await built.runs.enqueue({
+    sessionId: liveOrphanRef,
+    request: { ...run.request, conversation: { kind: "dm", threadRef: liveOrphanRef, audience: [] } },
+  });
+  await built.runs.claimById(liveOrphan.id, "test-worker", 60_000);
+  await built.runs.noteTurnUserSeq(liveOrphan.id, 0);
+  assert.equal((await fetch(`${coreBase}/api/runs/${liveOrphan.id}`, browser("alice"))).status, 404);
+
+  const chOrphanRef = `ch:PRIVRUNS:${crypto.randomUUID()}`;
+  const { run: chOrphan } = await built.runs.enqueue({
+    sessionId: chOrphanRef,
+    request: {
+      ...run.request,
+      conversation: { kind: "channel", channelRef: "PRIVRUNS", threadRef: chOrphanRef, audience: [] },
+    },
+  });
+  const chClaim = (await built.runs.claimById(chOrphan.id, "test-worker", 60_000))!;
+  await built.runs.complete(chOrphan.id, chClaim.leaseToken!, { status: "ok", sessionId: "gone-ch", reply: "old" });
+  assert.equal((await fetch(`${coreBase}/api/runs/${chOrphan.id}`, browser("alice"))).status, 404);
+});

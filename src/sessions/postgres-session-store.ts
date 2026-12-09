@@ -1,7 +1,7 @@
 import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
-import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { createPgPool, withPgTransaction, type PoolClient } from "../persistence/pg-pool.ts";
 import { personalScope, type Session, type SessionType, type ScopeId } from "../types.ts";
 import type {
   NewSessionPin,
@@ -27,6 +27,22 @@ import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
 import { jsonbStringify } from "../util/text.ts";
+
+async function purgeSessionRows(client: PoolClient, sessionId: string, threadRef: string | undefined): Promise<void> {
+  await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
+  await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
+  await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
+  await client.query("DELETE FROM prompt_snapshots WHERE id = $1", [sessionId]);
+  if (!threadRef) return;
+  const goneRuns = await client.query<{ id: string }>(
+    "DELETE FROM runs WHERE session_id = $1 AND status NOT IN ('pending', 'running') RETURNING id",
+    [threadRef],
+  );
+  if (!goneRuns.rows.length) return;
+  const runIds = goneRuns.rows.map((r) => r.id);
+  await client.query("DELETE FROM run_activity WHERE run_id = ANY($1::text[])", [runIds]);
+  await client.query("DELETE FROM run_signals WHERE run_id = ANY($1::text[]) AND consumed_at IS NULL", [runIds]);
+}
 
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
@@ -356,10 +372,11 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     async deleteSession(sessionId): Promise<void> {
       await withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);
-        await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM sessions WHERE id = $1", [sessionId]);
+        const gone = await client.query<{ thread_ref: string }>(
+          "DELETE FROM sessions WHERE id = $1 RETURNING thread_ref",
+          [sessionId],
+        );
+        await purgeSessionRows(client, sessionId, gone.rows[0]?.thread_ref);
       });
     },
 
@@ -376,16 +393,19 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     async deleteSessionIfEmpty(sessionId): Promise<boolean> {
       return withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);
-        const gone = await client.query(
+        const gone = await client.query<{ thread_ref: string }>(
           `DELETE FROM sessions
             WHERE id = $1
-              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = ${TENANT} AND session_id = $1)`,
+              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = ${TENANT} AND session_id = $1)
+              AND NOT EXISTS (
+                SELECT 1 FROM runs
+                 WHERE tenant_id = ${TENANT} AND session_id = sessions.thread_ref AND status IN ('pending', 'running')
+              )
+           RETURNING thread_ref`,
           [sessionId],
         );
         if (gone.rowCount === 0) return false;
-        await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
+        await purgeSessionRows(client, sessionId, gone.rows[0]?.thread_ref);
         return true;
       });
     },

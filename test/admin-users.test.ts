@@ -275,6 +275,12 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
       text: "hi",
     };
     assert.equal((await s.built.app.turn(dm)).status, "ok");
+    const [doneRun] = await s.built.runs.list({ threadRef: "dm:U1:t1" });
+    assert.ok(doneRun && (await s.built.app.getRun(doneRun.id, "U1")));
+    const { run: queuedRun } = await s.built.runs.enqueue({
+      sessionId: "dm:U1:t1",
+      request: { ...doneRun.request, text: "queued before reset" },
+    });
     const adminHdr = { "x-admin-actor": "admin-alice@default-org" };
     const detail = async () =>
       (await (await fetch(`${s.base}/v1/admin/users/U1`, { headers: adminHdr })).json()) as any;
@@ -302,6 +308,9 @@ test("/v1/admin/users/:principalId/reset: deletes the user's personal sessions +
     assert.equal(d.stats.sessions, 0, "session wiped → user looks brand-new");
     assert.equal("conversations" in d, false);
     assert.equal(d.onboarding, "not_started", "onboarding marker cleared");
+    assert.equal(await s.built.runs.get(doneRun.id), null, "finished run purged with reset session");
+    assert.equal(await s.built.app.getRun(doneRun.id, "U1"), null, "finished run unreadable after reset");
+    assert.equal(await s.built.runs.get(queuedRun.id), null, "queued run withdrawn on reset");
 
     assert.ok((await s.built.auditLog.events(testTenant)).some((e) => e.action === "user.reset"));
   } finally {

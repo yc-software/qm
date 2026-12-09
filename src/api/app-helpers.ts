@@ -321,10 +321,24 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     rooms = new Map<string, Promise<RoomRule>>(),
   ): Promise<boolean> {
     const { kind, channelRef } = run.request.conversation;
-    if (kind === "dm") return samePerson(run.request.actor.id, viewer);
-    if (!channelRef) return false;
-    const rule = await once(rooms, `${kind} ${channelRef}`, () => viewerRoomRule(kind, channelRef, viewer));
-    return rule(run.request.scopeVersion, samePerson(run.request.actor.id, viewer));
+    let allowed: boolean;
+    if (kind === "dm") {
+      allowed = samePerson(run.request.actor.id, viewer);
+    } else {
+      if (!channelRef) return false;
+      const rule = await once(rooms, `${kind} ${channelRef}`, () => viewerRoomRule(kind, channelRef, viewer));
+      allowed = rule(run.request.scopeVersion, samePerson(run.request.actor.id, viewer));
+    }
+    if (!allowed) return false;
+    const boundSessionId =
+      run.result?.sessionId && run.result.sessionId !== run.sessionId ? run.result.sessionId : undefined;
+    if (boundSessionId || (run.turnUserSeq !== null && (run.status !== "pending" || run.attempts > 0))) {
+      const session = boundSessionId
+        ? await deps.sessions.get(boundSessionId)
+        : await deps.sessions.getByThread(run.sessionId);
+      if (!session) return false;
+    }
+    return true;
   }
 
   async function runsVisibleTo(runs: readonly Run[], viewer: string): Promise<Run[]> {

@@ -199,8 +199,6 @@ export interface RunStore {
 
   waitFor(runId: string, timeoutMs?: number): Promise<Run>;
 
-  deleteByThread(tenant: Tenant, threadRef: string): Promise<string[]>;
-
   close?(): Promise<void>;
 }
 
@@ -233,6 +231,24 @@ export async function waitForNoRunningRun(
     await sleep(Math.min(IDLE_POLL_MS, deadline - Date.now()), { unref: true });
   }
   return true;
+}
+
+const STOP_RUN_WAIT_MS = 5_000;
+
+export async function stopThreadRuns(
+  runs: Pick<RunStore, "inFlightForThread" | "withdraw">,
+  signals: Pick<RunSignalStore, "send"> | undefined,
+  threadRef: string,
+  reason?: string,
+  budgetMs = STOP_RUN_WAIT_MS,
+): Promise<boolean> {
+  const active = await runs.inFlightForThread(threadRef);
+  for (const run of active) {
+    if (run.status === "pending") await runs.withdraw(run.id);
+    else if (signals) await signals.send(run.id, { kind: "abort", ...(reason ? { reason } : {}) });
+  }
+  if (!active.some((r) => r.status === "running")) return true;
+  return waitForNoRunningRun(runs, threadRef, budgetMs);
 }
 
 export function countedClaims(run: Pick<Run, "attempts" | "handbacks">): number {

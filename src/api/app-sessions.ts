@@ -33,7 +33,7 @@ import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../a
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
-import { waitForNoRunningRun, type Run } from "../runs/run-store.ts";
+import { stopThreadRuns, waitForNoRunningRun, type Run } from "../runs/run-store.ts";
 import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
@@ -645,13 +645,6 @@ export function createSessionMethods(
       ...workingChildren.get(s.id),
       ...(subagents.has(s.id) ? { subagents: subagents.get(s.id)! } : {}),
     }));
-  }
-
-  async function purgeSession(tenant: Tenant, sessionId: string, threadRef: string): Promise<void> {
-    await deps.promptSnapshots?.delete(sessionId);
-    const deletedRuns = await deps.runs.deleteByThread(tenant, threadRef);
-    if (deletedRuns.length) await deps.runActivity?.deleteForRuns(tenant, deletedRuns);
-    await deps.sessions.deleteSession(sessionId);
   }
 
   return {
@@ -1392,18 +1385,11 @@ export function createSessionMethods(
       const visible = await sessionForViewer(session.id, principalId);
       if (!visible) return { deleted: false, reason: "not_found" };
       await deps.sessions.markEphemeralExpired(tenant, session.id);
-      const active = await deps.runs.inFlightForThread(threadRef);
-      for (const run of active) {
-        if (run.status === "pending") await deps.runs.withdraw(run.id);
-        else if (deps.signals) await deps.signals.send(run.id, { kind: "abort" });
-      }
-      if (active.some((r) => r.status === "running")) {
-        await waitForNoRunningRun(deps.runs, threadRef, 5_000).catch((err: unknown) =>
-          reportFailure("ephemeral.delete.wait", err),
-        );
-      }
+      await stopThreadRuns(deps.runs, deps.signals, threadRef).catch((err: unknown) =>
+        reportFailure("ephemeral.delete.wait", err),
+      );
       if ((await deps.runs.inFlightForThread(threadRef)).length) return { deleted: false, reason: "in_flight" };
-      await purgeSession(tenant, session.id, threadRef);
+      await deps.sessions.deleteSession(session.id);
       return { deleted: true };
     },
 
@@ -1422,11 +1408,11 @@ export function createSessionMethods(
             if (batch.length) lastId = batch[batch.length - 1]!.id;
             return batch;
           },
-          async (id: string, tenant: Tenant) => {
+          async (id: string) => {
             const session = await deps.sessions.get(id);
             if (!session?.ephemeral) return;
             if ((await deps.runs.inFlightForThread(session.threadRef)).length) return;
-            await purgeSession(tenant, session.id, session.threadRef);
+            await deps.sessions.deleteSession(session.id);
             purged++;
           },
         );
@@ -1444,7 +1430,7 @@ export function createSessionMethods(
       const tree = [...dependents, session];
       if ((await deps.runs.activeForThreads(tree.map((s) => s.threadRef))).size) return "in_flight";
       if (!(await signOff(`Delete conversation ${JSON.stringify(session.title ?? sessionId)} for good`))) return "held";
-      for (const s of tree) await purgeSession(tenant, s.id, s.threadRef);
+      for (const s of tree) await deps.sessions.deleteSession(s.id);
       h.recordAudit({
         at: Date.now(),
         principalId,
