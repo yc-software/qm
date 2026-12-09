@@ -16,6 +16,7 @@ export interface MentionRow {
   picked?: () => void;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
+type CustomEmojiSource = () => readonly EmojiRow[];
 type Row = {
   lead: unknown;
   label: string;
@@ -49,7 +50,8 @@ class EmojiCompletion extends AsyncDirective {
   private token: { start: number; end: number; query: string; complete?: boolean; mention?: boolean } | null = null;
   private matches: Row[] = [];
   private mentions?: MentionSource;
-  private custom: readonly EmojiRow[] = [];
+  private custom?: CustomEmojiSource;
+  private searched?: readonly EmojiRow[];
   private active = 0;
   private browsed = false;
   private convert: (() => void) | null = null;
@@ -58,11 +60,11 @@ class EmojiCompletion extends AsyncDirective {
   private acceptWhenReady = false;
   private highlight!: MentionHighlight;
 
-  render(_value: string, _mentions?: MentionSource, _custom?: readonly EmojiRow[]) {
+  render(_value: string, _mentions?: MentionSource, _custom?: CustomEmojiSource) {
     return nothing;
   }
 
-  override update(part: ElementPart, [value, mentions, custom = []]: [string, MentionSource?, (readonly EmojiRow[])?]) {
+  override update(part: ElementPart, [value, mentions, custom]: [string, MentionSource?, CustomEmojiSource?]) {
     this.mentions = mentions;
     this.custom = custom;
     if (!this.input) {
@@ -71,6 +73,7 @@ class EmojiCompletion extends AsyncDirective {
       this.listen();
     }
     if (this.token && value !== this.input.value) this.close();
+    else if (this.token && !this.token.mention && !this.token.complete && custom?.() !== this.searched) this.suggest();
     queueMicrotask(this.highlight.paint);
     return nothing;
   }
@@ -126,11 +129,16 @@ class EmojiCompletion extends AsyncDirective {
       }
       return;
     }
-    this.matches = emojiMatches(this.token.query, 8, this.custom).map(emojiRow);
+    this.suggest();
+  };
+
+  private suggest() {
+    this.searched = this.custom?.();
+    this.matches = emojiMatches(this.token!.query, 8, this.searched).map(emojiRow);
     this.active = 0;
     this.browsed = false;
     if (this.matches.length) this.draw();
-  };
+  }
 
   private async lookup(token: NonNullable<EmojiCompletion["token"]>) {
     this.token = token;

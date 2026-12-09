@@ -25,18 +25,21 @@ test("emoji completion converts names and accepts suggestions without sending", 
     const root = dom.window.document.querySelector("#root")!;
     let draft = "";
     let sends = 0;
-    render(
-      html`<textarea
-        ${emojiCompletion(draft, undefined, [{ n: "pg", c: "", a: [], g: "Custom", url: "https://emoji.test/pg" }])}
-        @input=${(e: Event) => {
-          draft = (e.target as HTMLTextAreaElement).value;
-        }}
-        @keydown=${(e: KeyboardEvent) => {
-          if (e.key === "Enter") sends++;
-        }}
-      ></textarea>`,
-      root,
-    );
+    let custom: { n: string; c: string; a: string[]; g: string; url: string }[] = [];
+    const draw = () =>
+      render(
+        html`<textarea
+          ${emojiCompletion(draft, undefined, () => custom)}
+          @input=${(e: Event) => {
+            draft = (e.target as HTMLTextAreaElement).value;
+          }}
+          @keydown=${(e: KeyboardEvent) => {
+            if (e.key === "Enter") sends++;
+          }}
+        ></textarea>`,
+        root,
+      );
+    draw();
     let input: HTMLTextAreaElement | HTMLInputElement = root.querySelector("textarea")!;
     const type = (value: string, caret = value.length, isComposing = false) => {
       input.value = value;
@@ -61,6 +64,9 @@ test("emoji completion converts names and accepts suggestions without sending", 
     assert.equal(sends, 0);
     assert.equal(root.querySelector('[role="listbox"]'), null);
     type("use :pg");
+    assert.equal(root.querySelector('[role="option"] img'), null);
+    custom = [{ n: "pg", c: "", a: [], g: "Custom", url: "https://emoji.test/pg" }];
+    draw();
     assert.equal(root.querySelector('[role="option"] img')!.getAttribute("src"), "https://emoji.test/pg");
     key("Meta", { metaKey: true });
     key("Shift", { metaKey: true, shiftKey: true });

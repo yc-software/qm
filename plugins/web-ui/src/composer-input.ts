@@ -16,7 +16,7 @@ export function composerInput(options: {
 }): TemplateResult {
   return html`<textarea
     class="composer-input"
-    ${emojiCompletion(options.value, options.mentions, customEmojiRows())}
+    ${emojiCompletion(options.value, options.mentions, customEmojiRows)}
     dir="auto"
     rows="1"
     aria-label=${options.label ?? nothing}
