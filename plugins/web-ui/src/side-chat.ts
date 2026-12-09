@@ -74,6 +74,7 @@ export function createSideChatController(ctx: ConvCtx) {
   let sendOnOpen = false;
   let maximized = false;
   let waiting = false;
+  let sending = false;
   let easing = false;
   let painted = 0;
   let includeExcerpt = true;
@@ -291,15 +292,18 @@ export function createSideChatController(ctx: ConvCtx) {
     typeof ResizeObserver === "undefined"
       ? null
       : new ResizeObserver(() => {
-          const panel = panelHost()?.closest<HTMLElement>(".side-chat-panel");
-          if (!panel) return;
+          const host = panelHost();
+          const panel = host?.closest<HTMLElement>(".side-chat-panel");
+          if (!host || !panel) return;
           const running = panel.getAnimations().find((animation) => animation.id === EASE.id);
-          const from = running ? panel.getBoundingClientRect().height : painted;
+          const shown = running ? panel.getBoundingClientRect().height : painted;
           running?.cancel();
-          painted = panel.getBoundingClientRect().height;
+          const box = panel.getBoundingClientRect();
+          const from = Math.max(shown, easing && waiting ? host.getBoundingClientRect().bottom - box.top : 0);
+          painted = box.height;
           const eased = Boolean(running) || easing || waiting;
           easing = false;
-          if (eased && from && !maximized && Math.abs(painted - from) >= 1 && !still())
+          if (eased && shown && !maximized && Math.abs(painted - from) >= 1 && !still())
             panel.animate({ height: [`${from}px`, `${painted}px`] }, EASE);
         });
   const watchPanelSize = (conversationHost?: Element) => {
@@ -309,8 +313,10 @@ export function createSideChatController(ctx: ConvCtx) {
   };
 
   function settle(working: boolean) {
-    const sent = waiting || Boolean(conversation?.state.pendingSend);
-    const next = working && sent && !conversation?.activePendingApprovals().length;
+    const pending = Boolean(conversation?.state.pendingSend);
+    const sent = waiting || sending;
+    sending = working && pending;
+    const next = working && sent && !pending && !conversation?.activePendingApprovals().length;
     if (next === waiting) return;
     const host = panelHost();
     const panel = host?.closest<HTMLElement>(".side-chat-panel");
@@ -370,6 +376,7 @@ export function createSideChatController(ctx: ConvCtx) {
     pendingDraft = "";
     sendOnOpen = false;
     waiting = false;
+    sending = false;
     easing = false;
     epoch++;
     busy = false;

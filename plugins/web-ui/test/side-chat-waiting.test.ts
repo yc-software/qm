@@ -55,8 +55,13 @@ test("a sent side-chat comment stays a quiet comment until the reply arrives", a
     box.focus();
     box.value = "Why?";
     box.dispatchEvent(new window.Event("input", { bubbles: true }));
+    let foldedWithMessage: boolean | undefined;
+    new window.MutationObserver(() => {
+      if (panel().classList.contains("waiting")) foldedWithMessage ??= Boolean(panel().querySelector(".user-row"));
+    }).observe(panel(), { attributes: true, attributeFilter: ["class"] });
     box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await until(() => panel().classList.contains("waiting"));
+    assert.equal(foldedWithMessage, true, "the comment folds in the same draw that shows the sent message");
     assert.match(panel().querySelector(":scope > .side-chat-working")!.textContent!, /Working/);
     assert.equal(document.activeElement, panel(), "Escape still reaches a comment whose composer is away");
     sideItems.push(

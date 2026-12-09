@@ -79,6 +79,7 @@
 @media (hover: hover) {
   .side-chat-panel.waiting:not(:hover) > .side-chat-header:not(:focus-within) {
     opacity: 0;
+    transition: none;
   }
 }
 .side-chat-marker,
