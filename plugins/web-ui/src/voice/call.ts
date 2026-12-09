@@ -18,7 +18,14 @@ import { activityLabel } from "../activity-presentation.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { messageWorkTimeline } from "../timeline.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
-import { meterStream, microphoneSupported, openMicrophone, stopStream, type LevelMeter } from "./audio.ts";
+import {
+  meterStream,
+  microphoneRefused,
+  microphoneSupported,
+  openMicrophone,
+  stopStream,
+  type LevelMeter,
+} from "./audio.ts";
 import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent, type VoicePrompts } from "./bridge.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
@@ -547,7 +554,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       });
     } catch (error) {
       if (!isCurrent(current)) return;
-      reportHandledError("web:voice_start", error);
+      if (!microphoneRefused(error)) reportHandledError("web:voice_start", error);
       fail(errMessage(error));
     }
   };

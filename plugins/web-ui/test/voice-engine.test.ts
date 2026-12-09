@@ -261,6 +261,11 @@ test("a dropped voice connection fails with its reason and a restart resumes the
   assert.notEqual(second, first);
   second.channel.deliver({ type: "session.started" });
   assert.equal(second.channel.sent.at(-1)!.content, P.resumed);
+  second.channel.deliver({ type: "session.closed", reason: "expired" });
+  assert.equal(
+    call.message,
+    "Conversation ended: the voice session reached its time limit. QM tasks remain in your history.",
+  );
   call.dispose();
   assert.ok(second.closed);
 });

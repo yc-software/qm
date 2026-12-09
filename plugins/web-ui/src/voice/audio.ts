@@ -7,6 +7,12 @@ export function microphoneSupported(): boolean {
   return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function";
 }
 
+const PERSON_CAUSED = new Set(["NotAllowedError", "SecurityError", "NotFoundError"]);
+
+export function microphoneRefused(error: unknown): boolean {
+  return error instanceof Error && error.cause instanceof DOMException && PERSON_CAUSED.has(error.cause.name);
+}
+
 export async function openMicrophone(): Promise<MediaStream> {
   try {
     return await navigator.mediaDevices.getUserMedia({

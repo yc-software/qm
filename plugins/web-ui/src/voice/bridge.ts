@@ -51,6 +51,7 @@ export interface VoicePrompts {
   clipped: string;
   briefing: string;
   briefingLine: SpeakerLines;
+  briefingCut: string;
   briefingWorking: string;
 }
 
@@ -321,7 +322,7 @@ export function voiceBriefing(
     const line = fill(message.user ? prompts.briefingLine.user : prompts.briefingLine.voice, "text", text);
     const cost = tokenCount(line);
     if (cost > budget) {
-      if (!lines.length) lines.push(clipTokens(line, budget, "…"));
+      if (!lines.length) lines.push(clipTokens(line, budget, prompts.briefingCut));
       break;
     }
     lines.unshift(line);

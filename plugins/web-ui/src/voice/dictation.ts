@@ -1,7 +1,14 @@
 import { api, ApiError } from "../core-bridge.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
-import { meterStream, microphoneSupported, openMicrophone, stopStream, type LevelMeter } from "./audio.ts";
+import {
+  meterStream,
+  microphoneRefused,
+  microphoneSupported,
+  openMicrophone,
+  stopStream,
+  type LevelMeter,
+} from "./audio.ts";
 
 type DictationState =
   | { phase: "idle" }
@@ -103,7 +110,7 @@ export function createDictation(opts: { onChange: () => void }): Dictation {
         set({ phase: "recording", startedAt: Date.now() });
       } catch (error) {
         if (current !== generation) return;
-        reportHandledError("web:dictation_microphone", error);
+        if (!microphoneRefused(error)) reportHandledError("web:dictation_microphone", error);
         release();
         set({ phase: "error", message: errMessage(error) });
       }

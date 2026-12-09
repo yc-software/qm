@@ -52,6 +52,7 @@ export const VOICE_PROMPTS = {
   clipped: "… (cut short here; tell the user the rest is in the conversation on screen)",
   briefing: "Recent messages in this conversation, oldest first (context, not requests):\n{lines}",
   briefingLine: { user: "- User: {text}", voice: "- You: {text}" },
+  briefingCut: "…",
   briefingWorking: "You are working on a request in this conversation right now.",
 };
 
