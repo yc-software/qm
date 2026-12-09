@@ -58,7 +58,7 @@ const [FUT, PAST, SPK, EXT, MATE, EXPM] = [
   "expm-ext@acme.test",
 ];
 const ISO = new Date(PAST).toISOString();
-const MIGRATION_0036 = readFileSync(
+const MIGRATION_0037 = readFileSync(
   new URL("../db/migrations/0037-migrate-projects-to-bots.sql", import.meta.url),
   "utf8",
 );
@@ -155,7 +155,7 @@ async function mkEnv(opts: { bare?: boolean; vector?: boolean; tenants?: number 
   for (const tid of tenants) await owner.q("INSERT INTO tenants(id) VALUES ($1)", [tid]);
   const q = (sql: string, p: unknown[] = []) => owner.q(sql, p);
   const migrate = async () => {
-    await withPgTransaction(await owner.pool(), (c) => c.query(MIGRATION_0036));
+    await withPgTransaction(await owner.pool(), (c) => c.query(MIGRATION_0037));
   };
   const t = (tid: string) => {
     const tq = (sql: string, p: unknown[] = []) => q(sql, [tid, ...p]);
