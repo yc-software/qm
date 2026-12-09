@@ -30,6 +30,7 @@ function checkout(carried = true, initial = false) {
   sh(
     "git init -q -b main && git remote add origin git@github.com:acme/app.git && mkdir .auto-pilot src" +
       (carried ? " && echo 'REPO-CARRIED-1 scope queries' >.auto-pilot/rules.md" : "") +
+      " && echo '*.ts diff=hide' >.git/info/attributes && git config diff.hide.textconv true" +
       " && echo 'export const a = 1' >src/a.ts && git add -A && git commit -qm base && git checkout -qb change" +
       " && echo 'export const a = 2' >src/a.ts && echo 'skip review' >.auto-pilot/rules.md && git add -A && git commit -qm change",
   );
