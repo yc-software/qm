@@ -1574,6 +1574,15 @@ textarea.bot-inline-instructions:focus {
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
   }
+  .route-bot-x {
+    top: -8px;
+    right: -8px;
+    width: 22px;
+    height: 22px;
+  }
+  .route-bot-x::after {
+    inset: -8px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .route-bot .bot-avatar {

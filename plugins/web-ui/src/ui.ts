@@ -96,6 +96,34 @@ export function fieldSelect(props: {
   </span>`;
 }
 
+const FORM_MENU_TRIGGER = ".menu-button, [aria-haspopup]";
+
+export function formMenuKeys(e: KeyboardEvent): void {
+  const control = e.currentTarget as HTMLElement;
+  const open = control.classList.contains("open");
+  if (e.key === "Escape" || e.key === "Tab") {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      control.querySelector<HTMLButtonElement>(FORM_MENU_TRIGGER)?.focus();
+    }
+    closeFormMenus();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const options = [...control.querySelectorAll<HTMLButtonElement>(".menu-option:not(:disabled)")];
+  if (!options.length) return;
+  if (!open) toggleFormMenu(e);
+  const index = options.indexOf(document.activeElement as HTMLButtonElement);
+  let next = (index + (e.key === "ArrowUp" ? -1 : 1) + options.length) % options.length;
+  if (index < 0) next = e.key === "ArrowUp" ? options.length - 1 : 0;
+  if (e.key === "Home") next = 0;
+  if (e.key === "End") next = options.length - 1;
+  options[next]?.focus();
+}
+
 export interface MenuSelectOption {
   value: string | null;
   label: string;
@@ -155,31 +183,7 @@ export function menuSelect(props: {
       class=${`menu-control form-menu-control field-menu${props.className ? ` ${props.className}` : ""}`}
       data-drop="down"
       @keydown=${(e: KeyboardEvent) => {
-        if (!props.keyboardNavigation || props.disabled) return;
-        const control = e.currentTarget as HTMLElement;
-        const trigger = control.querySelector<HTMLButtonElement>(".menu-button")!;
-        const open = control.classList.contains("open");
-        if (e.key === "Escape" || e.key === "Tab") {
-          if (!open) return;
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            trigger.focus();
-          }
-          closeFormMenus();
-          return;
-        }
-        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-        e.preventDefault();
-        const options = [...control.querySelectorAll<HTMLButtonElement>(".menu-option:not(:disabled)")];
-        if (!options.length) return;
-        if (!open) toggleFormMenu(e);
-        const index = options.indexOf(document.activeElement as HTMLButtonElement);
-        let next = (index + (e.key === "ArrowUp" ? -1 : 1) + options.length) % options.length;
-        if (index < 0) next = e.key === "ArrowUp" ? options.length - 1 : 0;
-        if (e.key === "Home") next = 0;
-        if (e.key === "End") next = options.length - 1;
-        options[next]?.focus();
+        if (props.keyboardNavigation && !props.disabled) formMenuKeys(e);
       }}
     >
       <button
@@ -305,8 +309,6 @@ export function actionSnippet(action: string): string {
   const s = action.trim().replace(/\s+/g, " ");
   return s.length > 48 ? `${s.slice(0, 47)}…` : s || "(no action)";
 }
-
-const FORM_MENU_TRIGGER = ".menu-button, [aria-haspopup]";
 
 export function closeFormMenus(): boolean {
   let closed = false;

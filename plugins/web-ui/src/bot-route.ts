@@ -8,7 +8,7 @@ import { icon } from "./icons";
 import { personaById } from "./personas";
 import { personasState } from "./shell-state";
 import { hideTooltip, tip } from "./tooltip";
-import { closeFormMenus, toggleFormMenu } from "./ui";
+import { closeFormMenus, formMenuKeys, toggleFormMenu } from "./ui";
 
 const TYPING_PAUSE_MS = 400;
 
@@ -72,13 +72,15 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   const target = (): PersonaView | null =>
     personaById((chosen === undefined ? nominated : chosen) ?? undefined) ?? null;
 
-  function choose(botId: string | null): void {
+  function choose(botId: string | null, e: Event): void {
+    const trigger = (e.currentTarget as HTMLElement).closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
     const suggested = chosen === undefined ? target() : null;
     declined = botId === null && suggested ? suggested.name : null;
     chosen = botId;
     stop();
     closeFormMenus();
     redraw();
+    if ((e as MouseEvent).detail === 0) trigger?.focus();
   }
 
   function option(bot: PersonaView | null): TemplateResult {
@@ -89,7 +91,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
       role="menuitemradio"
       aria-checked=${active ? "true" : "false"}
       @mousedown=${keepFocus}
-      @click=${() => choose(bot?.id ?? null)}
+      @click=${(e: Event) => choose(bot?.id ?? null, e)}
     >
       <span class="route-menu-icon" aria-hidden="true">${bot ? botAvatarTpl(bot, 20) : icon(MessageSquare, 15)}</span>
       <span class="menu-option-copy"
@@ -119,7 +121,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     button() {
       const bot = target();
       const label = bot ? `Sending to ${bot.name}. Choose another bot` : "Send to a bot";
-      return html`<div class="route-pick form-menu-control" data-align="right">
+      return html`<div class="route-pick form-menu-control" data-align="right" @keydown=${formMenuKeys}>
         <button
           class="route-bot"
           type="button"
@@ -144,7 +146,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
                 type="button"
                 aria-label=${`Start a plain session instead of sending to ${bot.name}`}
                 @mousedown=${keepFocus}
-                @click=${() => choose(null)}
+                @click=${(e: Event) => choose(null, e)}
               >
                 ${icon(X, 10)}
               </button>`
