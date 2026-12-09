@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { charForName, EMOJI_ROWS, emojiMatches, filterEmoji } from "../src/emoji-picker.ts";
+import { charForName, EMOJI_ROWS, searchEmoji } from "../src/emoji-picker.ts";
 import { createTestViteServer } from "./vite-server.ts";
 
 test("Slack shortcodes resolve to the emoji users see in Slack", () => {
@@ -37,15 +37,27 @@ test("Slack shortcodes resolve to the emoji users see in Slack", () => {
   assert.equal(charForName("skin-tone-2"), null);
 });
 
-test("search matches names and aliases in Slack's order, ignoring colons", () => {
-  const smile = filterEmoji(EMOJI_ROWS, "smile").map((r) => r.n);
-  assert.deepEqual(smile.slice(0, 3), ["smiley", "smile", "sweat_smile"]);
+test("search ranks an exact name, then a name's start, then a match inside it, across standard and custom emoji", () => {
+  const custom = ["pg", "pgsmile", "zpg"].map((n) => ({
+    n,
+    c: "",
+    a: [],
+    g: "Custom",
+    url: `https://emoji.test/${n}`,
+  }));
   assert.deepEqual(
-    filterEmoji(EMOJI_ROWS, ":smile:").map((r) => r.n),
+    searchEmoji(":pg", custom).map((r) => r.n),
+    ["pg", "pgsmile", "flag-pg", "zpg"],
+  );
+  const smile = searchEmoji("smile").map((r) => r.n);
+  assert.deepEqual(smile.slice(0, 2), ["smile", "smiley"]);
+  assert.ok(smile.indexOf("smile_cat") < smile.indexOf("sweat_smile"));
+  assert.deepEqual(
+    searchEmoji(":smile:").map((r) => r.n),
     smile,
   );
-  assert.ok(filterEmoji(EMOJI_ROWS, "thumbsup").some((r) => r.c === "👍"));
-  assert.equal(filterEmoji(EMOJI_ROWS, "zzzznotanemoji").length, 0);
+  assert.equal(searchEmoji("thumbsup")[0]!.c, "👍");
+  assert.equal(searchEmoji("zzzznotanemoji", custom).length, 0);
 });
 
 test("the web bundle's prebuilt emoji table resolves every shortcode exactly as the full dataset does", async () => {
@@ -59,8 +71,4 @@ test("the web bundle's prebuilt emoji table resolves every shortcode exactly as 
   } finally {
     await server.close();
   }
-});
-
-test("composer suggestions read a query the way picker search does", () => {
-  for (const query of [":tada:", " +1 "]) assert.equal(emojiMatches(query, 1)[0], filterEmoji(EMOJI_ROWS, query)[0]);
 });

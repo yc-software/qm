@@ -27,7 +27,7 @@ test("emoji completion converts names and accepts suggestions without sending", 
     let sends = 0;
     render(
       html`<textarea
-        ${emojiCompletion(draft)}
+        ${emojiCompletion(draft, undefined, [{ n: "pg", c: "", a: [], g: "Custom", url: "https://emoji.test/pg" }])}
         @input=${(e: Event) => {
           draft = (e.target as HTMLTextAreaElement).value;
         }}
@@ -43,8 +43,8 @@ test("emoji completion converts names and accepts suggestions without sending", 
       input.setSelectionRange(caret, caret);
       input.dispatchEvent(new dom.window.InputEvent("input", { bubbles: true, inputType: "insertText", isComposing }));
     };
-    const key = (key: string) =>
-      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const key = (key: string, held: KeyboardEventInit = {}) =>
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...held }));
     for (const shortcode of [":sweat-smile:", ":sweat_smile:", ":thumbsup:", ":+1:"]) {
       type(shortcode);
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -59,6 +59,16 @@ test("emoji completion converts names and accepts suggestions without sending", 
     key("Enter");
     assert.equal(draft, "😅");
     assert.equal(sends, 0);
+    assert.equal(root.querySelector('[role="listbox"]'), null);
+    type("use :pg");
+    assert.equal(root.querySelector('[role="option"] img')!.getAttribute("src"), "https://emoji.test/pg");
+    key("Meta", { metaKey: true });
+    key("Shift", { metaKey: true, shiftKey: true });
+    assert.ok(root.querySelector('[role="listbox"]'));
+    key("Enter");
+    assert.deepEqual([draft, sends], ["use :pg: ", 0]);
+    type(":sweat");
+    key("a", { metaKey: true });
     assert.equal(root.querySelector('[role="listbox"]'), null);
     type(":sweat");
     key("ArrowDown");

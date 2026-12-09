@@ -4,7 +4,7 @@ import { directive, type ElementPart } from "lit/directive.js";
 import { MentionHighlight } from "./mention-highlight";
 import { enterKeyTpl, LISTED_PEOPLE, optionRowTpl } from "./people-results";
 import { mentionToken } from "./mention-wire";
-import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker";
+import { rowForName, searchEmoji, type EmojiRow } from "./emoji-picker";
 
 export interface MentionRow {
   key: string;
@@ -48,6 +48,7 @@ class EmojiCompletion extends AsyncDirective {
   private token: { start: number; end: number; query: string; complete?: boolean; mention?: boolean } | null = null;
   private matches: Row[] = [];
   private mentions?: MentionSource;
+  private custom: readonly EmojiRow[] = [];
   private active = 0;
   private browsed = false;
   private convert: (() => void) | null = null;
@@ -56,12 +57,13 @@ class EmojiCompletion extends AsyncDirective {
   private acceptWhenReady = false;
   private highlight!: MentionHighlight;
 
-  render(_value: string, _mentions?: MentionSource) {
+  render(_value: string, _mentions?: MentionSource, _custom?: readonly EmojiRow[]) {
     return nothing;
   }
 
-  override update(part: ElementPart, [value, mentions]: [string, MentionSource?]) {
+  override update(part: ElementPart, [value, mentions, custom = []]: [string, MentionSource?, (readonly EmojiRow[])?]) {
     this.mentions = mentions;
+    this.custom = custom;
     if (!this.input) {
       this.input = part.element as HTMLTextAreaElement;
       this.highlight = new MentionHighlight(this.input);
@@ -123,7 +125,7 @@ class EmojiCompletion extends AsyncDirective {
       }
       return;
     }
-    this.matches = emojiMatches(this.token.query, 8).map(emojiRow);
+    this.matches = searchEmoji(this.token.query, this.custom).slice(0, 8).map(emojiRow);
     this.active = 0;
     this.browsed = false;
     if (this.matches.length) this.draw();
@@ -210,7 +212,7 @@ class EmojiCompletion extends AsyncDirective {
   private onKeydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return;
     this.convert?.();
-    if (!this.popup || !this.current()) return;
+    if (!this.popup || !this.current() || event.getModifierState(event.key)) return;
     if (event.ctrlKey || event.metaKey) {
       this.close();
       return;
@@ -252,7 +254,10 @@ class EmojiCompletion extends AsyncDirective {
 }
 
 function emojiRow(row: EmojiRow): Row {
-  return { lead: row.c, label: `:${row.n}:`, insert: row.c };
+  const label = `:${row.n}:`;
+  return row.url
+    ? { lead: html`<img src=${row.url} alt="" draggable="false" />`, label, insert: `${label} ` }
+    : { lead: row.c, label, insert: row.c };
 }
 
 export const emojiCompletion = directive(EmojiCompletion);

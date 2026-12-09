@@ -1,6 +1,7 @@
 import { emojiCompletion, type MentionSource } from "./emoji-completion";
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
+import { customEmojiRows } from "./project-icon";
 
 export function composerInput(options: {
   value: string;
@@ -15,7 +16,7 @@ export function composerInput(options: {
 }): TemplateResult {
   return html`<textarea
     class="composer-input"
-    ${emojiCompletion(options.value, options.mentions)}
+    ${emojiCompletion(options.value, options.mentions, customEmojiRows())}
     dir="auto"
     rows="1"
     aria-label=${options.label ?? nothing}

@@ -1,5 +1,6 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
+import { customEmojiRows } from "./project-icon";
 import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
@@ -1029,7 +1030,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             ? html` <div class="queued-chip queued-editing" role="listitem">
                 <textarea
                   class="queued-edit-input"
-                  ${emojiCompletion(queuedEdit.text)}
+                  ${emojiCompletion(queuedEdit.text, undefined, customEmojiRows())}
                   aria-label="Edit queued message"
                   rows="3"
                   .value=${live(queuedEdit.text)}
