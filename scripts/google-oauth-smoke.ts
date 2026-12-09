@@ -152,6 +152,13 @@ if (expectedRedirect && expectedRedirect !== redirectUri) {
 }
 
 const sessionSecret = randomBytes(32).toString("hex");
+Object.assign(process.env, {
+  ORG_ID: orgId,
+  CORE_SIGNING_SECRET: secret,
+  PORTAL_SESSION_SECRET: sessionSecret,
+  PORTAL_LOCAL_AUTH_BYPASS: interactive ? "1" : "0",
+  PORTAL_DEV_PRINCIPAL: actor,
+});
 const { built, stop } = await startQm(
   {
     ...loadConfig({}),
@@ -162,16 +169,9 @@ const { built, stop } = await startQm(
     dataDir: process.env.DATA_DIR ?? mkdtempSync(join(tmpdir(), "qm-google-oauth-smoke-")),
     orgId,
     signingSecret: secret,
+    connectorSecretKey: process.env.CONNECTOR_SECRET_KEY ?? randomBytes(32).toString("base64"),
   },
-  {
-    env: {
-      ...process.env,
-      CORE_SIGNING_SECRET: secret,
-      PORTAL_SESSION_SECRET: sessionSecret,
-      PORTAL_LOCAL_AUTH_BYPASS: interactive ? "1" : "0",
-      PORTAL_DEV_PRINCIPAL: actor,
-    },
-  },
+  { env: process.env },
 );
 
 try {
