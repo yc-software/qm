@@ -25,6 +25,7 @@ async function deliver(
     approval?: unknown;
     updateError?: string;
     provenance?: Record<string, unknown>;
+    chatWebLinks?: boolean;
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
     apps?: string[];
     refuse?: string;
@@ -131,6 +132,7 @@ async function deliver(
           },
     core: core as never,
     webUiPublicUrl,
+    ...(row.chatWebLinks === false ? {} : { chatWebUrl: webUiPublicUrl }),
     flow: {
       inFlightRuns: new Set<string>(),
       fetchBlobFromCore: async (id: string) => Buffer.from(id),
@@ -264,6 +266,17 @@ for (const type of ["slack", "group", "principal"]) {
     assert.deepEqual(uploadedNames(uploads), ["first.png", "second.jpg", "notes.pdf"]);
   });
 }
+
+test("a persona post names where it came from without web links when chat web links are off", async () => {
+  const destination = { persona: { id: "p 1", name: "Ada" } };
+  const { posts } = await deliver(destination, undefined, "https://agent.example", "Hello", {
+    chatWebLinks: false,
+  });
+  assert.deepEqual((posts[0]!.blocks as unknown[]).at(-1), {
+    type: "context",
+    elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
+  });
+});
 
 for (const [label, destination, sourceThreadRef, webUiPublicUrl, footer] of [
   [
@@ -502,7 +515,7 @@ test("an approval from a linked principal is posted to the Slack user who asked"
   assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
 });
 
-test("an approval too long for Slack links its Deny-only card to the conversation on the web", async () => {
+test("an approval too long for Slack links its Deny-only card to the web even with chat web links off", async () => {
   const approval = {
     requestId: "A1",
     sessionId: "S 1",
@@ -515,7 +528,7 @@ test("an approval too long for Slack links its Deny-only card to the conversatio
     undefined,
     "https://qm.example.com/",
     "Approval needed",
-    { approval },
+    { approval, chatWebLinks: false },
   );
   const rendered = JSON.stringify(out.posts[0]!.blocks);
   assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation in QM>/);

@@ -11,7 +11,6 @@ import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { withAppDetailNotice, withAppListNotice, withoutAppDetailNotice, type AppNotices } from "./app-notices";
@@ -30,14 +29,13 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppTab,
   type AppView,
 } from "./app-view";
 import { tip } from "./tooltip";
 import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { scopePerson } from "./scope-labels";
+import { friendlyPrincipal, scopePersonLabel } from "./scope-labels";
 
 const APP_TABS: Array<{ value: AppTab; label: string }> = [
   { value: "yours", label: "Yours" },
@@ -117,8 +115,7 @@ function permissionBadge(d: AppView): TemplateResult {
 
 function ownerLabel(d: AppView): string {
   if (d.ownerScopeId === appState.me?.personalScope) return "Owned by you";
-  if (d.ownerScopeId?.startsWith("personal:"))
-    return `Owned by ${d.ownerName ?? friendlyPrincipal(scopePerson(d.ownerScopeId))}`;
+  if (d.ownerScopeId?.startsWith("personal:")) return `Owned by ${d.ownerName ?? scopePersonLabel(d.ownerScopeId)}`;
   if (d.ownerScopeId?.startsWith("org:")) return "Organization";
   return "Shared context";
 }
@@ -333,11 +330,8 @@ function drawAppsPage(): void {
         ...appRows(inTab, rows, none),
       ]
     : [];
-  const scoped = Boolean(scopedSession.active);
-  appsPageHost.classList.toggle("scoped-view", scoped);
   render(
     html`
-      ${scopedViewTopbar("apps", drawAppsPage)}
       ${listPageTpl({
         title: "Apps",
         controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
@@ -965,10 +959,7 @@ export async function renderApps(): Promise<void> {
   archiveCandidate = null;
   restoreArchiveFocus = false;
   setAppBackgroundInert(false);
-  if (scopedSession.active) {
-    appScope = scopedSession.active.scopeId;
-    contextsState.selected = null;
-  } else if (contextsState.selected) {
+  if (contextsState.selected) {
     appScope = contextsState.selected;
     contextsState.selected = null;
   } else {

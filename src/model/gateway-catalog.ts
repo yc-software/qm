@@ -39,7 +39,7 @@ function price(value: unknown): number | undefined {
     : undefined;
 }
 
-function completionsThinkingLevels(value: unknown): GatewayModel["thinkingLevelMap"] {
+function advertisedThinkingLevels(value: unknown): GatewayModel["thinkingLevelMap"] {
   if (!Array.isArray(value) || value.length === 0) return undefined;
   return Object.fromEntries(REASONING_LEVELS.map((level) => [level, value.includes(level) ? level : null]));
 }
@@ -77,8 +77,9 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
   if (anthropic) api = "anthropic-messages";
   else if (openai) api = "openai-responses";
   const reasoning = info.supports_reasoning === true;
+  const adaptive = anthropic && info.supports_adaptive_thinking === true;
   const thinkingLevelMap =
-    reasoning && api === "openai-completions" ? completionsThinkingLevels(info.supported_reasoning_efforts) : undefined;
+    reasoning && (!anthropic || adaptive) ? advertisedThinkingLevels(info.supported_reasoning_efforts) : undefined;
   let documentInput: GatewayModel["documentInput"];
   if (openai) documentInput = "files";
   else if (pdf) documentInput = "pdf";
@@ -106,7 +107,7 @@ function parseModel(value: unknown, allowed: Set<string>, baseUrl: string): Gate
       supportsStore: false,
       supportsStrictMode: false,
       supportsStrictTools: false,
-      forceAdaptiveThinking: anthropic && info.supports_adaptive_thinking === true,
+      forceAdaptiveThinking: adaptive,
       supportsLongCacheRetention: false,
       supportsReasoningEffort:
         Array.isArray(info.supported_openai_params) && info.supported_openai_params.includes("reasoning_effort"),

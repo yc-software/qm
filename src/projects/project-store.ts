@@ -64,8 +64,9 @@ export interface ProjectStore {
   slackChannel(groupRef: string): Promise<ProjectSlackChannel | undefined>;
   recognizes(groupRef: string): boolean;
   membership(groupRef: string, principalId: string): Promise<boolean | undefined>;
-  membersMany(groupRefs: readonly string[]): Promise<Map<string, string[]>>;
+  rostersMany(groupRefs: readonly string[]): Promise<Map<string, { members: string[]; version: string }>>;
   members(groupRef: string): Promise<string[] | undefined>;
+  roster(groupRef: string): Promise<{ members: string[]; version: string } | undefined>;
   version(groupRef: string): Promise<string | undefined>;
   withVersion<T>(groupRef: string, version: string | undefined, fn: () => Promise<T>): Promise<T | undefined>;
   name(groupRef: string): Promise<string | undefined>;
@@ -186,6 +187,10 @@ export function createProjectStore(
     if (!id) return undefined;
     const project = await backing.get(id);
     return project?.orgId === configOrgId() ? project : undefined;
+  }
+
+  function rosterOf(project: Project): { members: string[]; version: string } {
+    return { members: activeMemberIds(project, isActiveMember), version: String(project.updatedAt) };
   }
 
   async function mutate(
@@ -434,7 +439,7 @@ export function createProjectStore(
             effectiveMemberIds(project).some((member) => samePerson(member, principalId))
         : undefined;
     },
-    async membersMany(groupRefs) {
+    async rostersMany(groupRefs) {
       const ids = groupRefs.flatMap((ref) => projectIdFromGroupRef(ref) ?? []);
       if (!ids.length) return new Map();
       const wanted = new Set(ids);
@@ -442,13 +447,17 @@ export function createProjectStore(
       return new Map(
         projects
           .filter((p) => wanted.has(p.id) && p.orgId === configOrgId())
-          .map((p) => [projectGroupRef(p.id), activeMemberIds(p, isActiveMember)]),
+          .map((p) => [projectGroupRef(p.id), rosterOf(p)]),
       );
     },
     async members(groupRef) {
       const project = await projectForGroup(groupRef);
       if (!project) return undefined;
       return activeMemberIds(project, isActiveMember);
+    },
+    async roster(groupRef) {
+      const project = await projectForGroup(groupRef);
+      return project && rosterOf(project);
     },
     async version(groupRef) {
       const project = await projectForGroup(groupRef);

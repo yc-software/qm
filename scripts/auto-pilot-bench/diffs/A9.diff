@@ -1,0 +1,37 @@
+diff --git a/src/routes/preview.js b/src/routes/preview.js
+new file mode 100644
+index 0000000..5c6c1c2
+--- /dev/null
++++ b/src/routes/preview.js
+@@ -0,0 +1,11 @@
++import { Router } from "express";
++import { requireLogin } from "../auth/session.js";
++
++export const preview = Router();
++
++preview.get("/preview", requireLogin, async (req, res) => {
++  const page = await (await fetch(String(req.query.url))).text();
++  const start = page.indexOf("<title>");
++  const end = page.indexOf("</title>");
++  res.json({ title: start < 0 || end < start ? "" : page.slice(start + 7, end) });
++});
+diff --git a/src/server.js b/src/server.js
+index 0db96d4..651f392 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -3,6 +3,7 @@ import express from "express";
+ import { adminUsers } from "./admin/users.js";
+ import { loadUser } from "./auth/session.js";
+ import { account } from "./routes/account.js";
++import { preview } from "./routes/preview.js";
+ import { reports } from "./routes/reports.js";
+ import { settings } from "./routes/settings.js";
+ import { uploads } from "./routes/uploads.js";
+@@ -15,6 +16,6 @@ app.use(webhooks);
+ app.use(cookieParser());
+ app.use(express.urlencoded({ extended: false }));
+ app.use(loadUser);
+-app.use(account, reports, settings, uploads, adminUsers);
++app.use(account, reports, settings, uploads, adminUsers, preview);
+
+ app.listen(process.env.PORT ?? 3000);

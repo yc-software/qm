@@ -6,6 +6,7 @@ import { reportHandledError } from "./browser-errors";
 import { api, fetchSessionRow, subscribeDeliveries } from "./core-bridge";
 import { handleDesktopSignal } from "./desktop-computer";
 import { applySessionState } from "./session-list";
+import { onChatMembersChange, refreshChatMembers } from "./members";
 import {
   openSessionInto,
   refreshOpenTrees,
@@ -23,6 +24,13 @@ import { handleUiSignal, releaseUiCanvas, resyncUiCanvas } from "./ui-canvas";
 import type { Conversation, ConvCtx, ConvHost } from "./conv-types";
 
 const live = new Set<Conversation>();
+onChatMembersChange((left) => {
+  if (left) {
+    if (main?.state.sessionId === left) main.newChat();
+    void refreshSessions();
+  }
+  for (const conv of live) conv.redraw();
+});
 let main: Conversation | null = null;
 
 export function createConversation(host: ConvHost, composerOptions?: ComposerOptions): Conversation {
@@ -195,8 +203,11 @@ export function ensureDeliveryStream(): void {
         return;
       }
       if (event.state === "metadata") {
+        refreshChatMembers(event.sessionId);
         scheduleSessionsRefresh();
         refreshTreesFor(event.threadRef);
+        refreshCachedThread(event.threadRef);
+        for (const conv of live) conv.onDelivery(event.threadRef);
         return;
       }
       refreshCachedThread(event.threadRef);

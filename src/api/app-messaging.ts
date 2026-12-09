@@ -2,10 +2,10 @@ import { loopAdministration } from "./loop-administration.ts";
 import { cronAdministration } from "./cron-administration.ts";
 import type { ScopeId } from "../types.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import { parseScopeId, scopeId, slackAppOf, wornOn } from "../types.ts";
+import { parseScopeId, scopeId, scopeOwnerFilter, slackAppOf, wornOn } from "../types.ts";
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
-import type { Destination } from "../types.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
+import type { Destination } from "../types.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
@@ -31,7 +31,7 @@ import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
 import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
-import { editableIn, SLACK } from "../surfaces/registry.ts";
+import { editableIn, SLACK, threadTargetIn } from "../surfaces/registry.ts";
 import { trialBeforeSave } from "../cron/script.ts";
 
 import type { App, AppDeps, CronEditor, ReachNowResult } from "./app-types.ts";
@@ -76,6 +76,7 @@ export function createMessagingMethods(
   | "createCron"
   | "getCron"
   | "listCrons"
+  | "scopedCrons"
   | "listCronsForViewer"
   | "updateCron"
   | "deleteCron"
@@ -175,8 +176,17 @@ export function createMessagingMethods(
     }
     const unknown = missing.filter((id) => !found.has(id));
     if (!unknown.length) return found;
+    if (deps.directory.getBySlackIds) {
+      const viaSlack = await deps.directory.getBySlackIds(unknown);
+      for (const id of unknown) {
+        const member = viaSlack.get(id);
+        if (member) found.set(id, member);
+      }
+    }
+    const unresolved = unknown.filter((id) => !found.has(id));
+    if (!unresolved.length) return found;
     const roster = new Map((await identityMembers()).map((member) => [personKey(member.principalId), member]));
-    for (const id of unknown) {
+    for (const id of unresolved) {
       const member = roster.get(personKey(id));
       if (member) found.set(id, member);
     }
@@ -227,6 +237,12 @@ export function createMessagingMethods(
     },
     listCrons(ids) {
       return deps.crons.list(ids);
+    },
+    async scopedCrons(scope, id) {
+      const { owner, includes } = scopeOwnerFilter(scope);
+      if (id === undefined) return owner === undefined ? deps.crons.list() : deps.crons.ownedBy(owner);
+      const cron = await deps.crons.get(id);
+      return cron && includes(cron.ownerScopeId) ? [cron] : [];
     },
     async listCronsForViewer(principalId) {
       const all = await deps.crons.list();
@@ -307,10 +323,11 @@ export function createMessagingMethods(
     },
     async listWebhookEvents(id, viewer) {
       const events = await deps.webhooks.listEvents(id);
+      const memberships = new Map<string, Promise<boolean | undefined>>();
       return Promise.all(
         events.map(async (event) => {
           const session = await deps.sessions.getByThread(`webhook:${id}:${event.deliveryId}`);
-          const visible = session && (await h.sessionForViewer(session.id, viewer));
+          const visible = session && (await h.sessionForViewer(session.id, viewer, false, memberships));
           return { ...event, ...(visible ? { sessionId: session.id } : {}) };
         }),
       );
@@ -541,8 +558,8 @@ export function createMessagingMethods(
     directoryChannels() {
       return deps.directory.listChannels();
     },
-    directoryChannelsFor(principalId) {
-      return deps.directory.listChannelsFor(principalId);
+    directoryChannelsFor(principalId, channelIds) {
+      return deps.directory.listChannelsFor(principalId, channelIds);
     },
     directoryMember: async (principalId) => (await directoryMembersFor([principalId])).get(principalId) ?? null,
     directoryMembersFor,
@@ -636,7 +653,10 @@ export function createMessagingMethods(
             message: "threadTs requires a Slack channel, group DM, or person DM",
           };
         }
-        baseDestination = withThread(baseDestination, input.threadTs);
+        baseDestination =
+          baseDestination.type === "principal"
+            ? withThread(baseDestination, input.threadTs)
+            : { ...baseDestination, target: await threadTargetIn(deps.surfaces, baseDestination, input.threadTs) };
       }
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);

@@ -4,7 +4,12 @@ import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
-import type { CreateWebhookInput, WebhookEvent, WebhookPatch } from "../webhooks/webhook-store.ts";
+import {
+  invalidWebhookFilters,
+  type CreateWebhookInput,
+  type WebhookEvent,
+  type WebhookPatch,
+} from "../webhooks/webhook-store.ts";
 import {
   asOrgAdmin,
   personOrOwningBot,
@@ -45,7 +50,13 @@ import {
   ARTIFACT_NOUN,
 } from "./artifact-share.ts";
 import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
-import { administersCron, canAdministerCron, managesPersonaCron, ownsCron } from "./cron-administration.ts";
+import {
+  administersCron,
+  canAdministerCron,
+  managesPersonaCron,
+  ownsCron,
+  retiresCron,
+} from "./cron-administration.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
@@ -235,7 +246,7 @@ function soulWriteFailureCode(e: unknown): SoulWriteFailureCode {
   return "soul_update_failed";
 }
 
-export { administersCron, canAdministerCron };
+export { administersCron, canAdministerCron, retiresCron };
 
 async function inShareAudience(
   app: App,
@@ -298,12 +309,14 @@ const WEBHOOK_OWNER_ONLY =
   "only the webhook's owner can edit it — its fires run as them. Create your own webhook to run a different task as yourself.";
 
 function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | null {
-  if (patch.action === undefined && patch.title === undefined)
-    return { ok: false, code: "bad_request", message: "expected a new task and/or title" };
+  if (patch.action === undefined && patch.title === undefined && patch.filters === undefined)
+    return { ok: false, code: "bad_request", message: "expected a new task, title and/or filters" };
   if (patch.action !== undefined && !patch.action.trim())
     return { ok: false, code: "bad_request", message: "task cannot be empty" };
   if (patch.title !== undefined && !patch.title.trim())
     return { ok: false, code: "bad_request", message: "title cannot be empty" };
+  if (invalidWebhookFilters(patch.filters))
+    return { ok: false, code: "bad_request", message: "every filter requires a path and at least one value" };
   return null;
 }
 
@@ -472,6 +485,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     id: string,
     capability: CapabilityClaims,
     allowOwnFire = false,
+    mayChange: typeof retiresCron = administersCron,
   ): Promise<ControlOk<{ cron: Cron; ownFire: boolean }> | ControlErr<"not_found" | "forbidden">> {
     const ownFire = allowOwnFire && capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
     const allowed = ownFire
@@ -480,8 +494,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     if (!allowed) return { ok: false, code: "not_found", message: `no cron ${id}` };
     const cron = await app.getCron(id);
     if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
-    if (!(await administersCron(app, cron, capability)))
-      return { ok: false, code: "forbidden", message: "not your cron" };
+    if (!(await mayChange(app, cron, capability))) return { ok: false, code: "forbidden", message: "not your cron" };
     return { ok: true, cron, ownFire };
   }
   async function authorizedWebhook(
@@ -783,7 +796,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async deleteCron(id, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCron(id, capability, false, retiresCron);
       if (!auth.ok) return auth;
       await app.deleteCron(id, capability);
       await notifyEdit(auth.cron, capability, ["deleted"]);
@@ -791,7 +804,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async setCronEnabled(id, enabled, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
       await app.setCronEnabled(id, enabled);
@@ -956,16 +969,20 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "forbidden",
           message: `only the ${ARTIFACT_NOUN[type]}'s owner can see and change who it is shared with`,
         };
+      const [canSetPublic, baseAccess] = await Promise.all([
+        type === "deploy"
+          ? app.canSetAppPublic(home.id, { createdBy: capability.actorId, botActor: capability.botActor })
+          : Promise.resolve(false),
+        type === "deploy" ? app.appGrantees(home.id) : app.grantees(tenant, home.ownerScopeId, home.grantRef),
+      ]);
       return {
         ok: true,
         type,
         id: home.id,
         owner: home.ownerScopeId,
-        offers: shareOffers(type, home),
+        offers: shareOffers(type, home, canSetPublic),
         access: [
-          ...(type === "deploy"
-            ? await app.appGrantees(home.id)
-            : await app.grantees(tenant, home.ownerScopeId, home.grantRef)),
+          ...baseAccess,
           ...(cron ? await app.cronCopies(cron.id) : []).map((c) => ({
             scope: scopeId("personal", c.owner),
             permission: "read" as const,

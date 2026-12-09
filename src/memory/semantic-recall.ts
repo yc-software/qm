@@ -61,6 +61,7 @@ export function createSemanticMemoryService(
     return {
       ...notebook,
       withDisclosure: (access) => view(disclosedMemory(notebook, access)),
+      ...(notebook.snapshot ? { snapshot: async () => view(await notebook.snapshot!()) } : {}),
       async recall(scope: string, context: MemoryRecallContext = {}): Promise<MemoryCandidate[]> {
         const pending = index && context.query?.trim() ? queryFor(context) : undefined;
         void pending?.catch(() => undefined);

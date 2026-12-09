@@ -33,6 +33,7 @@ export const CONTROL_PLANE_AUD = "control-plane";
 export const OAUTH_CONSENT_AUD = "oauth-consent";
 export const CREDENTIAL_BROKER_AUD = "credential-broker";
 export const EGRESS_PROXY_AUD = "egress-proxy";
+export const AUTO_PILOT_REVIEW_AUD = "auto-pilot-review";
 export const BLOB_TRANSFER_AUD = "blob-transfer";
 export const SECRET_DROP_AUD = "secret-drop";
 export const MEMORY_BRAIN_DROP_AUD = "memory-brain-drop";
@@ -155,6 +156,7 @@ export interface CapabilityClaims {
   threadRef?: string;
   surface?: string;
   liveReplies?: boolean;
+  autoPilot?: true;
   exp: number;
 }
 
@@ -246,6 +248,7 @@ export async function verifyCapabilityToken(
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
+  if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;
   if (claims.blob !== undefined && claims.blob?.dir !== "read" && claims.blob?.dir !== "write") return null;
@@ -259,9 +262,14 @@ export async function verifyCapabilityToken(
   if (claims.deployment !== undefined && (typeof claims.deployment !== "string" || !claims.deployment)) return null;
   if (claims.exp === 0) {
     if (
-      ![CONTROL_PLANE_AUD, OAUTH_CONSENT_AUD, CREDENTIAL_BROKER_AUD, EGRESS_PROXY_AUD, SANDBOX_MODEL_AUD].includes(
-        claims.aud ?? "",
-      )
+      ![
+        CONTROL_PLANE_AUD,
+        OAUTH_CONSENT_AUD,
+        CREDENTIAL_BROKER_AUD,
+        EGRESS_PROXY_AUD,
+        SANDBOX_MODEL_AUD,
+        AUTO_PILOT_REVIEW_AUD,
+      ].includes(claims.aud ?? "")
     )
       return null;
   } else if (!Number.isSafeInteger(claims.exp) || now >= claims.exp) return null;

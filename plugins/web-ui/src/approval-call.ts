@@ -142,10 +142,10 @@ function leaves(value: Record<string, unknown>, path: string[] = []): Leaf[] {
 }
 
 function rebuild(entries: Leaf[]): Record<string, unknown> {
-  const root: Record<string, unknown> = {};
+  const root: Record<string, unknown> = Object.create(null);
   for (const { path, value } of entries) {
     let at = root;
-    for (const key of path.slice(0, -1)) at = (at[key] ??= {}) as Record<string, unknown>;
+    for (const key of path.slice(0, -1)) at = (at[key] ??= Object.create(null)) as Record<string, unknown>;
     at[path[path.length - 1]!] = value;
   }
   return root;

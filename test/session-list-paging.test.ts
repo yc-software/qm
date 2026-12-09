@@ -13,6 +13,7 @@ import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 type Page = { sessions: Session[]; pinned?: Session[]; nextCursor: string | null; hasArchived?: boolean };
 
@@ -58,7 +59,7 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
     const chats = [];
     for (let i = 0; i < 5; i++) chats.push(await chat(built, `web:U1:c${i}`, `Chat ${i}`));
     const pinned = await chat(built, "web:U1:pinned", "Pinned");
-    await built.sessions.updateParticipantView(pinned.id, "U1", { pinned: true });
+    await built.sessions.pinSession(testTenant, personalScope("U1"), pinned.id, "U1");
     const archived = await chat(built, "web:U1:archived", "Archived");
     await built.sessions.updateParticipantView(archived.id, "U1", { archived: true });
     const child = await chat(built, "subagent:c0:1", "Child");

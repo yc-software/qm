@@ -10,7 +10,6 @@ import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { startChatWithDraft } from "./sessions";
 import { appState } from "./shell";
 import { skillActions } from "./skill-actions";
@@ -144,7 +143,7 @@ function showIndex(): void {
 function startChat(draft: string, scopeId?: string): void {
   const shared = (id: string | undefined) =>
     contextsState.list.find((candidate) => candidate.scopeId === id && candidate.kind !== "personal");
-  const context = shared(scopeId) ?? shared(scopedSession.active?.scopeId);
+  const context = shared(scopeId);
   startChatWithDraft(draft, context?.scopeId, context?.name);
 }
 
@@ -158,14 +157,11 @@ function useSkill(skill: SkillItem): void {
 }
 
 function teachSkill(about = ""): void {
-  const scopeId = scopedSession.active?.scopeId ?? null;
-  const shared = scopeId && !isOwnPlace(placeOf(scopeId)) ? ` to ${placeLabel(placeOf(scopeId))}` : "";
-  startChat(about ? `Let's add a new skill${shared}: ${about}` : `Let's add a new skill${shared} that `);
+  startChat(about ? `Let's add a new skill: ${about}` : "Let's add a new skill that ");
 }
 
 function writeSkill(): void {
-  const scoped = scopedSession.active?.scopeId;
-  const home = homes.find((candidate) => candidate.scopeId === scoped) ?? homes[0];
+  const home = homes[0];
   if (!home) return;
   indexScroll = host?.scrollTop ?? 0;
   morph(() => {
@@ -220,7 +216,7 @@ function rowActions(skill: SkillItem): TemplateResult | typeof nothing {
 const marked = (text: string): TemplateResult => markTerms(text, queryWords(query));
 
 function rowTpl(skill: SkillItem): TemplateResult {
-  const others = scopedSession.active ? [] : (variants.get(skill.id ?? "") ?? []);
+  const others = variants.get(skill.id ?? "") ?? [];
   const archived = isArchivedSkill(skill);
   return html`<div
     class="list-row skill-row ${archived ? "archived" : ""}"
@@ -279,10 +275,12 @@ function shelvesTpl(shelves: SkillShelf[], matched: readonly SkillItem[]): Templ
   </div>`;
 }
 
-function emptyTpl(state: "loading" | "filtered" | "empty", scoped: boolean): TemplateResult {
+function emptyTpl(state: "loading" | "filtered" | "empty"): TemplateResult {
   if (state === "loading")
     return html`<div class="skills-skeleton" aria-busy="true" aria-label="Loading skills">
-      ${[58, 82, 46, 74, 66, 88].map((width) => html`<span style=${`--w:${width}%`}></span>`)}
+      ${[58, 82, 46, 74, 66, 88].map(
+        (width) => html`<span style=${`--w:${width}%`}><i class="bone"></i><i class="bone"></i></span>`,
+      )}
     </div>`;
   if (state === "filtered")
     return html`<div class="skills-empty">
@@ -306,7 +304,7 @@ function emptyTpl(state: "loading" | "filtered" | "empty", scoped: boolean): Tem
     </div>`;
   return html`<div class="skills-empty">
     <span class="skills-empty-mark skill-slash" aria-hidden="true">/</span>
-    <h2>${scoped ? "No skills here yet" : "No skills yet"}</h2>
+    <h2>No skills yet</h2>
     <p>Show QM how you like something done once, then call it by name in any chat.</p>
     <div class="skills-empty-actions">
       <button class="btn primary" type="button" @click=${() => teachSkill()}>New skill</button>
@@ -323,8 +321,7 @@ function shelfHeading(group: SkillShelf): TemplateResult {
 }
 
 function indexTpl(loading: boolean): TemplateResult {
-  const scoped = scopedSession.active?.scopeId ?? null;
-  const visible = scoped ? skillRows.filter((skill) => skill.scopeId === scoped) : skillRows;
+  const visible = skillRows;
   const active = visible.filter((skill) => !isArchivedSkill(skill));
   const archived = visible.filter(isArchivedSkill);
   const ownKey = appState.me?.personalScope;
@@ -354,8 +351,7 @@ function indexTpl(loading: boolean): TemplateResult {
     });
   const shown = found.reduce((count, group) => count + group.skills.length, 0) + foundArchived.length;
   const state = skillEmptyState(visible.length, shown, loading, queryWords(query).length > 0);
-  return html`${scopedViewTopbar("skills", () => draw())}
-    <div class="skills-index">
+  return html`<div class="skills-index">
       ${listPageTpl({
         title: "Skills",
         action: { label: "New skill", onClick: () => teachSkill() },
@@ -371,7 +367,7 @@ function indexTpl(loading: boolean): TemplateResult {
         ${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}`,
         rows: flat ? found.flatMap((group) => group.skills).map(rowTpl) : [],
         groups,
-        empty: state === "none" ? "" : emptyTpl(state, Boolean(scoped)),
+        empty: state === "none" ? "" : emptyTpl(state),
       })}
       <div class="skills-foot">
         ${
@@ -410,11 +406,9 @@ function draw(loading = false): void {
     host.className = "pane skills-page";
     appState.mainEl.replaceChildren(host);
   }
-  host.classList.toggle("scoped-view", Boolean(scopedSession.active));
   render(
     skillPageOpen()
-      ? html`${scopedViewTopbar("skills", () => draw())}
-        ${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}${skillPageTpl(pageDeps)}
+      ? html`${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}${skillPageTpl(pageDeps)}
         ${archiveConfirmation ? archiveDialog(archiveConfirmation) : nothing}`
       : indexTpl(loading),
     host,

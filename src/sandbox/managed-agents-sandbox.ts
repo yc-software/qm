@@ -5,7 +5,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, DROPPED_PROXY_ENV, forceThroughProxyEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
+import { commandScript, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -468,13 +468,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress
-        ? forceThroughProxyEnv(`http://127.0.0.1:${EGRESS_FORWARD_PORT}`, provOpts!.egressToken!, turnEnv)
-        : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl && `http://127.0.0.1:${EGRESS_FORWARD_PORT}`, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,

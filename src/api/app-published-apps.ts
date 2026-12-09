@@ -48,6 +48,7 @@ export function createAppMethods(
   | "setAppEmbedAncestors"
   | "setAppThumbnail"
   | "appThumbnail"
+  | "canSetAppPublic"
   | "setAppPublic"
   | "setAppConnectors"
   | "ensureSeededApp"
@@ -280,6 +281,9 @@ export function createAppMethods(
     appThumbnail(id) {
       return deps.deploy.appThumbnail(id);
     },
+    canSetAppPublic(idOrName, actor) {
+      return deps.deploy.canSetAppPublic(idOrName, actor);
+    },
     setAppPublic(idOrName, isPublic, actor) {
       return deps.deploy.setAppPublic(idOrName, isPublic, actor);
     },
@@ -325,12 +329,12 @@ export function createAppMethods(
     },
     async runAppGitPush(id, actor, runReceivePack, scope) {
       const parsed = scope?.scopeId ? parseScopeId(scope.scopeId) : null;
-      const projectRef = parsed?.kind === "group" && deps.projects?.recognizes(parsed.ref) ? parsed.ref : null;
-      if (!projectRef) return deps.deploy.pushGit(id, runReceivePack, actor);
+      const groupRef = parsed?.kind === "group" && deps.managedGroups.recognizes(parsed.ref) ? parsed.ref : null;
+      if (!groupRef) return deps.deploy.pushGit(id, runReceivePack, actor);
       return deps.deploy.pushGit(
         id,
         async () => {
-          const fenced = await deps.projects!.withVersion(projectRef, scope!.scopeVersion, runReceivePack);
+          const fenced = await deps.managedGroups.withVersion(groupRef, scope!.scopeVersion, runReceivePack);
           return fenced ?? { result: null as Awaited<ReturnType<typeof runReceivePack>>["result"], ok: false };
         },
         actor,

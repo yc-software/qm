@@ -4,7 +4,7 @@ import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
 import type { SessionOrigin } from "./sessions/session-store.ts";
 import type { ProjectIcon } from "./projects/project-store.ts";
-import { personUserId, userPerson } from "./directory/person-refs.ts";
+import { knownUserId, personUserId, userPerson } from "./directory/person-refs.ts";
 
 export type PrincipalType = "internal" | "guest";
 
@@ -101,9 +101,21 @@ export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string
   return { kind: isScopeKind(raw) ? raw : null, ref };
 }
 
+export function scopeOwnerFilter(scope: ScopeId): { owner?: ScopeId; includes: (ownerScopeId?: ScopeId) => boolean } {
+  const owner = parseScopeId(scope).kind === "org" ? undefined : scope;
+  return { owner, includes: (ownerScopeId) => owner === undefined || ownerScopeId === owner };
+}
+
 export function canonicalScopeId(id: ScopeId): ScopeId {
   const { kind, ref } = parseScopeId(id);
   return kind === "personal" ? scopeId(kind, ref) : id;
+}
+
+export function knownScopeId(id: ScopeId): ScopeId {
+  const { kind, ref } = parseScopeId(id);
+  if (kind !== "personal") return id;
+  const known = knownUserId(ref);
+  return known ? `personal:${known}` : id;
 }
 
 export function scopeLabel(id: ScopeId): string {
@@ -204,6 +216,7 @@ export interface Session {
   pinned?: boolean;
   color?: string;
   unread?: boolean;
+  mentions?: number;
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
@@ -444,6 +457,7 @@ export interface ClientToolResult {
 
 export interface TurnRequest {
   desktopClientId?: string;
+  desktopName?: string;
   clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -472,6 +486,7 @@ export interface TurnRequest {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
+  modelAccount?: "company";
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;

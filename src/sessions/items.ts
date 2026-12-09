@@ -20,6 +20,7 @@ interface ItemColumns {
   hidden: boolean | null;
   externalId: string | null;
   throughSeq: number | null;
+  targetSeq: number | null;
   approved: boolean | null;
   blobSha: string | null;
   body: Record<string, unknown>;
@@ -60,6 +61,7 @@ export const ITEM_COLUMNS = [
   ["hidden", "hidden", "boolean"],
   ["external_id", "externalId", "text"],
   ["through_seq", "throughSeq", "bigint"],
+  ["target_seq", "targetSeq", "bigint"],
   ["approved", "approved", "boolean"],
   ["blob_sha", "blobSha", "text"],
   ["body", "body", "jsonb"],
@@ -96,6 +98,7 @@ export function storedItem<K extends ItemKind>(
     hidden: item.hidden ?? null,
     externalId: str(item.externalId),
     throughSeq: item.throughSeq ?? null,
+    targetSeq: item.targetSeq ?? null,
     approved: item.approved ?? null,
     blobSha: str(item.blobSha),
     body: item.body ?? {},
@@ -110,6 +113,7 @@ export const userTurn = (col: string): string =>
   `${col}.kind IN ${USER_KINDS} AND NOT (${col}.body @> '{"overheard":true}')`;
 export const authoredUserTurn = (col: string): string =>
   `${col}.author IS NOT NULL AND ${col}.author NOT LIKE 'system:%' AND ${userTurn(col)}`;
+export const placedSeq = (item: Pick<Item, "seq" | "targetSeq">): number => item.targetSeq ?? item.seq;
 export const isUserItem = (item: Pick<Item, "kind">): item is Item<"UserMessage" | "SteeringMessage"> =>
   USER_ITEM_KINDS.includes(item.kind);
 export const isAgentReply = (item: { kind: ItemKind; variant?: AgentMessageVariant | null }): boolean =>

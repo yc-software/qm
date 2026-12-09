@@ -22,6 +22,7 @@ export function item(kind: ItemKind, fields: ItemFields = {}): Item {
     hidden: null,
     externalId: null,
     throughSeq: null,
+    targetSeq: null,
     approved: null,
     blobSha: null,
     body: {},

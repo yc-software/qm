@@ -7,7 +7,6 @@ import { icon } from "./icons";
 import { connectorLogo } from "./connector-logo";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { appState } from "./shell";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
 import { tip } from "./tooltip";
 import { copyText } from "./ui";
@@ -482,7 +481,7 @@ function draw(): void {
     pageHost = document.createElement("div");
     appState.mainEl.replaceChildren(pageHost);
   }
-  pageHost.className = scopedSession.active ? "pane keychain-page scoped-view" : "pane keychain-page";
+  pageHost.className = "pane keychain-page";
   const items = data ? keychainItems(data) : [];
   const open = items.find((item) => item.id === openId && hasPage(item));
   if (data && !open) openId = null;
@@ -491,7 +490,7 @@ function draw(): void {
   if (confirmation) dialog = confirmationTpl(confirmation);
   else if (draft) dialog = draftTpl(draft);
   render(
-    html`${scopedViewTopbar("keychain", draw)} ${open ? detailTpl(open) : indexTpl(items)} ${dialog}
+    html`${open ? detailTpl(open) : indexTpl(items)} ${dialog}
     ${toast ? html`<div class="action-toast" role="status">${icon(Check, 16)}<span>${toast}</span></div>` : nothing}`,
     pageHost,
   );

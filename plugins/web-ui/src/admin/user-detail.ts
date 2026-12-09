@@ -3,7 +3,7 @@ import { html, render } from "lit";
 import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";
 import { offboardingCard } from "./offboarding.ts";
-import { pageHeader, card, table, badge, stacked, subline } from "./shared.ts";
+import { pageHeader, card, table, badge, skeletonCards, stacked, subline } from "./shared.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
 export const userHref = (page: AdminPage, row: { userId?: string | null; principalId?: string | null }) =>
@@ -45,7 +45,7 @@ export async function detail(page: AdminPage) {
         <div class="detail">${body}</div>`,
       page.host,
     );
-  show("Loading…");
+  show(skeletonCards("Loading user…", 3));
   const [r, kc] = await Promise.all([
     page.api("GET", "/api/users/" + encodeURIComponent(requested)),
     page.api("GET", "/api/keychain?principal=" + encodeURIComponent(requested)),

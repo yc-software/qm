@@ -13,6 +13,7 @@ import { appTitle, type AppView } from "./app-view";
 import { appChat, appChatButton, toggleAppChat } from "./app-chat";
 import { appGlyph, findPin, onPinsChange, pinsState, refreshPins, unpinApp } from "./app-pins";
 import { openProjectIconPicker } from "./project-icon";
+import { handleTodosMessage } from "./todos-app";
 
 type FramedApp = AppView & { webUrl?: string; permission?: "read" | "write"; manage?: boolean };
 
@@ -408,9 +409,17 @@ onPinsChange(() => {
   draw();
 });
 
+const todosFailed =
+  (message: string) =>
+  (cause: unknown): void => {
+    page.error = errMessage(cause, message);
+    draw();
+  };
+
 window.addEventListener("message", (event: MessageEvent) => {
   const frame = host?.querySelector<HTMLIFrameElement>(".pinned-app-frame");
   if (!frame || event.source !== frame.contentWindow || !owns(page.app)) return;
-  const data = event.data as { type?: unknown; connector?: unknown } | null;
+  const data = event.data as { type?: unknown; connector?: unknown; id?: unknown; status?: unknown } | null;
   if (data?.type === "qm:connect" && data.connector === "google") void connectGoogle();
+  if (page.seed === "todos") handleTodosMessage(frame, data, todosFailed);
 });

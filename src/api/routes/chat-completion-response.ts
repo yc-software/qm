@@ -1,4 +1,4 @@
-import { ChatCompletionError, completeChatRequest } from "../../model/chat-completion.ts";
+import { ChatCompletionError, completeChatRequest, type ChatCompletionUsage } from "../../model/chat-completion.ts";
 import { routeLabel, type ModelRoute } from "../../model/model-route.ts";
 import { errMessage, reportFailure } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
@@ -11,7 +11,7 @@ export async function respondChatCompletion(
   purpose: "browser" | "sandbox",
   errorBody: (message: string) => unknown,
   timeoutMs?: number,
-): Promise<Awaited<ReturnType<typeof completeChatRequest>> | undefined> {
+): Promise<ChatCompletionUsage | undefined> {
   const { res } = ctx;
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -20,10 +20,13 @@ export async function respondChatCompletion(
     const signal = timeoutMs ? AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]) : controller.signal;
     const result = await completeChatRequest(route, input, signal, purpose);
     sendJson(res, 200, result);
-    return result;
+    return result.usage;
   } catch (error) {
-    if (error instanceof ChatCompletionError) sendJson(res, error.status, errorBody(error.message));
-    else if (!controller.signal.aborted) {
+    if (error instanceof ChatCompletionError) {
+      sendJson(res, error.status, errorBody(error.message));
+      return error.usage;
+    }
+    if (!controller.signal.aborted) {
       reportFailure(`${purpose} model request`, error, routeLabel(route));
       if (!res.destroyed)
         sendJson(
