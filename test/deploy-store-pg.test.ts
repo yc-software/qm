@@ -4,6 +4,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPostgresMapFactory, type PostgresArtifactMaps } from "../src/persistence/durable-map.ts";
+import { migrateDatabase } from "../src/persistence/pg-pool.ts";
+import { ownerUrl } from "./support/test-tenant.ts";
 import { createDeployStore, type PublishedApp, type DeployStore } from "../src/deploy/deploy-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testDeployBackings } from "./support/test-database.ts";
@@ -212,4 +214,51 @@ test("version setters from two instances keep each other's writes on Postgres", 
   assert.ok(landed >= 1);
   for (const r of results) if (r.status === "rejected") assert.match(String(r.reason), /gained a version concurrently/);
   assert.equal((await blob()).versions.length, 2 + landed);
+});
+
+test("0038 clears non-personal public rows, bumps map version once, and is idempotent", { skip }, async () => {
+  const { store } = makeStore();
+  const [keep, org, bot] = await Promise.all([
+    store.create(createInput("keep-personal")),
+    store.create({ ...createInput("org-pub"), ownerScopeId: scopeId("org", "acme") }),
+    store.create({ ...createInput("bot-pub"), ownerScopeId: scopeId("persona", "P1") }),
+  ]);
+  await Promise.all([store.setPublic(keep.id, true), store.setPublic(org.id, true), store.setPublic(bot.id, true)]);
+  const admin = ownerUrl(URL!).toString();
+  const c = new (await import("pg")).default.Client({ connectionString: admin });
+  await c.connect();
+  try {
+    const t2 = (await c.query<{ id: string }>("INSERT INTO public.tenants DEFAULT VALUES RETURNING id")).rows[0]!.id;
+    const row = JSON.stringify({ id: "t2-pub", ownerScopeId: "personal:U2", public: true });
+    await c.query("INSERT INTO public.deployments (tenant_id, id, json) VALUES ($1, $2, $3::jsonb)", [
+      t2,
+      "t2-pub",
+      row,
+    ]);
+    const ver = async (tid?: string) => {
+      const q = tid
+        ? c.query("SELECT v FROM public.durable_map_versions WHERE tbl = 'deployments' AND tenant_id = $1", [tid])
+        : c.query("SELECT v FROM public.durable_map_versions WHERE tbl = 'deployments' AND tenant_id <> $1", [t2]);
+      return Number((await q).rows[0]?.v ?? 0);
+    };
+    const rerun = async () => {
+      await c.query(
+        "DELETE FROM public.qm_schema_migrations WHERE id = 'migrations/0038-clear-non-personal-public-apps'",
+      );
+      await migrateDatabase(admin);
+    };
+    const v0 = await ver();
+    await rerun();
+    const v1 = await ver();
+    assert.deepEqual([v1, await ver(t2)], [v0 + 1, 0]);
+    const got = await Promise.all([keep, org, bot].map((d) => store.get(d.id)));
+    assert.deepEqual(
+      got.map((d) => d?.public),
+      [true, undefined, undefined],
+    );
+    await rerun();
+    assert.equal(await ver(), v1);
+  } finally {
+    await c.end();
+  }
 });

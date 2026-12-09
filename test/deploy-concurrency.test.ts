@@ -36,6 +36,7 @@ function svc(opts: { lease?: LeaderLease; lock?: AdvisoryLock; managed?: boolean
     provider,
     auditLog: { record() {}, events: async () => [], tail: async () => [] },
     acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
+    externalSharingAllowed: async () => true,
     deployDir: mkdtempSync(join(tmpdir(), "concurrency-")),
     ...(opts.lease ? { leaderLease: opts.lease } : {}),
     ...(opts.lock ? { advisoryLock: opts.lock } : {}),
@@ -108,6 +109,43 @@ test("withDeployLock: redeploy/rollback/archive each acquire the advisory mutex 
 
   const want = `deploy:${d.id}`;
   assert.deepEqual(keys, [want, want, want], "redeploy, rollback, archive each lock deploy:<id>");
+});
+
+test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors serialize on deploy:<id>", async () => {
+  const { lock, keys } = spyLock();
+  const { deploy, deployStore } = svc({ lock });
+  const make = (name: string) =>
+    deploy.deploy({ ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", files: [], name });
+  const gate = () => {
+    const s = Promise.withResolvers<void>();
+    const r = Promise.withResolvers<void>();
+    return { started: s.promise, release: r.resolve, signOff: async () => (s.resolve(), await r.promise, true) };
+  };
+  const a = await make("race-a");
+  const g1 = gate();
+  const pubOp = deploy.setAppPublic("race-a", true, { createdBy: "U1", signOff: g1.signOff });
+  await g1.started;
+  let moved = false;
+  const xfer = deploy.transferAppOwner(a.id, scopeId("org", "acme"), { callerId: "U1" }).finally(() => (moved = true));
+  await new Promise<void>((r) => setTimeout(r, 25));
+  assert.equal(moved, false);
+  g1.release();
+  await Promise.all([pubOp, xfer]);
+  const afterA = (await deployStore.get(a.id))!;
+  assert.deepEqual([afterA.ownerScopeId, afterA.public], [scopeId("org", "acme"), undefined]);
+
+  const b = await make("race-b");
+  const g2 = gate();
+  const connOp = deploy.setAppConnectors("race-b", ["slack.com"], { createdBy: "U1", signOff: g2.signOff });
+  await g2.started;
+  const pubRace = deploy.setAppPublic(b.id, true, { createdBy: "U1", signOff: async () => true });
+  await new Promise<void>((r) => setTimeout(r, 25));
+  g2.release();
+  await connOp;
+  await assert.rejects(pubRace, /borrows connectors/);
+  const afterB = (await deployStore.get(b.id))!;
+  assert.deepEqual([afterB.connectors, afterB.public], [["slack.com"], undefined]);
+  assert.deepEqual(keys, [`deploy:${a.id}`, `deploy:${a.id}`, `deploy:${b.id}`, `deploy:${b.id}`]);
 });
 
 test("withDeployLock: same-instance lifecycle ops still serialize (no overlap)", async () => {
