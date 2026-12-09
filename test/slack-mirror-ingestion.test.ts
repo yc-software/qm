@@ -832,11 +832,11 @@ test("two of the deployment's bots in one channel each leave the other's convers
   await shared.fire({ ...reply, ts: "3.0", user: "UADA", bot_id: "BADA", text: "on it" });
   await shared.fire({ ...reply, ts: "4.0", text: "thanks" });
   assert.deepEqual(
-    shared.events.map((e) => [e.ts, e.mentionsSelf ?? false, e.self ?? false, e.handled ?? false]),
+    shared.events.map((e) => [e.ts, !!e.mentionsSelf, !!e.self, !!e.handled, !!e.ambientClaimed]),
     [
-      ["2.0", true, false, false],
-      ["3.0", false, true, true],
-      ["4.0", false, false, true],
+      ["2.0", true, false, false, false],
+      ["3.0", false, true, true, false],
+      ["4.0", false, false, false, true],
     ],
   );
   assert.equal(shared.dispatches.length, 1, "only the plain follow-up is the shared bot's to answer");
@@ -844,8 +844,8 @@ test("two of the deployment's bots in one channel each leave the other's convers
   const app = fixture({ account: "persona:a", siblings: [ids], stake });
   await app.fire({ ...reply, ts: "5.0", text: "thanks" });
   assert.deepEqual(
-    [app.events[0].handled, app.events[0].source.account, app.dispatches.length],
-    [true, "persona:a", 1],
+    [!!app.events[0].handled, !!app.events[0].ambientClaimed, app.events[0].source.account, app.dispatches.length],
+    [false, true, "persona:a", 1],
   );
 });
 

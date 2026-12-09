@@ -335,7 +335,12 @@ export function createTurnHandler(deps: {
         await mirrorMessageEvent(
           { ...inc.message, channel: inc.channel, ts: inc.ts, channel_type: channelType(inc.kind, conversationKind) },
           client,
-          { partial: true, kind: conversationKind, handled: true, ...(containerName ? { containerName } : {}) },
+          {
+            partial: true,
+            kind: conversationKind,
+            ...(inc.unprompted ? { ambientClaimed: true } : { handled: true }),
+            ...(containerName ? { containerName } : {}),
+          },
         );
       }
 
