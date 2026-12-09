@@ -107,8 +107,24 @@ function messageContent(body: Record<string, unknown>): string {
   return content;
 }
 
-const CHAT_JSON_INSTRUCTIONS =
-  "Answer each question about the state the user sends. Reply with a JSON object mapping each question's key to an object giving every one of its options a probability from 0 to 1; a question's probabilities sum to 1. Questions:\n";
+const chatJsonInstructions = (questions: Questions) =>
+  [
+    "Answer each question about the state the user sends, giving every option a probability from 0 to 1; a question's probabilities sum to 1.",
+    ...Object.entries(questions).map(
+      ([key, q]) =>
+        `\n${key}: ${q.question}\n${Object.entries(q.options)
+          .map(([option, description]) => `- ${option}: ${description}`)
+          .join("\n")}`,
+    ),
+    `\nReply with only this JSON object, replacing each 0 with that option's probability:\n${JSON.stringify(
+      Object.fromEntries(
+        Object.entries(questions).map(([key, q]) => [
+          key,
+          Object.fromEntries(Object.keys(q.options).map((o) => [o, 0])),
+        ]),
+      ),
+    )}`,
+  ].join("\n");
 
 const PROTOCOLS: Record<
   DecisionProvider["protocol"],
@@ -145,7 +161,7 @@ const PROTOCOLS: Record<
     request: (model, questions, state) => ({
       model,
       messages: [
-        { role: "system", content: CHAT_JSON_INSTRUCTIONS + JSON.stringify(questions) },
+        { role: "system", content: chatJsonInstructions(questions) },
         { role: "user", content: state },
       ],
       response_format: { type: "json_object" },
