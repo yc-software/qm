@@ -98,7 +98,8 @@ export function toolCallView(p: { command: string; summary?: string; kind?: stri
     params.operation === "invoke" &&
     typeof params.tool === "string" &&
     isObj(params.arguments ?? {}) &&
-    !Array.isArray(params.arguments)
+    !Array.isArray(params.arguments) &&
+    Object.keys(params).every((k) => k === "operation" || k === "tool" || k === "arguments")
   )
     return { label: p.summary, tool: params.tool, args: (params.arguments ?? {}) as Record<string, unknown> };
   return { label: p.summary, args: params };

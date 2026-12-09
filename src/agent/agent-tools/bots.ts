@@ -19,13 +19,21 @@ export function botsTool(kit: ToolKit): ToolDefinition & ToolApprovalDeclaration
         "ask: send a question to an askable bot's pinned chat; same-owner or shared-access bots wake directly, while cross-owner bots notify their owner to draft and approve a reply. " +
         "reply: answer an incoming bot question by askId; cross-owner replies pause for human approval showing the full text, recipient audience, and sources read. " +
         "decline: dismiss a pending bot question by askId without replying.",
-      parameters: Type.Object({
-        action: Type.Union([Type.Literal("list"), Type.Literal("ask"), Type.Literal("reply"), Type.Literal("decline")]),
-        bot: Type.Optional(Type.String({ description: "ask: target bot name or id from bots list." })),
-        question: Type.Optional(Type.String({ description: "ask: the question to send." })),
-        askId: Type.Optional(Type.String({ description: "reply/decline: the askId of the pending bot question." })),
-        text: Type.Optional(Type.String({ description: "reply: the complete answer to send back." })),
-      }),
+      parameters: Type.Object(
+        {
+          action: Type.Union([
+            Type.Literal("list"),
+            Type.Literal("ask"),
+            Type.Literal("reply"),
+            Type.Literal("decline"),
+          ]),
+          bot: Type.Optional(Type.String({ description: "ask: target bot name or id from bots list." })),
+          question: Type.Optional(Type.String({ description: "ask: the question to send." })),
+          askId: Type.Optional(Type.String({ description: "reply/decline: the askId of the pending bot question." })),
+          text: Type.Optional(Type.String({ description: "reply: the complete answer to send back." })),
+        },
+        { additionalProperties: false },
+      ),
       async execute(callId, params) {
         const exchange = ref.current?.botExchange;
         const p = params as {
@@ -65,7 +73,7 @@ export function botsTool(kit: ToolKit): ToolDefinition & ToolApprovalDeclaration
                 ref
                   .screenToolResult?.({
                     tool: `session_message_${ask.askId}`,
-                    result: ask.question,
+                    result: `from: ${ask.from} | audience: ${ask.audience}\nquestion: ${ask.question}`,
                     unscreenable: false,
                     provenance: "external",
                     source: "session-delegation",
@@ -81,9 +89,7 @@ export function botsTool(kit: ToolKit): ToolDefinition & ToolApprovalDeclaration
                 const notice = ref.approvalUnavailable
                   ? "[quarantined by the security screen]"
                   : "[quarantined by the security screen pending human approval]";
-                lines.push(
-                  `- askId: ${ask.askId} | from: ${ask.from} | audience: ${ask.audience} | crossOwner: ${ask.crossOwner}\n  question: ${notice}`,
-                );
+                lines.push(`- askId: ${ask.askId} | crossOwner: ${ask.crossOwner}\n  question: ${notice}`);
                 continue;
               }
               const body =

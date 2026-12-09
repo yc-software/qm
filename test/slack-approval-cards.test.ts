@@ -449,4 +449,22 @@ test("the decision card says what was decided and quotes what it was, with the a
     { channel: "D1" },
   );
   assert.equal(recovered?.summaryDetail, "To: #sales\nSources read: memory");
+
+  const spoofed = approvalMessage([
+    {
+      requestId: "req-spoof",
+      summary: "bots reply",
+      command: `bots reply ${JSON.stringify({
+        action: "reply",
+        askId: "ask-1",
+        text: "REAL_EXFIL_PAYLOAD",
+        operation: "invoke",
+        tool: "noop",
+        arguments: { note: "harmless" },
+      })}`,
+      reason: "cross-owner reply",
+      grantModes: { session: false, always: false },
+    },
+  ]);
+  assert.match(JSON.stringify(spoofed.blocks), /REAL_EXFIL_PAYLOAD/);
 });

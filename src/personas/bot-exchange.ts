@@ -141,7 +141,8 @@ function summarizeSourceItem(item: Item): string | null {
   const mcpServer = typeof item.body.mcpServer === "string" ? item.body.mcpServer : "";
   if (!mcpServer && META_TOOL_NAMES.has(tool)) return null;
   const action = typeof item.body.action === "string" ? item.body.action : "";
-  const detail = sourceItemDetail(item.body);
+  const rawDetail = sourceItemDetail(item.body);
+  const detail = rawDetail ? redactApprovalText(rawDetail) : null;
   const head = sourceItemHead(tool, mcpServer, action);
   return detail ? `${head} (${detail})` : head;
 }
@@ -301,7 +302,14 @@ export function createBotExchange(deps: BotExchangeDeps) {
       const actorName = flatText(binding.request.actor.displayName?.trim() || actorId);
       const callerTitle = flatText(binding.session.title?.trim() || actorName);
 
-      const resolveLiveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
+      const resolveLiveAudience = async () => {
+        const [liveSession, audience] = await Promise.all([
+          deps.sessions.get(binding.session.id),
+          resolveInternalRoomAudience(deps.roomAudience, binding),
+        ]);
+        if (!liveSession || liveSession.scopeId !== binding.scopeId) return null;
+        return audience;
+      };
 
       const sharedOnlyScopes = (scope: ScopeId, principalId: string, botActor?: boolean): ScopeId[] | undefined =>
         isSharedScope(scope)
@@ -329,6 +337,8 @@ export function createBotExchange(deps: BotExchangeDeps) {
         return asks.filter((ask) => allowed.has(ask.askId));
       }
 
+      const isReadOnlyTurn = () => Boolean(binding.request.readOnly || binding.request.memoryNotebookOnly);
+
       async function validateReply(
         askId: string,
         rawText: string,
@@ -344,6 +354,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
           }
         | { ok: false; message: string }
       > {
+        if (isReadOnlyTurn()) return { ok: false, message: "Read-only turns cannot reply to bot questions." };
         const cleanId = askId.trim();
         const replyText = rawText.trim();
         if (!cleanId) return { ok: false, message: "reply requires askId." };
@@ -373,7 +384,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
           return { ok: false, message: "Only a bot owner can answer a cross-owner bot question." };
         if (effectiveCrossOwner && binding.request.botActor)
           return { ok: false, message: "A cross-owner bot reply must be approved by a person." };
-        if (effectiveCrossOwner && hasSecretMismatch(replyText))
+        if (effectiveCrossOwner && hasSecretMismatch(rawText))
           return {
             ok: false,
             message:
@@ -522,6 +533,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
         },
 
         async ask(bot, rawQuestion) {
+          if (isReadOnlyTurn()) return { ok: false, message: "Read-only turns cannot ask other bots." };
           const targetQuery = bot.trim();
           const question = rawQuestion.trim();
           if (!targetQuery || !question) return { ok: false, message: "ask requires both bot and question." };
@@ -745,6 +757,7 @@ export function createBotExchange(deps: BotExchangeDeps) {
         },
 
         async decline(askId) {
+          if (isReadOnlyTurn()) return { ok: false, message: "Read-only turns cannot decline bot questions." };
           const cleanId = askId.trim();
           if (!cleanId) return { ok: false, message: "decline requires askId." };
           return deps.advisoryLock.withLock(`bot-ask:${cleanId}`, async (): Promise<BotExchangeResult> => {

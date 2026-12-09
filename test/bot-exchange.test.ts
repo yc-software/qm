@@ -339,7 +339,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     const badJsonSecret = await call("bots", {
       action: "reply",
       askId: crossAskId,
-      text: "Done:\n" + "a".repeat(30) + "1",
+      text: "\n" + "a".repeat(30) + "1",
     });
     assert.equal(badJsonSecret.isError, true);
     await call("memory", { action: "read" });
@@ -347,7 +347,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
       kind: "ToolCall",
       callId: "mcp_1",
       tool: "search_messages",
-      body: { mcpServer: "gmail", q: "runway" },
+      body: { mcpServer: "gmail", q: "runway --token hidden999" },
     });
     const paused = await call("bots", { action: "reply", askId: crossAskId, text: longAnswer });
     assert.match(paused.text, /needs human approval/);
@@ -369,6 +369,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
   assert.match(card.command, /END_VERBATIM/);
   assert.match(card.summaryDetail ?? "", /To: .*2 people.*Shared-chat members can invite others later\./);
   assert.match(card.summaryDetail ?? "", /Sources read: .*memory.*gmail\/search_messages/);
+  assert.doesNotMatch(card.summaryDetail ?? "", /hidden999/);
   const slackMsg = approvalMessage([card]);
   assert.match(JSON.stringify(slackMsg.blocks), /END_VERBATIM/);
   assert.match(JSON.stringify(slackMsg.blocks), /Sources read:/);
@@ -1062,6 +1063,20 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     text: "depth cap",
   });
   assert.match(depthErr, /8 bot or conversation hops/);
+
+  let roErr = "";
+  handler = async ({ call }) => {
+    roErr = (await call("bots", { action: "ask", bot: qa.id, question: "readonly?" })).text;
+    return "ro";
+  };
+  await built.orchestrator.handleTurn({
+    ...qaRun.request,
+    conversation: { ...qaRun.request.conversation, threadRef: dmRef(ALICE, "main") },
+    personaId: undefined,
+    readOnly: true,
+    text: "ro check",
+  });
+  assert.match(roErr, /Read-only turns cannot ask/);
 
   const unscreenedTool = botsTool({
     ref: {
