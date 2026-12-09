@@ -22,7 +22,7 @@ interface BotRoute {
   restore(choice: BotChoice): void;
 }
 
-export interface BotChoice {
+interface BotChoice {
   asked: string;
   nominated: string | null;
   chosen: string | null | undefined;
