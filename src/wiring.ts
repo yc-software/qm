@@ -1853,7 +1853,7 @@ export function buildApp(
     config: configStore,
     settingModelId: async (scope) =>
       (await resolveRuntimeChoice(configStore, runtimeOrgScope, scope, fallback, {}, hydrateModelCatalog))
-        .settingModelId!,
+        .settingModelId,
     ...(keychain ? { keychain } : {}),
   });
   const personaHandover = createPersonaHandover({
