@@ -1379,6 +1379,7 @@ class GroupActions implements IHeaderActionsRenderer {
     const single = dockApi?.panels.length === 1;
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
+    const extra = paneHeaderExtra(sessionId ?? undefined);
     const maximized = props.api.isMaximized();
     if (single) this.menuOpen = false;
     const closeMenu = (): void => {
@@ -1510,6 +1511,7 @@ class GroupActions implements IHeaderActionsRenderer {
               ${menu}
             </span>`
       }
+      ${extra ? html`<span class="split-group-extra">${extra}</span>` : nothing}
       ${
         panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
           ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" })

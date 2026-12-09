@@ -7741,6 +7741,28 @@ h3.ambient-field-label {
   display: none;
 }
 
+.dockview-theme-qm .dv-single-tab .split-group-extra,
+.dockview-theme-qm
+  .dv-tabs-and-actions-container:not(.dv-single-tab)
+  .dv-tab
+  :is(.chat-participants, .chat-participant-names, .open-in-surface),
+.split-group-extra :is(.chat-participant-names, .open-in-surface > :not(.slack-mark)) {
+  display: none;
+}
+
+.split-group-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+}
+
+.split-group-extra .open-in-surface {
+  width: 28px;
+  justify-content: center;
+  padding: 0;
+}
+
 /* A lone tab is today's header: title 10px from the strip edge, no chip chrome, and the
    per-tab close yields to the group's own close button. dockview pins every tab at
    `flex-shrink: 0`, which in a pane too narrow for its title hard-clips the text mid-word
