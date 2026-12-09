@@ -48,6 +48,20 @@ export function hasParentPathSegment(path: string): boolean {
   return path.split("/").includes("..");
 }
 
+export const SANDBOX_BACKEND_NAMES = [
+  "sprites",
+  "aws",
+  "local",
+  "smolmachines",
+  "e2b",
+  "modal",
+  "porter",
+  "agent37",
+  "superserve",
+  "do-managed-agents",
+  "render",
+] as const;
+
 type WritablePersistence = "snapshot_to_workspace" | "resident_disk" | "provider_managed";
 export type EgressEnforcement = "none" | "ip_port" | "domain";
 
@@ -68,6 +82,7 @@ export interface AgentComputerProfile {
   writablePersistence: WritablePersistence;
   processSessions: boolean;
   parksOnTeardown?: boolean;
+  actsAsCreator?: boolean;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;

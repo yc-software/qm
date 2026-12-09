@@ -7,6 +7,7 @@ import type { ScopeId } from "../types.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import {
   CapabilityUnsupportedError,
+  SANDBOX_BACKEND_NAMES,
   SandboxProvisionCleanupError,
   supportsBlobStaging,
   supportsProcessSessions,
@@ -36,18 +37,11 @@ const createdSize = (
   diskTotalGb: record.spec?.diskGb || live?.diskGb || sample.diskTotalGb,
 });
 
-export type SandboxBackendName =
-  | "sprites"
-  | "aws"
-  | "local"
-  | "smolmachines"
-  | "e2b"
-  | "modal"
-  | "porter"
-  | "agent37"
-  | "superserve"
-  | "do-managed-agents"
-  | "render";
+export type SandboxBackendName = (typeof SANDBOX_BACKEND_NAMES)[number];
+
+export type SandboxBackends = Record<string, Sandbox>;
+
+const builtIn = (name: string | undefined): boolean => SANDBOX_BACKEND_NAMES.some((known) => known === name);
 
 export class NoDefaultSandboxError extends Error {
   constructor() {
@@ -58,22 +52,28 @@ export class NoDefaultSandboxError extends Error {
 }
 
 export interface RoutingSandboxOptions {
-  backends: Partial<Record<SandboxBackendName, Sandbox>>;
+  backends: SandboxBackends;
   defaultBackend: SandboxBackendName;
   resources: SandboxResources;
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local", "aws"]);
+const TENANT_SEPARATED: ReadonlySet<string> = new Set<SandboxBackendName>([
+  "sprites",
+  "modal",
+  "superserve",
+  "local",
+  "aws",
+]);
 
-export function tenantMayUse(name: SandboxBackendName): boolean {
+export function tenantMayUse(name: string): boolean {
   if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return true;
   const tenant = boundTenant();
   const boot = bootTenant();
   return boot !== undefined && (tenant === undefined || tenant === boot);
 }
 
-export function requireTenantSeparation(name: SandboxBackendName): void {
+export function requireTenantSeparation(name: string): void {
   if (!tenantMayUse(name))
     throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
 }
@@ -86,7 +86,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return s;
   })();
 
-  const backendFor = (name: SandboxBackendName): Sandbox => {
+  const backendFor = (name: string): Sandbox => {
     requireTenantSeparation(name);
     const sandbox = backends[name];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${name}; refusing to use a substitute computer`);
@@ -94,9 +94,9 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
   };
 
   const forHandle = (handle: SandboxHandle): Sandbox => {
-    requireTenantSeparation((handle.backend ?? defaultBackend) as SandboxBackendName);
+    requireTenantSeparation(handle.backend ?? defaultBackend);
     if (!handle.backend) return fallback;
-    const sandbox = backends[handle.backend as SandboxBackendName];
+    const sandbox = backends[handle.backend];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${handle.backend}`);
     return sandbox;
   };
@@ -173,7 +173,8 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
     async provision(scope: ScopeId, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const resource = await resourceFor(scope, provOpts?.sandboxId);
-      const backend = resource?.backend ?? (provOpts?.scratch ? await resources.defaultBackend() : defaultBackend);
+      const chosen = provOpts?.scratch && !builtIn(resource?.backend) ? undefined : resource?.backend;
+      const backend = chosen ?? (provOpts?.scratch ? await resources.defaultBackend() : defaultBackend);
       const sandbox = backendFor(backend);
       const provision = async (target: ScopeId, options = provOpts) => {
         try {
@@ -366,5 +367,4 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
 const swallowReap = swallowAs("sandbox-router: reapDeepIdle on a backend", { reaped: 0 });
 
-const constructed = (backends: Partial<Record<SandboxBackendName, Sandbox>>): Sandbox[] =>
-  Object.values(backends).filter((s): s is Sandbox => !!s);
+const constructed = (backends: SandboxBackends): Sandbox[] => Object.values(backends).filter((s): s is Sandbox => !!s);

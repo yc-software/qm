@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createSandboxResources,
+  createTurnSandboxAccess,
   type SandboxResource,
   type SandboxResources,
   type SandboxDefault,
@@ -29,6 +30,7 @@ import { startedBy } from "./support/live-run.ts";
 import { sleep } from "../src/util/async.ts";
 import { randomUUID } from "node:crypto";
 import { withTenant } from "../src/tenants/context.ts";
+import { personalScope } from "../src/types.ts";
 
 async function jobComputers(resources: SandboxResources): Promise<SandboxResource[]> {
   const found: SandboxResource[] = [];
@@ -1374,4 +1376,39 @@ test("the recorded load sample takes mem and disk totals from the created size, 
   await sized.options.records.update(resized.resourceId!, (current) => ({ ...current, memoryGb: 8 }));
   await sized.router.run(resized, "true");
   assert.equal((await sized.resources.load(resized.resourceId!))?.memTotalMb, 8192);
+});
+
+test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {
+  const { resources } = fixture((backend) => {
+    backend.profile.actsAsCreator = true;
+  });
+  const refused = /acts as the person who created it/;
+  await assert.rejects(resources.create("alice", "channel:team", "local"), refused);
+  await assert.rejects(resources.create("admin", "personal:alice", "local"), refused);
+  await assert.rejects(resources.create("alice", "personal:alice", "local", "job", undefined, true), refused);
+  const swarm = [undefined, undefined, undefined, "swarm-1"] as const;
+  await assert.rejects(resources.create("alice", "personal:alice", "local", "worker", ...swarm), refused);
+  const mine = await resources.create("alice", "personal:alice", "local");
+  assert.equal(mine.actsAsCreator, true);
+  assert.equal((await resources.access("alice", mine.id)).id, mine.id);
+  await assert.rejects(resources.access("admin", mine.id), refused);
+  await assert.rejects(resources.retire("admin", mine.id), refused);
+  await assert.rejects(resources.setDefault("alice", "personal:alice", mine.id), refused);
+  const listedFor = async (actor: string) =>
+    (await resources.list(actor, "personal:alice")).sandboxes.some((box) => box.id === mine.id);
+  assert.deepEqual([await listedFor("alice"), await listedFor("admin")], [true, false]);
+  assert.equal(await resources.creatorOf(mine.backingScopeId), "alice");
+  const theirs = await resources.create("admin", personalScope("admin"), "local");
+  const fromChannel = createTurnSandboxAccess({
+    deps: {
+      sandboxResources: resources,
+      config: { resolveSharingPostureDurable: async () => "open" } as never,
+      isCurrentSharedScopeMember: async () => true,
+    },
+    actor: { id: "admin", type: "internal" },
+    resolution: { writableScopeId: "channel:team" } as never,
+    scopeId: "channel:team",
+    openResourceAccess: true,
+  });
+  await assert.rejects(fromChannel.accessResource(theirs.id), refused);
 });

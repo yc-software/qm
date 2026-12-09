@@ -10,7 +10,6 @@ import { claimThenBind } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
 import type { SwarmSettings } from "./swarm-settings.ts";
-import type { SandboxBackendName } from "../sandbox/sandbox-routing.ts";
 import type { SwarmMemberRuntime, SwarmTemplate } from "./swarm-runtime.ts";
 
 export const SWARM_LIMITS = {
@@ -63,7 +62,7 @@ export interface Swarm {
   expiresAt?: number;
   template: SwarmTemplate;
   settings: SwarmSettings;
-  backend: SandboxBackendName;
+  backend: string;
   board?: { sandboxId: string };
   members: SwarmMember[];
   messages: SwarmMessage[];

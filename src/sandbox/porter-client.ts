@@ -1,14 +1,10 @@
 import { Porter, NotFoundError, SandboxError } from "porter-sandbox";
 import { sleep } from "../util/async.ts";
-import { swallowAs } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { shortHash } from "../util/crypto.ts";
 import type { ExecResult } from "./sandbox.ts";
-import { tempPathBeside } from "./exec-file-ops.ts";
+import { createExecByteFiles, type ExecByteFiles } from "./exec-file-ops.ts";
 
-const MISSING_RC = 44;
-const READ_CHUNK = 256 * 1024;
-const WRITE_CHUNK_B64 = 64 * 1024;
 const EXIT_GRACE_MS = 60_000;
 const CREATE_DEADLINE_MS = 180_000;
 const CREATE_POLL_MS = 500;
@@ -196,10 +192,8 @@ export async function waitPorterRunning(name: string, sb: PorterSandboxLike): Pr
   }
 }
 
-export interface PorterExec {
+export interface PorterExec extends ExecByteFiles {
   execRaw(id: string, script: string, timeoutSec: number): Promise<ExecResult>;
-  writeAbsBytes(id: string, absPath: string, data: Uint8Array): Promise<void>;
-  readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null>;
 }
 
 export function createPorterExec(client: PorterClientLike, resolveId: (id: string) => Promise<string>): PorterExec {
@@ -213,57 +207,5 @@ export function createPorterExec(client: PorterClientLike, resolveId: (id: strin
     return { stdout: r.stdout, stderr: r.stderr, code: r.exit_code, timedOut: r.exit_code === 124 };
   }
 
-  async function writeAbsBytes(id: string, absPath: string, data: Uint8Array): Promise<void> {
-    const part = `${tempPathBeside(absPath)}.part`;
-    const b64 = Buffer.from(data).toString("base64");
-    const mk = await execRaw(id, `mkdir -p "$(dirname ${shq(absPath)})" && : > ${shq(part)}`, 60);
-    if (mk.code !== 0) throw new Error(`porter write ${absPath}: mkdir failed (${mk.code})`);
-    try {
-      for (let i = 0; i < b64.length; i += WRITE_CHUNK_B64) {
-        const chunk = b64.slice(i, i + WRITE_CHUNK_B64);
-        const r = await execRaw(id, `printf %s ${shq(chunk)} | base64 -d >> ${shq(part)}`, 120);
-        if (r.code !== 0) throw new Error(`porter write ${absPath}: chunk ${i / WRITE_CHUNK_B64} failed (${r.code})`);
-      }
-      const fin = await execRaw(
-        id,
-        `sz=$(wc -c < ${shq(part)}) && mv -f ${shq(part)} ${shq(absPath)} && printf %s "$sz"`,
-        60,
-      );
-      const written = Number.parseInt(fin.stdout.trim(), 10);
-      if (fin.code !== 0 || written !== data.length) {
-        throw new Error(`porter write ${absPath} failed (rc=${fin.code}, ${written}/${data.length} bytes)`);
-      }
-    } catch (e) {
-      await execRaw(id, `rm -f ${shq(part)}`, 60).catch(swallowAs("porter: write part cleanup", undefined));
-      throw e;
-    }
-  }
-
-  async function readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null> {
-    const script =
-      `[ -e ${shq(absPath)} ] || exit ${MISSING_RC}; s=$(wc -c < ${shq(absPath)}); echo "$s"; ` +
-      `if [ "$s" -le ${READ_CHUNK} ]; then base64 < ${shq(absPath)}; fi`;
-    const r = await execRaw(id, script, 120);
-    if (r.code === MISSING_RC) return null;
-    if (r.code !== 0) throw new Error(`porter read ${absPath} failed (${r.code}): ${r.stderr.slice(0, 200)}`);
-    const nl = r.stdout.indexOf("\n");
-    const declared = Number.parseInt(r.stdout.slice(0, nl < 0 ? undefined : nl).trim(), 10);
-    if (!Number.isFinite(declared)) throw new Error(`porter read ${absPath}: bad size (${r.stdout.slice(0, 40)})`);
-    const parts: Buffer[] = [];
-    if (declared <= READ_CHUNK) {
-      parts.push(Buffer.from(r.stdout.slice(nl + 1).replace(/\s+/g, ""), "base64"));
-    } else {
-      for (let i = 0; i < Math.ceil(declared / READ_CHUNK); i++) {
-        const chunk = `dd if=${shq(absPath)} bs=${READ_CHUNK} skip=${i} count=1 2>/dev/null | base64`;
-        const c = await execRaw(id, chunk, 120);
-        if (c.code !== 0) throw new Error(`porter read ${absPath} chunk ${i} failed (${c.code})`);
-        parts.push(Buffer.from(c.stdout.replace(/\s+/g, ""), "base64"));
-      }
-    }
-    const out = Buffer.concat(parts);
-    if (out.length !== declared) throw new Error(`porter read ${absPath}: truncated (${out.length}/${declared})`);
-    return out;
-  }
-
-  return { execRaw, writeAbsBytes, readAbsBytes };
+  return { execRaw, ...createExecByteFiles("porter", execRaw) };
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSandboxRouter, NoDefaultSandboxError, type SandboxBackendName } from "../src/sandbox/sandbox-routing.ts";
+import { createSandboxRouter, NoDefaultSandboxError } from "../src/sandbox/sandbox-routing.ts";
 import type { SandboxResource, SandboxResources } from "../src/sandbox/sandbox-resources.ts";
 import {
   CapabilityUnsupportedError,
@@ -67,7 +67,7 @@ function fakeBackend(name: string): Fake {
   return s as Fake;
 }
 
-const resource = (id: string, backend: SandboxBackendName, ownerScopeId = personalScope("a")): SandboxResource => ({
+const resource = (id: string, backend: string, ownerScopeId = personalScope("a")): SandboxResource => ({
   id,
   backend,
   ownerScopeId: ownerScopeId as ScopeId,
@@ -186,6 +186,13 @@ test("scratch honours an explicit sandboxId for backend choice only", async () =
   assert.deepEqual(resources.locks, []);
   assert.equal(sprites.provisioned[0]!.owner, personalScope("a"));
   assert.deepEqual(aws.calls, []);
+});
+
+test("scratch never lands on a deployment's own provider; it uses the installation provider", async () => {
+  const { router, aws } = build({ [personalScope("a")]: resource("r1", "pool") });
+  const handle = await router.provision(personalScope("a"), { scratch: { key: "t" } });
+  assert.equal(handle.backend, "aws");
+  assert.equal(aws.provisioned.length, 1);
 });
 
 test("scratch with no selected computer uses the installation provider without creating a default", async () => {
