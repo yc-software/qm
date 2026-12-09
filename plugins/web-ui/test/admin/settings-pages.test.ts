@@ -194,7 +194,7 @@ test("feature flags search people by name, enable on pick and list who has it", 
   const admin = await mountPage("/settings/customize", {
     "/scopes/org:acme": {
       featureFlags: [
-        { featureName: "alpha", label: "Alpha", teamRollout: true, enabledScopes: ["personal:bo"] },
+        { featureName: "alpha", label: "Alpha", teamTarget: "members", enabledScopes: ["personal:bo"] },
         { featureName: "solo", label: "Solo", personalOnly: true, enabledScopes: [] },
       ],
     },
@@ -256,7 +256,7 @@ test("an org owner can target a roster member or an eligible team", async () => 
       "/scopes/org:acme": {
         featureFlags: [
           { featureName: "solo", label: "Solo", personalOnly: true },
-          { featureName: "pilot", label: "Pilot", teamRollout: true },
+          { featureName: "pilot", label: "Pilot", teamTarget: "members" },
           { featureName: "team_scopes", label: "Team scopes", orgOnly: true },
         ],
       },
@@ -297,6 +297,10 @@ test("an org owner can target a roster member or an eligible team", async () => 
   click(admin, "#card-feature-flags .feature-flag-editor > button");
   await admin.settle();
   assert.deepEqual(plain(saves).at(-1), { featureName: "team_scopes", scopeId: "org:acme", on: true });
+  type(admin, "#feature-flag-name", "pilot", "change");
+  type(admin, "#feature-flag-search", "Design team");
+  await admin.settle();
+  assert.equal(admin.requests.filter(({ url }) => url.searchParams.get("view") === "team-picker").length, 2);
   admin.close();
 });
 

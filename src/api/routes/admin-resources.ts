@@ -45,7 +45,7 @@ import { parseActivitySeeds } from "../../suggestions/company-seeds.ts";
 import { parseSecurityPosture, SECURITY_POSTURES, type SecurityPosture } from "../../security/security-posture.ts";
 import type { ApprovalGrantModes } from "../../types.ts";
 import { parseEgressPolicy } from "../../resolution/egress-policy.ts";
-import { allowsTeamRollout, FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
+import { teamFlagTarget, FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
 import { parseSharingPosture, SHARING_POSTURES, type SharingPosture } from "../../resolution/sharing-posture.ts";
 import { appHandleResource } from "./admin/app-handle.ts";
 import type { Tenant } from "../../tenants/context.ts";
@@ -306,7 +306,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       const rows = await deps.featureFlags.list();
       return FEATURE_NAMES.map((featureName) => ({
         ...FEATURES[featureName],
-        teamRollout: allowsTeamRollout(featureName),
+        teamTarget: teamFlagTarget(featureName) ?? null,
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
@@ -326,8 +326,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if (on && "orgOnly" in FEATURES[feature] && target !== scope)
         return { error: "this feature must target the organization" };
       if (on && parsed.kind === "team") {
-        if (!allowsTeamRollout(feature) && feature !== "external_app_sharing")
-          return { error: "this feature does not support team rollout" };
+        if (!teamFlagTarget(feature)) return { error: "this feature does not support team targeting" };
         const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
         if (!names?.has(parsed.ref)) return { error: "team not found or team scopes are disabled" };
       }

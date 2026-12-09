@@ -141,11 +141,13 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "scopes.read", resource: "scopes", scopeLabel: scope });
-  const [crons, publishedApps, skills, environmentRows] = await Promise.all([
+  const flagTargets = ctx.url.searchParams.get("view") === "flag-targets";
+  const [crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
     app.listCrons(),
     app.listApps(),
     app.listSkills(),
-    app.listEnvironments(),
+    flagTargets ? [] : app.listEnvironments(),
+    flagTargets ? deps.environments?.targetScopes(tenantOf(ctx)) : undefined,
   ]);
   const environments = environmentRows.map(({ environment, attachments }) => ({
     id: environment.id,
@@ -159,8 +161,8 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ...skills.map((s) => s.scopeId),
     ...environments.map((environment) => environment.id),
     ...environments.flatMap((environment) => environment.attachedScopes),
+    ...(environmentScopes ?? []),
   ];
-  const flagTargets = ctx.url.searchParams.get("view") === "flag-targets";
   const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets });
   if (flagTargets)
     return sendJson(res, 200, {

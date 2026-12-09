@@ -34,7 +34,7 @@ function feature() {
 }
 function canAdd(scopeId: string, row: ReturnType<typeof feature>): boolean {
   if (scopeId.startsWith("personal:")) return true;
-  if (scopeId.startsWith("team:")) return row?.teamRollout === true;
+  if (scopeId.startsWith("team:")) return !!row?.teamTarget;
   return page.fullAdmin && row?.personalOnly !== true;
 }
 function label(scopeId: string): string {
@@ -44,6 +44,10 @@ function label(scopeId: string): string {
   if (scopeId.startsWith("personal:")) return scopePersonLabel(scopeId);
   return scopeName(scopeId) ?? scopeId;
 }
+function teamTargetDetail(target: unknown): string {
+  return target === "scope" ? "Team scope only" : "Team members";
+}
+
 function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
   const term = state.query.trim().toLowerCase();
   if (!state.open && !term) return [];
@@ -67,7 +71,7 @@ function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
         principalId: choice.scopeId,
         scopeId: choice.scopeId,
         displayName: choice.label,
-        detail: team ? "Team" : principal,
+        detail: team ? teamTargetDetail(row?.teamTarget) : principal,
         type: team ? "team" : "scope",
       };
     });
@@ -98,7 +102,7 @@ async function resolveLabels() {
 function relevantSources(row: ReturnType<typeof feature>): Source[] {
   if (row?.orgOnly) return [];
   const result: Source[] = ["users"];
-  if (row?.teamRollout) result.push("teams");
+  if (row?.teamTarget) result.push("teams");
   if (page.fullAdmin && !row?.personalOnly) result.push("scopes");
   return result;
 }
@@ -111,9 +115,10 @@ async function loadSource(source: Source) {
   if (state.reads[source]) return;
   const view = page;
   const { path, label } = sources[source];
-  state.reads[source] = { pending: true };
+  const read = { pending: true };
+  state.reads[source] = read;
   const reply = await view.api<Partial<Record<Source, FlagTarget[]>> & { message?: string }>("GET", path);
-  if (!view.current()) return;
+  if (!view.current() || state.reads[source] !== read) return;
   state.reads[source] = {
     pending: false,
     error: reply.ok ? undefined : reply.data?.message || `Could not load ${label} (HTTP ${reply.status}).`,
@@ -146,6 +151,10 @@ async function update(scopeId: string, on: boolean) {
       row.enabledScopes = on
         ? [...new Set([...(row.enabledScopes || []), scopeId])]
         : (row.enabledScopes || []).filter((id: string) => id !== scopeId);
+    if (featureName === "team_scopes" && scopeId === scope) {
+      delete state.reads.teams;
+      state.choices = state.choices.filter((choice) => !choice.scopeId.startsWith("team:"));
+    }
     if (on) state.query = "";
     state.message = (on ? "Enabled for " : "Disabled for ") + label(scopeId) + ".";
   } catch (error) {

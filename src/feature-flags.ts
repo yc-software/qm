@@ -37,12 +37,9 @@ export const FEATURES = {
 export type FeatureName = keyof typeof FEATURES;
 export const FEATURE_NAMES = Object.keys(FEATURES) as FeatureName[];
 
-export function allowsTeamRollout(featureName: FeatureName): boolean {
-  return (
-    featureName !== "external_app_sharing" &&
-    !("orgOnly" in FEATURES[featureName]) &&
-    !("personalOnly" in FEATURES[featureName])
-  );
+export function teamFlagTarget(featureName: FeatureName): "members" | "scope" | undefined {
+  if (featureName === "external_app_sharing") return "scope";
+  if (!("orgOnly" in FEATURES[featureName]) && !("personalOnly" in FEATURES[featureName])) return "members";
 }
 
 export async function removeTeamFlagTargets(
@@ -97,7 +94,7 @@ export function createFeatureFlagStore(
     const inherited = new Map<FeatureName, string[]>();
     for (const row of rows) {
       if (row.enabledScopes.includes(orgScope) || row.enabledScopes.includes(scope)) direct.add(row.featureName);
-      else if (kind === "personal" && opts.memberTeams && allowsTeamRollout(row.featureName)) {
+      else if (kind === "personal" && opts.memberTeams && teamFlagTarget(row.featureName) === "members") {
         const teams = row.enabledScopes.filter((id) => id.startsWith("team:")).map((id) => parseScopeId(id).ref);
         if (teams.length) inherited.set(row.featureName, teams);
       }
