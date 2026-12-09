@@ -1598,7 +1598,7 @@ export function buildApp(
       requested,
       hydrateModelCatalog,
       route.runtimePurpose,
-      route.session?.runtime,
+      route.session,
     );
   const resolveSessionRuntime = async (route: SessionRoute): Promise<RuntimeChoice> => {
     if (!route.runtimePinned || !route.runtime?.modelId) return resolveRequestedRuntime(route, route.runtime);
@@ -1936,8 +1936,8 @@ export function buildApp(
       currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,
     settingModelId: async (scope) =>
-      (await resolveRuntimeChoice(configStore, runtimeOrgScope, scope, fallback, {}, hydrateModelCatalog))
-        .settingModelId,
+      (await resolveRuntimeChoice(configStore, runtimeOrgScope, scope, fallback, undefined, hydrateModelCatalog))
+        .modelId,
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot
       ? {

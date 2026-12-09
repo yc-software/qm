@@ -75,8 +75,9 @@ export async function resolveRuntimeChoice(
   requested?: Partial<RuntimeChoice>,
   hydrateModelCatalog?: () => Promise<unknown>,
   purpose?: TurnRuntimePurpose,
-  sessionRuntime?: Pick<TurnRuntime, "modelId" | "settingModelId">,
+  conversation?: { runtime?: Pick<TurnRuntime, "modelId" | "settingModelId"> },
 ): Promise<ResolvedRuntime> {
+  const sessionRuntime = purpose ? undefined : conversation?.runtime;
   if (purpose === "infrequentCron") scope = orgScopeId;
   const [orgStored, scopedStored, orgLegacy, scopedLegacy, purposeRuntime] = await Promise.all([
     config.getRuntimeSelectionDurable(orgScopeId),
@@ -120,6 +121,7 @@ export async function resolveRuntimeChoice(
   if (scopedStored) setting = storedChoice(scopedStored);
   else if (scopedLegacy) setting = { modelId: scopedLegacy };
   const settingModelId = modelSupported(setting.modelId) ? setting.modelId : org.modelId;
+  const settingSnapshot = !purpose && conversation ? { settingModelId } : {};
   const sessionModelId = sessionRuntime?.modelId;
   const sessionStored =
     sessionModelId &&
@@ -136,9 +138,9 @@ export async function resolveRuntimeChoice(
   const choice = { ...inherited, ...requested };
   if (!modelSupported(choice.modelId)) {
     if (requested?.modelId) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
-    return { ...normalizeRuntimeChoice({ ...org, ...requested }), settingModelId };
+    return { ...normalizeRuntimeChoice({ ...org, ...requested }), ...settingSnapshot };
   }
-  return { ...normalizeRuntimeChoice(choice), settingModelId };
+  return { ...normalizeRuntimeChoice(choice), ...settingSnapshot };
 }
 
 export function withResolvedRuntime(
