@@ -244,7 +244,8 @@ export function apiAlias(method: string, pathname: string, authenticatedOnly = f
       .map((seg) => (seg.startsWith(":") ? encodeURIComponent(params[seg.slice(1)]!) : seg))
       .join("/");
     const route = findRoute(apiRoutes, method, target)?.route;
-    return route?.auth === "public" ? (authenticatedOnly ? null : target) : route?.browser ? target : null;
+    if (route?.auth === "public") return authenticatedOnly ? null : target;
+    return route?.browser ? target : null;
   }
   return null;
 }
