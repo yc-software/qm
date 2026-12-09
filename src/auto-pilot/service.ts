@@ -60,7 +60,7 @@ export function assertReviewFits(system: string, prompt: string, contextWindow: 
   const measured = systemTokens + (remaining < 0 ? 0 : countTokensUntilOverBudget(prompt, remaining));
   if (measured > budget)
     throw new Error(
-      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}. Reduce the app bundle or split the change into smaller commits.`,
+      `the change is too large to review: at least ${measured} tokens, and the reviewer reads at most ${Math.max(0, budget)}. Split it into smaller commits, or leave generated files out of the commit`,
     );
 }
 
