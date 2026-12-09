@@ -518,6 +518,7 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
       ? await personas.grantChat(tenantOf(ctx), principalId, id, chatBot)
       : await personas.setAccess(principalId, id, access);
     if (result.status !== "ok") return respond(ctx, result, "access");
+    if (chatBot) auditPersona(ctx, principalId, id, "persona.grant_chat", scopeId("persona", chatBot));
     respond(ctx, { status: "ok", value: await labelPersonaAccess(ctx, principalId, result.value) }, "access");
   });
 }
