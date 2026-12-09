@@ -3,7 +3,7 @@ import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { pageHeader, skeletonCards } from "./shared.ts";
-import { saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
+import { saveButton, settingStatus, saveFooter, reviewChange, switchField } from "./setting-controls.ts";
 import { SettingState, putSetting } from "./setting-state.ts";
 import {
   credentialsCard,
@@ -441,15 +441,13 @@ function soulCard(s: SettingsState) {
     <div class="body soul-workbench">
       ${
         typeof s.context.sharedSoul === "string"
-          ? html`<label
-              ><input
-                type="checkbox"
-                id="soul-replaces-shared"
-                .checked=${s.draft.replacesShared === true}
-                @change=${(e: Event) => s.change("replacesShared", (e.currentTarget as HTMLInputElement).checked)}
-              />
-              Replace the shared prompt</label
-            >`
+          ? switchField(
+              "soul-replaces-shared",
+              "Replace the shared prompt",
+              "",
+              s.draft.replacesShared === true,
+              (on) => s.change("replacesShared", on),
+            )
           : nothing
       }
       <label for="soul">${label}</label
