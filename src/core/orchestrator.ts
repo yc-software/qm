@@ -1424,6 +1424,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ...(deps.agent.pickPages ? { select: deps.agent.pickPages.bind(deps.agent) } : {}),
               memory: context.memory,
               labels: context.memoryLabels,
+              read: context.pagesRead,
               signal: AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
             })
           : undefined;

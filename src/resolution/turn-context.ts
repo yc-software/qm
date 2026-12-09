@@ -209,6 +209,7 @@ export async function resolveTurnContext(input: ContextInput) {
   const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
   const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
   const memoryLabels = await memoryRecallLabels(read, input.directory);
+  const pagesRead = new Set<string>();
   return {
     sharingSources,
     memoryScopeId,
@@ -359,7 +360,8 @@ export async function resolveTurnContext(input: ContextInput) {
       if (scope && hits.length && (rooms.has(scope) || sharingSources.includes(scope))) recordRead(scope, "memory");
       return hits.length || read.length || rooms.size ? (base ?? { hits }) : null;
     },
-    readPage: (id: string) => readMemoryPage(memory, read, memoryLabels, id),
+    pagesRead,
+    readPage: (id: string) => readMemoryPage(memory, read, memoryLabels, id, pagesRead),
     readMemory: async (scope: ScopeId): Promise<string | null> => {
       const rooms = await freshRooms();
       if (!read.includes(scope)) {

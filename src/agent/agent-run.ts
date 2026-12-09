@@ -343,6 +343,34 @@ export async function oneShot(
   }
 }
 
+async function oneShotFirstServed(
+  modelIds: readonly string[],
+  routeFor: (modelId: string) => Promise<ModelRoute | undefined>,
+  systemPrompt: string,
+  prompt: string,
+  opts: { purpose: ModelRequestPurpose; thinkingLevel: ModelThinkingLevel; signal?: AbortSignal },
+): Promise<{ modelId: string; reply?: string }> {
+  const refused: string[] = [];
+  const tried = new Set<string>();
+  for (const modelId of modelIds) {
+    const route = await routeFor(modelId);
+    if (!route) refused.push(`${modelId}: no configured credential serves it`);
+    if (!route || tried.has(route.modelId)) continue;
+    tried.add(route.modelId);
+    try {
+      const reply = await oneShot(`pi-${opts.purpose}`, route.model, route.keys, systemPrompt, prompt, {
+        ...opts,
+        modelGateway: route.gateway,
+      });
+      return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
+    } catch (error) {
+      if (!(error instanceof ProviderTurnError && FALLBACK_CODES.has(error.code))) throw error;
+      refused.push(`${route.modelId}: ${errMessage(error)}`);
+    }
+  }
+  throw new Error(`no model answered: ${refused.join("; ")}`);
+}
+
 async function recordOneShotCall(
   record: (rec: TurnLlmRequestRecord) => void | Promise<void>,
   call: AssistantMessage,
@@ -615,6 +643,8 @@ export function createAgent(opts?: AgentOptions): Agent {
             persist(() =>
               turn.emit({ kind: "Wake", wakeCause: "system", body: { text: recalled.text, ...recalled.body } }),
             );
+            await thinkTail;
+            if (persistError) throw persistError;
           }
           return shapeContext ? shapeContext(messages, signal) : messages;
         };
@@ -1240,31 +1270,12 @@ export function createAgent(opts?: AgentOptions): Agent {
       });
     },
 
-    async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
-      const refused: string[] = [];
-      const tried = new Set<string>();
-      for (const modelId of pageSelectorModels(opts?.pageSelectorModelId)) {
-        const route = await utilityRoute(modelId);
-        if (!route || tried.has(route.modelId)) {
-          if (!route) refused.push(`${modelId}: no configured credential serves it`);
-          continue;
-        }
-        tried.add(route.modelId);
-        try {
-          const reply = await oneShot("pi-pages", route.model, route.keys, systemPrompt, prompt, {
-            modelGateway: route.gateway,
-            purpose: "memory_pages",
-            signal,
-            thinkingLevel: "low",
-          });
-          return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
-        } catch (error) {
-          if (!(error instanceof ProviderTurnError && FALLBACK_CODES.has(error.code))) throw error;
-          refused.push(`${route.modelId}: ${errMessage(error)}`);
-        }
-      }
-      throw new Error(`no page selector model answered: ${refused.join("; ")}`);
-    },
+    pickPages: (systemPrompt: string, prompt: string, signal?: AbortSignal) =>
+      oneShotFirstServed(pageSelectorModels(opts?.pageSelectorModelId), utilityRoute, systemPrompt, prompt, {
+        purpose: "memory_pages",
+        thinkingLevel: "low",
+        ...(signal ? { signal } : {}),
+      }),
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {
       const systemPrompt = SECURITY_SCREEN_SYSTEM_PROMPT;

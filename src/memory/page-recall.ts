@@ -2,7 +2,7 @@ import { resolveModel } from "../model/pi-models.ts";
 import type { Item } from "../sessions/items.ts";
 import { scopeLabel, type ScopeId } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { flatText, outermostJsonObject, quotedData } from "../util/text.ts";
+import { flatText, headSlice, outermostJsonObject, quotedData } from "../util/text.ts";
 import { RECALL_CHECKED, recallLabel } from "./cross-scope.ts";
 import type { MemoryService } from "./memory-service.ts";
 import { pagedNotebook, type MemoryPage } from "./pages.ts";
@@ -84,7 +84,7 @@ export async function recallablePages(memory: MemoryService, scopes: readonly Sc
 
 const pageBlock = (page: RecallablePage, labels: ReadonlyMap<string, string>, maxChars = Infinity) =>
   `### Page ${page.id} · ${recallLabel(labels.get(page.scope) ?? scopeLabel(page.scope))}\n${quotedData(
-    page.text.length > maxChars ? `${page.text.slice(0, maxChars - 1)}…` : page.text,
+    page.text.length > maxChars ? `${headSlice(page.text, maxChars - 1)}…` : page.text,
   )}`;
 
 export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<string, string>): TurnPages {
@@ -161,6 +161,7 @@ export function startPageRecall(opts: {
   select?: PageSelector;
   memory: MemoryService;
   labels: ReadonlyMap<string, string>;
+  read: ReadonlySet<string>;
   signal?: AbortSignal;
 }) {
   const startedAt = Date.now();
@@ -190,8 +191,14 @@ export function startPageRecall(opts: {
     async take(): Promise<{ text: string; body: Record<string, unknown> } | undefined> {
       if (delivered || !picked.length || !record) return undefined;
       delivered = true;
-      const current = await recallablePages(opts.memory, [...new Set(picked.map((page) => page.scope))]);
-      const pages = picked.flatMap((page) => current.find((fresh) => fresh.id === page.id) ?? []);
+      const unread = picked.filter((page) => !opts.read.has(page.id));
+      const current = await recallablePages(opts.memory, [...new Set(unread.map((page) => page.scope))]).catch(
+        (error: unknown) => {
+          Object.assign(record!, { outcome: "failed", reason: errMessage(error) });
+          return [];
+        },
+      );
+      const pages = unread.flatMap((page) => current.find((fresh) => fresh.id === page.id) ?? []);
       record.attached = pages.map((page) => page.id);
       if (!pages.length) return undefined;
       const text = [
@@ -208,7 +215,10 @@ export const readMemoryPage = async (
   scopes: readonly ScopeId[],
   labels: ReadonlyMap<string, string>,
   id: string,
+  read: Set<string>,
 ): Promise<string | null> => {
   const page = (await recallablePages(memory, scopes)).find((candidate) => candidate.id === id);
-  return page ? `${RECALL_CHECKED}\n${pageBlock(page, labels)}` : null;
+  if (!page) return null;
+  read.add(id);
+  return `${RECALL_CHECKED}\n${pageBlock(page, labels)}`;
 };

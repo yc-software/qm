@@ -30,7 +30,12 @@ const page = (
   summary,
   text: `${title}\n${summary}\nfact on ${title}`,
 });
-const pages = [page("1", "profile", "Tester"), page("2", "area", "Fundraise"), page("3", "topic", "Hiring")];
+const pages = [
+  page("1", "profile", "Tester"),
+  page("2", "area", "Fundraise"),
+  page("3", "topic", "Hiring"),
+  page("4", "person", "Dana"),
+];
 const labels = new Map([[scope, "tester"]]);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -39,7 +44,7 @@ test("the index carries profile text in full and every other page as one line, w
   assert.equal(alwaysOn, 1);
   assert.deepEqual(
     indexed.map((p) => p.id),
-    ["2", "3"],
+    ["2", "3", "4"],
   );
   assert.match(block, /fact on Tester/);
   assert.match(block, /- Fundraise \(page 2\): About Fundraise\./);
@@ -87,9 +92,12 @@ type Select = NonNullable<Parameters<typeof startPageRecall>[0]["select"]>;
 
 function recall(select: Select | undefined, message = "how is the fundraise going", history: Item[] = []) {
   const notebook = fakeMemory([...pages]);
+  const read = new Set<string>();
   return {
     notebook,
+    read,
     recall: startPageRecall({
+      read,
       message,
       pages: Promise.resolve(pageIndex(pages, labels)),
       history: Promise.resolve(history),
@@ -102,28 +110,33 @@ function recall(select: Select | undefined, message = "how is the fundraise goin
 
 test("the selector sees unattached indexed pages and its pick is delivered once, rechecked", async () => {
   const prompts: string[] = [];
-  const { notebook, recall: picked } = recall(async (system, prompt) => {
+  const {
+    notebook,
+    read,
+    recall: picked,
+  } = recall(async (system, prompt) => {
     assert.equal(system, PAGE_SELECTOR_PROMPT);
     prompts.push(prompt);
-    return { modelId: "claude-sonnet-5-5", reply: '{"selected_pages":["2","99","3"]}' };
+    return { modelId: "claude-sonnet-5-5", reply: '{"selected_pages":["2","99","3","4"]}' };
   });
+  read.add("4");
   await settle();
   assert.match(prompts[0]!, /2: Fundraise/);
   assert.doesNotMatch(prompts[0]!, /1: Tester/);
   notebook.stored.splice(2, 1);
   const delivered = await picked.take();
   assert.match(delivered!.text, /fact on Fundraise/);
-  assert.doesNotMatch(delivered!.text, /Hiring/);
+  assert.doesNotMatch(delivered!.text, /Hiring|Dana/);
   assert.deepEqual(delivered!.body.memoryPages, ["2"]);
   assert.equal(await picked.take(), undefined);
   const { ms: _ms, ...record } = picked.record()!;
   assert.deepEqual(record, {
-    indexed: 2,
+    indexed: 3,
     alwaysOn: 1,
     omitted: 0,
     outcome: "selected",
     model: "claude-sonnet-5-5",
-    selected: ["2", "3"],
+    selected: ["2", "3", "4"],
     attached: ["2"],
   });
 });
@@ -133,7 +146,7 @@ test("one-word messages, surfaced pages and selector failures skip recall withou
   const oneWord = recall(never, "thanks").recall;
   const surfaced: Item[] = [
     storedItem(
-      { kind: "Wake", wakeCause: "system", body: { text: "x", memoryPages: ["2"] } },
+      { kind: "Wake", wakeCause: "system", body: { text: "x", memoryPages: ["2", "4"] } },
       { sessionId: "s", seq: 1, createdAt: 1 },
     ),
     storedItem(
@@ -159,6 +172,7 @@ test("one-word messages, surfaced pages and selector failures skip recall withou
 
 const recallOpts = () => ({
   message: "how is the fundraise going",
+  read: new Set<string>(),
   history: Promise.resolve([]),
   memory: fakeMemory([]).memory,
   labels,
