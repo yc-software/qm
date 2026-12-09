@@ -818,7 +818,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
       const approvalReplaysOwnRequest =
-        !!approvalSession && approvalRecord?.sessionId === approvalSession.id && approvalReplaysFlaggedRequest;
+        !!approvalSession &&
+        approvalRecord?.sessionId === approvalSession.id &&
+        samePerson(approvalRecord.request?.actor.externalId, actor.id) &&
+        approvalReplaysFlaggedRequest;
       const heldInputAllowedBy =
         approvalReplaysOwnRequest &&
         input.approval?.approved === true &&
@@ -908,13 +911,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
-            if (
-              approvalReplaysOwnRequest &&
-              approvalRecord?.kind === "input" &&
-              input.approval &&
-              input.approval.requestId !== heldId
-            )
-              await pending.take(input.approval.requestId);
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
@@ -927,6 +923,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               approvalKey: `security-screen:${input.surface ?? "unknown"}`,
               ...(flagged.onceOnly ? { grantModes: { session: false, always: false } } : {}),
             });
+            if (
+              approvalReplaysOwnRequest &&
+              approvalRecord?.kind === "input" &&
+              input.approval &&
+              input.approval.requestId !== heldId
+            )
+              await pending.take(input.approval.requestId);
             return { status: "pending_approval", sessionId: session.id, pendingApprovals: [approval] };
           });
         } catch (err) {
@@ -972,7 +975,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorTurn && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
           : undefined;
-      const mcpToolsReady = listConnectorTools();
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
@@ -1077,6 +1079,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalGrantsFor,
       });
       if (labelScreen.flaggedScreenedInput) return await holdScreenedInput(labelScreen.flaggedScreenedInput, people);
+      const mcpToolsReady = listConnectorTools();
       const inputUnscreened = inboundScreen.inputUnscreened || labelScreen.inputUnscreened;
       const screenedClean =
         labelScreen.screenedClean && !inboundScreen.hasUnscreenableAttachment && !inboundScreen.inputUnscreened;

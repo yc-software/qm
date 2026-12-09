@@ -1308,10 +1308,24 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
         });
       const hold1 = await dualTurn();
       assert.equal(hold1.status, "pending_approval");
+      const foreignReplay = await routedApp.app.turn({
+        surface: "slack",
+        actor: audience[0]!,
+        conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual", audience: [audience[1]!] },
+        conversationHeader: "bad_routed header",
+        text: "!sysprompt",
+        approval: { requestId: hold1.pendingApprovals![0]!.requestId, approved: true },
+      });
+      assert.notEqual(foreignReplay.status, "ok");
       const hold2 = await dualTurn({ requestId: hold1.pendingApprovals![0]!.requestId, approved: true });
       assert.equal(hold2.status, "pending_approval");
       assert.notEqual(hold2.pendingApprovals![0]!.requestId, hold1.pendingApprovals![0]!.requestId);
-      const released = await dualTurn({ requestId: hold2.pendingApprovals![0]!.requestId, approved: true });
+      const denied = await dualTurn({ requestId: hold2.pendingApprovals![0]!.requestId, approved: false });
+      assert.equal(denied.status, "refused");
+      assert.equal(denied.refusalKind, "approval_denied");
+      const hold1b = await dualTurn();
+      const hold2b = await dualTurn({ requestId: hold1b.pendingApprovals![0]!.requestId, approved: true });
+      const released = await dualTurn({ requestId: hold2b.pendingApprovals![0]!.requestId, approved: true });
       assert.equal(released.status, "ok");
     }
   }
