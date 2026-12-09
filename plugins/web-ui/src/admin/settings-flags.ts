@@ -4,10 +4,12 @@ import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { Search, X } from "lucide";
 import { icon } from "../icons.ts";
-import { peopleResults } from "../people-results.ts";
+import { LISTED_PEOPLE, peopleResults } from "../people-results.ts";
 import { tip } from "../tooltip.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
+type FlagTarget = { scopeId: string; label: string; principalId?: string };
+
 const state = {
   rows: [] as any[],
   scope: "",
@@ -16,60 +18,96 @@ const state = {
   query: "",
   open: false,
   saving: false,
+  loading: false,
   message: "",
-  choices: [] as any[],
+  loadError: "",
+  choices: [] as FlagTarget[],
 };
 function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
+function peopleOnly(): boolean {
+  return !page.fullAdmin || feature()?.personalOnly === true;
+}
 function label(scopeId: string): string {
   return state.choices.find((row) => row.scopeId === scopeId)?.label ?? scopeId;
 }
-function matches() {
+function matches(enabled: readonly string[], personal: boolean) {
   const term = state.query.trim().toLowerCase();
   if (!state.open && !term) return [];
-  const row = feature();
+  const enabledScopes = new Set(enabled);
   return state.choices
-    .filter((choice) => !row?.personalOnly || choice.scopeId.startsWith("personal:"))
-    .filter((choice) => !row?.enabledScopes?.includes(choice.scopeId))
-    .filter((choice) => choice.label.toLowerCase().includes(term) || choice.scopeId.toLowerCase().includes(term))
+    .filter((choice) => !personal || choice.scopeId.startsWith("personal:"))
+    .filter((choice) => !enabledScopes.has(choice.scopeId))
+    .filter((choice) =>
+      [choice.label, choice.scopeId, choice.principalId].some((value) => value?.toLowerCase().includes(term)),
+    )
+    .slice(0, LISTED_PEOPLE)
     .map((choice) => ({
       principalId: choice.scopeId,
       scopeId: choice.scopeId,
       displayName: choice.label,
+      detail: choice.principalId !== choice.label ? choice.principalId : undefined,
       type: "scope",
     }));
 }
 export async function loadFlags(data: any, scope: string) {
+  const view = page;
   if (state.scope !== scope) {
     state.query = "";
+    state.open = false;
     state.message = "";
   }
   state.scope = scope;
-  state.available = page.fullAdmin && scope.startsWith("org:") && "featureFlags" in data;
+  state.available = scope === view.orgScope && "featureFlags" in data;
   state.rows = data.featureFlags || [];
+  state.choices = [];
+  state.loading = state.available;
+  state.loadError = "";
   if (!feature()) state.feature = state.rows[0]?.featureName ?? "";
   redraw();
-  if (!state.available || !page.fullAdmin) return;
-  const r = await page.api("GET", "/api/scopes");
-  if (state.scope !== scope || !r.ok) return;
-  state.choices = (r.data.scopes || []).map((row: any) => ({ scopeId: row.scopeId, label: row.label || row.scopeId }));
+  if (!state.available) return;
+  const scopesRead = view.fullAdmin
+    ? view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes")
+    : undefined;
+  const roster = await view.api<{ users?: FlagTarget[]; message?: string }>("GET", "/api/users?view=picker");
+  if (!view.current()) return;
+  if (roster.ok) state.choices = roster.data?.users || [];
+  else state.loadError = roster.data?.message || `Could not load people (HTTP ${roster.status}).`;
+  state.loading = !!scopesRead;
+  redraw();
+  if (!scopesRead) return;
+  const scopes = await scopesRead;
+  if (!view.current()) return;
+  if (scopes.ok) {
+    state.choices = [
+      ...state.choices,
+      ...(scopes.data?.scopes || [])
+        .filter((row) => !row.scopeId.startsWith("personal:"))
+        .map(({ scopeId, label }) => ({ scopeId, label: label || scopeId })),
+    ];
+  } else {
+    const error = scopes.data?.message || `Could not load scopes (HTTP ${scopes.status}).`;
+    state.loadError = [state.loadError, error].filter(Boolean).join(" ");
+  }
+  state.loading = false;
   redraw();
 }
 async function update(scopeId: string, on: boolean) {
   if (state.saving) return;
+  const view = page;
   const scope = state.scope;
   const featureName = state.feature;
   state.saving = true;
   state.message = on ? "Enabling…" : "Disabling…";
   redraw();
   try {
-    const result = await page.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/feature-flags", {
+    const result = await view.api("PUT", "/api/scopes/" + encodeURIComponent(scope) + "/feature-flags", {
       featureName,
       scopeId,
       on,
     });
-    if (scope !== state.scope) return;
+    if (!view.current()) return;
     if (!result.ok) {
       state.message = result.data?.message || "Save failed.";
       return;
@@ -82,7 +120,7 @@ async function update(scopeId: string, on: boolean) {
     if (on) state.query = "";
     state.message = (on ? "Enabled for " : "Disabled for ") + label(scopeId) + ".";
   } catch (error) {
-    if (scope === state.scope) state.message = "Could not save: " + errChain(error);
+    if (view.current()) state.message = "Could not save: " + errChain(error);
   } finally {
     state.saving = false;
     redraw();
@@ -92,6 +130,8 @@ export function flagsCard() {
   const row = feature();
   const enabled: string[] = row?.enabledScopes || [];
   const searching = state.query.trim() !== "";
+  const peoplePicker = peopleOnly();
+  const results = matches(enabled, peoplePicker);
   return html`<section
     class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
     id="card-feature-flags"
@@ -130,16 +170,20 @@ export function flagsCard() {
                 (scopeId) =>
                   html`<span class="scope-chip">
                     <span dir="auto">${label(scopeId)}</span>
-                    <button
-                      class="chip-x"
-                      type="button"
-                      aria-label=${`Disable for ${label(scopeId)}`}
-                      ${tip(`Disable for ${label(scopeId)}`)}
-                      ?disabled=${state.saving}
-                      @click=${() => void update(scopeId, false)}
-                    >
-                      ${icon(X, 12)}
-                    </button>
+                    ${
+                      page.fullAdmin || scopeId.startsWith("personal:")
+                        ? html`<button
+                            class="chip-x"
+                            type="button"
+                            aria-label=${`Disable for ${label(scopeId)}`}
+                            ${tip(`Disable for ${label(scopeId)}`)}
+                            ?disabled=${state.saving}
+                            @click=${() => void update(scopeId, false)}
+                          >
+                            ${icon(X, 12)}
+                          </button>`
+                        : nothing
+                    }
                   </span>`,
               )
             : html`<span class="hint">Not enabled for anyone yet.</span>`
@@ -151,8 +195,8 @@ export function flagsCard() {
             id="feature-flag-search"
             type="search"
             autocomplete="off"
-            aria-label=${row?.personalOnly ? "Add people" : "Add people or channels"}
-            placeholder=${row?.personalOnly ? "Add people by name" : "Add people or channels by name"}
+            aria-label=${peoplePicker ? "Add people" : "Add people or channels"}
+            placeholder=${peoplePicker ? "Add people by name" : "Add people or channels by name"}
             .value=${live(state.query)}
             @focus=${() => {
               state.open = true;
@@ -172,11 +216,18 @@ export function flagsCard() {
           />
         </div>
         <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
-          ${peopleResults(matches(), state.saving, (match) => void update(match.scopeId, true))}
+          ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
         </div>
-        ${searching && !matches().length ? html`<p class="hint">No matching people or channels.</p>` : nothing}
+        ${
+          searching && !state.loading && !state.loadError && !results.length
+            ? html`<p class="hint">${peoplePicker ? "No matching people." : "No matching people or channels."}</p>`
+            : nothing
+        }
       </div>
     </div>
-    <div class="foot"><span class="status" id="st-feature-flags">${state.message}</span></div>
+    <div class="foot">
+      ${state.loadError ? html`<span class="status" role="alert">${state.loadError}</span>` : nothing}
+      <span class="status" id="st-feature-flags">${state.message}</span>
+    </div>
   </section>`;
 }

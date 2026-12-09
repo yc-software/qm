@@ -81,10 +81,28 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
     });
 
     await bill(s.sessions, "dm:bob:secret", "dm", scopeId("personal", "bob"), { costUsd: 1 });
+    await s.built.admin.users.record({ id: "rollout-user", source: "invite", at: Date.now() });
+    await s.built.admin.users.record({ id: "departed", source: "invite", at: Date.now() });
+    await s.built.admin.users.markOffboarded("departed", "owner-pat");
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=picker", OWNER_ACTOR);
+    assert.equal(picker.status, 200);
+    const { users } = (await picker.json()) as { users: { principalId: string; scopeId: string }[] };
+    assert.ok(!users.some((user) => user.principalId === "departed"));
+    const target = users.find((user) => user.principalId === "rollout-user");
+    assert.equal(target?.scopeId, personalScope("rollout-user"));
 
     for (const [method, path, body] of [
       ["GET", `/v1/admin/scopes/${encodeURIComponent(ORG)}`, undefined],
       ["PUT", `/v1/admin/scopes/${encodeURIComponent(ORG)}/soul`, { content: "Be concise." }],
+      [
+        "PUT",
+        `/v1/admin/scopes/${encodeURIComponent(ORG)}/feature-flags`,
+        {
+          featureName: "ui_canvas",
+          scopeId: target?.scopeId,
+          on: true,
+        },
+      ],
       ["POST", `/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, { facts: ["Org fact"] }],
       ["GET", `/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, undefined],
       ["GET", "/v1/admin/users", undefined],
@@ -97,6 +115,9 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       const r = await req(s.base, method, path, OWNER_ACTOR, body);
       assert.equal(r.status, 200, `owner allowed ${method} ${path}: ${await r.text()}`);
     }
+
+    assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), true);
+    assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("owner-pat")), false);
 
     const deniedPaths: Array<[string, string, unknown?]> = [
       ["GET", "/v1/admin/sessions?scope=personal:bob"],

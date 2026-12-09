@@ -198,13 +198,13 @@ test("feature flags search people by name, enable on pick and list who has it", 
         { featureName: "solo", label: "Solo", personalOnly: true, enabledScopes: [] },
       ],
     },
-    "/scopes": {
-      scopes: [
+    "/users": {
+      users: [
         { scopeId: "personal:ann", label: "Ann" },
         { scopeId: "personal:bo", label: "Bo" },
-        { scopeId: "channel:c1", label: "#annex" },
       ],
     },
+    "/scopes": { scopes: [{ scopeId: "channel:c1", label: "#annex" }] },
     "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
   });
   await admin.settle();
@@ -227,6 +227,34 @@ test("feature flags search people by name, enable on pick and list who has it", 
     { featureName: "alpha", scopeId: "personal:bo", on: false },
   ]);
   assert.deepEqual(names("#feature-flag-list .scope-chip"), ["#annex"]);
+  admin.close();
+});
+
+test("an org owner can turn on a flag for a roster member without a conversation", async () => {
+  const saves: unknown[] = [];
+  const admin = await mountPage(
+    "/settings/customize",
+    {
+      "/scopes/org:acme": { featureFlags: [{ featureName: "solo", label: "Solo", personalOnly: true }] },
+      "/users": ({ url }) =>
+        url.searchParams.get("view") === "picker"
+          ? { users: [{ scopeId: "personal:u1", principalId: "ann@example.com", label: "Ann" }] }
+          : { status: 400 },
+      "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
+    },
+    { fullAdmin: false },
+  );
+  await admin.settle();
+  assert.equal(
+    admin.requests.some((request) => request.path === "/scopes"),
+    false,
+  );
+  type(admin, "#feature-flag-search", "example.com");
+  assert.equal(admin.document.querySelectorAll("#card-feature-flags .project-member-result").length, 1);
+  click(admin, "#card-feature-flags .project-member-result");
+  await admin.settle();
+  assert.deepEqual(plain(saves), [{ featureName: "solo", scopeId: "personal:u1", on: true }]);
+  assert.equal(admin.document.querySelector("#feature-flag-list .scope-chip span")?.textContent, "Ann");
   admin.close();
 });
 
