@@ -71,3 +71,7 @@
     display: none;
   }
 }
+.split-canvas:not(.single-pane) .composer-voice .icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
