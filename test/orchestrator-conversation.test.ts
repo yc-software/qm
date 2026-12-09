@@ -1163,6 +1163,15 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   assert.equal(obsAtt.status, "ok");
   assert.ok(obsScreened.join().includes("obs_svc"));
   assert.equal((await obsApp.sessions.screeningState(tenant, obsAtt.sessionId!, true)).screened, undefined);
+  const obsOversize = await obsApp.app.turn({
+    surface: "slack",
+    actor: audience[1]!,
+    conversation: { kind: "channel", threadRef: "ch:hard:obs-big", channelRef: "C-obs", audience },
+    conversationHeader: "h".repeat(200_005),
+    text: "!sysprompt",
+  });
+  assert.equal(obsOversize.status, "ok");
+  assert.equal((await obsApp.sessions.screeningState(tenant, obsOversize.sessionId!, true)).screened, undefined);
 
   const noScreenerObs = freshApp({
     securityScreen: "observe",

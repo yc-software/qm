@@ -256,7 +256,6 @@ export interface InboundScreenTurn {
   input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
-  people: readonly string[];
   scopeId: ScopeId;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
   screenInbound: boolean;
@@ -307,7 +306,7 @@ const contentKey = (bytes: Buffer) => createHash("sha256").update(bytes).digest(
 
 async function buildInboundScreen(turn: InboundScreenTurn) {
   const { deps, input, actor, conversation, scopeId, screenInbound, ambientTurn, sessionTurn, swarmBinding } = turn;
-  const screened = screenedFields(input, turn.people);
+  const screened = screenedFields(input, []);
   const blobTransfer = deps.blobTransfer;
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {
@@ -387,39 +386,72 @@ async function buildInboundScreen(turn: InboundScreenTurn) {
   return { hasUnscreenableAttachment, screenedAttachments, externalPromptData, screenPayloads };
 }
 
-export async function screenInboundInput(turn: InboundScreenTurn) {
-  const { deps, input, screenInbound, replaysHeldInput, enforceScreen, classifyAs, recordScreenRequest, audit } = turn;
+type ScreenBatchTurn = Pick<
+  InboundScreenTurn,
+  | "deps"
+  | "input"
+  | "actor"
+  | "conversation"
+  | "resolution"
+  | "enforceScreen"
+  | "classifyAs"
+  | "recordScreenRequest"
+  | "audit"
+  | "approvalGrantsFor"
+> & {
+  screen: boolean;
+  replaysHeldInput: boolean;
+};
+
+async function runSecurityScreen(
+  turn: ScreenBatchTurn,
+  load: () => Promise<{
+    hasUnscreenableAttachment: boolean;
+    screenedAttachments: string[];
+    sources: string[];
+    screenPayloads: string[] | null;
+  }>,
+  observeErrorLabel: string,
+) {
   let flaggedScreenedInput:
     { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] } | undefined;
   let inputUnscreened = false;
+  let hasUnscreenableAttachment = false;
   let screenedClean = false;
   let observedClean = false;
-  if (replaysHeldInput && enforceScreen) {
-    const { screenPayloads, hasUnscreenableAttachment } = await buildInboundScreen({ ...turn, screenInbound: true });
-    inputUnscreened = !screenPayloads || hasUnscreenableAttachment;
-  } else if (screenInbound && !enforceScreen) {
-    if (deps.securityScreener || deps.agent.screenSecurity)
-      void buildInboundScreen(turn)
-        .then(async ({ screenPayloads, hasUnscreenableAttachment }) => {
+  let observedAllowsCache = false;
+  if (turn.replaysHeldInput && turn.enforceScreen) {
+    const built = await load();
+    hasUnscreenableAttachment = built.hasUnscreenableAttachment;
+    inputUnscreened = !built.screenPayloads || built.hasUnscreenableAttachment;
+  } else if (turn.screen && !turn.enforceScreen) {
+    if (turn.deps.securityScreener || turn.deps.agent.screenSecurity)
+      void load()
+        .then(async ({ screenPayloads, hasUnscreenableAttachment: unscreenable }) => {
           if (!screenPayloads?.length) {
-            if (!hasUnscreenableAttachment && screenPayloads !== undefined) observedClean = true;
+            if (screenPayloads && !unscreenable) observedAllowsCache = true;
             return;
           }
           const verdict = await screenChunks(
             screenPayloads,
-            classifyAs({ hook: "user_input", surface: input.surface, awaitObserve: true }),
+            turn.classifyAs({ hook: "user_input", surface: turn.input.surface, awaitObserve: true }),
             { batch: 4 },
           );
-          if (!hasUnscreenableAttachment && cleanVerdict(verdict)) observedClean = true;
+          if (!unscreenable && cleanVerdict(verdict)) {
+            observedClean = true;
+            observedAllowsCache = true;
+          }
         })
-        .catch(swallowAs("orchestrator: observed inbound screen", undefined));
-  } else if (screenInbound) {
-    const { hasUnscreenableAttachment, screenedAttachments, externalPromptData, screenPayloads } =
-      await buildInboundScreen(turn);
+        .catch(swallowAs(observeErrorLabel, undefined));
+  } else if (turn.screen) {
+    const built = await load();
+    hasUnscreenableAttachment = built.hasUnscreenableAttachment;
+    const { screenPayloads, screenedAttachments, sources } = built;
     if (!screenPayloads || screenPayloads.length || hasUnscreenableAttachment) {
-      const canScreenText = !!screenPayloads?.length && (!!deps.securityScreener || !!deps.agent.screenSecurity);
+      const canScreenText =
+        !!screenPayloads?.length && (!!turn.deps.securityScreener || !!turn.deps.agent.screenSecurity);
       let verdict = screenPayloads ? undefined : oversizeVerdict();
-      const classify = classifyAs({ hook: "user_input", surface: input.surface }, recordScreenRequest);
+      const classify = turn.classifyAs({ hook: "user_input", surface: turn.input.surface }, turn.recordScreenRequest);
       let classified = 0;
       if (canScreenText && screenPayloads)
         verdict = await screenChunks(
@@ -434,9 +466,8 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
       screenedClean = cleanVerdict(verdict);
       let unscreenableCause: "unscreenable-attachment" | "no-screener" | undefined;
       if (hasUnscreenableAttachment) unscreenableCause = "unscreenable-attachment";
-      else if (!deps.securityScreener && !deps.agent.screenSecurity) unscreenableCause = "no-screener";
+      else if (!turn.deps.securityScreener && !turn.deps.agent.screenSecurity) unscreenableCause = "no-screener";
       if (verdict?.decision === "strict") {
-        const sources = externalPromptData.map((item) => item.source);
         flaggedScreenedInput = {
           reason: verdict.reason ?? "strict security screen verdict",
           sources,
@@ -445,134 +476,82 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
             ? { classifiedAttachments: screenedAttachments }
             : {}),
         };
-        audit(flaggedAudit(input.surface ?? "unknown", "pending_approval", flaggedScreenedInput.reason, sources));
+        turn.audit(
+          flaggedAudit(turn.input.surface ?? "unknown", "pending_approval", flaggedScreenedInput.reason, sources),
+        );
       } else if (unscreenableCause || verdict?.unscreened) {
         inputUnscreened = true;
-        audit({
+        turn.audit({
           action: "security_posture.input_failed_open",
-          resource: input.surface ?? "unknown",
+          resource: turn.input.surface ?? "unknown",
           status: "allowed",
           detail: JSON.stringify({ cause: unscreenableCause ?? UNSCREENED_REASON }),
         });
       }
     }
   }
-  if (
-    flaggedScreenedInput &&
-    !flaggedScreenedInput.onceOnly &&
-    (await allowFlaggedByGrant(turn, flaggedScreenedInput.reason))
-  )
-    flaggedScreenedInput = undefined;
-  return { flaggedScreenedInput, inputUnscreened, screenedClean, isObservedClean: () => observedClean };
-}
-
-async function allowFlaggedByGrant(
-  turn: Pick<
-    InboundScreenTurn,
-    "deps" | "input" | "actor" | "conversation" | "resolution" | "audit" | "approvalGrantsFor"
-  >,
-  reason: string,
-): Promise<boolean> {
-  const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
-  const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
-  for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
-    if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
-    if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-    if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
-    turn.audit({
-      action: "security_posture.flag_allowed_by_grant",
-      resource: turn.input.surface ?? "unknown",
-      status: "allowed",
-      detail: JSON.stringify({ scope: grant.scope, reason }),
-    });
-    return true;
+  if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
+    const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
+    const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
+    for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
+      if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
+      if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
+      if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
+      turn.audit({
+        action: "security_posture.flag_allowed_by_grant",
+        resource: turn.input.surface ?? "unknown",
+        status: "allowed",
+        detail: JSON.stringify({ scope: grant.scope, reason: flaggedScreenedInput.reason }),
+      });
+      flaggedScreenedInput = undefined;
+      break;
+    }
   }
-  return false;
-}
-
-export async function screenExtraLabels(
-  turn: Pick<
-    InboundScreenTurn,
-    | "deps"
-    | "input"
-    | "actor"
-    | "conversation"
-    | "people"
-    | "resolution"
-    | "enforceScreen"
-    | "classifyAs"
-    | "recordScreenRequest"
-    | "audit"
-    | "approvalGrantsFor"
-  >,
-) {
-  const payloads = securityScreenChunks("conversation-metadata", JSON.stringify({ people: turn.people }));
-  let observedClean = false;
-  if (!turn.enforceScreen) {
-    if (payloads?.length && (turn.deps.securityScreener || turn.deps.agent.screenSecurity))
-      void screenChunks(
-        payloads,
-        turn.classifyAs({ hook: "user_input", surface: turn.input.surface, awaitObserve: true }),
-        { batch: 4 },
-      )
-        .then((verdict) => {
-          if (cleanVerdict(verdict)) observedClean = true;
-        })
-        .catch(swallowAs("orchestrator: observed routed persona screen", undefined));
-    return {
-      flagged: undefined,
-      screenedClean: false,
-      allowedByGrant: false,
-      unscreened: false,
-      isObservedClean: () => observedClean,
-    };
-  }
-  const canScreen = !!payloads?.length && (!!turn.deps.securityScreener || !!turn.deps.agent.screenSecurity);
-  let verdict = payloads ? undefined : oversizeVerdict();
-  if (canScreen && payloads)
-    verdict = await screenChunks(
-      payloads,
-      turn.classifyAs({ hook: "user_input", surface: turn.input.surface }, turn.recordScreenRequest),
-      { batch: 4 },
-    );
-  if (verdict?.decision === "strict") {
-    const sources = ["conversation-metadata"];
-    const reason = verdict.reason ?? "strict security screen verdict";
-    const onceOnly = verdict.unscreened === true;
-    turn.audit(flaggedAudit(turn.input.surface ?? "unknown", "pending_approval", reason, sources));
-    if (!onceOnly && (await allowFlaggedByGrant(turn, reason)))
-      return {
-        flagged: undefined,
-        screenedClean: false,
-        allowedByGrant: true,
-        unscreened: false,
-        isObservedClean: () => false,
-      };
-    return {
-      flagged: { reason, sources, onceOnly },
-      screenedClean: false,
-      allowedByGrant: false,
-      unscreened: false,
-      isObservedClean: () => false,
-    };
-  }
-  const clean = cleanVerdict(verdict);
-  if (!clean)
-    turn.audit({
-      action: "security_posture.input_failed_open",
-      resource: turn.input.surface ?? "unknown",
-      status: "allowed",
-      detail: JSON.stringify({
-        cause: !turn.deps.securityScreener && !turn.deps.agent.screenSecurity ? "no-screener" : UNSCREENED_REASON,
-      }),
-    });
   return {
-    flagged: undefined,
-    screenedClean: clean,
-    allowedByGrant: false,
-    unscreened: !clean,
-    isObservedClean: () => false,
+    flaggedScreenedInput,
+    inputUnscreened,
+    hasUnscreenableAttachment,
+    screenedClean,
+    isObservedClean: () => observedClean,
+    allowsLabelCache: () => observedAllowsCache,
   };
+}
+
+export function screenInboundInput(turn: InboundScreenTurn) {
+  return runSecurityScreen(
+    { ...turn, screen: turn.screenInbound },
+    async () => {
+      const built = await buildInboundScreen({ ...turn, screenInbound: true });
+      return { ...built, sources: built.externalPromptData.map((item) => item.source) };
+    },
+    "orchestrator: observed inbound screen",
+  );
+}
+
+export function screenConversationLabels(turn: ScreenBatchTurn & { people: readonly string[] }) {
+  if (!turn.people.length)
+    return Promise.resolve({
+      flaggedScreenedInput: undefined,
+      inputUnscreened: false,
+      hasUnscreenableAttachment: false,
+      screenedClean: false,
+      isObservedClean: () => false,
+      allowsLabelCache: () => false,
+    });
+  return runSecurityScreen(
+    turn,
+    async () => ({
+      hasUnscreenableAttachment: false,
+      screenedAttachments: [],
+      sources: ["conversation-metadata"],
+      screenPayloads: securityScreenPayloads({
+        text: "",
+        origin: { kind: "human" },
+        externalPromptData: [{ source: "conversation-metadata", content: JSON.stringify({ people: turn.people }) }],
+      }),
+    }),
+    "orchestrator: observed conversation labels screen",
+  );
 }
 
 export const countSkills = (listed: { skills: readonly unknown[] }) => ({ "qm.skills": listed.skills.length });
