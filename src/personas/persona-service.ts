@@ -64,7 +64,7 @@ export interface PersonaForTurn {
 }
 
 export interface PersonaService {
-  roles(principalId: string, personaIds?: readonly string[]): Promise<Map<string, PersonaRole>>;
+  roles(principalId: string): Promise<Map<string, PersonaRole>>;
   role(
     principalId: string,
     personaId: string,
@@ -260,7 +260,7 @@ export function createPersonaService(deps: {
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null> {
     const grantees = await granteeScopes(principalId, contextScope, undefined, personaId, onlyScopes);
-    const held = grantees.length ? ((await store.roles(grantees, [personaId])).get(personaId) ?? null) : null;
+    const held = grantees.length ? ((await store.roles(grantees, personaId)).get(personaId) ?? null) : null;
     if (held) return held;
     return allowedOwnPersonaId(principalId, onlyScopes) === personaId ? "read" : null;
   }
@@ -331,12 +331,11 @@ export function createPersonaService(deps: {
   return {
     get: (id) => store.get(id),
     role,
-    roles: async (principalId, personaIds) => {
+    roles: async (principalId) => {
       const grantees = await granteeScopes(principalId);
-      const held = grantees.length ? await store.roles(grantees, personaIds) : new Map<string, PersonaRole>();
+      const held = grantees.length ? await store.roles(grantees) : new Map<string, PersonaRole>();
       const ownId = allowedOwnPersonaId(principalId);
-      if (ownId && !held.has(ownId) && personaIds?.includes(ownId) !== false && (await store.get(ownId)))
-        held.set(ownId, "read");
+      if (ownId && !held.has(ownId) && (await store.get(ownId))) held.set(ownId, "read");
       return held;
     },
     async list(principalId, onlyScopes) {

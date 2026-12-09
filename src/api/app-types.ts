@@ -539,7 +539,7 @@ export interface App {
   listFilesForViewer(
     tenant: Tenant,
     principalId: string,
-    opts?: ListOwnedOptions & { withEditing?: boolean },
+    opts?: ListOwnedOptions,
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
     capability?: CapabilityClaims | null,
@@ -586,6 +586,7 @@ export interface App {
     principalId: string,
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
+    withEditing?: boolean,
   ): Promise<FileListItem | null>;
   openFileForViewer(
     tenant: Tenant,
@@ -1003,7 +1004,7 @@ interface FileListItem {
   createdInScope?: ScopeId;
   openable: boolean;
   etag?: string;
-  editable?: true;
+  editable?: boolean;
 }
 
 type FileEditRefusal = "not_found" | "forbidden" | "stale";

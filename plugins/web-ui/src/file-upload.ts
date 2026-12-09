@@ -1,6 +1,6 @@
 import { swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
-import { fileContentUrl, webFetch, withBase } from "./core-bridge";
+import { ApiError, fileContentUrl, webFetch, withBase } from "./core-bridge";
 import type { FileItem } from "./file-list";
 import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
 
@@ -52,7 +52,9 @@ async function sendFile(
     body: file,
   });
   if (r.ok) return r;
-  const text = await r.text();
+  const text = await r.text().catch((cause: unknown) => {
+    throw Object.assign(new ApiError(`HTTP ${r.status}`, r.status), { cause });
+  });
   let message = `HTTP ${r.status}`;
   try {
     const parsed = JSON.parse(text) as { message?: string; error?: string };
@@ -60,7 +62,7 @@ async function sendFile(
   } catch {
     if (text.trim()) message = text.trim();
   }
-  throw Object.assign(new Error(message), { status: r.status });
+  throw new ApiError(message, r.status);
 }
 
 export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; troubles: string[] }> {

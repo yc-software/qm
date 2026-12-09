@@ -1548,13 +1548,13 @@ test("persona store read queries ignore non-use roles while access keeps them", 
       [p.id, [bob, cAsk, gAsk], [false, true, false]],
     );
     assert.deepEqual(await store.roles([bob, cAsk, gAsk]), new Map());
-    assert.deepEqual(await store.roles([bob, cAsk], [p.id]), new Map());
+    assert.deepEqual(await store.roles([bob, cAsk], p.id), new Map());
     assert.deepEqual(await store.listFor([bob, cAsk, gAsk]), []);
     assert.deepEqual(await store.summariesFor(testTenant, [bob, cAsk, gAsk]), []);
     assert.deepEqual(await store.sharedGrantees(testTenant), [cUse]);
     assert.deepEqual(await store.sharedGrantees(testTenant, p.id), [cUse]);
     assert.deepEqual(await store.pinnedIn([cAsk, cUse]), new Map([[cUse, p.id]]));
-    assert.equal((await store.roles([ada, cAsk], [p.id])).get(p.id), "owner");
+    assert.equal((await store.roles([ada, cAsk], p.id)).get(p.id), "owner");
     assert.equal((await store.roles([writer, bob])).get(p.id), "write");
     assert.deepEqual(
       (await store.listFor([cUse, cAsk])).map((row) => [row.id, row.role]),

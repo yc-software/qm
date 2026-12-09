@@ -397,7 +397,6 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
       ...(cursor ? { cursor } : {}),
       ...(owner ? { ownerScope: owner as ScopeId } : {}),
       ...(nameQuery ? { nameQuery } : {}),
-      ...(usesBrowserSession(ctx.req, { browser: true }) ? { withEditing: true } : {}),
     },
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),

@@ -6,6 +6,13 @@ import { languages } from "@codemirror/language-data";
 import { search, searchKeymap } from "@codemirror/search";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 
+function endsEveryLineWithCrlf(text: string): boolean {
+  let at = text.indexOf("\n");
+  if (at < 0) return false;
+  for (; at >= 0; at = text.indexOf("\n", at + 1)) if (text[at - 1] !== "\r") return false;
+  return true;
+}
+
 export async function mountFileEditor(
   parent: HTMLElement,
   text: string,
@@ -23,11 +30,10 @@ export async function mountFileEditor(
     state: EditorState.create({
       doc: text,
       extensions: [
-        EditorState.lineSeparator.of(
-          text.includes("\r\n") && !text.replaceAll("\r\n", "").includes("\n") ? "\r\n" : "\n",
-        ),
+        EditorState.lineSeparator.of(endsEveryLineWithCrlf(text) ? "\r\n" : "\n"),
         ...(onEdit
           ? [
+              EditorView.lineWrapping,
               history(),
               keymap.of([...defaultKeymap, ...historyKeymap]),
               EditorView.updateListener.of((update) => {

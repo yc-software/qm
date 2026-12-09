@@ -8,7 +8,7 @@ import {
   sendRedirect,
   UNTRUSTED_CONTENT_SANDBOX_CSP,
 } from "../http.ts";
-import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 
 const PLAYGROUND_CSP = [
@@ -70,6 +70,7 @@ async function getFile(ctx: ApiCtx): Promise<void> {
     viewer,
     isOwnScopeBotWork(ctx.capability),
     ctx.capability,
+    usesBrowserSession(ctx.req, { browser: true }),
   );
   return file ? sendJson(ctx.res, 200, file) : sendJson(ctx.res, 404, { error: "not_found" });
 }

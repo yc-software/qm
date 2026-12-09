@@ -57,31 +57,47 @@ test("an editable text file saves its edit with the byte order mark and line end
       this.open = true;
     };
     Object.assign(globalThis, { MutationObserver: dom.window.MutationObserver });
-    Object.assign(dom.window, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => undefined });
+    Object.assign(dom.window, {
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => undefined,
+      confirm: () => true,
+    });
     const saved: string[][] = [];
     let finish = (): void => undefined;
+    let calls = 0;
+    const { ApiError } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const save = async (text: string, etag: string) => {
+      if (++calls === 1) throw new ApiError("changed", 412);
       await new Promise<void>((done) => (finish = done));
       return `"v${saved.push([text, etag]) + 1}"`;
     };
+    const editing = async () => save;
     const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
     const { EditorView } = await vite.ssrLoadModule("@codemirror/view");
     openFileViewer([
-      { name: "plan.csv", href: "/api/files/plan/content", save },
-      { name: "latin.csv", href: "/api/files/latin/content", save },
-      { name: "fixed.csv", href: "/api/files/fixed/content" },
+      { name: "plan.csv", href: "/api/files/plan/content", editing },
+      { name: "latin.csv", href: "/api/files/latin/content", editing },
+      { name: "fixed.csv", href: "/api/files/fixed/content", editing: async () => null },
     ]);
     const dialog = document.querySelector("dialog")!;
     const button = (label: string) =>
       [...dialog.querySelectorAll("button")].find((b) => b.ariaLabel === label || b.textContent!.trim() === label);
-    await until(() => Boolean(button("Edit")));
-    button("Edit")!.click();
-    await until(() => Boolean(dialog.querySelector(".cm-editor")));
-    assert.equal(button("Save")!.disabled, true);
-    const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
-    editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
-    await until(() => !button("Save")!.disabled);
-    button("Save")!.click();
+    const editAndSave = async () => {
+      await until(() => Boolean(button("Edit")));
+      button("Edit")!.click();
+      await until(() => Boolean(dialog.querySelector(".cm-editor")));
+      assert.equal(button("Save")!.disabled, true);
+      const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
+      editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
+      await until(() => !button("Save")!.disabled);
+      button("Save")!.click();
+    };
+    await editAndSave();
+    await until(() => Boolean(dialog.querySelector('[role="alert"]')));
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "s", ctrlKey: true }));
+    assert.deepEqual([calls, button("Save")!.disabled], [1, true]);
+    button("Cancel")!.click();
+    await editAndSave();
     button("Next")!.click();
     assert.equal(dialog.getAttribute("aria-label"), "plan.csv");
     finish();

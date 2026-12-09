@@ -38,10 +38,7 @@ function makeUploadApp(
       roleLookups.push(principalId),
       personaId === "B1" ? botRoles[principalId] : undefined
     ),
-    roles: async (principalId: string) => (
-      roleLookups.push(principalId),
-      new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : [])
-    ),
+    roles: async (principalId: string) => new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : []),
   };
   const identity = {
     classify: (id: string) => ({ id, type: id === "U5" ? "external" : "internal" }),
@@ -349,8 +346,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   assert.deepEqual(lookups, ["U3"]);
   assert.equal(await app.openFileForViewer(tenant, file!.id, "U3", false), null);
 
-  const listed = async (who: string) =>
-    (await app.listFilesForViewer(tenant, who, { ownerScope: bot, withEditing: true })).owned[0]!;
+  const listed = async (who: string) => (await app.fileForViewer(tenant, file!.id, who, false, null, true))!;
   const opened = (await app.openFileForViewer(tenant, file!.id, "U2", false))!;
   const edit = async (
     who: string,
@@ -365,7 +361,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     Object.assign(botRoles, { [who]: role });
     return result;
   };
-  assert.deepEqual([(await listed("U1")).editable, (await listed("U2")).editable], [true, undefined]);
+  assert.deepEqual([(await listed("U1")).editable, (await listed("U2")).editable], [true, false]);
+  assert.equal("editable" in (await app.fileForViewer(tenant, file!.id, "U1", false))!, false);
   assert.deepEqual([await edit("U2"), await edit("U3")], ["forbidden", "not_found"]);
   roleReads.length = 0;
   const edited = await edit("U1");

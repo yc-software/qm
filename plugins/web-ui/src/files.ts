@@ -322,17 +322,29 @@ function fileNote(f: FileRow): string {
 function previewOf(f: FileRow): PreviewFile {
   const facts = (row: FileRow) => ({ size: row.sizeBytes, detail: `${formatBytes(row.sizeBytes)} · ${fileNote(row)}` });
   const preview: PreviewFile = { name: f.name, href: fileContentUrl(f.id, f.name), mimetype: f.mimetype, ...facts(f) };
-  if (f.editable)
-    preview.save = async (text, etag) => {
-      const saved = await saveFileText(f.id, text, etag);
-      if (saved.file) {
-        const row = { ...saved.file, source: f.source };
+  const save = async (text: string, etag: string): Promise<string> => {
+    const saved = await saveFileText(f.id, text, etag);
+    if (saved.file) {
+      const row = { ...saved.file, source: f.source };
+      Object.assign(preview, facts(row));
+      try {
         mergeRows([row]);
         drawFiles();
-        Object.assign(preview, facts(row));
+      } catch (err) {
+        reportHandledError("web:file_list_refresh", err);
       }
-      return saved.etag;
-    };
+    }
+    return saved.etag;
+  };
+  preview.editing = async () => {
+    try {
+      const { editable } = f.editable === undefined ? await api<FileItem>(`/api/files/${encodeURIComponent(f.id)}`) : f;
+      return editable ? save : null;
+    } catch (err) {
+      reportHandledError("web:file_editable", err);
+      return null;
+    }
+  };
   return preview;
 }
 
@@ -643,7 +655,7 @@ async function openLinkedFile(): Promise<void> {
     const file = await api<FileItem>(`/api/files/${encodeURIComponent(id)}`);
     if (!file.openable) throw new ApiError("not_found", 404);
     if (appState.currentView !== "files") return;
-    const row = fileRows.find((f) => f.id === id) ?? { ...file, source: null };
+    const row = { ...(fileRows.find((f) => f.id === id) ?? { ...file, source: null }), editable: file.editable };
     if (!showFile(row, [row])) {
       shownFileId = null;
       openOnItsOwn(fileContentUrl(file.id, file.name));

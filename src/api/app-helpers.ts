@@ -24,7 +24,7 @@ import {
   scopeId,
   personalScope,
 } from "../types.ts";
-import { fileEtag, type ListOwnedOptions } from "../files/file-artifact-store.ts";
+import { type ListOwnedOptions } from "../files/file-artifact-store.ts";
 import { isTerminal, RUN_WAIT_FALLBACK_MS, type Run, type SessionWatch } from "../runs/run-store.ts";
 import type {
   RunSignal,
@@ -719,44 +719,24 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     tenant: Tenant,
     principalId: string,
     ownScopeBotWork: boolean,
-    opts?: ListOwnedOptions & { withEditing?: boolean },
+    opts?: ListOwnedOptions,
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
   ): Promise<FileListPage> {
-    const { withEditing, ...listed } = opts ?? {};
-    const listOptions = { ...listed, ...(inScope ? { createdInScope: inScope } : {}) };
+    const listOptions = { ...opts, ...(inScope ? { createdInScope: inScope } : {}) };
     const listPage = async (
       scopes: readonly ScopeId[],
       refs: Parameters<typeof deps.files.listDocuments>[1],
       isOwned: (ownerScopeId: ScopeId) => boolean,
     ): Promise<FileListPage> => {
       const page = await deps.files.listDocuments(scopes, refs, listOptions);
-      const rules =
-        withEditing && page.files.length
-          ? (ownerRules ??
-            (await snapshotRules(tenant, principalId, [...new Set(page.files.map((f) => f.ownerScopeId))])))
-          : null;
-      const files = await Promise.all(
-        page.files.map(async (f) => ({
-          ...toFileItem(f),
-          ...(rules && f.blobKey
-            ? {
-                etag: fileEtag(f),
-                ...((await rules.managesArtifactHome(f.ownerScopeId, f.createdBy, principalId))
-                  ? { editable: true as const }
-                  : {}),
-              }
-            : {}),
-        })),
-      );
       return {
-        owned: files.filter((f) => isOwned(f.ownerScopeId)),
-        shared: files.filter((f) => !isOwned(f.ownerScopeId)),
+        owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
+        shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       };
     };
     const owner = opts?.ownerScope;
-    const ownerRules = withEditing && owner ? await snapshotRules(tenant, principalId, [owner]) : null;
     const sharedFileRefs = async (
       granteeScopeIds: readonly ScopeId[],
       skip: boolean,
@@ -777,12 +757,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     };
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
-      const myScopes = await currentResourceScopesForViewer(
-        principalId,
-        ownScopeBotWork,
-        owner,
-        ownerRules?.canReadScope,
-      );
+      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork, owner);
       const ownedScopes = new Set(myScopes);
       const refs = await sharedFileRefs(myScopes, !myScopes.length || Boolean(owner && ownedScopes.has(owner)));
       return listPage(myScopes, refs, (ownerScopeId) => ownedScopes.has(ownerScopeId));
@@ -1135,17 +1110,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function snapshotRules(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]) {
-    const { personas } = deps;
-    const personaIds = scopes.flatMap((scope) => {
-      const { kind, ref } = parseScopeId(scope);
-      return kind === "persona" ? [ref] : [];
-    });
     const snapshot = await scopeMembershipSnapshot(
       {
         directory: deps.directory,
         ...(deps.identity ? { identity: deps.identity } : {}),
         managedGroups: deps.managedGroups,
-        ...(personas ? { personas: { roles: (id: string) => personas.roles(id, personaIds) } } : {}),
+        ...(deps.personas ? { personas: deps.personas } : {}),
         ...(deps.teams
           ? {
               teams: {

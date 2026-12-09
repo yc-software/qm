@@ -367,6 +367,19 @@ export function createSessionMethods(
     if (myScopes.includes(art.ownerScopeId)) return art;
     return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
   };
+  const artifactForEditor = async (
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ownScopeBotWork = false,
+    capability?: CapabilityClaims | null,
+  ) => {
+    const rules = rulesForRequest();
+    const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
+      canReadScope: rules.canReadScope,
+    });
+    return art && { art, editable: await rules.managesArtifactHome(art.ownerScopeId, art.createdBy, principalId) };
+  };
   const openArtifact = async (
     art: NonNullable<Awaited<ReturnType<typeof fileArtifactForViewer>>>,
     pickRange?: (sizeBytes: number) => ByteRange | undefined,
@@ -849,13 +862,10 @@ export function createSessionMethods(
 
     async editFileForViewer(tenant, id, principalId, ifMatch) {
       const admit = async () => {
-        const rules = rulesForRequest();
-        const art = await fileArtifactForViewer(tenant, id, principalId, false, undefined, {
-          canReadScope: rules.canReadScope,
-        });
-        if (!art) return "not_found";
-        if (!(await rules.managesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
-        return fileEtag(art) === ifMatch ? art : "stale";
+        const held = await artifactForEditor(tenant, id, principalId);
+        if (!held) return "not_found";
+        if (!held.editable) return "forbidden";
+        return fileEtag(held.art) === ifMatch ? held.art : "stale";
       };
       const admitted = await admit();
       if (typeof admitted === "string") return admitted;
@@ -865,11 +875,15 @@ export function createSessionMethods(
         const edited = await deps.files.replaceContent(tenant, art, data, MAX_ATTACHMENT_BYTES, principalId);
         if (!edited) return "stale";
         const etag = fileEtag(edited);
-        return { file: { ...toFileItem(edited), etag, editable: true }, etag };
+        return { file: { ...toFileItem(edited), etag }, etag };
       };
     },
 
-    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {
+    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEditing) {
+      if (withEditing) {
+        const held = await artifactForEditor(tenant, id, principalId, ownScopeBotWork, capability);
+        return held && { ...toFileItem(held.art), editable: held.editable };
+      }
       const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
       return art ? toFileItem(art) : null;
     },
