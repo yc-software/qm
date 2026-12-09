@@ -85,6 +85,12 @@ function openPersonaCron(cronId: string): void {
 }
 
 function openPersonaFiles(persona: PersonaView): void {
+  const known = personasState.list.some((p) => p.id === persona.id);
+  setPersonaList(
+    known
+      ? personasState.list.map((p) => (p.id === persona.id ? { ...p, name: persona.name, role: persona.role } : p))
+      : [...personasState.list, persona],
+  );
   openFilesOwnedBy(`persona:${persona.id}`);
   switchView("files");
 }

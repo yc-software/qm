@@ -38,9 +38,8 @@ import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
 import { browserRenderableImage } from "./media-layout";
-import { viewPersona } from "./personas";
+import { personaById, viewPersona } from "./personas";
 import { appState, syncUrlFromState } from "./shell";
-import { personasState } from "./shell-state";
 import { brandName, formatBytes } from "./ui";
 import { isTouch } from "./viewport";
 
@@ -176,7 +175,7 @@ function uploadScope(): string | null {
 }
 
 function personaFor(scope: string | null): PersonaView | undefined {
-  return personasState.list.find((bot) => `persona:${bot.id}` === scope);
+  return scope?.startsWith("persona:") ? personaById(scope.slice("persona:".length)) : undefined;
 }
 
 function ownerBot(): PersonaView | undefined {
