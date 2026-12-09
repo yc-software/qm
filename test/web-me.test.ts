@@ -111,6 +111,18 @@ test("loops and inbox permissions follow the person's inbox_loops flag", async (
   await flag("alice@example.com", false);
 });
 
+test("the voice permission needs the person's web_voice flag, the instance's OpenAI key and no impersonation", async () => {
+  const voiced = await serve({ openaiApiKey: "voice-test-key" });
+  const dana = browserSessionCookie("dana@example.com");
+  assert.deepEqual((await me(dana, voiced)).permissions, []);
+  await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), true, "test");
+  assert.deepEqual((await me(dana, voiced)).permissions, ["voice"]);
+  assert.deepEqual((await me(dana)).permissions, []);
+  const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "dana@example.com")}`;
+  assert.deepEqual((await me(impersonating, voiced)).permissions, []);
+  await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), false, "test");
+});
+
 test("with suggestion generation on, /me leaves the fallback suggestions to the generation request", async () => {
   const generating = await serve({ suggestedActivities: built.suggestedActivities ?? ({} as never) });
   const body = await me(browserSessionCookie("bob@example.com"), generating);

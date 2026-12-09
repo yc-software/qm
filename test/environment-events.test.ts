@@ -10,6 +10,7 @@ import {
 import { type Item, storedItem } from "../src/sessions/items.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { addConversationBlocks } from "../src/core/orchestrator/turn-prompt.ts";
+import { promptChanges } from "../src/core/orchestrator/prompt-snapshot.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 
 const member = (principalId: string, displayName = principalId.toLowerCase(), slackId?: string) => ({
@@ -56,6 +57,9 @@ test("sandbox providers render the default first, and point at sandbox list only
   assert.match(line, /sandbox list/);
   assert.doesNotMatch(renderSandboxProviders(["e2b"], "e2b", false), /sandbox list/);
   assert.equal(renderSandboxProviders([]), "");
+  const removed = promptChanges("## Credentials\n### Untrusted Owner\n- `env:1` — svc\n", "## Credentials\n");
+  assert.match(removed, /Removed all of "Credentials"\./);
+  assert.doesNotMatch(removed, /Untrusted Owner/);
 });
 
 test("sandbox providers name which computers sit behind the egress proxy and which clients fail there", () => {

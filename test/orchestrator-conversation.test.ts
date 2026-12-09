@@ -1224,6 +1224,7 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
     await routedApp.app.personas!.setAccess("UR0", ada.id, [
       { scopeId: scopeId("personal", "UR0"), role: "owner" },
       { scopeId: scopeId("personal", "UR1"), role: "write" },
+      { scopeId: scopeId("personal", "UR2"), role: "write" },
     ]);
     await routedApp.decisions!.saveProvider(tenant, { id: "gw", protocol: "chat-completions" }, { actorId: "UR0" });
     await routedApp.decisions!.saveRule(
@@ -1320,6 +1321,25 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
       const hold2 = await dualTurn({ requestId: hold1.pendingApprovals![0]!.requestId, approved: true });
       assert.equal(hold2.status, "pending_approval");
       assert.notEqual(hold2.pendingApprovals![0]!.requestId, hold1.pendingApprovals![0]!.requestId);
+      const u2 = { externalId: "UR2", displayName: "Bob2" };
+      const foreignHold = await routedApp.app.turn({
+        surface: "slack",
+        actor: u2,
+        conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual:u2", audience: [u2] },
+        conversationHeader: "bad_routed header",
+        text: "!sysprompt",
+        approval: { requestId: hold2.pendingApprovals![0]!.requestId, approved: true },
+      });
+      assert.equal(foreignHold.status, "pending_approval");
+      const foreignHold2 = await routedApp.app.turn({
+        surface: "slack",
+        actor: u2,
+        conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual:u2", audience: [u2] },
+        conversationHeader: "bad_routed header",
+        text: "!sysprompt",
+        approval: { requestId: foreignHold.pendingApprovals![0]!.requestId, approved: true },
+      });
+      assert.equal(foreignHold2.status, "pending_approval");
       const denied = await dualTurn({ requestId: hold2.pendingApprovals![0]!.requestId, approved: false });
       assert.equal(denied.status, "refused");
       assert.equal(denied.refusalKind, "approval_denied");

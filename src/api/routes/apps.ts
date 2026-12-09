@@ -32,7 +32,7 @@ import { FRAME_SESSION_COOKIE, portalSession, portalSessionFrom } from "../../de
 import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
-import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
+import { appSubdomainUrlOf, isPublicApp } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { ICON_HINT, validIcon } from "../../util/icon.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
@@ -863,7 +863,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const externalAllowed = publishedApp
     ? await externalAppSharingAllowed(deps.featureFlags, publishedApp.ownerScopeId)
     : false;
-  const isPublic = publishedApp?.public === true && externalAllowed;
+  const isPublic = isPublicApp(publishedApp) && externalAllowed;
   const sessionSecret = deps.deployAppsSessionSecret;
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");

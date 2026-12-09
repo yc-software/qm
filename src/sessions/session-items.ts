@@ -439,7 +439,7 @@ export function createSessionItems(deps: {
 
     async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
       const speakerExpr =
-        "NULLIF(BTRIM(COALESCE(NULLIF(u.body ->> 'speakerId', ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
+        "NULLIF(BTRIM(COALESCE(NULLIF(BTRIM(u.body ->> 'speakerId'), ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
       const latestCompaction = `SELECT c.seq, c.through_seq, c.kind, c.created_at, c.author, c.hidden, c.body
         FROM items c
         WHERE c.tenant_id = $1 AND c.session_id = $2

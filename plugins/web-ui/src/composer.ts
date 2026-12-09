@@ -1,6 +1,8 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
 import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { composerVoice } from "./composer-voice";
+import { createVoiceCall } from "./voice/call";
 import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
@@ -70,7 +72,14 @@ import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { isLinkedRootConversation } from "./session-list.ts";
 import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
-import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
+import {
+  base64ToBytes,
+  base64ToText,
+  bytesToBase64,
+  insertIntoDraft,
+  insertSpoken,
+  pasteChipLabel,
+} from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
@@ -274,19 +283,26 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return Boolean(options.fire) || fireArmed();
   }
 
-  const botRoute = createBotRoute(() => {
-    const agent = ctx.chat.state.agent;
-    if (agent) ctx.chat.drawActiveChat(agent);
-  });
+  const botRoute = createBotRoute(
+    () => {
+      const agent = ctx.chat.state.agent;
+      if (agent) ctx.chat.drawActiveChat(agent);
+    },
+    () => closeMenus(),
+  );
 
-  function canRouteToBot(): boolean {
+  function canPickBot(): boolean {
     return (
       personasState.list.length > 0 &&
-      botRouting() &&
       isUnsentNewChat() &&
       !ctx.chat.state.forkSession &&
-      isPlainPersonalChat()
+      isPlainPersonalChat() &&
+      !willFire()
     );
+  }
+
+  function suggestsBot(): boolean {
+    return canPickBot() && botRouting();
   }
 
   function fireArmed(): boolean {
@@ -415,6 +431,45 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function effectiveFastMode(): boolean {
     return composerState.fastMode === true;
   }
+
+  function insertDictation(text: string): void {
+    const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+    const { draft, cursor } = insertSpoken(composerState.draft, text, input ? input.selectionStart : null);
+    composerState.draft = draft;
+    persistDraft();
+    ctx.chat.drawActiveChat();
+    resizeComposer();
+    requestAnimationFrame(() => {
+      const shown = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+      shown?.focus({ preventScroll: true });
+      shown?.setSelectionRange(cursor, cursor);
+    });
+  }
+
+  const voice = composerVoice({
+    redraw: () => ctx.chat.drawActiveChat(),
+    insert: insertDictation,
+    focus: () =>
+      requestAnimationFrame(() =>
+        ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true }),
+      ),
+    restingHeight: () => {
+      const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
+        const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();
+        return row ? [row] : [];
+      });
+      if (!rows.length) return 0;
+      return Math.max(...rows.map((row) => row.bottom)) - Math.min(...rows.map((row) => row.top));
+    },
+    talkable: () => !options.prepareSubmit && !ctx.chat.state.ephemeral && Boolean(ctx.chat.state.threadRef),
+    call: (onChange) =>
+      createVoiceCall({
+        threadRef: ctx.chat.state.threadRef!,
+        scopeId: ctx.chat.state.scopeId,
+        sessionId: () => ctx.chat.state.sessionId,
+        onChange,
+      }),
+  });
 
   function resetComposer(): void {
     composerState.draft = "";
@@ -716,7 +771,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
-    botRoute.consider(composerState.draft, canRouteToBot());
+    botRoute.consider(composerState.draft, suggestsBot());
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
@@ -744,7 +799,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
     return html`
       <form
-        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""}"
+        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""} ${voice.active() ? "voice-active" : ""}"
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
       >
@@ -809,9 +864,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             }
             ${runtimeControls}
           </div>
-          <div class="composer-right">${sendControls(agent)}</div>
+          <div class="composer-right">${voice.buttons(inputBlocked)}${sendControls(agent)}</div>
         </div>
-        ${composerNotice} ${botRoute.notice()}
+        ${voice.panel()} ${composerNotice} ${voice.notice()} ${canPickBot() ? botRoute.notice() : nothing}
       </form>
       ${pasteViewDialog(agent)}
     `;
@@ -947,8 +1002,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         ><kbd aria-hidden="true">↵</kbd>
       </button>`;
     if (!agent.state.isStreaming) {
-      const bot = willFire() ? null : botRoute.target();
-      return html`${bot ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : "Send")}`;
+      const picking = canPickBot();
+      const bot = picking ? botRoute.target() : null;
+      return html`${picking ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : "Send")}`;
     }
     if (ctx.chat.isStopping())
       return html`
@@ -1483,7 +1539,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
-      botRoute.consider(composerState.draft, canRouteToBot()) ||
+      botRoute.consider(composerState.draft, suggestsBot()) ||
       armed ||
       popoverShown ||
       hadError ||
@@ -1833,7 +1889,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
     if (fireArmed()) return fireAway(agent, draft);
-    const bot = canRouteToBot() ? botRoute.target() : null;
+    const bot = canPickBot() ? botRoute.target() : null;
     if (bot) return sendToBot(agent, bot, wired(draft));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
@@ -1927,6 +1983,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
+    const choice = botRoute.choice();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
@@ -1935,7 +1992,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
-      if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
+      if (agent !== ctx.chat.state.agent) return;
+      botRoute.restore(choice);
+      ctx.chat.drawActiveChat(agent);
     }
   }
 
@@ -2373,6 +2432,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     document.removeEventListener("visibilitychange", revalidateRuntime);
     window.removeEventListener("online", revalidateRuntime);
     modelPicker.dispose();
+    voice.dispose();
     unsubscribeRuntime?.();
     ++runtimeRequest;
     fileDrag.dispose();
@@ -2415,7 +2475,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     waitingSteers: (agent: Agent) => steeringRunsFor(ctx.chat.state.threadRef, agent),
     queuedRunsFor,
     setQueuedRuns,
-    resetComposer,
+    resetComposer: () => {
+      voice.reset();
+      resetComposer();
+    },
     focusComposerEnd,
     canFireAndForget,
     fillSuggestedPrompt,

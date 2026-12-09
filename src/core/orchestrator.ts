@@ -813,7 +813,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
-      const heldPeople = new Set(approvalRecord?.people);
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
@@ -822,6 +821,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalRecord?.sessionId === approvalSession.id &&
         samePerson(approvalRecord.request?.actor.externalId, actor.id) &&
         approvalReplaysFlaggedRequest;
+      const heldPeople = new Set(approvalReplaysOwnRequest ? approvalRecord?.people : undefined);
       const heldInputAllowedBy =
         approvalReplaysOwnRequest &&
         input.approval?.approved === true &&
@@ -975,6 +975,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorTurn && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
           : undefined;
+      const mcpToolsReady = listConnectorTools();
+      mcpToolsReady?.catch(() => {});
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
@@ -1079,7 +1081,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalGrantsFor,
       });
       if (labelScreen.flaggedScreenedInput) return await holdScreenedInput(labelScreen.flaggedScreenedInput, people);
-      const mcpToolsReady = listConnectorTools();
       const inputUnscreened = inboundScreen.inputUnscreened || labelScreen.inputUnscreened;
       const screenedClean =
         labelScreen.screenedClean && !inboundScreen.hasUnscreenableAttachment && !inboundScreen.inputUnscreened;

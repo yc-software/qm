@@ -1,10 +1,10 @@
 SET LOCAL lock_timeout = '5s';
-SET LOCAL qm.migration_0039 = 'on';
+SET LOCAL qm.migration_0040 = 'on';
 
 DO $$
 BEGIN
-  IF current_setting('qm.migration_0039', true) IS DISTINCT FROM 'on' THEN
-    RAISE EXCEPTION 'migration 0039 must run inside a transaction';
+  IF current_setting('qm.migration_0040', true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'migration 0040 must run inside a transaction';
   END IF;
 END $$;
 
@@ -12,7 +12,7 @@ CREATE OR REPLACE FUNCTION public.forbid_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
    BEGIN
-     IF TG_TABLE_NAME = 'items' AND TG_OP = 'UPDATE' AND current_setting('qm.migration_0039', true) = 'on' THEN
+     IF TG_TABLE_NAME = 'items' AND TG_OP = 'UPDATE' AND current_setting('qm.migration_0040', true) = 'on' THEN
        RETURN NEW;
      END IF;
      RAISE EXCEPTION '% on % is forbidden', TG_OP, TG_TABLE_NAME USING ERRCODE = 'integrity_constraint_violation';
@@ -40,6 +40,8 @@ cleared AS (
       AND i2.seq >= COALESCE(lc.through_seq + 1, 0)
       AND (
         position('Added to "Credentials' in i2.body ->> 'environment') > 0
+        OR position('Removed all of "Credentials' in i2.body ->> 'environment') > 0
+        OR position('Removed entries from "Credentials' in i2.body ->> 'environment') > 0
         OR position('Added to "Who''s in this conversation"' in i2.body ->> 'environment') > 0
         OR position('Access request to ' in i2.body ->> 'environment') > 0
         OR position('Joined: ' in i2.body ->> 'environment') > 0
@@ -77,7 +79,7 @@ carried AS (
       SELECT jsonb_agg(jsonb_build_object('id', s.speaker_id, 'name', s.name) ORDER BY s.speaker_id, s.name)
       FROM (
         SELECT DISTINCT
-          NULLIF(BTRIM(COALESCE(NULLIF(u.body ->> 'speakerId', ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '') AS speaker_id,
+          NULLIF(BTRIM(COALESCE(NULLIF(BTRIM(u.body ->> 'speakerId'), ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '') AS speaker_id,
           NULLIF(BTRIM(u.body ->> 'name'), '') AS name
         FROM public.items u
         WHERE u.tenant_id = lc.tenant_id

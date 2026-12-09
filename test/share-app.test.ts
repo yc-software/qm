@@ -43,9 +43,10 @@ function makeDeploy(
   canManageEmail?: (email: string) => Promise<boolean>,
   externalSharing = true,
   publicLinksAvailable = true,
-): { deploy: DeployService; acl: AclStore; aclUrl: string } {
+) {
   const aclUrl = testDatabaseUrl();
   const acl: AclStore = createAclStore(createPostgresGrantStore(aclUrl));
+  const audits: Array<{ action: string; scopeLabel?: string }> = [];
   const deploy = createDeployService({
     ...singleProcessDeps(),
     deployStore: createDeployStore(testDeployBackings()),
@@ -54,7 +55,7 @@ function makeDeploy(
       apply: async () => ({ host: "127.0.0.1", port: 20200 }),
       destroy: async () => {},
     },
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
+    auditLog: { record: (_t, e) => void audits.push(e), events: async () => [], tail: async () => [] },
     acl,
     ...(canManageEmail ? { canManageEmail } : {}),
     externalSharingAllowed: async () => externalSharing,
@@ -62,7 +63,7 @@ function makeDeploy(
     publicWebUrl: "https://web.example",
     deployDir: mkdtempSync(join(tmpdir(), "share-api-")),
   });
-  return { deploy, acl, aclUrl };
+  return { deploy, acl, aclUrl, audits };
 }
 
 function apiHarness(directory?: Dir, personas?: { role: (who: string) => Promise<string | undefined> }) {
@@ -539,6 +540,39 @@ test("republish, rename and rollback never change visibility; only the separate 
   await deploy.deployOrUpdate({ ...owner, name: "vis2", renameFrom: "vis" });
   await deploy.deployOrUpdate({ ...owner, name: "vis2", rollbackTo: 1 });
   assert.equal((await deploy.getApp(d.id))?.public, true, "republish, rename and rollback keep the setting");
+});
+
+test("transferAppOwner clears public on non-personal scopes and keeps it across personal owners", async () => {
+  const { deploy, acl, audits } = makeDeploy();
+  const make = (name: string) =>
+    deploy.deploy({ ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", files: [], name });
+  const first = await make("to-org");
+  await deploy.setAppPublic(first.id, true, { createdBy: "U1", signOff: approved });
+  await deploy.transferAppOwner(first.id, scopeId("personal", "V1"), { callerId: "U1" });
+  assert.equal((await deploy.getApp(first.id))?.public, true);
+  assert.equal((await deploy.setAppPublic(first.id, false, { createdBy: "V1", signOff: approved })).public, undefined);
+  assert.equal((await deploy.setAppPublic(first.id, true, { createdBy: "V1", signOff: approved })).public, true);
+  const movedOrg = await deploy.transferAppOwner(first.id, scopeId("org", "acme"), { callerId: "V1" });
+  assert.deepEqual([movedOrg.ownerScopeId, movedOrg.public], [scopeId("org", "acme"), undefined]);
+  assert.equal(await deploy.canSetAppPublic(first.id, { createdBy: "V1" }), false);
+  assert.ok(audits.some((e) => e.action === "deploy_public_disable" && e.scopeLabel === scopeId("org", "acme")));
+  for (const kind of ["persona", "channel", "group", "team"] as const) {
+    const app = await make(`to-${kind}`);
+    await deploy.setAppPublic(app.id, true, { createdBy: "U1", signOff: approved });
+    const moved = await deploy.transferAppOwner(app.id, scopeId(kind, "X"), { callerId: "U1" });
+    assert.deepEqual([moved.ownerScopeId, moved.public], [scopeId(kind, "X"), undefined]);
+  }
+  const failRevoke = await make("revoke-fails");
+  await deploy.setAppPublic(failRevoke.id, true, { createdBy: "U1", signOff: approved });
+  await deploy.shareApp(failRevoke.id, scopeId("personal", "U2"), "read", { createdBy: "U1" });
+  acl.revoke = async () => {
+    throw new Error("acl down");
+  };
+  await assert.rejects(
+    () => deploy.transferAppOwner(failRevoke.id, scopeId("org", "fail"), { callerId: "U1" }),
+    /acl down/,
+  );
+  assert.ok(audits.some((e) => e.action === "deploy_public_disable" && e.scopeLabel === scopeId("org", "fail")));
 });
 
 test("transferAppOwner is home authority — a write ('manage') grantee cannot give the app away", async () => {

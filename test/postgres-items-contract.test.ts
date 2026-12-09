@@ -310,12 +310,12 @@ test("latest visible prompt excludes hidden continuations and automatic wakes", 
 });
 
 test(
-  "migration 0039 clears untracked deltas, backfills compactions, and does not block concurrent appends",
+  "migration 0040 clears untracked deltas, backfills compactions, and does not block concurrent appends",
   { skip },
   async () => {
-    await withSchema("mig_0039", async ({ raw, store }) => {
-      const session = await store.getOrCreateByThread("ch:mig0039", "channel", scopeId("channel", "C1"));
-      const other = await store.getOrCreateByThread("ch:mig0039-other", "channel", scopeId("channel", "C1"));
+    await withSchema("mig_0040", async ({ raw, store }) => {
+      const session = await store.getOrCreateByThread("ch:mig0040", "channel", scopeId("channel", "C1"));
+      const other = await store.getOrCreateByThread("ch:mig0040-other", "channel", scopeId("channel", "C1"));
       const writer = { sessionId: session.id };
       const pre = await store.append(writer, {
         kind: "UserMessage",
@@ -349,7 +349,7 @@ test(
       const leftDelta = await store.append(writer, {
         kind: "UserMessage",
         text: "left",
-        body: { environment: "Left: Departed Person." },
+        body: { environment: 'Left: Departed Person.\nRemoved all of "Credentials › Leak".' },
       });
       const ordinary = await store.append(writer, {
         kind: "UserMessage",
@@ -365,16 +365,16 @@ test(
         session.id,
       ]);
       const sql = await readFile(
-        new globalThis.URL("../db/migrations/0039-clear-untracked-environment-deltas.sql", import.meta.url),
+        new globalThis.URL("../db/migrations/0040-clear-untracked-environment-deltas.sql", import.meta.url),
         "utf8",
       );
       const guardEnd = sql.indexOf("END $$;") + "END $$;".length;
       const autocommit = await raw.connect();
       try {
-        await autocommit.query("SET LOCAL qm.migration_0039 = 'on'");
+        await autocommit.query("SET LOCAL qm.migration_0040 = 'on'");
         await assert.rejects(
           autocommit.query(sql.slice(sql.indexOf("DO $$"), guardEnd)),
-          /migration 0039 must run inside a transaction/,
+          /migration 0040 must run inside a transaction/,
         );
       } finally {
         autocommit.release();
