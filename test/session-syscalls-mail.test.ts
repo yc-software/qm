@@ -1244,33 +1244,12 @@ test("rejecting a quarantined bot ask marks it answered while acknowledge keeps 
   assert.ok((await r.mailbox.get("ask-rej"))?.botAsk?.answeredAt);
 });
 
-test("bounded verifyBotReply retries drop a stuck reply, reopen the ask, notify, and unblock later wakes", async () => {
+test("failed verifyBotReply acknowledges the stuck reply fail-closed and unblocks later wakes", async () => {
   const r = await rig();
   const sender = await r.sessions.getOrCreateByThread("web:U2:pin", "dm", scopeId("personal", "U2"), undefined, "web");
   const opened = await r.syscallsFor(r.room).open({ task: "bg", name: "child_unblock" });
   assert.ok(opened.ok);
   const child = await freshSession(r.sessions, opened.sessionId);
-  await r.mailbox.send({
-    id: "ask-stuck",
-    recipientId: sender.id,
-    senderId: r.room.id,
-    actor: { id: "U1", displayName: "Alice", type: "internal" },
-    text: "ask stuck",
-    createdAt: Date.now(),
-    botAsk: {
-      askId: "ask-stuck",
-      callerSessionId: r.room.id,
-      callerScopeId: scope,
-      callerLabel: "private chat",
-      callerActorId: "U1",
-      callerAudienceIds: ["u1"],
-      targetPersonaId: "p-fin",
-      targetPersonaName: "Finance Bot",
-      crossOwner: true,
-      question: "Q4 numbers?",
-    },
-  });
-  await r.mailbox.markBotAskAnswered(sender.id, "ask-stuck");
   await r.mailbox.send({
     id: "reply-ask-stuck",
     recipientId: r.room.id,
@@ -1290,55 +1269,15 @@ test("bounded verifyBotReply retries drop a stuck reply, reopen the ask, notify,
     createdAt: Date.now() + 2,
     wake: true,
   });
-  const failed: Array<{ id: string; reason: string }> = [];
-  const deps = {
-    sessions: r.sessions,
-    runs: r.runs,
-    mailbox: r.mailbox,
-    signals: r.signals,
-    advisoryLock: r.advisoryLock,
+  await sweepUnreadMailWakes({
+    ...r,
     maxAttempts: 2,
     verifyBotReply: async () => {
       throw new Error("directory unavailable");
     },
-    onBotReplyFailed: async (
-      _tenant: unknown,
-      parent: Session,
-      msg: { id: string; senderId: string; createdAt: number; botReply?: { askId: string } },
-      reason: string,
-      reopen: boolean,
-    ) => {
-      failed.push({ id: msg.id, reason });
-      if (reopen && msg.botReply) {
-        await r.mailbox.delete(parent.id, msg.id, msg.createdAt);
-        await r.mailbox.reopenBotAsk(msg.senderId, msg.botReply.askId);
-        await r.mailbox.send({
-          id: msg.id,
-          recipientId: parent.id,
-          senderId: msg.senderId,
-          actor: { id: "U1", displayName: "Alice", type: "internal" },
-          text: "replacement reply",
-          createdAt: msg.createdAt + 100,
-          wake: true,
-          botReply: { askId: msg.botReply.askId, fromPersonaId: "p-fin", fromPersonaName: "Finance Bot" },
-        });
-      }
-    },
-  };
-  await sweepUnreadMailWakes(deps);
-  assert.equal((await r.mailbox.get("reply-ask-stuck"))?.verifyAttempts, 1);
-  assert.equal((await r.mailbox.get("reply-ask-stuck"))?.consumed, undefined);
-  assert.equal(failed.length, 0);
-  assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
-
-  await sweepUnreadMailWakes(deps);
-  const replacement = await r.mailbox.get("reply-ask-stuck");
-  assert.equal(replacement?.text, "replacement reply");
-  assert.equal(replacement?.wake, true);
-  assert.equal(failed.length, 1);
-  assert.match(failed[0]!.reason, /after 2 attempts.*directory unavailable/);
-  const reopened = await r.mailbox.get("ask-stuck");
-  assert.equal(reopened?.consumed, undefined);
-  assert.equal(reopened?.botAsk?.answeredAt, undefined);
+  });
+  const dropped = await r.mailbox.get("reply-ask-stuck");
+  assert.equal(dropped?.consumed, true);
+  assert.equal(dropped?.wake, undefined);
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 1);
 });

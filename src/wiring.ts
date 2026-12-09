@@ -2492,7 +2492,6 @@ export function buildApp(
     mailbox: sessionMailbox,
     prepareRequest: prepareSessionRequest,
     verifyBotReply: botExchange.verifyReplyDelivery,
-    onBotReplyFailed: botExchange.handleFailedReplyDelivery,
     deliveries,
     signals: runSignals,
     advisoryLock,

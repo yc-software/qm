@@ -798,15 +798,6 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     text: "check mail after toctou",
   });
   assert.doesNotMatch(afterToctouMail, /TOCTOU_SECRET_REPLY/);
-  const toctouNotify = (await built.deliveries.pending("principal")).filter((d) =>
-    d.idempotencyKey?.startsWith(`bot-reply-failed:reply-${toctouAskId}:`),
-  );
-  assert.deepEqual(
-    toctouNotify.map((d) => d.destination.target),
-    [BOB],
-  );
-  assert.match(toctouNotify[0]!.text, /audience grew/);
-  assert.doesNotMatch(toctouNotify[0]!.text, /reopened/);
   let afterRejectList = "";
   handler = async ({ call }) => {
     afterRejectList = (await call("bots", { action: "list" })).text;
@@ -972,8 +963,9 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     text: "decline org",
   });
   assert.match(declinedOrg, /Declined bot question/);
-  const sharedRoles = await personas.rolesFor(ambientTenant(), [BOB, CAROL], [fin.id], scopeId("personal", BOB));
-  assert.equal(sharedRoles.get(foldPrincipalId(BOB))?.get(fin.id), "owner");
+  const owners = await personas.ownersFor(ambientTenant(), [fin.id], [BOB, CAROL]);
+  assert.equal(owners.get(fin.id)?.has(foldPrincipalId(BOB)), true);
+  assert.equal(owners.get(fin.id)?.has(foldPrincipalId(CAROL)), false);
   ok(
     await personas.setAccess(BOB, fin.id, [
       { scopeId: ps(BOB), role: "owner" },
@@ -981,8 +973,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
       { scopeId: ps(ALICE), role: "ask" },
     ]),
   );
-  const crossScopeRoles = await personas.rolesFor(ambientTenant(), [BOB, CAROL], [fin.id], scopeId("personal", BOB));
-  assert.equal(crossScopeRoles.get(foldPrincipalId(CAROL))?.get(fin.id), "read");
+  assert.equal((await personas.roles(CAROL, scopeId("personal", BOB), ambientTenant())).get(fin.id), "read");
 
   let depthErr = "";
   handler = async ({ call }) => {

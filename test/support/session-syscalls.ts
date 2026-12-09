@@ -73,6 +73,7 @@ export interface Rig {
   advisoryLock: AdvisoryLock;
   steerRun: SessionSyscallDeps["steerRun"];
   resolveDedupedSteer: NonNullable<SessionSyscallDeps["resolveDedupedSteer"]>;
+  verifyBotReply: () => Promise<null>;
   room: Session;
   syscallsFor(session: Session): ReturnType<ReturnType<typeof createSessionSyscalls>["forTurn"]>;
 }
@@ -143,6 +144,7 @@ export async function rig(opts?: {
     advisoryLock,
     steerRun,
     resolveDedupedSteer,
+    verifyBotReply: async () => null,
     room,
     syscallsFor: (session) => factory.forTurn(binding(session)),
   };

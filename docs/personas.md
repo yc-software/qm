@@ -269,9 +269,8 @@ automatically: they queue in the target bot's owner-only pinned chat, notify onl
 participate in that pinned chat, redact private DM titles to `"private chat"`, and require the
 owner's explicit approval on `bots reply` (with untruncated reply text and sources read) before
 delivery. Delivery verifies live internal audience membership against the approved audience
-snapshot; transient verification errors retry up to `maxAttempts` before deleting the stuck
-reply, reopening the ask, and notifying the owner, while audience-growth rejections leave the
-exchange closed and notify the owner.
+snapshot; if verification rejects or fails, the reply is acknowledged and dropped fail-closed
+so later wakes proceed.
 
 Unanswered cross-owner questions stay pending in the target bot's pinned chat under live
 access and audience checks until an owner answers with `bots reply` or dismisses them with

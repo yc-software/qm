@@ -47,7 +47,6 @@ export interface SessionMessage {
   resultOf?: string;
   delegatingRunId?: string;
   peerDepth?: number;
-  verifyAttempts?: number;
   botAsk?: BotAskMeta;
   botReply?: BotReplyMeta;
 }
@@ -104,29 +103,6 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
         wake: undefined,
         ...(row.botAsk && !row.botAsk.answeredAt ? { botAsk: { ...row.botAsk, answeredAt: Date.now() } } : {}),
       });
-    },
-    async recordVerifyAttempt(recipientId: string, id: string): Promise<number> {
-      const updated = await backing.update(id, (row) =>
-        row.recipientId === recipientId ? { ...row, verifyAttempts: (row.verifyAttempts ?? 0) + 1 } : row,
-      );
-      return updated?.verifyAttempts ?? 0;
-    },
-    async reopenBotAsk(recipientId: string, id: string): Promise<boolean> {
-      let reopened = false;
-      await backing.update(id, (row) => {
-        if (row.recipientId !== recipientId || !row.botAsk?.answeredAt) return row;
-        const { answeredAt: _a, ...openAsk } = row.botAsk;
-        const { consumed: _c, wake: _w, ...rest } = row;
-        reopened = true;
-        return { ...rest, botAsk: openAsk };
-      });
-      return reopened;
-    },
-    async delete(recipientId: string, id: string, createdAt?: number): Promise<void> {
-      await backing.deleteIf(
-        id,
-        (row) => row.recipientId === recipientId && (createdAt === undefined || row.createdAt === createdAt),
-      );
     },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
       const rows = await backing.select({

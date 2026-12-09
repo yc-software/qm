@@ -82,7 +82,10 @@ export interface BotExchangeDeps {
     "get" | "getMany" | "participantsOf" | "participantsOfMany" | "getItems" | "pinnedSessionIds"
   >;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
-  personas: Pick<PersonaService, "askableFor" | "hasAskable" | "canAsk" | "role" | "rolesFor" | "activeOwners">;
+  personas: Pick<
+    PersonaService,
+    "askableFor" | "hasAskable" | "canAsk" | "role" | "roles" | "ownersFor" | "activeOwners"
+  >;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   advisoryLock: AdvisoryLock;
   maxAttempts: number;
@@ -239,21 +242,23 @@ export function createBotExchange(deps: BotExchangeDeps) {
     return botReplyAudienceError(reply, allIds, live.publicRoom, deps.classifyPrincipal);
   }
 
-  function audienceCanViewAskWithRoles(
+  function audienceCanViewAsk(
     actorId: string,
     ask: Pick<BotAskMeta, "targetPersonaId" | "crossOwner" | "callerAudienceIds">,
     audienceMemberIds: readonly string[],
-    roles: ReadonlyMap<string, ReadonlyMap<string, PersonaRole>>,
+    actorRoles: ReadonlyMap<string, PersonaRole>,
+    ownersByPersona: ReadonlyMap<string, ReadonlySet<string>>,
   ): boolean {
-    const roleOf = (id: string) => roles.get(foldPrincipalId(id))?.get(ask.targetPersonaId) ?? null;
-    const actorRole = roleOf(actorId);
+    const actorRole = actorRoles.get(ask.targetPersonaId) ?? null;
+    const owners = ownersByPersona.get(ask.targetPersonaId);
+    const isOwner = (id: string) => Boolean(owners?.has(foldPrincipalId(id)));
     if (ask.crossOwner) {
       if (actorRole !== "owner") return false;
-      return audienceMemberIds.every((id) => samePerson(id, actorId) || roleOf(id) === "owner");
+      return audienceMemberIds.every((id) => samePerson(id, actorId) || isOwner(id));
     }
     if (!actorRole) return false;
     return audienceMemberIds.every(
-      (id) => ask.callerAudienceIds.some((callerId) => samePerson(callerId, id)) || roleOf(id) === "owner",
+      (id) => ask.callerAudienceIds.some((callerId) => samePerson(callerId, id)) || isOwner(id),
     );
   }
 
@@ -266,14 +271,15 @@ export function createBotExchange(deps: BotExchangeDeps) {
     publicRoom: boolean,
   ): Promise<Set<string>> {
     if (publicRoom || !audienceMemberIds.length || !asks.length) return new Set();
-    const roles = await deps.personas.rolesFor(
-      tenant,
-      [actorId, ...audienceMemberIds],
-      asks.map((ask) => ask.targetPersonaId),
-      contextScope,
-    );
+    const targetIds = [...new Set(asks.map((ask) => ask.targetPersonaId))];
+    const [actorRoles, ownersByPersona] = await Promise.all([
+      deps.personas.roles(actorId, contextScope, tenant),
+      deps.personas.ownersFor(tenant, targetIds, audienceMemberIds),
+    ]);
     return new Set(
-      asks.filter((ask) => audienceCanViewAskWithRoles(actorId, ask, audienceMemberIds, roles)).map((ask) => ask.askId),
+      asks
+        .filter((ask) => audienceCanViewAsk(actorId, ask, audienceMemberIds, actorRoles, ownersByPersona))
+        .map((ask) => ask.askId),
     );
   }
 
@@ -288,56 +294,8 @@ export function createBotExchange(deps: BotExchangeDeps) {
     return (await visibleBotAskIds(tenant, actorId, [ask], contextScope, audienceMemberIds, publicRoom)).has(ask.askId);
   }
 
-  async function handleFailedReplyDelivery(
-    tenant: Tenant,
-    parent: Session,
-    message: SessionMessage,
-    reason: string,
-    reopen: boolean,
-  ): Promise<void> {
-    const reply = message.botReply;
-    if (!reply) return;
-    await deps.advisoryLock.withLock(`bot-ask:${reply.askId}`, async () => {
-      if (reopen) await deps.mailbox.delete(parent.id, message.id, message.createdAt);
-      else await deps.mailbox.acknowledge(parent.id, [message.id]);
-      const askMsg = await deps.mailbox.get(reply.askId);
-      const ask = askMsg?.botAsk;
-      if (!askMsg || askMsg.recipientId !== message.senderId || !ask) return;
-      const didReopen = reopen ? await deps.mailbox.reopenBotAsk(message.senderId, reply.askId) : false;
-      if (!deps.deliveries) return;
-      const targetSession = await deps.sessions.get(message.senderId);
-      if (!targetSession) return;
-      const [owners, targetAudience] = await Promise.all([
-        deps.personas.activeOwners(tenant, reply.fromPersonaId),
-        resolveSessionAudience(targetSession).catch(swallowAs("bot-exchange: resolve target audience", null)),
-      ]);
-      const people =
-        targetAudience?.people ??
-        (await deps.sessions
-          .participantsOf(targetSession.id)
-          .catch(swallowAs("bot-exchange: target participants", [])));
-      const notifyOwners = ownersInSession(owners, people);
-      if (!notifyOwners.length) return;
-      const note = didReopen
-        ? `Could not deliver ${reply.fromPersonaName}'s reply to ${ask.callerLabel} (askId: ${ask.askId}): ${reason} The question has been reopened in ${reply.fromPersonaName}'s pinned chat.`
-        : `Could not deliver ${reply.fromPersonaName}'s reply to ${ask.callerLabel} (askId: ${ask.askId}): ${reason}`;
-      await Promise.all(
-        notifyOwners.map((ownerId) =>
-          deps
-            .deliveries!.enqueue({
-              idempotencyKey: `bot-reply-failed:${message.id}:${ownerId}`,
-              destination: principalDestination(ownerId, ask.callerActorId),
-              text: note,
-            })
-            .catch(swallowAs("bot-exchange: notify failed reply", undefined)),
-        ),
-      );
-    });
-  }
-
   return {
     verifyReplyDelivery,
-    handleFailedReplyDelivery,
     canAudienceViewBotAsk,
     visibleBotAskIds,
     forTurn(binding: BotExchangeBinding): TurnBotExchange {
