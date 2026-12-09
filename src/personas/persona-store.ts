@@ -83,6 +83,7 @@ export interface PersonaStore {
   version(id: string, version: number): Promise<PersonaVersion | null>;
   remove(id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
+  addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<void>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
@@ -295,6 +296,15 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         ...(r.pinned ? { pinned: true } : {}),
       }));
     },
+    async addChatAccess(tenant, id, recipient, by) {
+      await pg.forTenant(tenant).transaction(async (db) => {
+        const user = await ensureUserIn(db, foldPrincipalId(by));
+        await db.query(
+          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by) VALUES ($1, $2, 'read', $3) ON CONFLICT DO NOTHING`,
+          [id, recipient, user],
+        );
+      });
+    },
     async replaceAccess(id, access, by) {
       if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
       await withPinConflictLookup(q, id, access, async () =>
@@ -339,15 +349,18 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async listFor(grantees) {
       const rows = await q(
-        `SELECT p.*, u.primary_alias AS created_by_alias, best.role
-           FROM (SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-                  WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} GROUP BY persona_id) best
+        `WITH best AS (SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
+                  WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} GROUP BY persona_id)
+         SELECT p.*, u.primary_alias AS created_by_alias, best.role,
+           ARRAY(SELECT a.persona_id FROM persona_access a JOIN best visible ON visible.persona_id = a.persona_id
+                 WHERE a.grantee_scope_id = 'persona:' || p.id ORDER BY a.persona_id) AS chat_bots
+           FROM best
            JOIN personas p ON p.id = best.persona_id
            JOIN users u ON u.id = p.created_by
           ORDER BY lower(p.name), p.id`,
         [[...new Set(grantees)]],
       );
-      return rows.map((r) => ({ ...toPersona(r), role: r.role as PersonaRole }));
+      return rows.map((r) => ({ ...toPersona(r), role: r.role as PersonaRole, chatBots: r.chat_bots as string[] }));
     },
     async summariesFor(tenant, grantees) {
       const rows = await pg.forTenant(tenant).q(

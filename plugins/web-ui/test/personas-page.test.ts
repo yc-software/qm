@@ -430,7 +430,7 @@ async function openPersonaPage(name: string) {
   return mounted;
 }
 
-test("a reader sees each part of the persona with nothing to add or remove", async () => {
+test("a reader can add bots but cannot edit other access", async () => {
   const { main } = await openPersonaPage("Cy");
   assert.equal(main.querySelector("form.persona-form"), null);
   assert.match(main.textContent ?? "", /Cy instructions/);
@@ -439,7 +439,7 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },
     "Channels and groups": { actions: [], items: ["#design"] },
-    "Who has access": { actions: [], items: ["You"] },
+    "Who has access": { actions: ["Add bots"], items: ["You"] },
   });
   assert.equal(main.querySelector(".persona-item-remove"), null);
 });
@@ -764,7 +764,7 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
       ["You", "Can chat"],
     ],
   );
-  assert.match(section.textContent ?? "", /Only owners can change who has access: ask Alice Smith or Bob Jones\./);
+  assert.match(section.textContent ?? "", /For other access changes, ask Alice Smith or Bob Jones\./);
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
 });

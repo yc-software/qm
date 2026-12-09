@@ -11224,6 +11224,20 @@ body.app-edit-embed .main {
   gap: 10px;
   min-width: 0;
 }
+.permission-bot-links {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+}
+.permission-row:hover .permission-bot-links,
+.permission-row:focus-within .permission-bot-links {
+  opacity: 1;
+}
+@media (hover: none) {
+  .permission-bot-links {
+    opacity: 1;
+  }
+}
 .permission-row {
   min-height: 48px;
 }

@@ -91,6 +91,22 @@ test("sharing a bot with another bot does not share it with that bot's users", a
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "string");
 });
 
+test("a reader of both bots can extend chat to the receiving bot's users", async () => {
+  const { personas } = setup();
+  const reader = { scopeId: scopeId("personal", BOB), role: "read" };
+  const a = ok(await personas.create(ALICE, { name: "Records", access: [reader] }));
+  const b = ok(await personas.create(CAROL, { name: "Desk", access: [reader] }));
+  const privateBot = ok(await personas.create(ALICE, { name: "Private" }));
+  assert.equal((await personas.grantChat(testTenant, BOB, a.id, privateBot.id)).status, "forbidden");
+  assert.equal((await personas.grantChat(testTenant, BOB, privateBot.id, b.id)).status, "not_found");
+  ok(await personas.grantChat(testTenant, BOB, a.id, b.id));
+  assert.equal(await personas.role(scopeActor(`persona:${b.id}`), a.id), "read");
+  assert.equal(await personas.role(CAROL, a.id), null);
+  assert.equal(typeof (await personas.forTurn(a.id, CAROL, scopeId("personal", CAROL), [b.id])), "object");
+  assert.deepEqual(ok(await personas.list(BOB)).find((p) => p.id === b.id)?.chatBots, [a.id]);
+  assert.deepEqual(ok(await personas.list(CAROL)).find((p) => p.id === b.id)?.chatBots, []);
+});
+
 test("readers chat, writers edit, only owners share, and the last owner cannot be removed", async () => {
   const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));

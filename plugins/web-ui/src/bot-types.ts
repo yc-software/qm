@@ -16,6 +16,7 @@ export interface PersonaView {
   updatedAt: number | string;
   version: number;
   role: PersonaRole;
+  chatBots?: string[];
   crons?: BotCron[];
   pinnedSessions?: CoreSession[];
 }

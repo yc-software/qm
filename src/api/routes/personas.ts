@@ -490,10 +490,13 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const access = body.access;
   const id = ctx.params.id!;
   await withPersonaAccessLock(ctx, id, async () => {
-    const validated = personas.validateAccess(access);
+    const chatBot = typeof body.chatBot === "string" ? body.chatBot : undefined;
+    const validated = chatBot
+      ? { ok: true as const, entries: [{ scopeId: scopeId("persona", chatBot), role: "read" as const }] }
+      : personas.validateAccess(access);
     if (validated.ok) {
       const current = await personas.detail(principalId, id);
-      if (current.status === "ok" && current.value.role === "owner") {
+      if (current.status === "ok" && (current.value.role === "owner" || chatBot)) {
         const alreadyPinned = new Set<string>(
           current.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId),
         );
@@ -516,7 +519,9 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
         }
       }
     }
-    const result = await personas.setAccess(principalId, id, access);
+    const result = chatBot
+      ? await personas.grantChat(tenantOf(ctx), principalId, id, chatBot)
+      : await personas.setAccess(principalId, id, access);
     if (result.status !== "ok") return respond(ctx, result, "access");
     respond(ctx, { status: "ok", value: await labelPersonaAccess(ctx, principalId, result.value) }, "access");
   });

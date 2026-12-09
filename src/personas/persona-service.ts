@@ -45,6 +45,7 @@ export function ownPersonaId(principalId: string): string | undefined {
 }
 
 export interface PersonaView extends Persona {
+  chatBots?: string[];
   role: PersonaRole;
 }
 
@@ -103,6 +104,12 @@ export interface PersonaService {
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaResult<PersonaVersionPage>>;
   restore(principalId: string, id: string, version: number): Promise<PersonaResult<PersonaView>>;
+  grantChat(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    recipient: string,
+  ): Promise<PersonaResult<PersonaAccess[]>>;
   setAccess(principalId: string, id: string, access: unknown): Promise<PersonaResult<PersonaAccess[]>>;
   attachCredential(principalId: string, id: string, credentialId: unknown): Promise<PersonaResult<{ grantId: string }>>;
   detachCredential(
@@ -456,6 +463,13 @@ export function createPersonaService(deps: {
       return guarded<true>(principalId, id, "owner", async () => {
         await revoke(await credentialsOf(id), onRevoked);
         return (await store.remove(id)) ? { status: "ok", value: true } : { status: "not_found" };
+      });
+    },
+    grantChat(tenant, principalId, id, recipient) {
+      return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
+        if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
+        await store.addChatAccess(tenant, id, personaScope(recipient), principalId);
+        return { status: "ok", value: await store.access(id) };
       });
     },
     setAccess(principalId, id, access) {
