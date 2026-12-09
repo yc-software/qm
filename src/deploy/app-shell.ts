@@ -133,8 +133,9 @@ ${SHARE_JS}
     chat.contentWindow.postMessage({ type: "qm:theme-request" }, portalOrigin);
   });
   const chatUrl = portal + "/app-edit?slug=" + encodeURIComponent(slug) + "&embed=1";
-  chat.src = chatUrl + "&themeOnly=1";
   let chatLoaded = false;
+  const chatSrc = () => (chatLoaded ? chatUrl : chatUrl + "&themeOnly=1");
+  chat.src = chatSrc();
 
   const setOpen = (on) => {
     if (on && !chatLoaded) {
@@ -172,44 +173,42 @@ ${SHARE_JS}
     panel.style.width = Math.max(320, panel.offsetWidth + (event.key === "ArrowLeft" ? 20 : -20)) + "px";
   });
   let bare = false;
-  hide.addEventListener("click", () => {
+  const setBare = (on) => {
+    if (on === bare) return;
     let framed = false;
     try { framed = app.contentWindow.location.href !== "about:blank"; } catch {}
-    if (!framed) {
+    if (on && !framed) {
       const target = new URL(location.href);
       target.searchParams.set("__qm_no_shell", "1");
       location.assign(target.href);
       return;
     }
-    bare = true;
+    bare = on;
     lastHref = null;
     sync();
+    if (!on) {
+      document.body.classList.remove("bare", "leaving");
+      chat.style.width = "";
+      chat.src = chatSrc();
+      return;
+    }
     chat.style.width = chat.offsetWidth + "px";
     document.body.classList.add("leaving");
     window.dispatchEvent(new Event("qm:shell-bare"));
-    const done = () => { document.body.classList.add("bare"); chat.src = "about:blank"; };
+    const done = () => { if (bare) { document.body.classList.add("bare"); chat.src = "about:blank"; } };
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) done();
     else setTimeout(done, 260);
-  });
-  const unhide = () => {
-    if (!bare) return;
-    bare = false;
-    lastHref = null;
-    document.body.classList.remove("bare", "leaving");
-    chat.style.width = "";
-    chat.src = panel.classList.contains("open") ? chatUrl : chatUrl + "&themeOnly=1";
-    sync();
   };
-  // Mod+Shift+. brings the bar back (or hides it), also while focus is inside the app.
+  hide.addEventListener("click", () => setBare(true));
+  // Mod+Shift+. toggles the bar, also while focus is inside the (same-origin) app frame.
   const onKey = (event) => {
-    if (event.key !== "." && event.key !== ">") return;
-    if (!event.shiftKey || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+    if (event.code !== "Period" || !event.shiftKey || !(event.metaKey || event.ctrlKey) || event.altKey) return;
     event.preventDefault();
-    if (bare) unhide();
-    else hide.click();
+    setBare(!bare);
   };
   window.addEventListener("keydown", onKey);
   app.addEventListener("load", () => {
+    // A cross-origin app frame refuses the listener; the top-level one still works.
     try { app.contentWindow.addEventListener("keydown", onKey); } catch {}
   });
 
