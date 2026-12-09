@@ -148,6 +148,7 @@ export function connectImpersonatingHtml(): string {
   return connectPage({
     title: "Can't connect while impersonating",
     body: "Stop impersonating, then connect this account yourself.",
+    action: `<form method="post" action="/auth/impersonate/stop"><button class="btn primary" type="submit">Exit impersonation</button></form>`,
     icon: LOCK_ICON,
   });
 }

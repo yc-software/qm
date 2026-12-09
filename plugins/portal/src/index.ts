@@ -103,7 +103,7 @@ import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-clien
 import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
-import { errMessage } from "../../chassis/src/errors.ts";
+import { errChain, errMessage } from "../../chassis/src/errors.ts";
 import {
   json,
   escapeHtml,
@@ -532,7 +532,7 @@ async function handleConnectorCallback(
       redirect: "manual",
     });
   } catch (error) {
-    console.warn(`[portal] connector callback failed: ${errMessage(error)}`);
+    console.warn(`[portal] connector callback failed: ${errChain(error)}`);
     return sendHtml(
       res,
       502,
@@ -545,17 +545,27 @@ async function handleConnectorCallback(
     return void res.end();
   }
   const body = await r.text();
-  if (r.status === 401) return sendHtml(res, 401, connectSignInRequiredHtml());
-  if (r.status === 403) {
+  if (r.status >= 400) {
     let data: { error?: string; provider?: string; label?: string };
     try {
       data = JSON.parse(body) as { error?: string; provider?: string; label?: string };
     } catch {
       data = {};
     }
-    if (data.error === "wrong_recipient") {
+    if (r.status === 403 && data.error === "wrong_recipient") {
       return sendHtml(res, 403, connectWrongAccountHtml({ provider: data.provider || o.provider, label: data.label }));
     }
+    console.warn(`[portal] connector callback rejected (HTTP ${r.status}): ${body}`);
+    if (r.status === 401) return sendHtml(res, 401, connectSignInRequiredHtml());
+    return sendHtml(
+      res,
+      r.status,
+      connectErrorHtml(
+        data.error === "oauth_denied"
+          ? "Authorization was cancelled. Start connecting again when you're ready."
+          : "We couldn't complete this connection. Please start connecting again.",
+      ),
+    );
   }
   sendBuffered(
     res,
