@@ -338,7 +338,7 @@ export function encodeDeliveryTarget(channel: string, threadTs?: string): string
   return threadTs ? `${channel}:${threadTs}` : channel;
 }
 
-async function slackUserIdFor(client: any, principalId: string): Promise<string> {
+export async function slackUserIdFor(client: any, principalId: string): Promise<string> {
   if (!principalId.includes("@")) return principalId;
   const res = (await client.users.lookupByEmail({ email: principalId })) as { user?: { id?: string } };
   const id = res?.user?.id;
