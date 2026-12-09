@@ -22,7 +22,6 @@ use core_foundation::url::CFURL;
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventType, CGMouseButton, EventField, ScrollEventUnit};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::{CGPoint, CGSize};
-use core_graphics::window::{copy_window_info, kCGWindowListOptionOnScreenOnly, kCGWindowNumber};
 use foreign_types::ForeignType;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSFont, NSFontDescriptorSymbolicTraits, NSRunningApplication, NSWorkspace};
 use objc2_core_graphics::{
@@ -901,17 +900,6 @@ pub(crate) fn restore_focused_window(window: &CFType) -> Result<(), Failure> {
     } else {
         Err(fail(ErrorCode::ActionFailed, format!("Restoring original focused window failed (AXError {status})")))
     }
-}
-
-fn on_current_space(win: u32) -> bool {
-    let Some(windows) = copy_window_info(kCGWindowListOptionOnScreenOnly, 0) else {
-        return false;
-    };
-    windows.iter().any(|item| {
-        let info = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*item as _) };
-        let key = unsafe { CFString::wrap_under_get_rule(kCGWindowNumber) };
-        info.find(key).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64()) == Some(i64::from(win))
-    })
 }
 
 struct Node {
@@ -1904,9 +1892,6 @@ impl Desk {
         }
         let (ax, w) = window(&app, selected)?;
         let win = window_id(&w);
-        if !on_current_space(win) {
-            return Err(fail(ErrorCode::NoWindow, "Window is not visible on the current Space; switch Spaces and observe again"));
-        }
         self.validate_window(&app)?;
         let already = match expect {
             Some(expect) => outcome::before(self.condition(&app, &expect.condition)?),
@@ -2029,7 +2014,7 @@ impl Desk {
         let snapshot = self.cache.get(&app.pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
         let (_, current) = window(app, snapshot.selected)?;
         let current_id = window_id(&current);
-        if !snapshot.matches_window(&current, current_id, frame(&current)) || !on_current_space(current_id) {
+        if !snapshot.matches_window(&current, current_id, frame(&current)) {
             return Err(fail(ErrorCode::BadIndex, "The window changed or moved; observe again before acting"));
         }
         Ok(())

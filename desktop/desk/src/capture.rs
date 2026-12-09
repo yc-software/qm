@@ -88,7 +88,10 @@ fn plan(content: &SCShareableContent, id: u32, above: &[u32], panels: &[u32], fr
     let windows = unsafe { content.windows() };
     let target = windows.iter().find(|w| unsafe { w.windowID() } == id).ok_or("The window is not available to capture.")?;
     if !unsafe { target.isOnScreen() } {
-        return Err("The window is not visible on the current Space; show it before capturing.".into());
+        tx.send(Ok(Part::Plan { area: frame, pieces: 1 })).map_err(|e| e.to_string())?;
+        let filter = unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), target) };
+        grab(&filter, frame, Rect { x: 0.0, y: 0.0, w: frame.w, h: frame.h }, tx.clone());
+        return Ok(());
     }
     let candidates: Vec<(u32, Rect)> = windows
         .iter()
