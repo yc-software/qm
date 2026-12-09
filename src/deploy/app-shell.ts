@@ -87,7 +87,7 @@ ${SHARE_CSS}
   ${SHARE_BUTTON}
   <button type="button" class="upd" id="upd">Updated &#8635; Reload</button>
   <button type="button" class="chat-btn" id="chat-toggle" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H8l-5 3V4a1 1 0 0 1 1-1Z"/></svg><span>Chat</span></button>
-  <button type="button" class="hide-btn" id="hide" title="Open app without bar" aria-label="Open app without bar">&#10005;</button>
+  <button type="button" class="hide-btn" id="hide" title="Hide bar (⌘⇧. to bring it back)" aria-label="Hide bar">&#10005;</button>
 </header>
 <main>
   <iframe id="app" src="${path}" title="${slug}"></iframe>
@@ -190,6 +190,27 @@ ${SHARE_JS}
     const done = () => { document.body.classList.add("bare"); chat.src = "about:blank"; };
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) done();
     else setTimeout(done, 260);
+  });
+  const unhide = () => {
+    if (!bare) return;
+    bare = false;
+    lastHref = null;
+    document.body.classList.remove("bare", "leaving");
+    chat.style.width = "";
+    chat.src = panel.classList.contains("open") ? chatUrl : chatUrl + "&themeOnly=1";
+    sync();
+  };
+  // Mod+Shift+. brings the bar back (or hides it), also while focus is inside the app.
+  const onKey = (event) => {
+    if (event.key !== "." && event.key !== ">") return;
+    if (!event.shiftKey || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+    event.preventDefault();
+    if (bare) unhide();
+    else hide.click();
+  };
+  window.addEventListener("keydown", onKey);
+  app.addEventListener("load", () => {
+    try { app.contentWindow.addEventListener("keydown", onKey); } catch {}
   });
 
   const defaultName = document.getElementById("name").textContent;
