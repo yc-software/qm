@@ -12,6 +12,7 @@ import {
 } from "../webhooks/webhook-store.ts";
 import {
   asOrgAdmin,
+  asScopeAdmin,
   personOrOwningBot,
   scopeAuthorizationClaims,
   type ActingClaims,
@@ -281,10 +282,7 @@ async function mayShare(
     );
   return (
     (await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId)) ||
-    asOrgAdmin(
-      type === "skill" ? { isOrgAdmin: (actorId) => app.administersScope(actorId, home.ownerScopeId) } : app,
-      capability,
-    )
+    (type === "skill" ? asScopeAdmin(app, capability, home.ownerScopeId) : asOrgAdmin(app, capability))
   );
 }
 

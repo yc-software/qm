@@ -292,11 +292,20 @@ export async function verifyBlobTransferCapability(
   return claims as BlobTransferClaims;
 }
 
+const actsAsAdmin = (actor: ActingClaims): boolean =>
+  actor.botActor !== true && (actor.scopeId === undefined || actor.personAuthority === true);
+
 export async function asOrgAdmin(
   admins: { isOrgAdmin?: (principalId: string) => Promise<boolean> },
   actor: ActingClaims,
 ): Promise<boolean> {
-  if (actor.botActor === true) return false;
-  if (actor.scopeId !== undefined && actor.personAuthority !== true) return false;
-  return (await admins.isOrgAdmin?.(actor.actorId)) === true;
+  return actsAsAdmin(actor) && (await admins.isOrgAdmin?.(actor.actorId)) === true;
+}
+
+export async function asScopeAdmin(
+  admins: { administersScope: (principalId: string, scope: ScopeId) => Promise<boolean> },
+  actor: ActingClaims,
+  scope: ScopeId,
+): Promise<boolean> {
+  return actsAsAdmin(actor) && admins.administersScope(actor.actorId, scope);
 }
