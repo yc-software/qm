@@ -846,13 +846,9 @@ export function createSessionMethods(
     },
 
     async editFileForViewer(tenant, id, principalId, input) {
-      const art = await deps.files.get(id);
-      if (!art || !(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) {
-        const seen =
-          art &&
-          (await fileArtifactForViewer(tenant, id, principalId, false, undefined, { artifact: async () => art }));
-        return seen ? "forbidden" : "not_found";
-      }
+      const art = await fileArtifactForViewer(tenant, id, principalId, false);
+      if (!art) return "not_found";
+      if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
       const edited =
         fileEtag(art) === input.ifMatch
           ? await deps.files.replaceContent(tenant, art, input.data, MAX_ATTACHMENT_BYTES, principalId)
