@@ -25,9 +25,9 @@ import type {
   StopScope,
   TurnOrigin,
 } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import { isSharedScope, isSystemActor } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
-import { sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
+import { isPrivateRoomSession, sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
 import { filterSessionsByParticipants } from "./session-participants.ts";
 import { openRuntime, parentRuntime } from "./subagent-runtime.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
@@ -239,17 +239,48 @@ function uniqueInternalPrincipals(principals: readonly Principal[]): Principal[]
 }
 
 export async function resolveInternalRoomAudience(
-  roomAudience: (
-    capability: CapabilityClaims,
-  ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>,
+  deps: {
+    roomAudience: (
+      capability: CapabilityClaims,
+    ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+    sessions: Pick<SessionStore, "get" | "participantsOf">;
+    authorizesAudienceScope?: (capability: CapabilityClaims, roomScope: ScopeId) => Promise<boolean>;
+    classifyPrincipal?: (id: string) => { type?: string };
+  },
   binding: {
+    session: Session;
+    scopeId: ScopeId;
     capability: CapabilityClaims;
     request: Pick<OrchestratorInput, "actor" | "conversation" | "surfaceOrigin">;
   },
-): Promise<{ members: Principal[]; inOwnPrivate: boolean; publicRoom: boolean } | null> {
+): Promise<{ members: Principal[]; inOwnPrivate: boolean; publicRoom: boolean; privateSidebar: boolean } | null> {
   if (binding.request.surfaceOrigin?.audience === "external") return null;
-  const live = await roomAudience(binding.capability);
-  if (!live.internalRoom) return null;
+  const [liveSession, live] = await Promise.all([
+    deps.sessions.get(binding.session.id),
+    deps.roomAudience(binding.capability),
+  ]);
+  if (!liveSession || liveSession.scopeId !== binding.scopeId || !live.internalRoom) return null;
+  if (
+    isSharedScope(liveSession.scopeId) &&
+    deps.authorizesAudienceScope &&
+    !(await deps.authorizesAudienceScope(binding.capability, liveSession.scopeId))
+  )
+    return null;
+  const root = liveSession.parentSessionId ? await sessionTreeRoot(deps.sessions, liveSession) : liveSession;
+  if (isSharedScope(liveSession.scopeId) && isPrivateRoomSession(root)) {
+    const [ownIds, rootIds] = await Promise.all([
+      deps.sessions.participantsOf(liveSession.id),
+      root.id !== liveSession.id ? deps.sessions.participantsOf(root.id) : Promise.resolve([]),
+    ]);
+    const people: Principal[] = [];
+    for (const id of [...ownIds, ...rootIds, binding.request.actor.id]) {
+      if (deps.classifyPrincipal && deps.classifyPrincipal(id).type !== "internal") return null;
+      people.push({ id, type: "internal" });
+    }
+    const members = uniqueInternalPrincipals(people);
+    if (!members.length) return null;
+    return { members, inOwnPrivate: false, publicRoom: false, privateSidebar: true };
+  }
   const combined = [
     ...live.members,
     ...binding.request.conversation.audience,
@@ -265,6 +296,7 @@ export async function resolveInternalRoomAudience(
       samePerson(members[0]!.id, binding.request.actor.id) &&
       selfReadAudience(binding.capability, binding.capability.actorId).inOwnPrivate,
     publicRoom: live.publicRoom === true,
+    privateSidebar: false,
   };
 }
 const READ_DEFAULT_LIMIT = 30;
@@ -450,6 +482,8 @@ export interface SessionSyscallDeps {
   roomAudience: (
     capability: CapabilityClaims,
   ) => Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  authorizesAudienceScope?: (capability: CapabilityClaims, roomScope: ScopeId) => Promise<boolean>;
+  classifyPrincipal?: (id: string) => { type?: string };
   visibleBotAsks?: (
     tenant: Tenant,
     actorId: string,
@@ -871,7 +905,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         return null;
       }
 
-      const liveAudience = () => resolveInternalRoomAudience(deps.roomAudience, binding);
+      const liveAudience = () => resolveInternalRoomAudience(deps, binding);
 
       async function allParticipantsPresent(sessionId: string, members: readonly Principal[]): Promise<boolean> {
         return hasAllPeople(

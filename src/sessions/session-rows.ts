@@ -22,12 +22,14 @@ export const SUBAGENT_THREAD_PREFIX = "agent:main:subagent:";
 export const NOT_SUBAGENT_THREAD_SQL = (s: string): string => `${s}.thread_ref NOT LIKE '${SUBAGENT_THREAD_PREFIX}%'`;
 export const SHARED_ROOM_SESSION_SQL = (s: string): string =>
   `(${s}.thread_ref NOT LIKE 'web:%' AND ${NOT_SUBAGENT_THREAD_SQL(s)} AND (${s}.surface IS NULL OR ${s}.surface NOT IN (${PRIVATE_ROOM_SURFACES.map((v) => `'${v}'`).join(", ")})))`;
-export function isSharedRoomSession(session: Pick<Session, "threadRef" | "surface">): boolean {
+export function isPrivateRoomSession(session: Pick<Session, "threadRef" | "surface">): boolean {
   return (
-    !session.threadRef.startsWith("web:") &&
-    !session.threadRef.startsWith(SUBAGENT_THREAD_PREFIX) &&
-    (session.surface === undefined || !PRIVATE_ROOM_SURFACE_SET.has(session.surface))
+    session.threadRef.startsWith("web:") ||
+    (session.surface !== undefined && PRIVATE_ROOM_SURFACE_SET.has(session.surface))
   );
+}
+export function isSharedRoomSession(session: Pick<Session, "threadRef" | "surface">): boolean {
+  return !isPrivateRoomSession(session) && !session.threadRef.startsWith(SUBAGENT_THREAD_PREFIX);
 }
 
 export function sessionVisibleTo(viewer: { botActor?: boolean }, session: Pick<Session, "botWork">): boolean {

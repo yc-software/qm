@@ -1952,6 +1952,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   ...input,
                   readOnly: strictReadOnly,
                   memoryNotebookOnly: notebookOnly,
+                  cancel: turnAbort.signal,
                 },
               })
             : undefined;

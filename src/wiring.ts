@@ -2191,6 +2191,7 @@ export function buildApp(
     maxAttempts,
     prepareRequest: prepareSessionRequest,
     roomAudience: (capability) => app.roomAudience(capability),
+    authorizesAudienceScope: (capability, roomScope) => app.authorizesAudienceScope(capability, roomScope),
     currentScopeMembers: (scope) => app.currentScopeMembers(scope),
     membershipControlsScope: (scope) => app.membershipControlsScope(scope),
     classifyPrincipal: (id) => identity.classify(id),
@@ -2208,6 +2209,8 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
+    authorizesAudienceScope: (capability, roomScope) => app.authorizesAudienceScope(capability, roomScope),
+    classifyPrincipal: (id) => identity.classify(id),
     visibleBotAsks: (tenant, actorId, asks, contextScope, audienceMemberIds, publicRoom) =>
       botExchange.visibleBotAskIds(tenant, actorId, asks, contextScope, audienceMemberIds, publicRoom),
     conversations: {

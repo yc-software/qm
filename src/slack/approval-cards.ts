@@ -25,6 +25,7 @@ export interface SlackApprovalMessage {
 
 const APPROVAL_BLOCK_PREFIX = "hilo_approval:";
 const INLINE_COMMAND_MAX = 1_800;
+const SECTION_TEXT_MAX = 2_900;
 const COMMAND_SECTIONS_MAX = 6;
 
 export function slackButton(b: CardButton): Record<string, unknown> {
@@ -127,7 +128,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     if (p.purpose) lines.push(`*Why:* ${escapeSlackText(clip(p.purpose, 400))}`);
     const flagLine = `*Flagged as:* ${clip(p.reason, 200)}`;
     const detailText = view && p.summaryDetail ? escapeSlackText(p.summaryDetail) : "";
-    const inlineDetail = Boolean(detailText) && [...lines, detailText, flagLine].join("\n").length <= 2900;
+    const inlineDetail = Boolean(detailText) && [...lines, detailText, flagLine].join("\n").length <= SECTION_TEXT_MAX;
     if (inlineDetail) lines.push(detailText);
     const detailSections = detailText && !inlineDetail ? slackSectionBlocks(detailText) : [];
     const argOverflow =
@@ -137,7 +138,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       !argOverflow &&
       !detailSections.length &&
       viewArgs.join("\n").length <= INLINE_COMMAND_MAX &&
-      [...lines, ...viewArgs, flagLine].join("\n").length <= 2900;
+      [...lines, ...viewArgs, flagLine].join("\n").length <= SECTION_TEXT_MAX;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
     const longCommand =
       p.kind !== "input" &&
@@ -162,7 +163,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     lines.push(flagLine);
     blocks.push({
       type: "section",
-      text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
+      text: { type: "mrkdwn", text: clip(lines.join("\n"), SECTION_TEXT_MAX) },
     });
     if (extraSections.length && shown) blocks.push(...extraSections);
     blocks.push({
