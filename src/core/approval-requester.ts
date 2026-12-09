@@ -56,7 +56,7 @@ async function recordDeclined(
   author: string,
   body: Record<string, unknown>,
   note: string,
-  wake?: (text: string) => boolean,
+  wake?: (text: string) => Promise<boolean>,
 ): Promise<void> {
   const writer = { sessionId: record.sessionId };
   await sessions.append(writer, {
@@ -73,7 +73,7 @@ async function recordDeclined(
   });
   if (record.kind === "input") return;
   const text = `${note}\nThe step: ${stepOf(record)}`;
-  if (wake?.(text)) return;
+  if (await wake?.(text)) return;
   await sessions.append(writer, { kind: "UserMessage", hidden: true, text });
 }
 

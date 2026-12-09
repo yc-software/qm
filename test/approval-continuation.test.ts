@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  APPROVAL_EXPIRED_SURFACE,
   APPROVAL_SURFACE,
   createApprovalContinuation,
   createExpiredApprovalWake,
@@ -65,16 +64,14 @@ test("only the card's own person can continue it", async () => {
   assert.equal(runs.length, 0);
 });
 
-test("an expired card wakes its session once with the note, and a card raised by that wake does not", async () => {
-  const { runs, done, expiredWake } = setup();
-  const card = { sessionId: "s1", command: "x", request: FIRE } as PendingApprovalRecord;
-  assert.equal(expiredWake("A1", card, "expired note"), true);
-  await done;
-  expiredWake("A1", card, "expired note");
-  assert.equal(expiredWake("A2", { ...card, request: { ...FIRE, surface: APPROVAL_EXPIRED_SURFACE } }, "n"), false);
-  await new Promise((resolve) => setImmediate(resolve));
+test("an expired card queues one wake in the person's own thread; a card raised by automation does not", async () => {
+  const { runs, expiredWake } = setup();
+  const person = { ...FIRE, surface: "slack", origin: { kind: "human" }, attachments: [{}] } as TurnRequest;
+  assert.equal(await expiredWake("A1", { sessionId: "s1", command: "x", request: person }, "expired note"), true);
+  assert.equal(await expiredWake("A2", { sessionId: "s1", command: "x", request: FIRE }, "expired note"), false);
   assert.deepEqual(
-    runs.map((run) => [run.surface, run.conversation.threadRef, run.text]),
-    [[APPROVAL_EXPIRED_SURFACE, "cron:c1:k1", "expired note"]],
+    runs.map((run) => [run.surface, run.conversation.threadRef, run.text, run.origin, run.idempotencyKey, run.async]),
+    [["slack", "cron:c1:k1", "expired note", { kind: "automation" }, "approval:A1:expired", true]],
   );
+  assert.equal(runs[0]?.attachments, undefined);
 });

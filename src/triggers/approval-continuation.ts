@@ -4,6 +4,7 @@ import { samePerson } from "../directory/person.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { runTrigger, type TriggerDeps } from "./run-trigger.ts";
+import { replayableTurn } from "../surfaces/approval-cards.ts";
 
 export const APPROVAL_SURFACE = "approval";
 
@@ -35,24 +36,22 @@ export function createApprovalContinuation(
   };
 }
 
-export const APPROVAL_EXPIRED_SURFACE = "approval_expired";
+export type ExpiredApprovalWake = (requestId: string, record: PendingApprovalRecord, note: string) => Promise<boolean>;
 
-export type ExpiredApprovalWake = (requestId: string, record: PendingApprovalRecord, note: string) => boolean;
-
-export function createExpiredApprovalWake(deps: TriggerDeps): ExpiredApprovalWake {
-  return (requestId, { request }, note) => {
-    if (!request || request.surface === APPROVAL_EXPIRED_SURFACE) return false;
-    const origin = request.origin?.kind === "automation" ? request.origin : undefined;
-    void runTrigger(deps, {
-      owner: request.actor.externalId,
-      ownerScopeId: conversationScope(request.conversation, request.actor.externalId),
-      input: note,
-      displayText: "Approval expired",
-      fireKey: `approval:${requestId}:expired`,
-      surface: APPROVAL_EXPIRED_SURFACE,
-      threadRef: request.conversation.threadRef,
-      ...(origin?.destination ? { destination: origin.destination } : {}),
-    }).catch(reportFailureAs("approval expiry wake", undefined, requestId));
-    return true;
+export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
+  return async (requestId, { request }, note) => {
+    if (!request || request.origin?.kind === "automation") return false;
+    const { attachments: _attachments, ...turn } = replayableTurn(request);
+    const woken = await deps
+      .run({
+        ...turn,
+        text: note,
+        displayText: "Approval expired",
+        origin: { kind: "automation" },
+        idempotencyKey: `approval:${requestId}:expired`,
+        async: true,
+      })
+      .catch(reportFailureAs("approval expiry wake", null, requestId));
+    return woken !== null && woken.status !== "refused";
   };
 }

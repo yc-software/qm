@@ -208,7 +208,7 @@ test("an expired approval deletes its posted card and wakes the agent with the e
   const appended: Array<{ kind: string }> = [];
   const sessions = { append: async (_w: unknown, item: { kind: string }) => appended.push(item) as never };
   const wakes: Array<[string, string]> = [];
-  const wake = (id: string, _record: PendingApprovalRecord, note: string) => wakes.push([id, note]) > 0;
+  const wake = async (id: string, _record: PendingApprovalRecord, note: string) => wakes.push([id, note]) > 0;
   await expireStaleApprovals(
     { approvals, sessions, audit: { record: () => {} }, deliveries, wake },
     ambientTenant(),
