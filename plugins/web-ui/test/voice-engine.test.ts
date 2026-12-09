@@ -164,10 +164,10 @@ test("dictation records a format the server takes and returns its text or its ow
 test("dictation explains a blocked microphone", async (t) => {
   const { env } = await setup(t, () => undefined, new DOMException("denied", "NotAllowedError"));
   const { createDictation } = await env.vite.ssrLoadModule("/src/voice/dictation.ts");
-  const { MICROPHONE_DENIED } = await env.vite.ssrLoadModule("/src/voice/audio.ts");
   const dictation = createDictation({ onChange: () => {} });
   await dictation.start();
-  assert.deepEqual(dictation.state, { phase: "error", message: MICROPHONE_DENIED });
+  assert.equal(dictation.state.phase, "error");
+  assert.match(dictation.state.message, /Allow the microphone/);
 });
 
 test("a voice call hands a spoken request to the open conversation and speaks the result", async (t) => {

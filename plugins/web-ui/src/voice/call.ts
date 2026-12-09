@@ -18,9 +18,9 @@ import { errMessage } from "../../../chassis/src/errors.ts";
 import { meterStream, microphoneSupported, openMicrophone, stopStream, type LevelMeter } from "./audio.ts";
 import { GREETING, RESUMED, VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
 
-export type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
+type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
-export interface VoiceOption {
+interface VoiceOption {
   id: string;
   name: string;
   description: string;

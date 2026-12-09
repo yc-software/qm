@@ -1,6 +1,6 @@
 import { errMessage } from "../../../chassis/src/errors.ts";
 
-export const MICROPHONE_DENIED =
+const MICROPHONE_DENIED =
   "Microphone access is off for QM. Allow the microphone for QM in your browser or system settings to use dictation or voice.";
 
 export function microphoneSupported(): boolean {

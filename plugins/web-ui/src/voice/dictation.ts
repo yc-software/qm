@@ -2,7 +2,7 @@ import { api, ApiError } from "../core-bridge.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import { meterStream, microphoneSupported, openMicrophone, stopStream, type LevelMeter } from "./audio.ts";
 
-export type DictationState =
+type DictationState =
   | { phase: "idle" }
   | { phase: "requesting" }
   | { phase: "recording"; startedAt: number }
