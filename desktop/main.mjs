@@ -249,7 +249,10 @@ async function showInstance(url) {
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
     if (permission === "media" && audioOnly && trusted(details.requestingUrl))
-      return void microphone().then(callback, () => callback(false));
+      return void microphone().then(callback, (error) => {
+        console.error("QM desktop microphone denied: permission request failed", error);
+        callback(false);
+      });
     callback(allowed(permission, details.requestingUrl));
   });
   session.setPermissionCheckHandler(

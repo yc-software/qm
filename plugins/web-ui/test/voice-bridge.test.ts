@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { VOICE_PROMPTS as P } from "../../../src/voice/voice.ts";
+import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
 import { VoiceBridge, clipTokens, voiceBriefing, voiceRequest, voiceResult } from "../src/voice/bridge.ts";
 
 const heard = (text: string, start: number, end: number) => ({
@@ -45,6 +45,13 @@ test("a delegation goes ahead after the settle delay", () => {
   assert.deepEqual(bridge.receive(delegated("d1", 2000), 1), []);
   assert.deepEqual(bridge.tick(1.2), []);
   assert.deepEqual(bridge.tick(1.4), [submit(request("Summarize today"), "d1")]);
+});
+
+test("a long request keeps its first words", () => {
+  const bridge = new VoiceBridge(P);
+  for (let i = 0; i < 500; i++) bridge.receive(heard(` w${i}`, i * 10, i * 10 + 10), 0);
+  const [action] = bridge.receive(delegated("d1", 5000), 1);
+  assert.ok(action?.text.startsWith(P.request + "w0 w1 "));
 });
 
 test("wire numbers parsed from JSON are accepted", () => {

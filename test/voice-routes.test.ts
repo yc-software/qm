@@ -14,7 +14,8 @@ import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
-import { LIVE_VOICES, VOICE_PROMPTS } from "../src/voice/voice.ts";
+import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;

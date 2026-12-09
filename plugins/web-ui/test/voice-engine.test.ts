@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { browserEnv } from "./browser-env.ts";
-import { VOICE_PROMPTS as P } from "../../../src/voice/voice.ts";
+import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
 
 type Handler = (url: URL, init: RequestInit | undefined) => Response | undefined;
 

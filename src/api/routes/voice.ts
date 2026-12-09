@@ -19,9 +19,9 @@ import {
   LIVE_VOICES,
   liveVoiceName,
   transcribe,
-  VOICE_PROMPTS,
   VoiceProviderError,
 } from "../../voice/voice.ts";
+import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 

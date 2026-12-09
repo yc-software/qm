@@ -26,7 +26,8 @@ import {
   stopStream,
   type LevelMeter,
 } from "./audio.ts";
-import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent, type VoicePrompts } from "./bridge.ts";
+import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
+import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -350,8 +351,9 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         flush();
       } else if (!remark) await submit(text, delegation, current);
     } catch (error) {
-      if (!isCurrent(current) || remark) return;
+      if (!isCurrent(current)) return;
       reportHandledError("web:voice_steer", error);
+      if (remark) return;
       voice.unconfirmed(delegation);
       flush();
     }
@@ -436,8 +438,10 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     if (event.type === "session.started") return started();
     if (event.type === "error") {
       const detail = event.error as { client_event_id?: unknown } | null | undefined;
-      if (typeof detail?.client_event_id !== "string")
+      if (typeof detail?.client_event_id !== "string") {
+        reportHandledError("web:voice_error", new Error(JSON.stringify(event.error)));
         return fail("Voice reported an error. Check QM before retrying a task.");
+      }
       reportHandledError("web:voice_update_rejected", new Error(JSON.stringify(event.error)));
       return;
     }

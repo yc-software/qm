@@ -1,4 +1,5 @@
 import { lexer, type Token, type Tokens } from "marked";
+import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 
 export type VoiceAction =
   | { kind: "submit"; text: string; delegation: string | null }
@@ -21,44 +22,11 @@ interface Said {
   start: number;
 }
 
-interface SpeakerLines {
-  user: string;
-  voice: string;
-}
-
-export interface VoicePrompts {
-  request: string;
-  remark: string;
-  exchange: string;
-  exchangeLine: SpeakerLines;
-  spokenNote: string;
-  greeting: string;
-  resumed: string;
-  started: string;
-  steered: string;
-  unconfirmed: string;
-  approval: string;
-  remarkSent: string;
-  lostWords: string;
-  progress: string;
-  noRequest: string;
-  alreadyAdded: string;
-  alreadyWorking: string;
-  failed: string;
-  noReason: string;
-  noReply: string;
-  link: string;
-  clipped: string;
-  briefing: string;
-  briefingLine: SpeakerLines;
-  briefingCut: string;
-  briefingWorking: string;
-}
-
 const SETTLE_SECONDS = 0.35;
 const REMARK_SECONDS = 3.5;
 const APPEND_TOKENS = 400;
-const BRIEFING_TOKENS = 8192;
+const BRIEFING_TOKENS_BILLED_ON_EVERY_SPOKEN_RESPONSE = 1500;
+const BRIEFING_MESSAGE_TOKENS = 150;
 
 function fill(template: string, slot: string, value: string): string {
   return template.replaceAll(`{${slot}}`, () => value);
@@ -120,16 +88,16 @@ export class VoiceBridge {
         if (typeof text !== "string" || !text.trim()) return [];
         const start = wireNumber(event.start_ms) ?? this.heard.at(-1)?.end ?? 0;
         const end = Math.max(wireNumber(event.end_ms) ?? start + 1, start);
+        this.prune();
         this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false });
-        if (this.heard.length > 400) this.heard.splice(0, this.heard.length - 400);
         if (this.waiting && end >= this.waiting.offset) return this.release();
         return [];
       }
       case "session.output_transcript.delta": {
         const text = event.delta;
         if (typeof text !== "string" || !this.heard.length) return [];
+        this.prune();
         this.said.push({ text, start: wireNumber(event.start_ms) ?? this.heard.at(-1)?.end ?? 0 });
-        if (this.said.length > 200) this.said.splice(0, this.said.length - 200);
         return [];
       }
       case "session.delegation.created": {
@@ -232,6 +200,16 @@ export class VoiceBridge {
     return text;
   }
 
+  private prune(): void {
+    const consumed = this.consumed;
+    this.heard = this.heard.filter(
+      (fragment, index, all) =>
+        index === all.length - 1 ||
+        (!fragment.sent && (fragment.end > consumed || (fragment.busy && !fragment.handled))),
+    );
+    this.said = this.said.filter((said) => said.start > consumed);
+  }
+
   private unsentWhileBusy(): Heard[] {
     return this.heard.filter((fragment) => fragment.busy && !fragment.sent && !fragment.handled);
   }
@@ -315,16 +293,17 @@ export function voiceBriefing(
   working: boolean,
 ): string | null {
   const lines: string[] = [];
-  let budget = BRIEFING_TOKENS;
+  let budget = BRIEFING_TOKENS_BILLED_ON_EVERY_SPOKEN_RESPONSE;
   for (const message of messages.toReversed()) {
     const text = collapseWhitespace(message.text);
     if (!text) continue;
-    const line = fill(message.user ? prompts.briefingLine.user : prompts.briefingLine.voice, "text", text);
+    const line = fill(
+      message.user ? prompts.briefingLine.user : prompts.briefingLine.voice,
+      "text",
+      clipTokens(text, BRIEFING_MESSAGE_TOKENS, prompts.briefingCut),
+    );
     const cost = tokenCount(line);
-    if (cost > budget) {
-      if (!lines.length) lines.push(clipTokens(line, budget, prompts.briefingCut));
-      break;
-    }
+    if (cost > budget) break;
     lines.unshift(line);
     budget -= cost;
   }
