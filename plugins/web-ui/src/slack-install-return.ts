@@ -1,3 +1,7 @@
+import { html, nothing } from "lit";
+import { Check } from "lucide";
+import { icon } from "./icons";
+
 const SLACK_ERRORS: Record<string, string> = {
   slack_install_cancelled:
     "The install was cancelled in Slack. Choose Add to Slack in your QM conversation when you're ready.",
@@ -21,4 +25,12 @@ export function takeSlackInstallReturn(): SlackInstallReturn | null {
   return failure
     ? { tone: "err", message: SLACK_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.` }
     : { tone: "ok", message: "Connected to Slack. You can return to your QM conversation." };
+}
+
+export function slackInstallReturnNotice(r: SlackInstallReturn | null) {
+  if (!r) return nothing;
+  if (r.tone === "err") return html`<div class="form-error" role="alert" id="slack-install-return">${r.message}</div>`;
+  return html`<div class="success-notice" role="status" id="slack-install-return">
+    <span class="success-mark" aria-hidden="true">${icon(Check, 12)}</span><span>${r.message}</span>
+  </div>`;
 }

@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
-import { takeSlackInstallReturn } from "./slack-install-return";
+import { slackInstallReturnNotice, takeSlackInstallReturn, type SlackInstallReturn } from "./slack-install-return";
 
 interface PersonaSlackStatus {
   status: "unconnected" | "pending_install" | "connected";
@@ -26,6 +26,7 @@ interface PersonaSlackUiState {
   showManual: boolean;
   error: string;
   notice: string | TemplateResult;
+  installReturn: SlackInstallReturn | null;
 }
 
 let state: PersonaSlackUiState | null = null;
@@ -47,10 +48,8 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
     showManual: false,
     error: "",
     notice: "",
+    installReturn: takeSlackInstallReturn(),
   };
-  const installReturn = takeSlackInstallReturn();
-  if (installReturn?.tone === "ok") state.notice = installReturn.message;
-  else if (installReturn) state.error = installReturn.message;
   redraw();
   try {
     const status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`);
@@ -313,6 +312,7 @@ export function personaSlackSection(
           : nothing
       }
     </div>
+    ${slackInstallReturnNotice(current.installReturn)}
     ${current.notice ? html`<div class="action-notice" role="status">${current.notice}</div>` : nothing}
     ${current.error ? html`<div class="form-error" role="alert">${current.error}</div>` : nothing} ${bodyTpl()}
   </section>`;

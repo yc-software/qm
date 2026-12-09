@@ -6,7 +6,7 @@ import { putSetting } from "./setting-state.ts";
 import { reviewChange } from "./setting-controls.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { slackMark } from "../slack-mark.ts";
-import type { SlackInstallReturn } from "../slack-install-return.ts";
+import { slackInstallReturnNotice } from "../slack-install-return.ts";
 import { connectorLogo } from "../connector-logo.ts";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -286,11 +286,6 @@ function connectorsCard() {
     </div>
   </section>`;
 }
-function installReturnNotice(r: SlackInstallReturn | null) {
-  if (!r) return nothing;
-  if (r.tone === "err") return html`<div class="form-error" role="alert" id="slack-install-return">${r.message}</div>`;
-  return html`<div class="action-notice" role="status" id="slack-install-return">${r.message}</div>`;
-}
 function installationCard() {
   const s = installation,
     d = s.data;
@@ -299,7 +294,7 @@ function installationCard() {
       <h2>Workspace</h2>
     </div>
     <div class="body">
-      ${installReturnNotice(s.installReturn)}
+      ${slackInstallReturnNotice(s.installReturn)}
       <div class="slack-connection">
         <div class="slack-connection-info">
           <h3 id="slack-installation-state">${installationTitle(d)}</h3>

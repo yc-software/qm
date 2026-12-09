@@ -5845,6 +5845,30 @@ a.connector-widget:focus-visible {
 .action-notice > .btn {
   flex: none;
 }
+.success-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  color: var(--success);
+  font-size: var(--font-13);
+  font-weight: 500;
+}
+.success-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--success);
+  color: var(--background);
+}
+.success-mark > svg {
+  stroke-width: 3;
+}
 .project-list {
   width: min(960px, 100%);
   margin: 0 auto;
