@@ -38,7 +38,7 @@ import type {
   Principal,
   ScopeId,
 } from "../types.ts";
-import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
+import { isRecallRoom, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
@@ -1043,7 +1043,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
           if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
           for (const fact of result.facts)
-            for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
+            for (const source of fact.sources) if (isRecallRoom(source)) deps.context.shownRoomSources.add(source);
           return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
         }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);

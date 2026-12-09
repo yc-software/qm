@@ -6,7 +6,7 @@ import type { DirectoryStore, MemberRecallRoom } from "./directory-store.ts";
 import { canonicalPerson, rosterIds } from "./person.ts";
 
 interface MemberRecallRow {
-  kind: "channel" | "group";
+  kind: "channel" | "group" | "persona";
   ref: string;
   label: string;
   container: string | null;
@@ -155,6 +155,10 @@ FROM (
         AND cs.container = g.group_id
         AND cs.kind = 'dm'
     )
+  UNION ALL
+  SELECT 'persona', 'persona:' || b.id, b.id, b.name, NULL
+  FROM unnest($6::text[], $7::text[]) AS b(id, name)
+  WHERE NOT (SELECT value FROM blocked)
 ) rooms
 WHERE NOT EXISTS (
   SELECT 1 FROM sharing_postures sp
@@ -189,6 +193,8 @@ function buildMemberRecallRooms(rows: readonly MemberRecallRow[]): Map<ScopeId, 
       if (!container.trim() || isSlackDmContainer(container)) continue;
       const scope = scopeId("channel", container);
       rooms.set(scope, { label: name ? `#${name}` : scope, container });
+    } else if (row.kind === "persona") {
+      rooms.set(scopeId("persona", ref), { label: name || scopeId("persona", ref) });
     } else if (row.kind === "group") {
       const container = row.container ?? undefined;
       if (container !== undefined && (!container.trim() || isSlackDmContainer(container))) continue;
@@ -204,7 +210,7 @@ export function createMemberRecallRooms(deps: {
   orgId: string;
 }): NonNullable<DirectoryStore["memberRecallRooms"]> {
   const { pg, orgId } = deps;
-  return async function memberRecallRooms(tenant, actorId, sessionId, isActiveMember) {
+  return async function memberRecallRooms(tenant, actorId, sessionId, isActiveMember, readableBots = []) {
     if (sessionId !== undefined && !sessionId.trim()) return new Map();
     const rawActor = actorId.trim();
     if (!memberRecallActorActive(rawActor, isActiveMember)) return new Map();
@@ -218,6 +224,8 @@ export function createMemberRecallRooms(deps: {
         aliases,
         personalScope(rawActor),
         sessionId ?? null,
+        readableBots.map((bot) => bot.id),
+        readableBots.map((bot) => bot.name),
       ])) as unknown as MemberRecallRow[];
     return buildMemberRecallRooms(rows);
   };

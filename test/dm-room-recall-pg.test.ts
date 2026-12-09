@@ -187,6 +187,20 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     INSERT INTO session_shares(id,json) VALUES ('tok-s','{"token":"tok-s","sessionId":"s-shared","audience":"internal"}'::jsonb);
   `);
 
+  let readable = true;
+  const personas = { summaries: async () => (readable ? [{ id: "ops", name: "Ops", description: "" }] : []) };
+  await f.seed(
+    `INSERT INTO memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES ('${ALICE_PERSONAL}','FROM_OPS yard decision','ordinary',ARRAY['persona:ops'],false,${AT},${AT})`,
+  );
+  const botDm = (await f.runTurn(f.pgMemory, "yard", { personas })).ctx;
+  assert.match((await botDm.readMemory("persona:ops")) ?? "", /CPERS_PERSONA_NOTE/);
+  assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+  const shared = (await f.runTurn(f.pgMemory, "yard", { personas }, { sid: "s-shared" })).ctx;
+  assert.equal(await shared.readMemory("persona:ops"), null);
+  readable = false;
+  assert.equal(await botDm.readMemory("persona:ops"), null);
+  assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+
   const t1 = await f.runTurn(routed, "yard");
   const dm = t1.ctx;
   assert.deepEqual(dm.memoryAccess?.read, [ALICE_PERSONAL, ORG_SCOPE]);
