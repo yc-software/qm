@@ -43,6 +43,15 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.side-chat-panel:focus {
+  outline: none;
+}
+.side-chat-panel:not(.maximized) > .side-chat-conversation {
+  align-self: start;
+}
+.side-chat-panel.waiting :is(.assistant-row.streaming, .live-work-status, .chat-bottom-dock) {
+  display: none;
+}
 .side-chat-header {
   position: absolute;
   top: 8px;
@@ -52,6 +61,12 @@
   justify-content: flex-end;
   gap: 2px;
   padding: 0;
+  transition: opacity 160ms ease-out;
+}
+@media (hover: hover) {
+  .side-chat-panel.waiting:not(:hover) > .side-chat-header:not(:focus-within) {
+    opacity: 0;
+  }
 }
 .side-chat-marker,
 .side-chat-discuss {
@@ -337,7 +352,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .side-chat-panel {
+  .side-chat-panel,
+  .side-chat-header {
     animation: none;
     transition: none;
   }
@@ -513,6 +529,9 @@
 }
 .side-chat-markers.dense .side-chat-working {
   padding-inline: 12px;
+}
+.side-chat-markers .side-chat-panel > .side-chat-working {
+  padding: 8px 16px 16px;
 }
 
 .chat-scroll:has(> .message-stack.with-side-chats) ~ .chat-bottom-dock > .scroll-bottom-btn {
