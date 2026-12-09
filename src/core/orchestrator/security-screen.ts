@@ -116,7 +116,10 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
     const screener = deps.securityScreener;
     const model = deps.agent.screenSecurity;
     const observe = context.mode === "observe";
-    if (!screener && !model) return observe ? { decision: "auto" } : undefined;
+    if (!screener && !model) {
+      if (!observe) return undefined;
+      return context.awaitObserve ? unscreenedVerdict() : { decision: "auto" };
+    }
     const timeoutMs = deps.securityScreenTimeoutMs ?? DEFAULT_SECURITY_SCREEN_TIMEOUT_MS;
     const hook = context.hook ?? "user_input";
     let request: { origin: string; text: string; truncated: boolean } | undefined;
@@ -408,17 +411,18 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
     const { screenPayloads, hasUnscreenableAttachment } = await buildInboundScreen({ ...turn, screenInbound: true });
     inputUnscreened = !screenPayloads || hasUnscreenableAttachment;
   } else if (screenInbound && !enforceScreen) {
-    void buildInboundScreen(turn)
-      .then(async ({ screenPayloads, hasUnscreenableAttachment }) => {
-        if (hasUnscreenableAttachment || !screenPayloads?.length) return;
-        const verdict = await screenChunks(
-          screenPayloads,
-          classifyAs({ hook: "user_input", surface: input.surface, awaitObserve: true }),
-          { batch: 4 },
-        );
-        if (cleanVerdict(verdict)) observedClean = true;
-      })
-      .catch(swallowAs("orchestrator: observed inbound screen", undefined));
+    if (deps.securityScreener || deps.agent.screenSecurity)
+      void buildInboundScreen(turn)
+        .then(async ({ screenPayloads, hasUnscreenableAttachment }) => {
+          if (!screenPayloads?.length) return;
+          const verdict = await screenChunks(
+            screenPayloads,
+            classifyAs({ hook: "user_input", surface: input.surface, awaitObserve: true }),
+            { batch: 4 },
+          );
+          if (!hasUnscreenableAttachment && cleanVerdict(verdict)) observedClean = true;
+        })
+        .catch(swallowAs("orchestrator: observed inbound screen", undefined));
   } else if (screenInbound) {
     const { hasUnscreenableAttachment, screenedAttachments, externalPromptData, screenPayloads } =
       await buildInboundScreen(turn);

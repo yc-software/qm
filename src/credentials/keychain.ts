@@ -19,6 +19,7 @@ import { credentialInjectionError, type CredentialInjection } from "./credential
 import { claimThenBind } from "../tenants/claim.ts";
 import { personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
+import { singleLine } from "../util/text.ts";
 
 export const COMPOSIO_ENV_KEY = "COMPOSIO_API_KEY";
 
@@ -1853,8 +1854,6 @@ export function connectorLine(
   };
 }
 
-const singleLine = (value: string): string => value.replaceAll("\r", " ").replaceAll("\n", " ").trim();
-
 export function visibleCredentialLabel(c: KeychainCredentialMeta): string | undefined {
   if (c.kind === "broker" || c.managed === "connector" || isBackendCredential(c)) return undefined;
   const service = singleLine(c.service);
@@ -2001,8 +2000,16 @@ export function renderKeychainManifest(
     else if (connector && line.expired && !handleNames.has(connector)) add(ownerId, `- ${credentialLineText(line)}`);
   }
   for (const entry of execution)
-    if (!entry.credentialId || !rows.has(entry.credentialId))
-      add(entry.ownerId, `- \`${entry.handle}\` — ${entry.description}`);
+    if (!entry.credentialId || !rows.has(entry.credentialId)) {
+      const desc = singleLine(entry.description);
+      add(
+        entry.ownerId,
+        `- \`${entry.handle}\` — ${entry.description}`,
+        entry.credentialId && desc && !samePerson(entry.ownerId, "Organization")
+          ? { id: entry.credentialId, ownerId: entry.ownerId, label: desc }
+          : undefined,
+      );
+    }
   const lines = [
     "## Credentials",
     "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",

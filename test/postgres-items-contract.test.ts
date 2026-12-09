@@ -323,6 +323,10 @@ test(
         text: "pre",
         body: {
           name: "Pre Speaker",
+          environmentLabels: {
+            speakers: [{ id: "U_JOIN", name: "Joined Speaker" }],
+            credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
+          },
           screenedLabels: { speakers: [{ id: "U_PRE", name: "Pre Speaker" }], credentials: [] },
           environment: 'Added to "Credentials › Alice":\n- `env:1` — old',
         },
@@ -364,6 +368,17 @@ test(
         new globalThis.URL("../db/migrations/0038-clear-untracked-environment-deltas.sql", import.meta.url),
         "utf8",
       );
+      const guardEnd = sql.indexOf("END $$;") + "END $$;".length;
+      const autocommit = await raw.connect();
+      try {
+        await autocommit.query("SET LOCAL qm.migration_0038 = 'on'");
+        await assert.rejects(
+          autocommit.query(sql.slice(sql.indexOf("DO $$"), guardEnd)),
+          /migration 0038 must run inside a transaction/,
+        );
+      } finally {
+        autocommit.release();
+      }
       const concurrent = await raw.connect();
       const client = await raw.connect();
       try {
@@ -382,7 +397,13 @@ test(
       }
       const items = await store.getItems(session.id);
       const compacted = items.find((i) => i.seq === compaction.seq);
-      assert.deepEqual(compacted?.body.environmentLabels, { speakers: [{ id: "U_PRE", name: "Pre Speaker" }] });
+      assert.deepEqual(compacted?.body.environmentLabels, {
+        speakers: [
+          { id: "U_JOIN", name: "Joined Speaker" },
+          { id: "U_PRE", name: "Pre Speaker" },
+        ],
+        credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
+      });
       assert.equal(compacted?.body.screenedLabels, undefined);
       assert.equal(compacted?.body.lastUserAt, pre.createdAt);
       assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");

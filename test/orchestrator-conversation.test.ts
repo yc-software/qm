@@ -1063,6 +1063,56 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   assert.equal((await turn("ch:hard:ask-flag", 0)).status, "ok");
   assert.equal((await turn("ch:hard:ask-flag", 1)).status, "pending_approval");
 
+  const u2028Members = [
+    { externalId: "UR1", displayName: "Bob" },
+    { externalId: "UR0", displayName: "Alice\u2028x" },
+  ];
+  assert.equal((await turn("ch:hard:u2028", 1, u2028Members)).status, "ok");
+  const u2028Cred = await grantCred("FLAGGED_U2028");
+  assert.equal((await turn("ch:hard:u2028", 1, u2028Members)).status, "ok");
+  assert.equal(await keychain!.revokeGrant("UR0", u2028Cred.grant.id), true);
+  assert.equal((await turn("ch:hard:u2028", 0, u2028Members)).status, "pending_approval");
+
+  const compRecentSess = (await sessions.getByThread("ch:hard:u2028"))!;
+  const staleWindow = forModelContext((await sessions.getContextWindow(compRecentSess.id)).items);
+  await sessions.append(
+    { sessionId: compRecentSess.id },
+    {
+      kind: "ContextCompaction",
+      throughSeq: staleWindow.at(-1)!.seq,
+      text: "prior concurrent summary",
+      body: {
+        environmentLabels: { speakers: [{ id: "U_CONC", name: "Concurrent Speaker" }] },
+        lastUserAt: 1_900_000_000_000,
+      },
+    },
+  );
+  const failingCompaction = createCompaction({
+    sessions,
+    errors: { record() {} },
+    config: { getCompactionSettingsDurable: async () => ({ keepPercent: 1, historyBudgetTokens: 1 }) },
+    agent: {
+      compactHistory: async () => {
+        throw new Error("summary unavailable");
+      },
+    },
+  } as never);
+  const recentCompacted = await failingCompaction.compactContextIfNeeded({
+    tenant,
+    session: compRecentSess,
+    writer: { sessionId: compRecentSess.id },
+    visibleHistory: staleWindow,
+    scopeId: scope,
+    actorId: "UR0",
+  });
+  const recentCompRow = recentCompacted.find((i) => i.kind === "ContextCompaction");
+  assert.equal(recentCompRow?.body.lastUserAt, 1_900_000_000_000);
+  assert.ok(
+    (recentCompRow?.body.environmentLabels as { speakers?: Array<{ name: string }> } | undefined)?.speakers?.some(
+      (s) => s.name === "Concurrent Speaker",
+    ),
+  );
+
   const obsScreened: string[] = [];
   const obsApp = freshApp(
     { securityScreen: "observe", securityPosture: "auto" },
@@ -1082,18 +1132,50 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
     mode: "standing",
     purpose: "obs",
   });
-  const obsTurn = () =>
+  const obsTurn = (threadRef: string, attachments?: TurnRequest["attachments"]) =>
     obsApp.app.turn({
       surface: "slack",
       actor: audience[1]!,
-      conversation: { kind: "channel", threadRef: "ch:hard:obs", channelRef: "C-obs", audience },
+      conversation: { kind: "channel", threadRef, channelRef: "C-obs", audience },
       text: "!sysprompt",
+      ...(attachments ? { attachments } : {}),
     });
-  assert.equal((await obsTurn()).status, "ok");
+  const obsFirst = await obsTurn("ch:hard:obs");
+  assert.equal(obsFirst.status, "ok");
   assert.ok(obsScreened.join().includes("obs_svc"));
+  assert.ok(
+    (await obsApp.sessions.screeningState(tenant, obsFirst.sessionId!, true)).screened?.credentials?.some(
+      (c) => c.label === "obs_svc",
+    ),
+  );
   obsScreened.length = 0;
-  assert.equal((await obsTurn()).status, "ok");
+  assert.equal((await obsTurn("ch:hard:obs")).status, "ok");
   assert.ok(!obsScreened.join().includes("obs_svc"));
+
+  obsScreened.length = 0;
+  const obsAtt = await obsTurn("ch:hard:obs-att", [
+    { name: "photo.png", mimetype: "image/png", sizeBytes: 4, blobId: "missing" },
+  ]);
+  assert.equal(obsAtt.status, "ok");
+  assert.ok(obsScreened.join().includes("obs_svc"));
+  assert.equal((await obsApp.sessions.screeningState(tenant, obsAtt.sessionId!, true)).screened, undefined);
+
+  const noScreenerObs = freshApp({
+    securityScreen: "observe",
+    securityPosture: "auto",
+    securityScreenClassifier: "proxy",
+  });
+  const noScreenerRes = await noScreenerObs.app.turn({
+    surface: "slack",
+    actor: audience[1]!,
+    conversation: { kind: "channel", threadRef: "ch:hard:obs-none", channelRef: "C-obs-none", audience },
+    text: "!sysprompt",
+  });
+  assert.equal(noScreenerRes.status, "ok");
+  assert.equal(
+    (await noScreenerObs.sessions.screeningState(tenant, noScreenerRes.sessionId!, true)).screened,
+    undefined,
+  );
 });
 
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {

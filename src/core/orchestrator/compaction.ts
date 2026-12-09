@@ -235,6 +235,10 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     );
     const dropped = [...(prior ? [prior] : []), ...rest.slice(0, start)];
     const throughSeq = Math.max(boundary, compactionThroughSeq(dropped));
+    const carriedItems = [
+      ...dropped,
+      ...window.items.filter((item) => item.kind === "ContextCompaction" || item.seq <= throughSeq),
+    ];
     input.cancel?.throwIfAborted();
     const summary = await writeCompaction({
       ...input,
@@ -243,7 +247,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
         throughSeq,
         mode: "recent",
         ...(savedSummary ? { savedSummary } : {}),
-        ...compactionScreeningCarry(dropped),
+        ...compactionScreeningCarry(carriedItems),
       },
     });
     return [summary, ...recent];

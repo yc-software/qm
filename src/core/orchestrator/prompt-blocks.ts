@@ -19,9 +19,8 @@ import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import type { AskResolutionNotice, KeychainManifestEntry } from "../../credentials/keychain.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
-import { parsePromptLines, type LabeledLine } from "./prompt-snapshot.ts";
-
-const singleLine = (value: string): string => value.replaceAll("\r", " ").replaceAll("\n", " ").trim();
+import { singleLine } from "../../util/text.ts";
+import type { LabeledLine } from "./prompt-snapshot.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
   `${singleLine(m.displayName)} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
@@ -160,6 +159,38 @@ export function peopleToScreen(
 const ROSTER_SECTION = "Who's in this conversation";
 const CREDENTIALS_SECTION = "Credentials";
 
+function createEnvironmentLabelsCollector() {
+  const speakersByKey = new Map<string, { id: string; name: string }>();
+  const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
+  return {
+    addSpeaker(id: unknown, name: unknown): void {
+      const trimmedId = typeof id === "string" ? id.trim() : "";
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (!trimmedId || !trimmedName || isSystemActor(trimmedId) || samePerson(trimmedId, "Organization")) return;
+      const key = pairKey(personKey(trimmedId), trimmedName);
+      if (!speakersByKey.has(key)) speakersByKey.set(key, { id: trimmedId, name: trimmedName });
+    },
+    addCredential(id: unknown, ownerId: unknown, label: unknown): void {
+      const trimmedId = typeof id === "string" ? id.trim() : "";
+      const trimmedOwner = typeof ownerId === "string" ? ownerId.trim() : "";
+      const trimmedLabel = typeof label === "string" ? label.trim() : "";
+      if (!trimmedId || !trimmedOwner || !trimmedLabel) return;
+      const key = pairKey(trimmedId, trimmedLabel);
+      if (!credsByKey.has(key)) credsByKey.set(key, { id: trimmedId, ownerId: trimmedOwner, label: trimmedLabel });
+    },
+    build(): EnvironmentLabels | undefined {
+      const speakers = [...speakersByKey.values()].sort(
+        (a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name),
+      );
+      const credentials = [...credsByKey.values()].sort(
+        (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
+      );
+      if (!speakers.length && !credentials.length) return undefined;
+      return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
+    },
+  };
+}
+
 export function environmentLabelsForTurn(input: {
   promptDeltaAdded: readonly LabeledLine[];
   rosterMembers?: readonly DirectoryMember[];
@@ -167,46 +198,34 @@ export function environmentLabelsForTurn(input: {
   askNotice?: AskResolutionNotice;
   membershipSpeakers?: ReadonlyArray<{ id: string; name: string }>;
 }): EnvironmentLabels | undefined {
-  const added = new Set(input.promptDeltaAdded.map((line) => pairKey(line.label, line.text)));
-  const speakersByKey = new Map<string, { id: string; name: string }>();
-  const addSpeaker = (id: string, name: string | undefined) => {
-    const trimmed = name?.trim();
-    if (!trimmed || isSystemActor(id) || samePerson(id, "Organization")) return;
-    const key = pairKey(personKey(id), trimmed);
-    if (!speakersByKey.has(key)) speakersByKey.set(key, { id, name: trimmed });
-  };
-  if (added.size) {
-    for (const member of rosterShown(input.rosterMembers ?? [])) {
-      const parsed = parsePromptLines(`## ${ROSTER_SECTION}\n${rosterMemberLine(member)}`);
-      if (parsed.some((line) => added.has(pairKey(line.label, line.text))))
-        addSpeaker(member.principalId, member.displayName);
+  const collector = createEnvironmentLabelsCollector();
+  if (input.promptDeltaAdded.length) {
+    const addedRoster = new Set<string>();
+    const addedCredentials = new Set<string>();
+    for (const line of input.promptDeltaAdded) {
+      if (line.label === ROSTER_SECTION) addedRoster.add(line.text);
+      else if (line.label === CREDENTIALS_SECTION || line.label.startsWith(`${CREDENTIALS_SECTION} › `))
+        addedCredentials.add(line.text);
+    }
+    if (addedRoster.size) {
+      for (const member of rosterShown(input.rosterMembers ?? [])) {
+        if (addedRoster.has(rosterMemberLine(member))) collector.addSpeaker(member.principalId, member.displayName);
+      }
+    }
+    if (addedCredentials.size) {
+      for (const entry of input.manifestEntries ?? []) {
+        if (!addedCredentials.has(entry.text)) continue;
+        collector.addSpeaker(entry.ownerId, entry.ownerName);
+        if (entry.credential)
+          collector.addCredential(entry.credential.id, entry.credential.ownerId, entry.credential.label);
+      }
     }
   }
-  const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
-  const addCredential = (credential: { id: string; ownerId: string; label: string }) => {
-    const label = credential.label.trim();
-    if (!label) return;
-    const key = pairKey(credential.id, label);
-    if (!credsByKey.has(key)) credsByKey.set(key, { id: credential.id, ownerId: credential.ownerId, label });
-  };
-  if (added.size) {
-    for (const entry of input.manifestEntries ?? []) {
-      const parsed = parsePromptLines(`## ${CREDENTIALS_SECTION}\n### ${entry.ownerName}\n${entry.text}`);
-      if (!parsed.some((line) => added.has(pairKey(line.label, line.text)))) continue;
-      addSpeaker(entry.ownerId, entry.ownerName);
-      if (entry.credential) addCredential(entry.credential);
-    }
-  }
-  for (const owner of input.askNotice?.owners ?? []) addSpeaker(owner.id, owner.name);
-  for (const credential of input.askNotice?.credentials ?? []) addCredential(credential);
-  for (const speaker of input.membershipSpeakers ?? []) addSpeaker(speaker.id, speaker.name);
-
-  const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
-  const credentials = [...credsByKey.values()].sort(
-    (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
-  );
-  if (!speakers.length && !credentials.length) return undefined;
-  return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
+  for (const owner of input.askNotice?.owners ?? []) collector.addSpeaker(owner.id, owner.name);
+  for (const credential of input.askNotice?.credentials ?? [])
+    collector.addCredential(credential.id, credential.ownerId, credential.label);
+  for (const speaker of input.membershipSpeakers ?? []) collector.addSpeaker(speaker.id, speaker.name);
+  return collector.build();
 }
 
 export function lastUserTimestamp(items: readonly Item[]): number | undefined {
@@ -222,23 +241,7 @@ export function compactionScreeningCarry(items: readonly Item[]): {
   environmentLabels?: EnvironmentLabels;
   lastUserAt?: number;
 } {
-  const speakersByKey = new Map<string, { id: string; name: string }>();
-  const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
-  const addSpeaker = (id: unknown, name: unknown) => {
-    const trimmedId = typeof id === "string" ? id.trim() : "";
-    const trimmedName = typeof name === "string" ? name.trim() : "";
-    if (!trimmedId || !trimmedName || isSystemActor(trimmedId)) return;
-    const key = pairKey(personKey(trimmedId), trimmedName);
-    if (!speakersByKey.has(key)) speakersByKey.set(key, { id: trimmedId, name: trimmedName });
-  };
-  const addCred = (id: unknown, ownerId: unknown, label: unknown) => {
-    const tid = typeof id === "string" ? id.trim() : "";
-    const towner = typeof ownerId === "string" ? ownerId.trim() : "";
-    const tlabel = typeof label === "string" ? label.trim() : "";
-    if (!tid || !towner || !tlabel) return;
-    const key = pairKey(tid, tlabel);
-    if (!credsByKey.has(key)) credsByKey.set(key, { id: tid, ownerId: towner, label: tlabel });
-  };
+  const collector = createEnvironmentLabelsCollector();
   let lastUserAt: number | undefined;
   for (const item of items) {
     if (item.body.overheard === true || item.body.slackReplyReceipt === true) continue;
@@ -248,24 +251,18 @@ export function compactionScreeningCarry(items: readonly Item[]): {
       const speakerId =
         (typeof item.body.speakerId === "string" && item.body.speakerId.trim()) ||
         (!item.hidden || name ? item.author : null);
-      addSpeaker(speakerId, name);
+      collector.addSpeaker(speakerId, name);
     } else if (item.kind === "ContextCompaction" && typeof item.body.lastUserAt === "number") {
       lastUserAt = Math.max(lastUserAt ?? -Infinity, item.body.lastUserAt);
     }
     const env = item.body.environmentLabels as EnvironmentLabels | undefined;
     if (env && typeof env === "object") {
-      for (const s of Array.isArray(env.speakers) ? env.speakers : []) addSpeaker(s?.id, s?.name);
-      for (const c of Array.isArray(env.credentials) ? env.credentials : []) addCred(c?.id, c?.ownerId, c?.label);
+      for (const s of Array.isArray(env.speakers) ? env.speakers : []) collector.addSpeaker(s?.id, s?.name);
+      for (const c of Array.isArray(env.credentials) ? env.credentials : [])
+        collector.addCredential(c?.id, c?.ownerId, c?.label);
     }
   }
-  const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
-  const credentials = [...credsByKey.values()].sort(
-    (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
-  );
-  const environmentLabels =
-    speakers.length || credentials.length
-      ? { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) }
-      : undefined;
+  const environmentLabels = collector.build();
   return {
     ...(environmentLabels ? { environmentLabels } : {}),
     ...(lastUserAt !== undefined ? { lastUserAt } : {}),

@@ -43,10 +43,6 @@ function promptSectionLabel(section: string, group?: string): string {
   return [section, group].filter(Boolean).join(" › ");
 }
 
-export function parsePromptLines(prompt: string): LabeledLine[] {
-  return parsePrompt(prompt).lines;
-}
-
 function parsePrompt(prompt: string): ParsedPrompt {
   let section = "";
   let group = "";

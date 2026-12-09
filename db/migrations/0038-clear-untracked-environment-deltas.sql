@@ -1,6 +1,13 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL qm.migration_0038 = 'on';
 
+DO $$
+BEGIN
+  IF current_setting('qm.migration_0038', true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'migration 0038 must run inside a transaction';
+  END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION public.forbid_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -79,31 +86,89 @@ carried AS (
           AND u.kind IN ('UserMessage', 'SteeringMessage')
           AND NOT (u.body @> '{"overheard":true}')
           AND NOT (u.body @> '{"slackReplyReceipt":true}')
+        UNION
+        SELECT DISTINCT
+          NULLIF(BTRIM(el ->> 'id'), '') AS speaker_id,
+          NULLIF(BTRIM(el ->> 'name'), '') AS name
+        FROM public.items u
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'speakers') = 'array'
+            THEN u.body -> 'environmentLabels' -> 'speakers'
+            ELSE '[]'::jsonb END
+        ) el
+        WHERE u.tenant_id = lc.tenant_id
+          AND u.session_id = lc.session_id
+          AND (
+            (u.kind IN ('UserMessage', 'SteeringMessage') AND u.seq <= lc.through_seq AND NOT (u.body @> '{"overheard":true}') AND NOT (u.body @> '{"slackReplyReceipt":true}'))
+            OR (u.kind = 'ContextCompaction' AND u.seq < lc.seq)
+          )
       ) s
       WHERE s.speaker_id IS NOT NULL AND s.name IS NOT NULL
     ) AS speakers,
     (
-      SELECT MAX((EXTRACT(EPOCH FROM u.created_at) * 1000)::double precision)
-      FROM public.items u
-      WHERE u.tenant_id = lc.tenant_id
-        AND u.session_id = lc.session_id
-        AND u.seq <= lc.through_seq
-        AND u.kind IN ('UserMessage', 'SteeringMessage')
-        AND NOT (u.body @> '{"overheard":true}')
-        AND NOT (u.body @> '{"slackReplyReceipt":true}')
+      SELECT jsonb_agg(jsonb_build_object('id', c.cred_id, 'ownerId', c.owner_id, 'label', c.label) ORDER BY c.cred_id, c.label)
+      FROM (
+        SELECT DISTINCT
+          NULLIF(BTRIM(el ->> 'id'), '') AS cred_id,
+          NULLIF(BTRIM(el ->> 'ownerId'), '') AS owner_id,
+          NULLIF(BTRIM(el ->> 'label'), '') AS label
+        FROM public.items u
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'credentials') = 'array'
+            THEN u.body -> 'environmentLabels' -> 'credentials'
+            ELSE '[]'::jsonb END
+        ) el
+        WHERE u.tenant_id = lc.tenant_id
+          AND u.session_id = lc.session_id
+          AND (
+            (u.kind IN ('UserMessage', 'SteeringMessage') AND u.seq <= lc.through_seq AND NOT (u.body @> '{"overheard":true}') AND NOT (u.body @> '{"slackReplyReceipt":true}'))
+            OR (u.kind = 'ContextCompaction' AND u.seq < lc.seq)
+          )
+      ) c
+      WHERE c.cred_id IS NOT NULL AND c.owner_id IS NOT NULL AND c.label IS NOT NULL
+    ) AS credentials,
+    (
+      SELECT MAX(ts)
+      FROM (
+        SELECT (EXTRACT(EPOCH FROM u.created_at) * 1000)::double precision AS ts
+        FROM public.items u
+        WHERE u.tenant_id = lc.tenant_id
+          AND u.session_id = lc.session_id
+          AND u.seq <= lc.through_seq
+          AND u.kind IN ('UserMessage', 'SteeringMessage')
+          AND NOT (u.body @> '{"overheard":true}')
+          AND NOT (u.body @> '{"slackReplyReceipt":true}')
+        UNION ALL
+        SELECT (u.body ->> 'lastUserAt')::double precision AS ts
+        FROM public.items u
+        WHERE u.tenant_id = lc.tenant_id
+          AND u.session_id = lc.session_id
+          AND u.kind = 'ContextCompaction'
+          AND u.seq < lc.seq
+          AND jsonb_typeof(u.body -> 'lastUserAt') = 'number'
+      ) t
     ) AS last_user_at
   FROM pending_compactions lc
+),
+shaped AS (
+  SELECT
+    tenant_id,
+    session_id,
+    seq,
+    NULLIF(jsonb_strip_nulls(jsonb_build_object('speakers', speakers, 'credentials', credentials)), '{}'::jsonb) AS env_labels,
+    last_user_at
+  FROM carried
 )
 UPDATE public.items i
 SET body = i.body
-  || CASE WHEN c.speakers IS NOT NULL AND NOT (i.body ? 'environmentLabels') THEN jsonb_build_object('environmentLabels', jsonb_build_object('speakers', c.speakers)) ELSE '{}'::jsonb END
+  || CASE WHEN c.env_labels IS NOT NULL AND NOT (i.body ? 'environmentLabels') THEN jsonb_build_object('environmentLabels', c.env_labels) ELSE '{}'::jsonb END
   || CASE WHEN c.last_user_at IS NOT NULL AND NOT (i.body ? 'lastUserAt') THEN jsonb_build_object('lastUserAt', c.last_user_at) ELSE '{}'::jsonb END
-FROM carried c
+FROM shaped c
 WHERE i.tenant_id = c.tenant_id
   AND i.session_id = c.session_id
   AND i.seq = c.seq
   AND (
-    (c.speakers IS NOT NULL AND NOT (i.body ? 'environmentLabels'))
+    (c.env_labels IS NOT NULL AND NOT (i.body ? 'environmentLabels'))
     OR (c.last_user_at IS NOT NULL AND NOT (i.body ? 'lastUserAt'))
   );
 

@@ -14,7 +14,7 @@ import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByPoll } from "../../triggers/run-trigger.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
-import { snippet } from "../../util/text.ts";
+import { singleLine, snippet } from "../../util/text.ts";
 import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -290,29 +290,11 @@ export function keychainOwners(
   ];
 }
 
-const singleLine = (value: string): string => value.replaceAll("\r", " ").replaceAll("\n", " ").trim();
-
-export function keychainCredentialLabels(
-  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
-): Array<{ id: string; ownerId: string; service: string; label: string }> {
+export function mergeCredentialLabels<T extends { id: string; ownerId: string; label: string }>(
+  ...groups: ReadonlyArray<readonly T[]>
+): T[] {
   const seen = new Set<string>();
-  const labels: Array<{ id: string; ownerId: string; service: string; label: string }> = [];
-  for (const { credential } of grants) {
-    const label = visibleCredentialLabel(credential);
-    if (!label) continue;
-    const key = `${credential.id}\0${label}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    labels.push({ id: credential.id, ownerId: credential.ownerId, service: singleLine(credential.service), label });
-  }
-  return labels;
-}
-
-export function mergeCredentialLabels(
-  ...groups: ReadonlyArray<ReadonlyArray<{ id: string; ownerId: string; label: string }>>
-): Array<{ id: string; ownerId: string; label: string }> {
-  const seen = new Set<string>();
-  const merged: Array<{ id: string; ownerId: string; label: string }> = [];
+  const merged: T[] = [];
   for (const group of groups) {
     for (const item of group) {
       const key = `${item.id}\0${item.label}`;
@@ -322,6 +304,19 @@ export function mergeCredentialLabels(
     }
   }
   return merged;
+}
+
+export function keychainCredentialLabels(
+  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
+): Array<{ id: string; ownerId: string; service: string; label: string }> {
+  return mergeCredentialLabels(
+    grants.flatMap(({ credential }) => {
+      const label = visibleCredentialLabel(credential);
+      return label
+        ? [{ id: credential.id, ownerId: credential.ownerId, service: singleLine(credential.service), label }]
+        : [];
+    }),
+  );
 }
 
 export async function addConversationBlocks(turn: {
