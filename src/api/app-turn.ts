@@ -1,3 +1,4 @@
+import { connectorSourceKey } from "../surfaces/contract.ts";
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
@@ -334,8 +335,10 @@ export function createTurnMethods(
           return null;
         if (!live || live.status !== "running" || leaseLapsed(live, Date.now())) return null;
         const liveOrigin = live.request.origin;
+        const approvedSource = record.request?.surfaceOrigin ?? request.surfaceOrigin;
         if (
           !samePerson(live.request.actor.id, actorId) ||
+          connectorSourceKey(approvedSource) !== connectorSourceKey(live.request.surfaceOrigin) ||
           isSessionTurn(live.request) ||
           !(
             isPersonAuthored(liveOrigin.kind) ||
@@ -603,6 +606,7 @@ export function createTurnMethods(
         hasFiles: Boolean(req.attachments?.length),
         actorId: actor.id,
         modelAccount,
+        connectorSource: connectorSourceKey(req.surfaceOrigin),
         ...(dedupKey ? { dedupKey } : {}),
         routed: Boolean(req.approval || req.spawned || replay),
         ...(req.botActor ? { bot: true } : {}),

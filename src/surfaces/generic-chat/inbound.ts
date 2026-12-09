@@ -412,7 +412,7 @@ export function createGenericChatInbound(deps: {
         trigger: ts,
         body: {
           ...frame,
-          ...(frame.surfaceOrigin.audience === "external" && message.scoped_connector
+          ...(frame.surfaceOrigin.audience === "external" && !event.origin && message.scoped_connector
             ? {
                 surfaceOrigin: {
                   ...frame.surfaceOrigin,

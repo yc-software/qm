@@ -40,6 +40,17 @@ test("a different model account queues; a personal account steers only its owner
   assert.equal(routeIncoming(person, liveTurnOf(unrecorded), steer).kind, "steer");
 });
 
+test("a different connector source queues and Stop still aborts", () => {
+  const scoped = { ...live, connectorSource: "source-1" };
+  assert.deepEqual(routeIncoming(person, scoped, steer), { kind: "turn", reason: "connector-source" });
+  assert.deepEqual(routeIncoming({ ...person, connectorSource: "source-2" }, scoped, steer), {
+    kind: "turn",
+    reason: "connector-source",
+  });
+  assert.deepEqual(routeIncoming({ ...person, connectorSource: "source-1" }, scoped, steer), { kind: "steer" });
+  assert.deepEqual(routeIncoming({ ...person, text: "stop" }, scoped, steer), { kind: "abort" });
+});
+
 test("the turn already handling this very message takes it past the origin gates and the Queue preference", () => {
   const worker = { ...live, origin: "automation" as const, handlesThisMessage: true };
   assert.deepEqual(routeIncoming(person, worker, { midTurn: "queue" }), { kind: "steer" });

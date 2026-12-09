@@ -28,7 +28,7 @@ import {
   type DispatchTrace,
 } from "../../plugins/chassis/src/error-reporting.ts";
 import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
-import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
+import { connectorSourceOf } from "../surfaces/contract.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
@@ -989,14 +989,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
-      const mcpSource =
-        !appEdit &&
-        external &&
-        surfaceOrigin.guests &&
-        surfaceOrigin.author.surface === GENERIC_CHAT &&
-        surfaceOrigin.connectorSource
-          ? { ...surfaceOrigin.connectorSource, account: surfaceOrigin.author.account }
-          : undefined;
+      const mcpSource = appEdit ? undefined : connectorSourceOf(surfaceOrigin);
       const connectorTurn = !appEdit && (!external || mcpSource !== undefined);
       const listConnectorTools = () =>
         connectorTurn && deps.mcp

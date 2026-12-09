@@ -311,6 +311,7 @@ export function createMcpToolService(opts: {
     perUserServers: Map<string, McpServer>;
     servers: Map<string, McpServer>;
     catalogs: ToolListings<McpListing>;
+    sourceCatalogs: ToolListings<McpListing>;
     unlisted: LRUCache<string, true>;
     loadedAt?: number;
     version?: string;
@@ -321,6 +322,7 @@ export function createMcpToolService(opts: {
     perUserServers: new Map(),
     servers: new Map(),
     catalogs: toolListings<McpListing>(),
+    sourceCatalogs: toolListings<McpListing>(),
     unlisted: failedListings(),
   }));
 
@@ -384,6 +386,11 @@ export function createMcpToolService(opts: {
     return createMcpClient({ url: server.url, auth: { mode: "bearer", token }, fetch: opts.fetch });
   }
 
+  function catalogsFor(source?: McpSourceScope): ToolListings<McpListing> {
+    const state = tenantState();
+    return source ? state.sourceCatalogs : state.catalogs;
+  }
+
   function catalogKey(server: McpServer, principalId?: string, source?: McpSourceScope): string {
     const perPerson = server.attestActor || server.credentialScope === "per-user";
     return `${server.id}\0${server.updatedAt}\0${perPerson ? (principalId ?? "") : ""}${source ? `\0${JSON.stringify(source)}` : ""}`;
@@ -395,7 +402,7 @@ export function createMcpToolService(opts: {
     options: { allowStale: boolean },
     source?: McpSourceScope,
   ): Promise<McpListing | undefined> {
-    return tenantState().catalogs.fetch(catalogKey(server, principalId, source), {
+    return catalogsFor(source).fetch(catalogKey(server, principalId, source), {
       ...options,
       context: {
         label: `mcp ${server.id}: tools/list`,
@@ -521,7 +528,7 @@ export function createMcpToolService(opts: {
     source?: McpSourceScope,
   ): Promise<void> {
     const state = tenantState();
-    if (server.catalog) return void state.catalogs.delete(catalogKey(server, principalId, source));
+    if (server.catalog) return void catalogsFor(source).delete(catalogKey(server, principalId, source));
     if (server.auth === "oauth-user") return void (await storeCallerTools(server, client));
     sharedListings.delete(server.url);
     const tools = await serverTools(server, state.snapshot);

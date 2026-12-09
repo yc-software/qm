@@ -45,6 +45,19 @@ export type TurnSurfaceOrigin = {
     }
 );
 
+export function connectorSourceOf(origin?: TurnSurfaceOrigin) {
+  if (origin?.audience === "external" && origin.guests && origin.connectorSource) {
+    return { ...origin.connectorSource, account: origin.author.account };
+  }
+}
+
+export function connectorSourceKey(origin?: TurnSurfaceOrigin): string | undefined {
+  const source = connectorSourceOf(origin);
+  return (
+    source && JSON.stringify([source.account, origin?.author.id, source.connector, source.chatId, source.messageId])
+  );
+}
+
 export function accountOf(origin: TurnSurfaceOrigin): SurfaceAccount {
   return { id: origin.author.account, workspace: origin.workspace };
 }

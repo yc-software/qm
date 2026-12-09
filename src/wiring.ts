@@ -446,7 +446,6 @@ import {
   GENERIC_CHAT,
   genericChatOrganizationBearer,
   genericChatScopedBearer,
-  parseGenericChatAccount,
 } from "./surfaces/generic-chat/protocol.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 
@@ -1368,15 +1367,8 @@ export function buildApp(
             const org = await boundConnectorOrganization();
             return org && genericChatOrganizationBearer(genericChat.secret, org);
           },
-          organizationSourceBearer: async ({ account, chatId, messageId }) => {
-            const org = await boundConnectorOrganization();
-            const sourceAccount = parseGenericChatAccount(account);
-            if (!org) throw new Error("Scoped connector requires an organization linked to this workspace");
-            if (sourceAccount?.id !== org)
-              throw new Error("Scoped connector source belongs to a different organization");
-            if (sourceAccount.origin) throw new Error("Scoped connector requires the configured host origin");
-            return genericChatScopedBearer(genericChat.secret, org, chatId, messageId);
-          },
+          organizationSourceBearer: async (source) =>
+            genericChatScopedBearer(genericChat.secret, await boundConnectorOrganization(), source),
         }
       : {}),
     ...(keychain ? { userTokens: keychain } : {}),

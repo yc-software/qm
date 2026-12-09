@@ -120,11 +120,14 @@ export function genericChatOrganizationBearer(secret: string, org: string): stri
 
 export function genericChatScopedBearer(
   secret: string,
-  org: string,
-  chatId: string,
-  messageId: string,
+  org: string | undefined,
+  source: { account: string; chatId: string; messageId: string },
 ): Promise<string> {
-  return new SignJWT({ chatId, messageId })
+  const account = parseGenericChatAccount(source.account);
+  if (!org) throw new Error("Scoped connector requires an organization linked to this workspace");
+  if (account?.id !== org) throw new Error("Scoped connector source belongs to a different organization");
+  if (account.origin) throw new Error("Scoped connector requires the configured host origin");
+  return new SignJWT({ chatId: source.chatId, messageId: source.messageId })
     .setProtectedHeader({ alg: "HS256", typ: "qm-organization-source+jwt" })
     .setSubject(org)
     .setAudience("qm-organization-source")
