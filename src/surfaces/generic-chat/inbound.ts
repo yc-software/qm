@@ -112,6 +112,11 @@ export function createGenericChatInbound(deps: {
         body: { error: "bad_request", issues: result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) },
       };
     const event = result.data;
+    if (event.origin !== undefined && event.message.scoped_connector)
+      return {
+        status: 400,
+        body: { error: "bad_request", issues: ["only the configured host can scope a connector"] },
+      };
     const tenant = await deps.accountTenant(event.account);
     if (!tenant) {
       console.log(`[generic-chat] ignoring an event for account ${event.account}: no serving workspace is bound to it`);
