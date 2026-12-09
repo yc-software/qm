@@ -26,6 +26,10 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Offers the selected people desktop app notifications in web conversations they aren't viewing: mentions, approvals, and replies after long work. iPhone app notifications don't need this flag. Turning it off stops their desktop notifications at the next one; the prompt and setting disappear on their next page load.",
   },
+  hybrid_memory: {
+    label: "Hybrid memory (memory pages)",
+    hint: "Gives the selected people memory pages: the Memory view groups what QM remembers into pages they can read and change, and QM's turns carry a short index of those pages and attach the few that fit each message. Turning it off returns the flat memory list and stops pages reaching turns on the next message; saved pages are kept.",
+  },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;
 export const FEATURE_NAMES = Object.keys(FEATURES) as FeatureName[];

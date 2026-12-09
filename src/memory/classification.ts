@@ -4,6 +4,7 @@ import { isMemorySensitivity, stricterSensitivity, type MemorySensitivity } from
 import { fencedCodeBlocks } from "../util/markdown.ts";
 import { swallow } from "../util/errors.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
+import { changeTexts } from "./pages.ts";
 
 export const SENSITIVITY_PROMPT = [
   "Classify each fact as ordinary or sensitive.",
@@ -105,6 +106,16 @@ export function classifiedMemory(base: MemoryService, agent: ModelUtilities): Me
               )
             ).labels.map((label, index) => stricterSensitivity(context?.sensitivities?.[index], label));
             return base.edit!(scope, edits, by, { ...context, sensitivities });
+          },
+        }
+      : {}),
+    ...(base.changePages
+      ? {
+          async changePages(scope, changes, by, context) {
+            const sensitivities = (await classifyFacts(agent, changeTexts(changes), scope, by?.actorId)).labels.map(
+              (label, index) => stricterSensitivity(context?.sensitivities?.[index], label),
+            );
+            return base.changePages!(scope, changes, by, { ...context, sensitivities });
           },
         }
       : {}),

@@ -2563,6 +2563,7 @@ export function buildApp(
     ...(agent.summarizeCronEdit
       ? { summarizeCronEdit: (change: string, signal?: AbortSignal) => agent.summarizeCronEdit!(change, signal) }
       : {}),
+    ...(agent.oneShot ? { memoryPageModel: (s: string, pr: string) => agent.oneShot!(s, pr, "memory_pages") } : {}),
     ambientJudgments,
     ackEmojiPicks,
     judgeModelId,

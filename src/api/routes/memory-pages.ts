@@ -1,0 +1,153 @@
+import type { MemoryAuthority, MemoryService } from "../../memory/memory-service.ts";
+import { ORGANIZE_REQUEST, PageProposalFailed, proposePageChanges } from "../../memory/page-proposal.ts";
+import { pagedNotebook, parsePageChanges, type PageChange, type PagedNotebook } from "../../memory/pages.ts";
+import { atLeast } from "../../personas/persona-schema.ts";
+import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
+import { reportFailure } from "../../util/errors.ts";
+import { sendJson } from "../http.ts";
+import { memoryForRequest } from "./memory-access.ts";
+import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { audit, isObj } from "./shared.ts";
+
+const ORGANIZE_PASS_FACTS = 100;
+
+export async function memoryPagesOn(deps: ApiCtx["deps"], principalId: string): Promise<boolean> {
+  return (await deps.featureFlags.enabled("hybrid_memory", personalScope(principalId))) === true;
+}
+
+interface PageAccess {
+  principalId: string;
+  scope: ScopeId;
+  subject: string;
+  editable: boolean;
+  memory: MemoryService;
+  by: MemoryAuthority;
+}
+
+async function pageAccess(ctx: ApiCtx, write: boolean): Promise<PageAccess | null> {
+  const { res, url, body } = ctx;
+  const sent = isObj(body) ? body : {};
+  const input: Record<string, unknown> = write ? sent : Object.fromEntries(url.searchParams);
+  const refuse = (status: number, error: string, message: string): null => {
+    sendJson(res, status, { error, message });
+    return null;
+  };
+  const principalId = typeof input.principalId === "string" ? input.principalId : "";
+  if (!principalId) return refuse(400, "bad_request", "principalId required");
+  if (!(await memoryPagesOn(ctx.deps, principalId)))
+    return refuse(403, "feature_disabled", "memory pages are turned off for this person");
+  let scope = personalScope(principalId);
+  let subject = "the person";
+  let editable = true;
+  if (input.scope !== undefined && input.scope !== scope) {
+    const persona = typeof input.scope === "string" ? parseScopeId(input.scope) : undefined;
+    if (persona?.kind !== "persona") return refuse(400, "bad_request", "scope must be persona:<id> when present");
+    const held = await ctx.app.personas?.detail(principalId, persona.ref);
+    if (held?.status !== "ok") return refuse(404, "not_found", "no such bot");
+    scope = input.scope as ScopeId;
+    subject = `the bot ${held.value.name}`;
+    editable = atLeast(held.value.role, "write");
+  }
+  if (write && !editable) return refuse(403, "forbidden", "your role on this bot does not allow changing its memory");
+  const memory = await memoryForRequest(ctx, write ? "write" : "read", principalId, scope);
+  if (!memory?.pages || !memory.changePages) return refuse(404, "not_found", "memory pages are not available here");
+  return { principalId, scope, subject, editable, memory, by: { actorId: principalId, context: "self" } };
+}
+
+async function respond(
+  ctx: ApiCtx,
+  access: PageAccess,
+  action: "read" | "update",
+  extra: { undo?: PageChange[]; explanation?: string } = {},
+): Promise<void> {
+  audit(ctx, {
+    principalId: access.principalId,
+    action: `memory.pages.${action}`,
+    resource: "memory",
+    scopeLabel: access.scope,
+  });
+  sendJson(ctx.res, 200, {
+    scopeId: access.scope,
+    editable: access.editable,
+    ...(await pagedNotebook(access.memory, access.scope)),
+    ...extra,
+  });
+}
+
+async function listPages(ctx: ApiCtx): Promise<void> {
+  const access = await pageAccess(ctx, false);
+  if (access) await respond(ctx, access, "read");
+}
+
+async function changePages(ctx: ApiCtx): Promise<void> {
+  const access = await pageAccess(ctx, true);
+  if (!access) return;
+  const changes = parsePageChanges((ctx.body as { changes?: unknown }).changes);
+  if (typeof changes === "string") return sendJson(ctx.res, 400, { error: "bad_request", message: changes });
+  const undo = await access.memory.changePages!(access.scope, changes, access.by);
+  await respond(ctx, access, "update", { undo });
+}
+
+async function carryOut(
+  ctx: ApiCtx,
+  access: PageAccess,
+  request: string,
+  notebook: PagedNotebook,
+  viewing?: string,
+): Promise<void> {
+  const model = ctx.deps.memoryPageModel;
+  if (!model)
+    return sendJson(ctx.res, 503, { error: "model_unavailable", message: "No model is set up to change memory." });
+  let proposal;
+  try {
+    proposal = await proposePageChanges(model, {
+      subject: access.subject,
+      request,
+      notebook,
+      ...(viewing ? { viewing } : {}),
+    });
+  } catch (error) {
+    if (!(error instanceof PageProposalFailed)) throw error;
+    reportFailure(`memory pages: proposal for ${access.scope}`, error);
+    return sendJson(ctx.res, 502, {
+      error: "model_failed",
+      message: "That request could not be turned into a change. Nothing was changed.",
+    });
+  }
+  const undo = proposal.changes.length
+    ? await access.memory.changePages!(access.scope, proposal.changes, access.by)
+    : [];
+  await respond(ctx, access, "update", { undo, explanation: proposal.explanation });
+}
+
+async function instructPages(ctx: ApiCtx): Promise<void> {
+  const access = await pageAccess(ctx, true);
+  if (!access) return;
+  const { instruction, pageId } = ctx.body as { instruction?: unknown; pageId?: unknown };
+  if (typeof instruction !== "string" || !instruction.trim())
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "instruction required" });
+  const notebook = await pagedNotebook(access.memory, access.scope);
+  await carryOut(ctx, access, instruction.trim(), notebook, notebook.pages.find((page) => page.id === pageId)?.title);
+}
+
+async function organizePages(ctx: ApiCtx): Promise<void> {
+  const access = await pageAccess(ctx, true);
+  if (!access) return;
+  const notebook = await pagedNotebook(access.memory, access.scope);
+  if (!notebook.unfiled.length) return respond(ctx, access, "read", { undo: [] });
+  await carryOut(ctx, access, ORGANIZE_REQUEST, {
+    pages: notebook.pages.map((page) => ({ ...page, facts: [] })),
+    unfiled: notebook.unfiled.slice(0, ORGANIZE_PASS_FACTS),
+  });
+}
+
+export const memoryPageRoutes: ReadonlyArray<Route<ApiCtx>> = [
+  ...withActor("query.principalId", [
+    { method: "GET", path: "/v1/memory/pages", browser: true, auth: "source", handle: listPages },
+  ]),
+  ...withActor("body.principalId", [
+    { method: "POST", path: "/v1/memory/pages", browser: true, auth: "source", handle: changePages },
+    { method: "POST", path: "/v1/memory/pages/instruct", browser: true, auth: "source", handle: instructPages },
+    { method: "POST", path: "/v1/memory/pages/organize", browser: true, auth: "source", handle: organizePages },
+  ]),
+];

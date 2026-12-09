@@ -645,14 +645,23 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
   let nonTxAdded = 0;
   const nonTxMemory = createNotebookMemory({
     list: async () => [],
+    pages: async () => [],
     transact: async (_scope, fn) =>
       fn({
         list: async () => [],
         insert: async () => {
           nonTxAdded++;
+          return "";
         },
         update: async () => undefined,
         remove: async () => undefined,
+        restore: async () => undefined,
+        file: async () => undefined,
+        pages: async () => [],
+        insertPage: async () => "",
+        updatePage: async () => undefined,
+        removePage: async () => undefined,
+        restorePage: async () => false,
       }),
   });
   await assert.rejects(

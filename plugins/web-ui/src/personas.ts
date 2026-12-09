@@ -1,13 +1,14 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
+import { memoryPageUnder, openMemoryPageById, routeMemoryHistory, showMemory } from "./memory-pages";
 import "./bots.css";
 import { api, type CoreSession, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
-import { appState, personasState } from "./shell-state";
-import { watchBots } from "./bot-watch";
+import { appState, can, personasState } from "./shell-state";
+import { stopWatchingBots, watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
 import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
@@ -135,14 +136,14 @@ export async function renderPersonasPage(): Promise<void> {
   drawPersonasPage();
   const seq = viewSeq;
   const pending = pendingPersonaId;
-  const manage = pendingManage;
+  const mode = pendingMode;
   pendingPersonaId = null;
-  pendingManage = false;
+  pendingMode = "chat";
   await loadPersonas();
   loading = false;
   if (seq !== viewSeq) return;
   rosterOrder = null;
-  if (pending) await openPersona(pending, "", { manage });
+  if (pending) await openPersonaIn(pending, mode);
   else drawPersonasPage();
 }
 
@@ -298,8 +299,7 @@ function sharePersona(persona: PersonaView): Promise<void> {
     {
       onChange: () => {
         const host = appState.mainEl?.firstElementChild as HTMLElement | null;
-        if (host?.dataset.persona === persona.id)
-          void openPersona(persona.id, "", { manage: host.dataset.mode === "manage" });
+        if (host?.dataset.persona === persona.id) void openPersonaIn(persona.id, shownMode(persona.id) ?? "chat");
       },
     },
   );
@@ -384,7 +384,7 @@ function iconNotice(done: string, persona: PersonaView, warning?: string): Flash
   return html`${done} ${warning} ${rowAction("Ask QM", Sparkles, ask)}`;
 }
 
-type DetailMode = "chat" | "manage";
+type DetailMode = "chat" | "manage" | "memory";
 
 function paneHost(personaId = "", mode: DetailMode = "chat"): HTMLElement | null {
   if (!appState.mainEl) return null;
@@ -398,36 +398,63 @@ function paneHost(personaId = "", mode: DetailMode = "chat"): HTMLElement | null
   )
     return current;
   const host = document.createElement("div");
-  host.className = personaId && mode === "chat" ? "pane bot-pane bot-pane-chat" : "pane bot-pane";
+  host.className = personaId && mode !== "manage" ? "pane bot-pane bot-pane-chat" : "pane bot-pane";
   host.dataset.persona = personaId;
   host.dataset.mode = mode;
   appState.mainEl.replaceChildren(host);
   return host;
 }
 
+function shownHost(personaId: string): HTMLElement | null {
+  const shown = appState.currentView === "personas" ? appState.mainEl?.firstElementChild : null;
+  return shown instanceof HTMLElement && shown.dataset.persona === personaId ? shown : null;
+}
+
 function shownMode(personaId: string): DetailMode | null {
-  const shown = appState.mainEl?.firstElementChild;
-  if (!(shown instanceof HTMLElement) || shown.dataset.persona !== personaId) return null;
-  return shown.dataset.mode === "manage" ? "manage" : "chat";
+  return (shownHost(personaId)?.dataset.mode as DetailMode | undefined) ?? null;
 }
 
 let pendingPersonaId: string | null = null;
-let pendingManage = false;
+let pendingMode: DetailMode = "chat";
 
-function manageRouteActive(): boolean {
+function routeMode(): DetailMode {
   const route = parseDeepLink(UI_BASE, location.pathname, location.search);
-  return route.view === "personas" && route.item !== null && route.sub === "manage";
+  const sub = route.view === "personas" && route.item !== null ? route.sub : undefined;
+  return sub === "manage" || (sub === "memory" && can("memory-pages")) ? sub : "chat";
 }
+
+const memoryPath = (id: string): string => deepLinkPath(UI_BASE, "personas", null, null, id, "memory");
 
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
-  pendingManage = manageRouteActive();
+  pendingMode = routeMode();
+  const page = pendingMode === "memory" ? memoryPageUnder(memoryPath(id)) : null;
+  if (page) openMemoryPageById(page);
 }
 
 export function routePersonasHistory(personaId: string | null): void {
   if (appState.currentView !== "personas") return;
-  if (personaId) void openPersona(personaId, "", { manage: manageRouteActive() });
-  else drawPersonasPage();
+  const mode = routeMode();
+  if (!personaId) drawPersonasPage();
+  else if (mode === "memory" && shownMode(personaId) === "memory") routeMemoryHistory();
+  else void openPersonaIn(personaId, mode);
+}
+
+function openPersonaIn(id: string, mode: DetailMode, push = false): Promise<void> {
+  if (mode !== "memory") return openPersona(id, "", { manage: mode === "manage", push });
+  if (appState.currentView !== "personas" || !paneHost(id, "memory")) return Promise.resolve();
+  stopWatchingBots();
+  const path = memoryPath(id);
+  if (push) history.pushState(null, "", path);
+  const name = personaName(id);
+  return showMemory({
+    scope: `persona:${id}`,
+    name,
+    title: "Memory",
+    path,
+    host: () => (shownMode(id) === "memory" ? shownHost(id) : null),
+    back: { label: name, run: () => void openPersona(id, "", { push: true }) },
+  });
 }
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
@@ -462,6 +489,7 @@ function manageDeps(): ManageDeps {
     forkPersona,
     openSkill: openPersonaSkill,
     openCron: openPersonaCron,
+    openMemory: (personaId) => void openPersonaIn(personaId, "memory", true),
     backToList,
     iconNotice,
     setNotice: (msg) => {
@@ -517,6 +545,7 @@ async function openPersona(
           void openPersona(personaId, "", { push: true, manage: true }).then(() => {
             if (field) focusManageField(field);
           }),
+        onMemory: (personaId) => void openPersonaIn(personaId, "memory", true),
         onOpenCron: openPersonaCron,
         onOpenFiles: openPersonaFiles,
         updatePins: (personaId, pinnedSessions) => {

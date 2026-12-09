@@ -20,6 +20,7 @@ import {
   type MemoryFact,
   type MemoryProvenance,
 } from "./facts.ts";
+import type { MemoryPage, PageChange } from "./pages.ts";
 
 export const MEMORY_FILE = "memory/MEMORY.md";
 
@@ -179,6 +180,13 @@ export interface MemoryService {
   roomNotes?(input: RoomNotesInput, context?: MemoryRecallContext): Promise<RoomNoteRow[]>;
   edit?(scopeId: ScopeId, edits: MemoryEdit[], by?: MemoryAuthority, context?: MemoryCaptureMetadata): Promise<void>;
   delete?(scopeId: ScopeId, ids: string[], by?: MemoryAuthority, context?: MemoryForgetContext): Promise<void>;
+  pages?(scopeId: ScopeId): Promise<MemoryPage[]>;
+  changePages?(
+    scopeId: ScopeId,
+    changes: readonly PageChange[],
+    by?: MemoryAuthority,
+    context?: MemoryCaptureMetadata,
+  ): Promise<PageChange[]>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }
 
@@ -203,7 +211,7 @@ export function queryFacts(
     .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
 }
 
-function cleanCapturedFact(f: string): string {
+export function cleanCapturedFact(f: string): string {
   return f
     .replace(/\s+/g, " ")
     .trim()
@@ -218,6 +226,17 @@ function editedText(text: string): string {
     .trim()
     .replace(/^[-*]\s+/, "")
     .replace(/^\(\d{4}-\d\d-\d\d\)\s*/, "");
+}
+
+export function editedFact(
+  scopeId: ScopeId,
+  fact: MemoryFact,
+  text: string,
+  context: MemoryCaptureMetadata | undefined,
+  index: number,
+): Pick<MemoryFact, "text"> & Partial<MemoryProvenance> {
+  const exposure = context ? captureProvenance(scopeId, context, index) : undefined;
+  return { text: editedText(text), ...(exposure ? mergeProvenance([fact, exposure], fact.sensitivity) : {}) };
 }
 
 function sameProvenance(a: MemoryProvenance, b: MemoryProvenance): boolean {
@@ -240,13 +259,21 @@ export function resolveIds(facts: readonly MemoryFact[], ids: readonly string[])
 export interface FactStoreTx {
   client?: MemoryCommitClient;
   list(): Promise<MemoryFact[]>;
-  insert(fact: Omit<MemoryFact, "id">): Promise<void>;
+  insert(fact: Omit<MemoryFact, "id">): Promise<string>;
   update(id: string, patch: Partial<Pick<MemoryFact, "text" | keyof MemoryProvenance>>, at: number): Promise<void>;
   remove(ids: readonly string[], at: number): Promise<void>;
+  restore(ids: readonly string[], at: number): Promise<void>;
+  file(ids: readonly string[], pageId: string | undefined, at: number): Promise<void>;
+  pages(): Promise<MemoryPage[]>;
+  insertPage(page: Pick<MemoryPage, "kind" | "title" | "summary">, at: number): Promise<string>;
+  updatePage(id: string, patch: Partial<Pick<MemoryPage, "kind" | "title" | "summary">>, at: number): Promise<void>;
+  removePage(id: string, at: number): Promise<void>;
+  restorePage(id: string, at: number): Promise<boolean>;
 }
 
 export interface FactStore {
   list(scopeId: ScopeId): Promise<MemoryFact[]>;
+  pages(scopeId: ScopeId): Promise<MemoryPage[]>;
   transact<T>(scopeId: ScopeId, fn: (tx: FactStoreTx) => Promise<T>): Promise<T>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }
@@ -315,15 +342,8 @@ export function createNotebookMemory(store: FactStore): MemoryService {
           await tx.list(),
           edits.map((edit) => edit.id),
         );
-        for (const [index, fact] of targets.entries()) {
-          const text = editedText(edits[index]!.text);
-          const exposure = context ? captureProvenance(scopeId, context, index) : undefined;
-          await tx.update(
-            fact.id,
-            { text, ...(exposure ? mergeProvenance([fact, exposure], fact.sensitivity) : {}) },
-            at,
-          );
-        }
+        for (const [index, fact] of targets.entries())
+          await tx.update(fact.id, editedFact(scopeId, fact, edits[index]!.text, context, index), at);
       });
     },
 

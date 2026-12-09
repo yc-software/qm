@@ -61,7 +61,7 @@ export function parseDeepLink(
   let view = params.get("view") ?? viewFor();
   if (view === "connectors") view = "keychain";
   const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
-  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
+  const sub = pathView === "bots" && (segments[2] === "manage" || segments[2] === "memory") ? segments[2] : undefined;
   const file = pathView === "files" ? (decodeSegment(segments[1] ?? "") ?? params.get("file")) : null;
   return {
     view,

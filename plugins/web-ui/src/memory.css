@@ -1,0 +1,130 @@
+.memory-body {
+  padding-bottom: 24px;
+}
+.memory-unfiled {
+  width: min(960px, 100%);
+  margin: 10px auto 12px;
+  box-sizing: border-box;
+}
+.memory-row .chat-row-open {
+  justify-content: flex-start;
+  gap: 16px;
+  padding: 12px;
+}
+.memory-row-title {
+  flex: 0 0 208px;
+  font-weight: 550;
+}
+.memory-row-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.memory-doc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
+.memory-doc {
+  margin: 0;
+}
+.memory-doc dt {
+  margin-top: 20px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.memory-doc dd {
+  margin: 4px 0 0;
+  font-size: var(--font-14);
+  line-height: 1.55;
+}
+.memory-page-facts {
+  margin: 0;
+  padding-left: 20px;
+  list-style: disc;
+}
+.memory-page-fact::marker {
+  color: var(--muted-foreground);
+}
+.memory-page-fact {
+  position: relative;
+  padding: 3px 36px 3px 0;
+}
+.memory-page-fact-forget {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+.memory-page-fact:hover .memory-page-fact-forget,
+.memory-page-fact-forget:focus-visible {
+  opacity: 1;
+}
+.memory-bar .composer-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+}
+.memory-bar .composer-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 4px;
+  overflow-y: auto;
+}
+.memory-bar-status {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 12px 8px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.memory-bar-status .failed {
+  color: var(--destructive);
+}
+.memory-bar-links {
+  display: inline-flex;
+  flex: none;
+  gap: 14px;
+}
+.memory-bar-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.memory-bar-link:hover {
+  color: var(--foreground);
+}
+.memory-bar-detail {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: var(--font-13);
+  line-height: 1.5;
+}
+@media (max-width: 700px) {
+  .memory-row-title {
+    flex: 1 1 auto;
+  }
+  .memory-row-summary {
+    display: none;
+  }
+}
+@media (hover: none) {
+  .memory-page-fact-forget {
+    opacity: 1;
+  }
+}

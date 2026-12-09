@@ -125,6 +125,12 @@ const { vite, dom, close } = await browserEnv({
       );
     }
     if (path.startsWith("/api/skills")) return json({ skills: [] });
+    if (path.startsWith("/api/memory/pages"))
+      return json({
+        editable: true,
+        pages: [{ id: "7", kind: "topic", title: "Deploys", summary: "", updatedAt: 1, facts: [] }],
+        unfiled: [],
+      });
     if (path === "/api/keychain/overview")
       return json({
         credentials: [
@@ -379,6 +385,17 @@ test("the list's buttons still work after the chat they opened is archived from 
   assert.equal(button(main, "Chat", "Bo").disabled, false);
 });
 
+test("a link to a page of a bot's memory opens that page, and it is still open once the roster has loaded", async () => {
+  const { personasState } = await vite.ssrLoadModule("/src/personas.ts");
+  personasState.list = [];
+  window.history.replaceState(null, "", "/bots/p-ada/memory/7");
+  const { main } = await mountPage("p-ada");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.equal(location.pathname, "/bots/p-ada/memory/7");
+  assert.equal(main.querySelector(".pane-title")?.textContent?.trim(), "Deploys");
+  assert.equal(main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")?.placeholder, "Tell Ada what to change");
+});
+
 test("opening a bot leaves the list at once, before its details arrive", async () => {
   const { main } = await mountPage();
   openBot(main, "Ada");
@@ -435,6 +452,7 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
   assert.equal(main.querySelector("form.persona-form"), null);
   assert.match(main.textContent ?? "", /Cy instructions/);
   assert.deepEqual(sections(main), {
+    Memory: { actions: ["View"], items: [] },
     Skills: { actions: [], items: [] },
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },

@@ -3,7 +3,8 @@ import { Pencil, Search, Trash2 } from "lucide";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
-import { appState, replacePanePreservingFocus } from "./shell";
+import { renderMemoryPages, resetMemoryPagesState } from "./memory-pages";
+import { appState, can, replacePanePreservingFocus } from "./shell";
 import { tip } from "./tooltip";
 
 interface Fact {
@@ -24,6 +25,7 @@ export function resetMemoryState(): void {
   busy = false;
   search = "";
   editing = null;
+  resetMemoryPagesState();
 }
 
 async function change(method: "PATCH" | "DELETE", body: object, done: string): Promise<void> {
@@ -148,6 +150,7 @@ function drawMemory(loading = false): void {
 
 export async function renderMemory(): Promise<void> {
   if (appState.currentView !== "memory") return;
+  if (can("memory-pages")) return renderMemoryPages();
   if (editing) return void drawMemory();
   const seq = appState.viewRenderSeq;
   notice = "";

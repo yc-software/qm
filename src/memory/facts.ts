@@ -15,6 +15,7 @@ export interface MemoryFact extends MemoryProvenance {
   text: string;
   author?: string;
   sessionId?: string;
+  pageId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -37,6 +38,8 @@ export class MemoryFactsMissing extends Error {
 }
 
 export class MemoryForgetRefused extends Error {}
+
+export class MemoryPageRefused extends Error {}
 
 const sensitivityOrder: MemorySensitivity[] = ["ordinary", "unknown", "sensitive", "restricted"];
 

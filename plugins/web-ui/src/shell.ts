@@ -136,6 +136,7 @@ import {
 } from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
+import { openMemoryPageById, routeMemoryHistory } from "./memory-pages";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
@@ -252,6 +253,7 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "crons" && item) openCronById(item);
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
+  if (view === "memory" && item) openMemoryPageById(item);
   if (view === "personas" && item) openPersonaById(item);
   if (view === "files") openFilesOwnedBy(new URLSearchParams(location.search).get("owner"));
   if (view === "keychain") {
@@ -1208,13 +1210,22 @@ export function replacePanePreservingFocus(host: HTMLElement): void {
 window.addEventListener("popstate", () => {
   if (!appState.me) return;
   cancelNavigation();
-  const routed = ["crons", "webhooks", "inbox", "skills", "personas", "keychain"];
+  const routed = [
+    "crons",
+    "webhooks",
+    "inbox",
+    "skills",
+    ...(can("memory-pages") ? ["memory"] : []),
+    "personas",
+    "keychain",
+  ];
   const { view: linkedView, session, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
   const view = isView(linkedView) ? linkedView : "chats";
   if (view === appState.currentView && routed.includes(view)) {
     if (view === "crons") routeCronsHistory(item);
     else if (view === "webhooks") routeWebhooksHistory(item);
     else if (view === "skills") routeSkillsHistory(item);
+    else if (view === "memory") routeMemoryHistory();
     else if (view === "personas") routePersonasHistory(item);
     else if (view === "keychain") routeKeychainHistory(item);
     else routeInboxHistory(item);
