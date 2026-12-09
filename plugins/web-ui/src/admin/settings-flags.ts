@@ -19,6 +19,7 @@ const state = {
   open: false,
   saving: false,
   loading: false,
+  loaded: false,
   message: "",
   loadError: "",
   choices: [] as FlagTarget[],
@@ -58,7 +59,7 @@ function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
       };
     });
 }
-export async function loadFlags(data: any, scope: string) {
+export function loadFlags(data: any, scope: string) {
   const view = page;
   if (state.scope !== scope) {
     state.query = "";
@@ -69,13 +70,20 @@ export async function loadFlags(data: any, scope: string) {
   state.available = scope === view.orgScope && "featureFlags" in data;
   state.rows = data.featureFlags || [];
   state.choices = [];
-  state.loading = state.available;
+  state.loading = false;
+  state.loaded = false;
   state.loadError = "";
   if (!feature()) state.feature = state.rows[0]?.featureName ?? "";
-  redraw();
-  if (!state.available) return;
+  if (state.rows.some((row) => row.enabledScopes?.length)) void loadChoices();
+}
+
+async function loadChoices() {
+  if (!state.available || state.loaded) return;
+  const view = page;
+  state.loaded = true;
+  state.loading = true;
   const scopesRead = view.fullAdmin
-    ? view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes")
+    ? view.api<{ scopes?: FlagTarget[]; message?: string }>("GET", "/api/scopes?view=flag-targets")
     : undefined;
   const roster = await view.api<{ users?: FlagTarget[]; teams?: FlagTarget[]; teamsError?: string; message?: string }>(
     "GET",
@@ -145,7 +153,7 @@ export function flagsCard() {
   const targets = [
     "people",
     ...(row?.teamRollout ? ["teams"] : []),
-    ...(page.fullAdmin && !row?.personalOnly ? ["channels"] : []),
+    ...(page.fullAdmin && !row?.personalOnly ? ["shared scopes"] : []),
   ];
   const targetLabel = new Intl.ListFormat("en", { type: "disjunction" }).format(targets);
   const results = matches(enabled, row);
@@ -217,6 +225,7 @@ export function flagsCard() {
             .value=${live(state.query)}
             @focus=${() => {
               state.open = true;
+              void loadChoices();
               redraw();
             }}
             @blur=${() => {
@@ -228,6 +237,7 @@ export function flagsCard() {
             }}
             @input=${(e: Event) => {
               state.query = (e.currentTarget as HTMLInputElement).value;
+              void loadChoices();
               redraw();
             }}
           />

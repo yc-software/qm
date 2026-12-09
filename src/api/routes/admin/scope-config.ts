@@ -1,4 +1,4 @@
-import { parseScopeId, type Principal } from "../../../types.ts";
+import { parseScopeId, scopeId, type Principal } from "../../../types.ts";
 import { COMPACT_KEEP_PERCENT } from "../../../agent/context-compaction.ts";
 import { encodeRef, serviceCredRef } from "../../../acl/resource-ref.ts";
 import { computeRetention } from "../../../admin/retention.ts";
@@ -141,6 +141,17 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "scopes.read", resource: "scopes", scopeLabel: scope });
+  if (ctx.url.searchParams.get("view") === "flag-targets") {
+    const [sessions, channels] = await Promise.all([deps.sessions.distinctScopes(), app.directoryChannels()]);
+    const shared = new Map<string, string>([[scope, "org-wide"]]);
+    for (const row of sessions) {
+      const { kind } = parseScopeId(row.scopeId);
+      if (kind === "group" || kind === "channel")
+        shared.set(row.scopeId, row.channelName ? `#${row.channelName}` : row.scopeId);
+    }
+    for (const channel of channels) shared.set(scopeId("channel", channel.channelId), `#${channel.name}`);
+    return sendJson(res, 200, { scopes: [...shared].map(([scopeId, label]) => ({ scopeId, label })) });
+  }
   const [crons, publishedApps, skills, environmentRows] = await Promise.all([
     app.listCrons(),
     app.listApps(),

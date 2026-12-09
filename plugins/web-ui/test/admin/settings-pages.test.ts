@@ -204,7 +204,10 @@ test("feature flags search people by name, enable on pick and list who has it", 
         { scopeId: "personal:bo", label: "Bo" },
       ],
     },
-    "/scopes": { scopes: [{ scopeId: "channel:c1", label: "#annex" }] },
+    "/scopes": ({ url }) => {
+      assert.equal(url.searchParams.get("view"), "flag-targets");
+      return { scopes: [{ scopeId: "channel:c1", label: "#annex" }] };
+    },
     "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
   });
   await admin.settle();
@@ -254,10 +257,15 @@ test("an org owner can target a roster member or an eligible team", async () => 
   );
   await admin.settle();
   assert.equal(
-    admin.requests.some((request) => request.path === "/scopes"),
+    admin.requests.some(({ path }) => path === "/scopes" || path === "/users"),
     false,
   );
   type(admin, "#feature-flag-search", "example.com");
+  await admin.settle();
+  assert.equal(
+    admin.requests.some(({ path }) => path === "/scopes"),
+    false,
+  );
   assert.equal(admin.document.querySelectorAll("#card-feature-flags .project-member-result").length, 1);
   click(admin, "#card-feature-flags .project-member-result");
   await admin.settle();
