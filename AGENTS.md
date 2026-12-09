@@ -170,12 +170,13 @@ Habits that keep task-focused changes from scarring the rest of the repo:
 - **Demo every front-end change in the PR.** Anything an operator or user sees
   rendered — admin/web/portal UI, Slack surfaces, emails — ships with a way for a
   reviewer to see the result without booting it. Prefer a link to a live demo app
-  (e.g. the built UI served against a small mock API, published internally) so the
-  reviewer can click around the real thing; note in the PR what's mocked. Fall back
-  to screenshots only when a live demo isn't practical (e.g. Slack surfaces, emails),
-  and then show the after state (before/after for changes to something that existed),
-  rendered against realistic data. Attach or externally host these screenshots; never
-  commit them to satisfy this requirement.
+  (e.g. the built UI served against a small mock API) so the reviewer can click
+  around the real thing; note in the PR what's mocked. By default, publish it as an
+  app private to the person who asked for the change, and let them share it with
+  others as needed. Fall back to screenshots only when a live demo isn't practical
+  (e.g. Slack surfaces, emails), and then show the after state (before/after for
+  changes to something that existed), rendered against realistic data. Attach or
+  externally host these screenshots; never commit them to satisfy this requirement.
 
 ## Deployment repositories and source forks
 
