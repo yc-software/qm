@@ -207,7 +207,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
         ${reading.error ? html`<p class="file-viewer-notice" role="alert">${reading.error}</p>` : nothing}
         ${view.content}
       </article>
-      ${viewerNav(view.index, view.count, view.show)}
+      ${reading.draft === null ? viewerNav(view.index, view.count, view.show) : nothing}
     </div>`;
 }
 
@@ -246,10 +246,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   const morph = (opening: boolean): Animation | null => morphSheet(dialog, options.originOf?.(index), opening);
 
   const keepsDraft = (): boolean =>
-    reading.draft !== null &&
-    reading.changed &&
-    reading.draft() !== reading.text &&
-    !window.confirm("Discard your unsaved changes?");
+    reading.draft !== null && reading.changed && !window.confirm("Discard your unsaved changes?");
 
   const close = (): void => {
     if (reading.saving) return void (afterSave = close);
@@ -330,7 +327,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
         ? undefined
         : (edited, differs) => {
             reading.draft = edited;
-            const changed = reading.text === opened ? differs : edited() !== reading.text;
+            const changed = differs || reading.text !== opened;
             if (reading.changed === changed) return;
             reading.changed = changed;
             draw();
@@ -346,11 +343,10 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     const { draft: edited, source } = reading;
     if (!edited || !reading.changed || !source || reading.saving || reading.stale) return;
     const draft = edited();
-    const unchanged = draft === reading.text;
     Object.assign(reading, { saving: true, error: "" });
     draw();
     try {
-      const etag = unchanged ? source.etag : await source.save(source.bom + draft, source.etag);
+      const etag = await source.save(source.bom + draft, source.etag);
       if (live.aborted) return;
       Object.assign(reading, { text: draft, source: { ...source, etag }, copied: false });
     } catch (err) {
@@ -368,7 +364,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (reading.draft === edited) Object.assign(reading, { draft: null, changed: false });
     else if (reading.draft) reading.changed = reading.draft() !== draft;
     try {
-      if (!unchanged) Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
+      Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
       if (live.aborted) return;
       if (reading.draft === null) await present();
     } catch (err) {

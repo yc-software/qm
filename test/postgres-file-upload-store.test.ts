@@ -8,6 +8,9 @@ import {
   type FileUpload,
 } from "../src/files/file-upload-store.ts";
 import { scopeId } from "../src/types.ts";
+import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const url = process.env.DATABASE_URL;
 test(
@@ -152,3 +155,27 @@ test(
     assert.equal((await store.get(aborted.id))!.lastActivityAt, now);
   },
 );
+
+test("editing a file whose upload never recorded completion records it", { skip: !url }, async () => {
+  const uploads = createPostgresFileUploadStore(url!);
+  const files = createPostgresFileArtifactStore(url!, createMemoryDurableByteStore());
+  const [id, actorId, at] = [randomUUID().replaceAll("-", ""), `upload-test-${randomUUID()}`, Date.now()];
+  const home = scopeId("personal", actorId);
+  const facts = { id, name: "file", mimetype: "text/plain", sizeBytes: 1, createdAt: at };
+  const upload = { ...facts, actorId, scopeId: home, partSize: 1, checksums: ["hash"], uploadId: "u" };
+  await uploads.insert({ ...upload, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
+  const { artifact } = await files.publish({
+    ...facts,
+    ownerScopeId: home,
+    createdBy: actorId,
+    path: `artifacts/${id}/file`,
+    blobKey: `files/uploads/${id}`,
+    sha256: null,
+    direction: "out",
+  });
+  const text = (async function* () {
+    yield Buffer.from("new");
+  })();
+  assert.ok(await files.replaceContent(testTenant, artifact, text, 10, actorId));
+  assert.deepEqual([(await uploads.get(id))?.state, await uploads.active(actorId, at)], ["complete", []]);
+});

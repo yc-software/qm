@@ -245,6 +245,10 @@ export function createPostgresFileArtifactStore(
          ), audited AS (
            INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label)
            SELECT tenant_id, updated_at, $9, 'file.edit', path, COALESCE(created_in_scope, owner_scope_id) FROM edited
+         ), published AS (
+           UPDATE file_uploads u SET state = 'complete' FROM edited e
+            WHERE u.tenant_id = e.tenant_id AND u.id = e.id AND u.state = 'completing'
+              AND $7 = 'files/uploads/' || e.id AND u.actor_id = e.created_by AND u.data->>'scopeId' = e.owner_scope_id
          )
          SELECT * FROM edited`,
         [tenant.id, held.id, blobKey, sha256, sizeBytes, Date.now(), held.blobKey, held.ownerScopeId, editedBy],

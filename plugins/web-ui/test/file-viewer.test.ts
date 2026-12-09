@@ -108,8 +108,8 @@ test("an editable text file saves its edit with the byte order mark and line end
     await editAndSave();
     const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
     editor.dispatch({ changes: { from: editor.state.doc.length - 4, to: editor.state.doc.length } });
-    button("Next")!.click();
-    assert.deepEqual([dialog.getAttribute("aria-label"), asked], ["plan.csv", 1]);
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+    assert.deepEqual([dialog.getAttribute("aria-label"), asked, button("Next")], ["plan.csv", 1, undefined]);
     finish();
     await until(() => asked === 2);
     for (const name of ["latin.csv", "fixed.csv"]) {
