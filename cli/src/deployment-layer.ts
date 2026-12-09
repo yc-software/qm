@@ -16,6 +16,7 @@ export interface DeploymentLayerBundle {
   contract: 1;
   tools: DeploymentLayerFile[];
   skills: DeploymentLayerFile[];
+  orgPrompt?: string;
 }
 
 export interface DeploymentLayerState {
@@ -97,7 +98,13 @@ export function deploymentLayerBundle(sandboxDir: string): DeploymentLayerBundle
         .flat()
         .sort(pathOrder)
     : [];
-  return { contract: 1, tools, skills: walkText(join(sandboxDir, "skills"), "skills") };
+  const orgPromptPath = join(sandboxDir, "org-prompt.md");
+  return {
+    contract: 1,
+    tools,
+    skills: walkText(join(sandboxDir, "skills"), "skills"),
+    ...(existsSync(orgPromptPath) ? { orgPrompt: textFile(sandboxDir, orgPromptPath, ".").content } : {}),
+  };
 }
 
 function normalizedLayerBody(value: unknown): string {
@@ -119,7 +126,14 @@ function normalizedLayerBody(value: unknown): string {
         return { path: file.path, content: file.content, ...(file.executable === true ? { executable: true } : {}) };
       })
       .sort(pathOrder);
-  return JSON.stringify({ contract: 1, tools: files("tools", bundle.tools), skills: files("skills", bundle.skills) });
+  if (bundle.orgPrompt !== undefined && typeof bundle.orgPrompt !== "string")
+    throw new CliError("deployment layer orgPrompt must be a string");
+  return JSON.stringify({
+    contract: 1,
+    tools: files("tools", bundle.tools),
+    skills: files("skills", bundle.skills),
+    ...(bundle.orgPrompt?.trim() ? { orgPrompt: bundle.orgPrompt } : {}),
+  });
 }
 
 export function deploymentLayerBody(sandboxDir: string): string {

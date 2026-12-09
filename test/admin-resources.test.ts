@@ -312,7 +312,7 @@ test("a generic resource round-trips through the registry dispatch + read loop",
     const put = await fetch(`${srv.base}/v1/admin/scopes/org:default-org/soul`, {
       method: "PUT",
       headers: ADMIN,
-      body: JSON.stringify({ content: "be excellent", expectedVersion: 1 }),
+      body: JSON.stringify({ content: "be excellent", expectedVersion: 0 }),
     });
     assert.equal(put.status, 200);
     const get = await fetch(`${srv.base}/v1/admin/scopes/org:default-org`, { headers: ADMIN });
@@ -320,9 +320,13 @@ test("a generic resource round-trips through the registry dispatch + read loop",
       soul: string;
       soulVersion: number;
       soulHistory: Array<{ content: string; version: number; updatedBy?: string; updatedAt: number }>;
+      sharedSoul: string;
+      soulReplacesShared: boolean;
     };
     assert.equal(body.soul, "be excellent");
-    assert.equal(body.soulVersion, 2);
+    assert.equal(body.soulVersion, 1);
+    assert.match(body.sharedSoul, /helpful internal assistant/);
+    assert.equal(body.soulReplacesShared, false);
     assert.equal(body.soulHistory[0]?.content, "be excellent");
     assert.equal(body.soulHistory[0]?.updatedBy, "admin-alice");
     assert.ok(body.soulHistory[0]?.updatedAt);
@@ -330,7 +334,7 @@ test("a generic resource round-trips through the registry dispatch + read loop",
     const stale = await fetch(`${srv.base}/v1/admin/scopes/org:default-org/soul`, {
       method: "PUT",
       headers: ADMIN,
-      body: JSON.stringify({ content: "overwrite", expectedVersion: 1 }),
+      body: JSON.stringify({ content: "overwrite", expectedVersion: 0 }),
     });
     assert.equal(stale.status, 409);
     assert.match(await stale.text(), /changed after this draft was loaded/);

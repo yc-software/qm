@@ -1,5 +1,6 @@
 import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
+import { effectiveOrgSoul } from "../resolution/soul.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
@@ -1857,7 +1858,7 @@ export function createSessionMethods(
 
     getSoul(scopeIdValue, reader) {
       const orgScopeId = scopeId("org", orgIdOf());
-      const orgSoul = deps.config.getSoul(orgScopeId);
+      const orgSoul = effectiveOrgSoul(deps.config.orgSoulParts());
       const readable = loadsScopeContext(reader.actorId, scopeIdValue, reader.ownScopeBotWork);
       const soul = readable ? deps.config.getSoul(scopeIdValue) : null;
       return {

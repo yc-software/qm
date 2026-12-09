@@ -15,7 +15,10 @@ sandbox/
   tools/<id>/<binary>
   skills/<id>/SKILL.md
   skills/<id>/<text assets>
+  org-prompt.md
 ```
+
+`org-prompt.md` is the shared organization prompt. Every organization on the deployment inherits it live: an organization's own saved prompt is added after it, unless that organization chose to replace the shared prompt. Without the file, the built-in default prompt is shared.
 
 The Dockerfile is optional when every declared binary is present in its tool directory. Skill assets delivered through the deployment-layer API are text in v1. Executable text scripts can be delivered as skill assets. Native binary tools must already be installed in the platform image.
 

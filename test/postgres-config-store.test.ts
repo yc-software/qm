@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configStoreMaps, type PersistedSoul, type PersistedSoulRevision } from "../src/resolution/config-store.ts";
+import { configStoreMaps } from "../src/resolution/config-store.ts";
+import type { PersistedSoul, PersistedSoulRevision } from "../src/resolution/soul.ts";
 import { settle } from "./support/settle.ts";
 import {
   createPostgresMapFactory,

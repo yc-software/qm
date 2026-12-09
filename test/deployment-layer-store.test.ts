@@ -73,14 +73,16 @@ test("the durable layer versions by content, updates the runtime, and replaces i
   assert.equal(unchanged.version, 1);
   assert.equal(unchanged.updatedBy, "test");
 
-  const second = await store.put({ contract: 1, tools: [tool("acme v2")], skills: [] }, "test-2");
+  const second = await store.put({ contract: 1, tools: [tool("acme v2")], skills: [], orgPrompt: "Shared." }, "test-2");
   assert.equal(second.version, 2);
+  assert.equal(runtime.orgPrompt, "Shared.");
   assert.equal((await skills.resolve("acme", [org])).skill, null);
 
   const hydratedRuntime = emptyDeploymentLayer();
   const hydrated = createDeploymentLayerStore({ backing, runtime: hydratedRuntime });
   assert.equal((await hydrated.get())?.version, 2);
   assert.equal(hydratedRuntime.advertisedTools[0], "acme v2");
+  assert.equal(hydratedRuntime.orgPrompt, "Shared.");
 });
 
 test("each tenant sees the shared catalog with its own archive and edit overrides merged on top", async () => {

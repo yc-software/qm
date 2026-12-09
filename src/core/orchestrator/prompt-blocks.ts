@@ -17,7 +17,7 @@ import type { ScreenedLabels } from "../../sessions/session-store.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
-import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
+import type { PersistedSoulRevision } from "../../resolution/soul.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
   `${m.displayName} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;

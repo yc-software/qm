@@ -35,6 +35,7 @@ function writeLayer(dir: string): void {
   );
   writeFileSync(join(dir, "sandbox", "tools", "t", "t"), "#!/usr/bin/env bash\necho hi\n");
   chmodSync(join(dir, "sandbox", "tools", "t", "t"), 0o755);
+  writeFileSync(join(dir, "sandbox", "org-prompt.md"), "Shared prompt.\n");
 }
 
 function coreNormalizedHash(dir: string): string {
@@ -46,7 +47,12 @@ function coreNormalizedHash(dir: string): string {
     { path: "tools/t/tool.json", content: readFileSync(join(dir, "sandbox", "tools", "t", "tool.json"), "utf8") },
   ];
   const order = (a: { path: string }, b: { path: string }): number => a.path.localeCompare(b.path);
-  const bundle = { contract: 1, tools: tools.sort(order), skills: skillFiles.sort(order) };
+  const bundle = {
+    contract: 1,
+    tools: tools.sort(order),
+    skills: skillFiles.sort(order),
+    orgPrompt: "Shared prompt.\n",
+  };
   return createHash("sha256").update(JSON.stringify(bundle)).digest("hex");
 }
 

@@ -2181,6 +2181,7 @@
   display: none;
 }
 #app-view #view-governance #card-soul .soul-preview,
+#app-view #view-governance #card-soul .soul-shared pre,
 #app-view #view-governance .soul-workbench textarea {
   width: 100%;
   min-height: 140px;

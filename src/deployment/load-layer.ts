@@ -21,6 +21,7 @@ export interface DeploymentLayerRuntime {
   brokeredTools: BrokeredLayerTool[];
   commandRules: CommandRule[];
   installFiles: LayerInstallFile[];
+  orgPrompt: string;
 }
 
 export interface BrokeredLayerTool {
@@ -47,6 +48,7 @@ export function emptyDeploymentLayer(): DeploymentLayerRuntime {
     brokeredTools: [],
     commandRules: [],
     installFiles: [],
+    orgPrompt: "",
   };
 }
 
@@ -110,6 +112,7 @@ export function resolvedDeploymentLayer(
   dir: string,
   tools: ToolDescriptor[],
   installFiles: LayerInstallFile[] = [],
+  orgPrompt = "",
 ): DeploymentLayerRuntime {
   assertDisjointCredentialLinks(tools);
   assertDistinctInstallTargets(tools);
@@ -147,11 +150,13 @@ export function resolvedDeploymentLayer(
       })),
     ),
     installFiles,
+    orgPrompt,
   };
 }
 
 export function replaceDeploymentLayer(target: DeploymentLayerRuntime, source: DeploymentLayerRuntime): void {
   target.dir = source.dir;
+  target.orgPrompt = source.orgPrompt;
   for (const key of [
     "tools",
     "advertisedTools",
@@ -204,7 +209,9 @@ export function loadDeploymentLayer(dir: string): DeploymentLayerRuntime {
   const installFiles = declaredInstallFiles(tools, (tool, file) =>
     readLayerTextFile(join(toolDirs.get(tool.id)!, file.from)),
   );
-  return resolvedDeploymentLayer(dir, tools, installFiles);
+  const orgPromptPath = join(dir, "org-prompt.md");
+  const orgPrompt = existsSync(orgPromptPath) ? readLayerTextFile(orgPromptPath) : "";
+  return resolvedDeploymentLayer(dir, tools, installFiles, orgPrompt);
 }
 
 function readLayerTextFile(path: string): string {
