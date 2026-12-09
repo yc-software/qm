@@ -1188,10 +1188,11 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
           ('c-bound','{"id":"c-bound","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","loopId":"l-prj","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
           ('c-web','{"id":"c-web","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"web","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
           ('c-slk','{"id":"c-slk","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"slk","destination":{"type":"slack","target":"C_TRIG","audienceScopeId":"channel:C_TRIG","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
-          ('c-prj','{"id":"c-prj","ownerScopeId":"${old}","owner":"${A}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"chk","createdAt":${PAST}}'),
-          ('c-unrel-ch','{"id":"c-unrel-ch","ownerScopeId":"${old}","owner":"${A}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"rcp","destination":{"type":"slack","target":"C_UNREL","audienceScopeId":"${old}","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
-          ('c-other-web','{"id":"c-other-web","ownerScopeId":"${old}","owner":"${A}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"rcp","destination":{"type":"web","target":"${oRef}","audienceScopeId":"${oOld}","project":{"id":"${oPid}","name":"${oPid}"}},"createdAt":${PAST}}'),
-          ('c-unrel-grp','{"id":"c-unrel-grp","ownerScopeId":"${old}","owner":"${A}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"rcp","destination":{"type":"group","target":"G_UNREL","audienceScopeId":"group:G_UNREL"},"createdAt":${PAST}}');
+          ('c-prj','{"id":"c-prj","ownerScopeId":"${old}","owner":"${B}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"chk","createdAt":${PAST}}'),
+          ('c-no-owner','{"id":"c-no-owner","ownerScopeId":"${old}","owner":" ","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"chk","createdAt":${PAST}}'),
+          ('c-unrel-ch','{"id":"c-unrel-ch","ownerScopeId":"${old}","owner":"${B}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"rcp","destination":{"type":"slack","target":"C_UNREL","audienceScopeId":"${old}","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
+          ('c-other-web','{"id":"c-other-web","ownerScopeId":"${old}","owner":"${B}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"rcp","destination":{"type":"web","target":"${oRef}","audienceScopeId":"${oOld}","project":{"id":"${oPid}","name":"${oPid}"}},"createdAt":${PAST}}'),
+          ('c-unrel-grp','{"id":"c-unrel-grp","ownerScopeId":"${old}","owner":"${B}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"rcp","destination":{"type":"group","target":"G_UNREL","audienceScopeId":"group:G_UNREL"},"createdAt":${PAST}}');
         INSERT INTO public.webhooks(id,json) VALUES
           ('w-slk','{"id":"w-slk","ownerScopeId":"${old}","owner":"${A}","createdBy":"${A}","enabled":true,"action":"post","verification":{"scheme":"token","secret":"s1"},"destination":{"type":"slack","target":"C_TRIG","audienceScopeId":"channel:C_TRIG","project":{"id":"${pid}","name":"${pid}"}},"createdAt":${PAST}}'),
           ('w-prj','{"id":"w-prj","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"action":"triage","verification":{"scheme":"token","secret":"s2"},"createdAt":${PAST}}'),
@@ -1275,10 +1276,11 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
         ["crons", "c-bound", "cron", "channel:C_TRIG", A, B],
         ["crons", "c-web", "cron", `group:${wRef}`, A, A, dst("web", wRef, `group:${wRef}`)],
         ["crons", "c-slk", "cron", "channel:C_TRIG", A, A, dst("slack", "C_TRIG", "channel:C_TRIG")],
-        ["crons", "c-prj", "cron", `persona:${pid}`, B, B],
-        ["crons", "c-unrel-ch", "cron", `persona:${pid}`, B, B, dst("slack", "C_UNREL", "channel:C_UNREL")],
-        ["crons", "c-other-web", "cron", `persona:${pid}`, B, B, dst("web", oRef, `group:${oRef}`)],
-        ["crons", "c-unrel-grp", "cron", `persona:${pid}`, B, B, dst("group", "G_UNREL", "group:G_UNREL")],
+        ["crons", "c-prj", "cron", `persona:${pid}`, B, A],
+        ["crons", "c-no-owner", "cron", `persona:${pid}`, B, B],
+        ["crons", "c-unrel-ch", "cron", `persona:${pid}`, B, A, dst("slack", "C_UNREL", "channel:C_UNREL")],
+        ["crons", "c-other-web", "cron", `persona:${pid}`, B, A, dst("web", oRef, `group:${oRef}`)],
+        ["crons", "c-unrel-grp", "cron", `persona:${pid}`, B, A, dst("group", "G_UNREL", "group:G_UNREL")],
         ["crons", "c-bound-human", "cron", `persona:${pid}`, B, B],
         ["webhooks", "w-slk", "webhook", "channel:C_TRIG", A, A, dst("slack", "C_TRIG", "channel:C_TRIG")],
         ["webhooks", "w-prj", "webhook", `persona:${pid}`, B, B],
@@ -1391,122 +1393,80 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     }
   });
 
-  it("refuses active migrating automations with revoked or removed human owners or creators atomically", async () => {
-    await withEnv(
-      async (h) => {
-        const [tClean, tBlk] = h.tenants.toSorted().map((id) => h.t(id)) as [TenantHandle, TenantHandle];
-        const [rev, deact] = ["revoked@acme.test", "deact@acme.test"];
-        const [bUid, dUid, revUid] = [foundingUserId(B), foundingUserId(D), foundingUserId(rev)];
-        const [pAuto, pStale, oldAuto, oldStale] = ["p-auto", "p-stale", ps("p-auto"), ps("p-stale")];
-        const wRef = `web:${A}:aroot`;
-        const link = (channelId: string, channelName: string) => ({
-          slackChannel: { channelId, channelName, linkedBy: A, linkedAt: PAST },
+  it("migrates project automations without preflight refusal while preserving human owners over createdBy", async () => {
+    await withEnv(async (h) => {
+      const t = h.t(h.tenants[0]!);
+      const rev = "revoked@acme.test";
+      const [bUid, dUid] = [foundingUserId(B), foundingUserId(D)];
+      const [pAuto, oldAuto, wRef] = ["p-auto", ps("p-auto"), `web:${A}:aroot`];
+      await t.tx(`
+        ${userSql([[A, ["U01ALICE"]], [B, ["U01BOB"]], [C], [D], [rev, ["U01REV"], true]])}
+        INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot,slack_id) VALUES
+          ('acme','${A}','a','${A}','internal',false,'U01ALICE'),('acme','${B}','b','${B}','internal',false,'U01BOB'),
+          ('acme','${C}','c','${C}','internal',false,'U01CAROL'),('acme','${D}','d','${D}','internal',false,'U01DAVE');
+        INSERT INTO public.directory_channels(org_id,channel_id,name,name_lc,is_private,is_external,roster_known,observed_at) VALUES
+          ('acme','C_LINK','link','link',true,false,true,${PAST});
+        INSERT INTO public.directory_channel_members(org_id,channel_id,principal_id) VALUES ('acme','C_LINK','${A}'),('acme','C_LINK','U01DAVE');
+        INSERT INTO public.projects(id,json) VALUES ('${pAuto}','${projJ(pAuto, A, [A, B], { slackChannel: { channelId: "C_LINK", channelName: "link", linkedBy: A, linkedAt: PAST } })}');
+        INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES ('s-auto','group','${oldAuto}','${wRef}',${PAST},true,'web');
+        INSERT INTO public.webhooks(id,json) VALUES
+          ('w-rev','{"id":"w-rev","ownerScopeId":"${oldAuto}","owner":"U01REV","createdBy":"U01REV","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s1"},"createdAt":${PAST}}'),
+          ('w-sys','{"id":"w-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s4"},"createdAt":${PAST}}');
+        INSERT INTO public.loops(id,json) VALUES
+          ('l-sys','{"id":"l-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"state":"enabled","name":"Sys","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
+          ('l-ok','{"id":"l-ok","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${A}","enabled":true,"state":"enabled","name":"Ok","playbook":"p","successCondition":"ok","destination":{"type":"slack","target":"C_LINK","audienceScopeId":"${oldAuto}"},"createdAt":${PAST}}');
+        INSERT INTO public.crons(id,json) VALUES
+          ('c-rev-owner','{"id":"c-rev-owner","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+          ('c-sys','{"id":"c-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+          ('c-sys-bound','{"id":"c-sys-bound","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","loopId":"l-sys","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
+          ('c-ok-bound','{"id":"c-ok-bound","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${rev}","loopId":"l-ok","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
+          ('c-human-creator','{"id":"c-human-creator","ownerScopeId":"${oldAuto}","owner":"U01ALICE","createdBy":"${bUid}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+          ('c-chan-uuid','{"id":"c-chan-uuid","ownerScopeId":"${oldAuto}","owner":"${dUid.toUpperCase()}","createdBy":"U01DAVE","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
+          ('c-blank-owner','{"id":"c-blank-owner","ownerScopeId":"${oldAuto}","owner":"  ","createdBy":"${bUid}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}');
+      `);
+      await h.migrate();
+      await t.assertSql(`
+        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'enabled') FROM public.crons WHERE tenant_id=$1 AND id IN ('c-rev-owner','c-sys','c-sys-bound','c-ok-bound','c-human-creator','c-chan-uuid','c-blank-owner') => c-blank-owner:persona:${pAuto}:${bUid}:true | c-chan-uuid:persona:${pAuto}:${dUid.toUpperCase()}:true | c-human-creator:persona:${pAuto}:U01ALICE:true | c-ok-bound:channel:C_LINK:${A}:true | c-rev-owner:persona:${pAuto}:${C}:true | c-sys-bound:persona:${pAuto}:system:persona:${pAuto}:true | c-sys:persona:${pAuto}:system:persona:${pAuto}:true
+        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'enabled') FROM public.webhooks WHERE tenant_id=$1 AND id IN ('w-rev','w-sys') => w-rev:persona:${pAuto}:U01REV:true | w-sys:persona:${pAuto}:system:persona:${pAuto}:true
+      `);
+      const maps = createPostgresMapFactory(h.appDb);
+      const idSvc = createIdentityService(maps.map<DeactivationRecord>("deactivated_principals"), {
+        externalMembers: maps.map<ExternalMember>("external_members"),
+      });
+      await withTenant(t.tid, async () => {
+        const personas = createPersonaService({
+          store: createPostgresPersonaStore(h.appDb),
+          sessions: createPostgresSessionStore(h.appDb),
+          orgScope: "org:acme",
+          isActive: (p) => p !== rev && p !== "U01REV",
+          memberOf: async () => [],
         });
-        await tClean.tx(`
-          ${userSql([[A]])}
-          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES ('acme','${A}','a','${A}','internal',false);
-          INSERT INTO public.projects(id,json) VALUES ('p-clean','${projJ("p-clean", A, [A])}');
-        `);
-        await tBlk.tx(`
-          ${userSql([[A, ["U01ALICE"]], [B, ["U01BOB"]], [C], [D], [rev, ["U01REV"], true], [deact, ["U01DEACT"]]])}
-          INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot,slack_id) VALUES
-            ('acme','${A}','a','${A}','internal',false,'U01ALICE'),('acme','${B}','b','${B}','internal',false,'U01BOB'),
-            ('acme','${C}','c','${C}','internal',false,'U01CAROL'),('acme','${D}','d','${D}','internal',false,'U01DAVE');
-          INSERT INTO public.deactivated_principals(id,json) VALUES ('${deact}','{"principalId":"${deact}","source":"manual","at":${PAST}}');
-          INSERT INTO public.directory_channels(org_id,channel_id,name,name_lc,is_private,is_external,roster_known,observed_at) VALUES
-            ('acme','C_LINK','link','link',true,false,true,${PAST}),('acme','C_STALE','stale','stale',true,false,true,${PAST});
-          INSERT INTO public.directory_channel_members(org_id,channel_id,principal_id) VALUES
-            ('acme','C_LINK','${A}'),('acme','C_LINK','U01DAVE'),('acme','C_LINK','${rev}'),('acme','C_STALE','${A}');
-          INSERT INTO public.projects(id,json) VALUES
-            ('${pAuto}','${projJ(pAuto, A, [A, B, rev], link("C_LINK", "link"))}'),
-            ('${pStale}','${projJ(pStale, A, [A], { ...link("C_STALE", "stale"), channelMemberIds: [A, C] })}');
-          INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES
-            ('s-auto','group','${oldAuto}','${wRef}',${PAST},true,'web'),('s-stale','group','${oldStale}','web:${A}:stale',${PAST},true,'web');
-          INSERT INTO public.items(session_id,seq,kind,author,text,hidden,body,created_at)
-            VALUES ('s-stale',1,'UserMessage','${C}','Earlier message',false,'{"speakerId":"${C}"}',now());
-          INSERT INTO public.webhooks(id,json) VALUES
-            ('w-rev','{"id":"w-rev","ownerScopeId":"${oldAuto}","owner":"U01REV","createdBy":"U01REV","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s1"},"createdAt":${PAST}}'),
-            ('w-rem','{"id":"w-rem","ownerScopeId":"${oldStale}","owner":"${C}","createdBy":"${C}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s2"},"createdAt":${PAST}}'),
-            ('w-dis','{"id":"w-dis","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"action":"a","verification":{"scheme":"token","secret":"s3"},"createdAt":${PAST}}'),
-            ('w-sys','{"id":"w-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s4"},"createdAt":${PAST}}'),
-            ('w-chan','{"id":"w-chan","ownerScopeId":"${oldAuto}","owner":"${D}","createdBy":"${D}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s5"},"createdAt":${PAST}}');
-          INSERT INTO public.loops(id,json) VALUES
-            ('l-rev','{"id":"l-rev","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":true,"state":"enabled","name":"Rev","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
-            ('l-paused-rev','{"id":"l-paused-rev","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"state":"paused","name":"Paused","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
-            ('l-quar-rev','{"id":"l-quar-rev","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"state":"quarantined","name":"Quar","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
-            ('l-arch-rem','{"id":"l-arch-rem","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${C}","enabled":false,"state":"archived","name":"Arch","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
-            ('l-sys','{"id":"l-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"state":"enabled","name":"Sys","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
-            ('l-ok','{"id":"l-ok","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${A}","enabled":true,"state":"enabled","name":"Ok","playbook":"p","successCondition":"ok","destination":{"type":"slack","target":"C_LINK","audienceScopeId":"${oldAuto}"},"createdAt":${PAST}}');
-          INSERT INTO public.loop_items(id,json) VALUES ('li-open','{"id":"li-open","loopId":"l-rev","status":"ready"}');
-          INSERT INTO public.monitors(id,json) VALUES
-            ('m-rev','{"id":"m-rev","ownerScopeId":"${oldAuto}","owner":"U01DEACT","createdBy":"U01DEACT","enabled":true,"processId":"pm1","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${FUT},"destination":{"type":"principal","target":"${B}","audienceScopeId":"${oldAuto}"},"createdAt":${PAST}}'),
-            ('m-rem','{"id":"m-rem","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${C}","enabled":true,"processId":"pm3","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${FUT},"createdAt":${PAST}}'),
-            ('m-exp-rem','{"id":"m-exp-rem","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${C}","enabled":true,"processId":"pm4","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${PAST},"createdAt":${PAST}}'),
-            ('m-dis','{"id":"m-dis","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"processId":"pm2","command":"tail","threadRef":"${wRef}","cursor":0,"expiresAt":${FUT},"createdAt":${PAST}}');
-          INSERT INTO public.crons(id,json) VALUES
-            ('c-rev-creator','{"id":"c-rev-creator","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${revUid}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-            ('c-rev-owner','{"id":"c-rev-owner","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${B}","enabled":true,"schedule":{"firstFireAt":${FUT}},"action":"a","createdAt":${PAST}}'),
-            ('c-bound-paused-rev','{"id":"c-bound-paused-rev","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${A}","loopId":"l-paused-rev","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
-            ('c-bound-rem-owner','{"id":"c-bound-rem-owner","ownerScopeId":"${oldAuto}","owner":"${C}","createdBy":"${A}","loopId":"l-ok","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
-            ('c-dis','{"id":"c-dis","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":false,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-            ('c-arch','{"id":"c-arch","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":true,"archived":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-            ('c-oneshot-done','{"id":"c-oneshot-done","ownerScopeId":"${oldAuto}","owner":"${rev}","createdBy":"${rev}","enabled":true,"schedule":{"firstFireAt":${PAST}},"lastFiredAt":${PAST},"action":"a","createdAt":${PAST}}'),
-            ('c-sys','{"id":"c-sys","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-            ('c-sys-bound','{"id":"c-sys-bound","ownerScopeId":"${oldAuto}","owner":"system:${oldAuto}","createdBy":"${rev}","loopId":"l-sys","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
-            ('c-ok-bound','{"id":"c-ok-bound","ownerScopeId":"${oldAuto}","owner":"${A}","createdBy":"${rev}","loopId":"l-ok","enabled":true,"schedule":{"everyMs":60000},"createdAt":${PAST}}'),
-            ('c-human-creator','{"id":"c-human-creator","ownerScopeId":"${oldAuto}","owner":"U01ALICE","createdBy":"${bUid}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-            ('c-chan-uuid','{"id":"c-chan-uuid","ownerScopeId":"${oldAuto}","owner":"${dUid.toUpperCase()}","createdBy":"U01DAVE","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}');
-        `);
-        const snapSpec = [
-          "w | webhooks | id='w-rev'",
-          "l | loops | id='l-rev'",
-          "m | monitors | id='m-rev'",
-          "c | crons | id='c-rev-creator'",
-        ].join("\n");
-        const before = await tBlk.hashes(snapSpec);
-        const wantBlocked = [
-          `${tBlk.tid}/${pAuto}/cron/c-bound-paused-rev`,
-          `${tBlk.tid}/${pAuto}/cron/c-bound-rem-owner`,
-          `${tBlk.tid}/${pAuto}/cron/c-rev-creator`,
-          `${tBlk.tid}/${pAuto}/cron/c-rev-owner`,
-          `${tBlk.tid}/${pAuto}/loop/l-rev`,
-          `${tBlk.tid}/${pAuto}/monitor/m-rem`,
-          `${tBlk.tid}/${pAuto}/monitor/m-rev`,
-          `${tBlk.tid}/${pAuto}/webhook/w-rev`,
-          `${tBlk.tid}/${pStale}/webhook/w-rem`,
-        ];
-        await assert.rejects(h.migrate(), {
-          message: `Disable, archive, or transfer active project automations with revoked or removed human owners or creators before migrating (tenant/project/type/id): ${wantBlocked.join(", ")}`,
-        });
-        assert.deepEqual(await tBlk.hashes(snapSpec), before);
-        await tClean.assertSql(
-          "SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 1\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL => true",
+        const out = await runTrigger(
+          {
+            deliveries: { enqueue: async () => ({ id: "d1", deduped: false }) } as never,
+            idempotency: {
+              once: async (_k: string, fn: () => Promise<void>) => (await fn(), true),
+              committed: async () => false,
+            } as never,
+            identity: idSvc,
+            personas,
+            run: async () => ({ status: "ok" as const, reply: "nope" }),
+          },
+          {
+            owner: C,
+            ownerScopeId: `persona:${pAuto}`,
+            input: "chk",
+            fireKey: "f:c-rev-owner",
+            surface: "cron",
+            personaId: pAuto,
+          },
         );
-        await tBlk.assertSql(
-          "SELECT count(*) FROM public.projects WHERE tenant_id=$1 => 2\nSELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT count(*) FROM public.audit_log WHERE tenant_id=$1 AND action LIKE 'project.migration.%' => 0",
-        );
-
-        await tBlk.tx(`
-          UPDATE public.webhooks SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('w-rev', 'w-rem');
-          UPDATE public.loops SET json = json || '{"state":"archived","enabled":false}'::jsonb WHERE id = 'l-rev';
-          UPDATE public.monitors SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('m-rev', 'm-rem');
-          UPDATE public.crons SET json = json || '{"enabled":false,"archived":true}'::jsonb WHERE id IN ('c-rev-creator', 'c-rev-owner', 'c-bound-paused-rev', 'c-bound-rem-owner');
-        `);
-        await h.migrate();
-        await tClean.assertSql("SELECT id FROM public.personas WHERE tenant_id=$1 => p-clean");
-        await tBlk.assertSql(
-          "SELECT principal_id FROM public.participants WHERE tenant_id=$1 AND session_id='s-stale' => " + A,
-        );
-        await tBlk.assertSql(`
-          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||coalesce(json->>'destination','none')||':'||(json->>'enabled') FROM public.crons WHERE tenant_id=$1 AND id IN ('c-sys','c-sys-bound','c-ok-bound','c-human-creator','c-chan-uuid') => c-chan-uuid:persona:${pAuto}:U01DAVE:none:true | c-human-creator:persona:${pAuto}:${bUid}:none:true | c-ok-bound:channel:C_LINK:${A}:none:true | c-sys-bound:persona:${pAuto}:system:persona:${pAuto}:none:true | c-sys:persona:${pAuto}:system:persona:${pAuto}:none:true
-          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'enabled') FROM public.webhooks WHERE tenant_id=$1 AND id IN ('w-sys','w-chan') => w-chan:persona:${pAuto}:${D}:true | w-sys:persona:${pAuto}:system:persona:${pAuto}:true
-          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'state') FROM public.loops WHERE tenant_id=$1 AND id IN ('l-sys','l-ok') => l-ok:channel:C_LINK:${A}:enabled | l-sys:persona:${pAuto}:system:persona:${pAuto}:enabled
-          SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'enabled') FROM public.monitors WHERE tenant_id=$1 AND id='m-exp-rem' => m-exp-rem:group:${wRef}:true
-        `);
-        await assertClean(h.owner);
-      },
-      { tenants: 2 },
-    );
+        assert.equal(out.authzFailed, true);
+        assert.equal(out.ran, false);
+      });
+      await maps.pool.close();
+      await assertClean(h.owner, t.tid);
+    });
   });
 
   it("refuses malformed access and lifecycle metadata without changing application data", async () => {
@@ -1695,65 +1655,6 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       await t.assertSql(`
         SELECT grantee_scope_id||':'||role FROM public.persona_access WHERE tenant_id=$1 AND persona_id='${pid}' => channel:C_UUID:read | personal:${aUid}:owner | personal:${bUid}:write
         SELECT principal_id FROM public.participants WHERE tenant_id=$1 AND session_id='s-uuid' => ${A} | ${B} | ${D}
-      `);
-      await assertClean(h.owner, t.tid);
-    });
-  });
-
-  it("refuses active automations whose post-cutover owner or creator cannot act in the resulting home", async () => {
-    await withEnv(async (h) => {
-      const t = h.t(h.tenants[0]!);
-      const [pid, old, wRef] = ["p-home", ps("p-home"), `web:${A}:hroot`];
-      await t.tx(`
-        ${userSql([[A], [B], [D]])}
-        INSERT INTO public.directory_members(org_id,principal_id,display_name,display_name_lc,type,is_bot) VALUES
-          ('acme','${A}','a','${A}','internal',false),('acme','${B}','b','${B}','internal',false),('acme','${D}','d','${D}','internal',false);
-        INSERT INTO public.directory_channels(org_id,channel_id,name,name_lc,is_private,is_external,roster_known,observed_at) VALUES
-          ('acme','C_PRIV','priv','priv',true,false,true,${PAST});
-        INSERT INTO public.directory_channel_members(org_id,channel_id,principal_id) VALUES ('acme','C_PRIV','${A}'),('acme','C_PRIV','${D}');
-        INSERT INTO public.projects(id,json) VALUES ('${pid}','${projJ(pid, A, [A, B], { slackChannel: { channelId: "C_PRIV", channelName: "priv", linkedBy: A, linkedAt: PAST } })}');
-        INSERT INTO public.sessions(id,type,scope_id,thread_ref,created_at,fire_and_forget,surface) VALUES ('s-home','group','${old}','${wRef}',${PAST},true,'web');
-        INSERT INTO public.crons(id,json) VALUES
-          ('c-priv-miss','{"id":"c-priv-miss","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('c-web-miss','{"id":"c-web-miss","ownerScopeId":"${old}","owner":"${D}","createdBy":"${D}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('c-sys-creator','{"id":"c-sys-creator","ownerScopeId":"${old}","owner":"${A}","createdBy":"system:${old}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-          ('c-sys-dest','{"id":"c-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('c-sys-loop-dest','{"id":"c-sys-loop-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","loopId":"l-sys-nodest","enabled":true,"schedule":{"everyMs":60000},"destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('c-dis-sys-dest','{"id":"c-dis-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":false,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('c-sys-nodest','{"id":"c-sys-nodest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":true,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-          ('c-dis-sys-creator','{"id":"c-dis-sys-creator","ownerScopeId":"${old}","owner":"${A}","createdBy":"system:${old}","enabled":false,"schedule":{"everyMs":60000},"action":"a","createdAt":${PAST}}'),
-          ('c-priv-ok','{"id":"c-priv-ok","ownerScopeId":"${old}","owner":"${D}","createdBy":"${D}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('c-web-ok','{"id":"c-web-ok","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"schedule":{"everyMs":60000},"action":"a","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}');
-        INSERT INTO public.loops(id,json) VALUES
-          ('l-sys-nodest','{"id":"l-sys-nodest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","state":"enabled","name":"Sys","playbook":"p","successCondition":"ok","createdAt":${PAST}}'),
-          ('l-sys-dest','{"id":"l-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","state":"enabled","name":"SysDest","playbook":"p","successCondition":"ok","destination":{"type":"web","target":"${wRef}","audienceScopeId":"${old}"},"createdAt":${PAST}}');
-        INSERT INTO public.webhooks(id,json) VALUES
-          ('w-priv-miss','{"id":"w-priv-miss","ownerScopeId":"${old}","owner":"${B}","createdBy":"${B}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s1"},"destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}'),
-          ('w-sys-dest','{"id":"w-sys-dest","ownerScopeId":"${old}","owner":"system:${old}","createdBy":"${A}","enabled":true,"action":"a","verification":{"scheme":"token","secret":"s2"},"destination":{"type":"slack","target":"C_PRIV","audienceScopeId":"${old}"},"createdAt":${PAST}}');
-      `);
-      const blocked = [
-        `${t.tid}/${pid}/cron/c-priv-miss`,
-        `${t.tid}/${pid}/cron/c-sys-creator`,
-        `${t.tid}/${pid}/cron/c-sys-dest`,
-        `${t.tid}/${pid}/cron/c-web-miss`,
-        `${t.tid}/${pid}/loop/l-sys-dest`,
-        `${t.tid}/${pid}/webhook/w-priv-miss`,
-        `${t.tid}/${pid}/webhook/w-sys-dest`,
-      ];
-      await assert.rejects(h.migrate(), {
-        message: `Rehome, transfer, or disable active project automations whose post-cutover owner or creator cannot act in the resulting home before migrating (tenant/project/type/id): ${blocked.join(", ")}`,
-      });
-      await t.assertSql(
-        "SELECT count(*) FROM public.personas WHERE tenant_id=$1 => 0\nSELECT count(*) FROM public.projects WHERE tenant_id=$1 => 1",
-      );
-      await t.tx(`
-        UPDATE public.crons SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('c-priv-miss','c-web-miss','c-sys-creator','c-sys-dest');
-        UPDATE public.loops SET json = jsonb_set(json, '{state}', '"paused"'::jsonb) WHERE id = 'l-sys-dest';
-        UPDATE public.webhooks SET json = jsonb_set(json, '{enabled}', 'false'::jsonb) WHERE id IN ('w-priv-miss','w-sys-dest');
-      `);
-      await h.migrate();
-      await t.assertSql(`
-        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'owner')||':'||(json->>'createdBy') FROM public.crons WHERE tenant_id=$1 AND id IN ('c-priv-ok','c-web-ok','c-dis-sys-creator','c-sys-nodest','c-dis-sys-dest','c-sys-loop-dest') => c-dis-sys-creator:persona:${pid}:${A}:system:persona:${pid} | c-dis-sys-dest:persona:${pid}:system:persona:${pid}:${A} | c-priv-ok:channel:C_PRIV:${D}:${D} | c-sys-loop-dest:persona:${pid}:system:persona:${pid}:${A} | c-sys-nodest:persona:${pid}:system:persona:${pid}:${A} | c-web-ok:group:${wRef}:${B}:${B}
       `);
       await assertClean(h.owner, t.tid);
     });

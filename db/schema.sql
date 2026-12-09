@@ -5745,4 +5745,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-migrate-projects-to-bots', '991baee9c986c40e9e9e3757321193bdd4b9e33aacb09d667f85bdb10f8f7b37');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-migrate-projects-to-bots', '16712eee7caacd412f0b40fd1d189fea1274ca41eaeb55605a09b7b18de8d264');

@@ -39,8 +39,6 @@ DECLARE
   live_swarms text;
   remote_bindings text;
   orphan_projects text;
-  blocked_automations text;
-  blocked_homes text;
   handover_admin boolean;
   previous_tenant text := current_setting('qm.tenant_id', true);
 BEGIN
@@ -59,7 +57,7 @@ BEGIN
     id text PRIMARY KEY, old_scope text UNIQUE NOT NULL, project jsonb NOT NULL, channel text,
     owner_id uuid, owner_alias text, owner_active boolean, has_assets boolean NOT NULL DEFAULT false,
     pinned_bot text, bot text, action text NOT NULL DEFAULT 'create',
-    channel_has_roster boolean NOT NULL DEFAULT false, channel_is_private boolean
+    channel_has_roster boolean NOT NULL DEFAULT false
   ) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_chat (
     session_id text PRIMARY KEY, thread_ref text NOT NULL, root_ref text NOT NULL,
@@ -75,9 +73,7 @@ BEGIN
   CREATE TEMP TABLE _pm_dm_pairs (org_id text NOT NULL, p_key text, s_key text) ON COMMIT DROP;
   CREATE INDEX _pm_dm_pairs_s_org ON _pm_dm_pairs (s_key, org_id) WHERE s_key IS NOT NULL;
   CREATE INDEX _pm_dm_pairs_p_org ON _pm_dm_pairs (p_key, org_id) WHERE p_key IS NOT NULL;
-  CREATE TEMP TABLE _pm_channel_member (project_id text NOT NULL, key_val text NOT NULL, user_id uuid) ON COMMIT DROP;
-  CREATE INDEX _pm_channel_member_key ON _pm_channel_member (project_id, key_val);
-  CREATE INDEX _pm_channel_member_uid ON _pm_channel_member (project_id, user_id) WHERE user_id IS NOT NULL;
+  CREATE TEMP TABLE _pm_channel_member (project_id text NOT NULL, user_id uuid NOT NULL, PRIMARY KEY (project_id, user_id)) ON COMMIT DROP;
   CREATE TEMP TABLE _pm_member (
     project_id text NOT NULL, alias text NOT NULL, user_id uuid NOT NULL, position bigint NOT NULL,
     PRIMARY KEY (project_id, alias)
@@ -100,14 +96,8 @@ BEGIN
     own_pid text,
     own_old text,
     raw_owner text,
-    raw_created_by text,
-    is_sys boolean NOT NULL,
-    is_loop_bound boolean NOT NULL,
-    is_active boolean NOT NULL,
     new_scope text,
     new_owner text,
-    bound_target_pid text,
-    bound_target_org text,
     fallback_ref text,
     converted boolean NOT NULL DEFAULT false,
     PRIMARY KEY (tbl, id)
@@ -122,49 +112,6 @@ BEGIN
   CREATE FUNCTION pg_temp._pm_live_monitor(m jsonb, at_ms bigint) RETURNS boolean LANGUAGE sql IMMUTABLE AS $monitor$
     SELECT m @> '{"enabled":true}' AND CASE WHEN jsonb_typeof(m->'expiresAt') = 'number' THEN (m->>'expiresAt')::numeric > at_ms ELSE false END
   $monitor$;
-  CREATE FUNCTION pg_temp._pm_actor_keys(p_actor text, p_org text) RETURNS text[] LANGUAGE sql STABLE AS $ak$
-    WITH seed(k) AS (
-      SELECT pg_temp._pm_fold(p_actor)
-      UNION
-      SELECT i.alias FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(p_actor)
-      UNION
-      SELECT i.user_id::text FROM _pm_identity i WHERE i.alias_id = pg_temp._pm_fold(p_actor)
-    )
-    SELECT array_remove(ARRAY(
-      SELECT k FROM seed WHERE k IS NOT NULL
-      UNION
-      SELECT dm.p_key FROM seed s JOIN _pm_dm_pairs dm
-        ON (p_org IS NULL OR dm.org_id = p_org) AND dm.s_key = s.k AND dm.p_key IS NOT NULL
-      UNION
-      SELECT dm.s_key FROM seed s JOIN _pm_dm_pairs dm
-        ON (p_org IS NULL OR dm.org_id = p_org) AND dm.p_key = s.k AND dm.s_key IS NOT NULL
-    ), NULL)
-  $ak$;
-  CREATE FUNCTION pg_temp._pm_in_project(p_pid text, p_keys text[]) RETURNS boolean LANGUAGE sql STABLE AS $ip$
-    SELECT p_pid IS NOT NULL AND EXISTS (
-      SELECT FROM _pm_identity i
-      JOIN _pm_member m ON m.project_id = p_pid AND m.user_id = i.user_id
-      WHERE (i.alias_id = ANY(p_keys) OR i.alias = ANY(p_keys)) AND i.active
-    )
-  $ip$;
-  CREATE FUNCTION pg_temp._pm_in_channel(p_pid text, p_keys text[]) RETURNS boolean LANGUAGE sql STABLE AS $ic$
-    SELECT p_pid IS NOT NULL AND (
-      EXISTS (
-        SELECT FROM _pm_channel_member cmk
-        WHERE cmk.project_id = p_pid AND cmk.key_val = ANY(p_keys)
-      )
-      OR EXISTS (
-        SELECT FROM _pm_identity i
-        JOIN _pm_channel_member cmk ON cmk.project_id = p_pid AND cmk.user_id = i.user_id
-        WHERE i.alias_id = ANY(p_keys) AND i.active
-      )
-      OR EXISTS (
-        SELECT FROM _pm_identity i
-        JOIN _pm_channel_member cmk ON cmk.project_id = p_pid AND cmk.user_id = i.user_id
-        WHERE i.alias = ANY(p_keys) AND i.active
-      )
-    )
-  $ic$;
   CREATE FUNCTION pg_temp._pm_strings(value jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE AS $strings$
     SELECT CASE WHEN jsonb_typeof(value) = 'array' THEN NOT EXISTS (
       SELECT FROM jsonb_array_elements(value) item WHERE jsonb_typeof(item) <> 'string' OR nullif(btrim(item #>> '{}'), '') IS NULL
@@ -174,71 +121,6 @@ BEGIN
     SELECT CASE jsonb_typeof(member->'expiresAt') WHEN 'number' THEN (member->>'expiresAt')::numeric > at_ms
       WHEN 'null' THEN member->>'kind' IS NOT DISTINCT FROM 'teammate' ELSE false END
   $invite$;
-  CREATE FUNCTION pg_temp._pm_in_scope(
-    p_tenant uuid, p_scope text, p_org text, p_keys text[], p_strict boolean
-  ) RETURNS boolean LANGUAGE sql STABLE AS $is$
-    SELECT CASE split_part(p_scope, ':', 1)
-      WHEN 'personal' THEN
-        pg_temp._pm_fold(substr(p_scope, 10)) = ANY(p_keys)
-        OR EXISTS (
-          SELECT FROM _pm_identity i
-          WHERE i.alias_id = pg_temp._pm_fold(substr(p_scope, 10))
-            AND (i.alias = ANY(p_keys) OR i.user_id::text = ANY(p_keys))
-        )
-      WHEN 'org' THEN (NOT p_strict AND p_org IS NULL) OR substr(p_scope, 5) = p_org
-      WHEN 'team' THEN EXISTS (
-        SELECT FROM public.team_members tm
-        WHERE tm.tenant_id = p_tenant AND tm.team_id = substr(p_scope, 6)
-          AND pg_temp._pm_fold(tm.principal_id) = ANY(p_keys)
-      )
-      WHEN 'channel' THEN
-        CASE WHEN p_strict OR (
-          CASE WHEN p_org IS NOT NULL THEN EXISTS (
-            SELECT FROM public.directory_channels dc
-            WHERE dc.tenant_id = p_tenant AND dc.org_id = p_org AND dc.channel_id = substr(p_scope, 9) AND dc.is_private = true
-          ) ELSE EXISTS (
-            SELECT FROM public.directory_channels dc
-            WHERE dc.tenant_id = p_tenant AND dc.channel_id = substr(p_scope, 9) AND dc.is_private = true
-          ) END
-        ) THEN (
-          CASE WHEN p_org IS NOT NULL THEN EXISTS (
-            SELECT FROM public.directory_channel_members dcm
-            WHERE dcm.tenant_id = p_tenant AND dcm.org_id = p_org AND dcm.channel_id = substr(p_scope, 9)
-              AND pg_temp._pm_fold(dcm.principal_id) = ANY(p_keys)
-          ) ELSE EXISTS (
-            SELECT FROM public.directory_channel_members dcm
-            WHERE dcm.tenant_id = p_tenant AND dcm.channel_id = substr(p_scope, 9)
-              AND pg_temp._pm_fold(dcm.principal_id) = ANY(p_keys)
-          ) END
-        ) ELSE true END
-      WHEN 'group' THEN
-        CASE WHEN starts_with(substr(p_scope, 7), 'web:') THEN EXISTS (
-          SELECT FROM public.sessions s
-          JOIN public.participants pt ON pt.tenant_id = p_tenant AND pt.session_id = s.id
-          WHERE s.tenant_id = p_tenant AND s.scope_id = p_scope
-            AND pg_temp._pm_fold(pt.principal_id) = ANY(p_keys)
-        ) WHEN p_strict OR (
-          CASE WHEN p_org IS NOT NULL THEN EXISTS (
-            SELECT FROM public.directory_group_members dgm
-            WHERE dgm.tenant_id = p_tenant AND dgm.org_id = p_org AND dgm.group_id = substr(p_scope, 7)
-          ) ELSE EXISTS (
-            SELECT FROM public.directory_group_members dgm
-            WHERE dgm.tenant_id = p_tenant AND dgm.group_id = substr(p_scope, 7)
-          ) END
-        ) THEN (
-          CASE WHEN p_org IS NOT NULL THEN EXISTS (
-            SELECT FROM public.directory_group_members dgm
-            WHERE dgm.tenant_id = p_tenant AND dgm.org_id = p_org AND dgm.group_id = substr(p_scope, 7)
-              AND pg_temp._pm_fold(dgm.principal_id) = ANY(p_keys)
-          ) ELSE EXISTS (
-            SELECT FROM public.directory_group_members dgm
-            WHERE dgm.tenant_id = p_tenant AND dgm.group_id = substr(p_scope, 7)
-              AND pg_temp._pm_fold(dgm.principal_id) = ANY(p_keys)
-          ) END
-        ) ELSE true END
-      ELSE false
-    END
-  $is$;
   CREATE FUNCTION pg_temp._pm_home(p_tenant uuid, d jsonb, old_scope text, p_channel text, web_home text)
   RETURNS text LANGUAGE sql STABLE AS $home$
     SELECT coalesce(web_home, CASE
@@ -564,11 +446,6 @@ BEGIN
           SELECT FROM public.directory_channel_members dcm
           WHERE dcm.tenant_id = t_id AND dcm.org_id = p.project->>'orgId' AND dcm.channel_id = p.channel
         )
-      ),
-      channel_is_private = (
-        SELECT dc.is_private FROM public.directory_channels dc
-        WHERE dc.tenant_id = t_id AND dc.org_id = p.project->>'orgId' AND dc.channel_id = p.channel
-        LIMIT 1
       )
     WHERE p.action <> 'skip' AND p.channel IS NOT NULL;
 
@@ -608,10 +485,10 @@ BEGIN
       UNION
       SELECT alias AS key_val, user_id FROM _pm_identity
     )
-    INSERT INTO _pm_channel_member(project_id, key_val, user_id)
-    SELECT ck.project_id, ck.key_val, ik.user_id
+    INSERT INTO _pm_channel_member(project_id, user_id)
+    SELECT DISTINCT ck.project_id, ik.user_id
     FROM channel_keys ck
-    LEFT JOIN id_keys ik ON ik.key_val = ck.key_val;
+    JOIN id_keys ik ON ik.key_val = ck.key_val;
 
     ANALYZE _pm_channel_member;
     WITH web_chats AS MATERIALIZED (
@@ -660,9 +537,7 @@ BEGIN
           SELECT
             t.id, t.json AS orig_json,
             p_own.id AS own_pid, p_cb.bot AS cb_bot, p_dest.id AS dest_pid,
-            %2$s AS is_loop_bound, %3$s AS bound_scope, %4$s AS bound_owner,
-            %5$s AS bound_target_pid, %6$s AS bound_target_org,
-            %7$s AS fallback_ref, (%8$s) AS is_active
+            %2$s AS bound_scope, %3$s AS bound_owner, %4$s AS fallback_ref
           FROM public.%1$I t
           LEFT JOIN _pm_project p_own ON p_own.old_scope = t.json->>'ownerScopeId' AND p_own.bot IS NOT NULL
           LEFT JOIN _pm_project p_cb ON 'system:' || p_cb.old_scope = t.json->>'createdBy' AND p_cb.bot IS NOT NULL
@@ -673,13 +548,12 @@ BEGIN
             ORDER BY (t.json->'destination'->>'audienceScopeId' = p.old_scope) DESC, p.id
             LIMIT 1
           ) p_dest ON true
-          %9$s
+          %5$s
           WHERE t.tenant_id = $1 AND (p_own.id IS NOT NULL OR p_cb.id IS NOT NULL OR p_dest.id IS NOT NULL)
         ),
         parsed AS (
           SELECT
-            tr.id, tr.orig_json, tr.cb_bot, tr.is_loop_bound, tr.bound_scope, tr.bound_owner,
-            tr.bound_target_pid, tr.bound_target_org, tr.fallback_ref, tr.is_active,
+            tr.id, tr.orig_json, tr.cb_bot, tr.bound_scope, tr.bound_owner, tr.fallback_ref,
             po.id AS own_pid, po.old_scope AS own_old, po.bot AS own_bot, po.channel AS own_chan, 'persona:' || po.bot AS bot_scope,
             pd.id AS dest_pid, pd.old_scope AS dest_old, pd.bot AS dest_bot, pd.action AS dest_action,
             COALESCE(pd.id, po.id) AS eff_pid,
@@ -734,8 +608,7 @@ BEGIN
         ),
         routed AS (
           SELECT
-            h.id, h.orig_json, h.own_pid, h.own_old, h.raw_owner, h.raw_created_by,
-            h.is_sys, h.is_loop_bound, h.is_active, h.bound_target_pid, h.bound_target_org, h.fallback_ref,
+            h.id, h.orig_json, h.own_pid, h.own_old, h.raw_owner, h.fallback_ref,
             CASE
               WHEN h.own_pid IS NULL THEN h.orig_json->>'ownerScopeId'
               WHEN h.bound_scope IS NOT NULL THEN h.bound_scope
@@ -746,8 +619,7 @@ BEGIN
               WHEN h.own_pid IS NULL THEN h.raw_owner
               WHEN h.bound_owner IS NOT NULL THEN h.bound_owner
               WHEN h.is_sys THEN 'system:' || h.bot_scope
-              WHEN $2 = 'crons' AND NOT starts_with(btrim(coalesce(h.creator, '')), 'system:') THEN h.creator
-              ELSE h.raw_owner
+              ELSE COALESCE(NULLIF(btrim(h.raw_owner), ''), h.creator)
             END AS new_owner,
             CASE
               WHEN h.own_pid IS NULL THEN false
@@ -771,9 +643,8 @@ BEGIN
           FROM homes h
         )
         INSERT INTO _pm_trig_plan (
-          tbl, id, orig_json, next_json, own_pid, own_old, raw_owner, raw_created_by,
-          is_sys, is_loop_bound, is_active, new_scope, new_owner,
-          bound_target_pid, bound_target_org, fallback_ref, converted
+          tbl, id, orig_json, next_json, own_pid, own_old, raw_owner,
+          new_scope, new_owner, fallback_ref, converted
         )
         SELECT
           $2, r.id, r.orig_json,
@@ -781,176 +652,20 @@ BEGIN
           || CASE WHEN r.own_pid IS NOT NULL THEN jsonb_build_object('ownerScopeId', r.new_scope, 'owner', r.new_owner, 'createdBy', r.new_created_by) ELSE '{}'::jsonb END
           || CASE WHEN r.own_pid IS NULL AND r.new_created_by IS DISTINCT FROM (r.orig_json->>'createdBy') THEN jsonb_build_object('createdBy', r.new_created_by) ELSE '{}'::jsonb END
           || CASE WHEN r.new_dest IS NOT NULL THEN jsonb_build_object('destination', r.new_dest) ELSE '{}'::jsonb END,
-          r.own_pid, r.own_old, r.raw_owner, r.raw_created_by,
-          r.is_sys, r.is_loop_bound, r.is_active, r.new_scope, r.new_owner,
-          r.bound_target_pid, r.bound_target_org, r.fallback_ref, r.converted
+          r.own_pid, r.own_old, r.raw_owner,
+          r.new_scope, r.new_owner, r.fallback_ref, r.converted
         FROM routed r
         $plan$,
         v_tbl,
-        CASE WHEN v_tbl = 'crons' THEN 'bl.id IS NOT NULL' ELSE 'false' END,
         CASE WHEN v_tbl = 'crons' THEN $f$COALESCE(lp_plan.new_scope, bl.json->>'ownerScopeId')$f$ ELSE 'NULL::text' END,
         CASE WHEN v_tbl = 'crons' THEN $f$COALESCE(lp_plan.new_owner, bl.json->>'owner')$f$ ELSE 'NULL::text' END,
-        CASE WHEN v_tbl = 'crons' THEN 'lp.id' ELSE 'NULL::text' END,
-        CASE WHEN v_tbl = 'crons' THEN $f$lp.project->>'orgId'$f$ ELSE 'NULL::text' END,
         CASE WHEN v_tbl = 'monitors' THEN $f$t.json->>'threadRef'$f$ ELSE 'NULL::text' END,
-        CASE v_tbl
-          WHEN 'monitors' THEN $a$pg_temp._pm_live_monitor(t.json, $3)$a$
-          WHEN 'loops' THEN $a$NOT (t.json @> '{"archived":true}') AND CASE WHEN t.json ? 'state' THEN t.json->>'state' = 'enabled' ELSE t.json @> '{"enabled":true}' END$a$
-          WHEN 'webhooks' THEN $a$NOT (t.json @> '{"archived":true}') AND t.json @> '{"enabled":true}'$a$
-          ELSE $a$NOT (t.json @> '{"archived":true}') AND t.json @> '{"enabled":true}' AND NOT (jsonb_typeof(t.json->'lastFiredAt') IS NOT DISTINCT FROM 'number' AND jsonb_typeof(t.json->'schedule') IS NOT DISTINCT FROM 'object' AND nullif(btrim(t.json #>> '{schedule,cron}'), '') IS NULL AND jsonb_typeof(t.json #> '{schedule,everyMs}') IS DISTINCT FROM 'number')$a$
-        END,
         CASE WHEN v_tbl = 'crons' THEN
           $j$LEFT JOIN public.loops bl ON bl.tenant_id = $1 AND NULLIF(t.json->>'loopId', '') IS NOT NULL AND bl.id = t.json->>'loopId'
-          LEFT JOIN _pm_trig_plan lp_plan ON lp_plan.tbl = 'loops' AND lp_plan.id = bl.id
-          LEFT JOIN _pm_project lp ON lp.old_scope = bl.json->>'ownerScopeId' AND lp.bot IS NOT NULL$j$
+          LEFT JOIN _pm_trig_plan lp_plan ON lp_plan.tbl = 'loops' AND lp_plan.id = bl.id$j$
         ELSE '' END
-      ) USING t_id, v_tbl, now_ms;
+      ) USING t_id, v_tbl;
     END LOOP;
-
-    WITH active_plan AS (
-      SELECT tp.*, p_own.project->>'orgId' AS own_org_id, rtrim(tp.tbl, 's') AS kind
-      FROM _pm_trig_plan tp
-      JOIN _pm_project p_own ON p_own.id = tp.own_pid
-      WHERE tp.is_active
-    ),
-    checks AS (
-      SELECT a.kind, a.id, a.own_pid AS project_id, a.own_pid AS check_project_id, a.own_org_id AS check_org_id, a.raw_owner AS raw_actor
-      FROM active_plan a
-      WHERE NOT a.is_sys
-      UNION ALL
-      SELECT a.kind, a.id, a.own_pid, a.own_pid, a.own_org_id, a.raw_created_by
-      FROM active_plan a
-      WHERE NOT a.is_sys AND NOT a.is_loop_bound AND a.raw_created_by IS NOT NULL AND NOT starts_with(a.raw_created_by, 'system:')
-      UNION ALL
-      SELECT a.kind, a.id, a.own_pid, a.bound_target_pid, COALESCE(a.bound_target_org, a.own_org_id), a.new_owner
-      FROM active_plan a
-      WHERE a.is_loop_bound AND NOT starts_with(coalesce(btrim(a.new_owner), ''), 'system:')
-    ),
-    checks_keys AS MATERIALIZED (
-      SELECT
-        c.kind, c.id, c.project_id, c.check_project_id,
-        pg_temp._pm_fold(c.raw_actor) AS actor_key,
-        pg_temp._pm_actor_keys(c.raw_actor, c.check_org_id) AS keys
-      FROM checks c
-    ),
-    actor_eval AS (
-      SELECT
-        c.kind, c.id, c.project_id, c.check_project_id, c.actor_key,
-        (
-          EXISTS (SELECT FROM _pm_identity i WHERE i.alias_id = ANY(c.keys))
-          OR EXISTS (SELECT FROM _pm_identity i WHERE i.alias = ANY(c.keys))
-        ) AS has_identity,
-        (
-          EXISTS (SELECT FROM _pm_identity i WHERE i.alias_id = ANY(c.keys) AND NOT i.active)
-          OR EXISTS (SELECT FROM _pm_identity i WHERE i.alias = ANY(c.keys) AND NOT i.active)
-        ) AS has_inactive_identity,
-        EXISTS (
-          SELECT FROM _pm_inactive inact WHERE inact.tenant_id = t_id AND inact.alias = ANY(c.keys)
-        ) AS in_inactive_table,
-        pg_temp._pm_in_project(c.check_project_id, c.keys) AS in_project_members,
-        pg_temp._pm_in_channel(c.check_project_id, c.keys) AS in_channel_members
-      FROM checks_keys c
-    ),
-    violations AS (
-      SELECT DISTINCT project_id, kind, id
-      FROM actor_eval
-      WHERE actor_key IS NULL
-        OR starts_with(actor_key, 'system:')
-        OR has_inactive_identity
-        OR in_inactive_table
-        OR (NOT has_identity AND pg_input_is_valid(actor_key, 'uuid'))
-        OR (check_project_id IS NOT NULL AND NOT in_project_members AND NOT in_channel_members)
-    )
-    SELECT string_agg(t_id::text || '/' || project_id || '/' || kind || '/' || id, ', ' ORDER BY project_id, kind, id)
-    INTO blocked_automations
-    FROM violations;
-    IF blocked_automations IS NOT NULL THEN
-      RAISE EXCEPTION 'Disable, archive, or transfer active project automations with revoked or removed human owners or creators before migrating (tenant/project/type/id): %', blocked_automations;
-    END IF;
-
-    WITH home_keys AS MATERIALIZED (
-      SELECT
-        tp.own_pid AS project_id,
-        rtrim(tp.tbl, 's') AS kind,
-        tp.id,
-        tp.is_sys,
-        tp.is_loop_bound,
-        tp.raw_created_by,
-        tp.new_scope,
-        tp.new_owner,
-        (nullif(tp.next_json->'destination', 'null'::jsonb) IS NOT NULL) AS has_destination,
-        split_part(tp.new_scope, ':', 1) AS scope_kind,
-        CASE WHEN strpos(tp.new_scope, ':') > 0 THEN substr(tp.new_scope, strpos(tp.new_scope, ':') + 1) ELSE '' END AS scope_ref,
-        CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END AS target_pid,
-        COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId') AS target_org,
-        p_tgt.channel AS tgt_channel,
-        p_tgt.channel_has_roster AS tgt_channel_has_roster,
-        p_tgt.channel_is_private AS tgt_channel_is_private,
-        (p_tgt.project ? 'channelMemberIds') AS tgt_has_chan_ids,
-        pg_temp._pm_actor_keys(tp.new_owner, COALESCE(CASE WHEN tp.is_loop_bound THEN tp.bound_target_org END, p_own.project->>'orgId')) AS actor_keys
-      FROM _pm_trig_plan tp
-      JOIN _pm_project p_own ON p_own.id = tp.own_pid
-      LEFT JOIN _pm_project p_tgt ON p_tgt.id = CASE WHEN tp.is_loop_bound THEN tp.bound_target_pid ELSE tp.own_pid END
-      WHERE tp.own_pid IS NOT NULL AND tp.is_active
-    ),
-    home_eval AS (
-      SELECT
-        hk.*,
-        pg_temp._pm_in_project(hk.target_pid, hk.actor_keys) AS in_target_project,
-        pg_temp._pm_in_channel(hk.target_pid, hk.actor_keys) AS in_target_channel,
-        (
-          hk.scope_kind = 'group' AND EXISTS (
-            SELECT FROM _pm_web_roster wr
-            JOIN _pm_identity i ON i.alias = wr.alias AND i.active
-            WHERE wr.project_id = hk.target_pid
-              AND wr.root_ref = hk.scope_ref
-              AND (i.alias_id = ANY(hk.actor_keys) OR i.alias = ANY(hk.actor_keys) OR i.user_id::text = ANY(hk.actor_keys))
-          )
-        ) AS in_target_web
-      FROM home_keys hk
-    ),
-    home_violations AS (
-      SELECT DISTINCT h.project_id, h.kind, h.id
-      FROM home_eval h
-      WHERE (NOT h.is_sys AND NOT h.is_loop_bound AND h.raw_created_by IS NOT NULL AND starts_with(h.raw_created_by, 'system:'))
-        OR (starts_with(coalesce(btrim(h.new_owner), ''), 'system:') AND (
-          h.new_owner IS DISTINCT FROM 'system:' || h.new_scope
-          OR (NOT h.is_sys AND NOT h.is_loop_bound)
-          OR (h.scope_kind = 'persona' AND NOT h.is_loop_bound AND h.has_destination)
-        ))
-        OR (NOT starts_with(coalesce(btrim(h.new_owner), ''), 'system:') AND CASE h.scope_kind
-          WHEN 'persona' THEN
-            CASE
-              WHEN h.target_pid IS NOT NULL THEN NOT h.in_target_project AND NOT h.in_target_channel
-              ELSE NOT EXISTS (
-                SELECT FROM public.personas p
-                JOIN public.persona_access pa ON pa.tenant_id = t_id AND pa.persona_id = p.id
-                WHERE p.tenant_id = t_id AND p.id = h.scope_ref
-                  AND pg_temp._pm_in_scope(t_id, pa.grantee_scope_id, h.target_org, h.actor_keys, true)
-              )
-            END
-          WHEN 'channel' THEN
-            CASE
-              WHEN h.target_pid IS NOT NULL AND h.scope_ref = h.tgt_channel THEN
-                h.tgt_channel_is_private IS NOT FALSE
-                AND (h.tgt_channel_is_private IS TRUE OR h.tgt_channel_has_roster OR h.tgt_has_chan_ids)
-                AND NOT h.in_target_channel
-              ELSE NOT pg_temp._pm_in_scope(t_id, h.new_scope, h.target_org, h.actor_keys, false)
-            END
-          WHEN 'group' THEN
-            CASE
-              WHEN h.target_pid IS NOT NULL THEN NOT h.in_target_web
-              ELSE NOT pg_temp._pm_in_scope(t_id, h.new_scope, h.target_org, h.actor_keys, false)
-            END
-          ELSE NOT pg_temp._pm_in_scope(t_id, h.new_scope, h.target_org, h.actor_keys, false)
-        END)
-    )
-    SELECT string_agg(t_id::text || '/' || project_id || '/' || kind || '/' || id, ', ' ORDER BY project_id, kind, id)
-    INTO blocked_homes
-    FROM home_violations;
-    IF blocked_homes IS NOT NULL THEN
-      RAISE EXCEPTION 'Rehome, transfer, or disable active project automations whose post-cutover owner or creator cannot act in the resulting home before migrating (tenant/project/type/id): %', blocked_homes;
-    END IF;
 
     INSERT INTO public.audit_log(tenant_id, at, principal_id, action, resource, scope_label, detail)
     SELECT t_id, now_ms, 'system', 'project.migration.org_id_mismatch', x.id, x.old_scope, x.project->>'orgId'
@@ -1955,10 +1670,6 @@ BEGIN
   PERFORM set_config('qm.tenant_id', coalesce(previous_tenant, ''), true);
   DROP FUNCTION pg_temp._pm_dest(uuid,jsonb,text,text,text,text);
   DROP FUNCTION pg_temp._pm_home(uuid,jsonb,text,text,text);
-  DROP FUNCTION pg_temp._pm_in_scope(uuid,text,text,text[],boolean);
-  DROP FUNCTION pg_temp._pm_in_channel(text,text[]);
-  DROP FUNCTION pg_temp._pm_in_project(text,text[]);
-  DROP FUNCTION pg_temp._pm_actor_keys(text,text);
   DROP FUNCTION pg_temp._pm_live_monitor(jsonb,bigint);
   DROP FUNCTION pg_temp._pm_strings(jsonb);
   DROP FUNCTION pg_temp._pm_fold(text);
