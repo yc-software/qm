@@ -114,7 +114,21 @@ test("memory routes require a signed-in principal", async () => {
   );
 });
 
+test("memory pages refuse a person without hybrid_memory, whose flat memory still works", async () => {
+  await built.memory.capture(personalScope("hal"), ["Prefers tea"], Date.UTC(2026, 0, 2));
+  assert.equal((await pages("hal")).status, 403);
+  assert.equal((await pages("hal", "", { changes: [] })).status, 403);
+  assert.equal((await pages("hal", "/organize", {})).status, 403);
+  const flat = (await (await fetch(`${coreBase}/api/memory`, asUser("hal"))).json()) as Facts;
+  assert.deepEqual(
+    flat.facts.map((fact) => fact.text),
+    ["Prefers tea"],
+  );
+});
+
 test("a signed-in user organizes their facts into pages, asks for a change in words, and undoes it", async () => {
+  for (const who of ["dana", "bob"])
+    await built.featureFlags.setEnabled("hybrid_memory", personalScope(who), true, "admin");
   await built.memory.capture(personalScope("dana"), ["Flies United", "Prefers aisle seats"], Date.UTC(2026, 0, 2));
   const { book: start } = await pages("dana");
   assert.deepEqual(outline(start), { pages: [], unfiled: ["Flies United", "Prefers aisle seats"] });

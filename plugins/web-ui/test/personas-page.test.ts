@@ -385,8 +385,19 @@ test("the list's buttons still work after the chat they opened is archived from 
   assert.equal(button(main, "Chat", "Bo").disabled, false);
 });
 
-test("a link to a page of a bot's memory opens that page, and it is still open once the roster has loaded", async () => {
-  const { personasState } = await vite.ssrLoadModule("/src/personas.ts");
+test("a link to a page of a bot's memory opens the bot with memory pages off, and that page, kept once the roster loads, with them on", async () => {
+  const { appState, personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  personasState.list = [];
+  window.history.replaceState(null, "", "/bots/p-ada/memory/7");
+  const off = (await mountPage("p-ada")).main;
+  assert.equal(off.querySelector(".memory-bar"), null);
+  assert.equal(off.querySelector(".pane-title")?.textContent?.trim(), "Ada");
+  assert.equal(
+    calls.some((call) => call.path.startsWith("/api/memory")),
+    false,
+  );
+
+  appState.me = { ...appState.me!, permissions: ["memory-pages"] };
   personasState.list = [];
   window.history.replaceState(null, "", "/bots/p-ada/memory/7");
   const { main } = await mountPage("p-ada");
@@ -452,7 +463,6 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
   assert.equal(main.querySelector("form.persona-form"), null);
   assert.match(main.textContent ?? "", /Cy instructions/);
   assert.deepEqual(sections(main), {
-    Memory: { actions: ["View"], items: [] },
     Skills: { actions: [], items: [] },
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },

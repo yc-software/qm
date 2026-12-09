@@ -6,6 +6,10 @@ read and steer memory in the web UI (`/memory` for a person, a bot's **Memory** 
 `persona:<id>` notebook). They do not change what a turn recalls: facts stay the unit of
 capture, recall, search and disclosure, and a fact that is on no page is simply unfiled.
 
+Pages are behind the `hybrid_memory` feature flag, checked for the person viewing. With it
+off, `/memory` is the flat fact list, a bot has no **Memory**, and the page routes answer
+403 `feature_disabled`. Turning it off keeps saved pages and the facts filed on them.
+
 ## Storage
 
 - `memory_pages`: `id`, `scope_id`, `kind`, `title`, `summary`, `created_at`, `updated_at`,
