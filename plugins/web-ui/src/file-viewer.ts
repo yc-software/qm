@@ -31,6 +31,7 @@ interface Reading {
   draft: (() => string) | null;
   changed: boolean;
   saving: boolean;
+  stale: boolean;
   notice: string;
   error: string;
   copied: boolean;
@@ -43,6 +44,7 @@ const unread = (): Reading => ({
   draft: null,
   changed: false,
   saving: false,
+  stale: false,
   notice: "",
   error: "",
   copied: false,
@@ -96,21 +98,27 @@ async function tableBody(text: string, kind: "csv" | "tsv"): Promise<Pick<Readin
   };
 }
 
+function strictText(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
   const response = await webFetch(file.href, { signal });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   const etag = response.headers.get("etag");
+  const exact = file.save && etag ? strictText(bytes) : null;
+  const text = exact ?? new TextDecoder().decode(bytes);
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\ufeff" : "";
-  let text: string;
-  let source: Reading["source"] = null;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (etag) source = { etag, bom };
-  } catch {
-    text = new TextDecoder().decode(bytes);
-  }
-  return { text, source, ...(await textBody(text, kind, bytes.length)) };
+  return {
+    text,
+    source: exact === null || !etag ? null : { etag, bom },
+    ...(await textBody(text, kind, bytes.length)),
+  };
 }
 
 async function textBody(text: string, kind: ViewerKind, size: number): Promise<Pick<Reading, "notice" | "body">> {
@@ -162,7 +170,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
   const actions =
     reading.draft === null
       ? html`${pencil}${copy}`
-      : html`${copy}<button
+      : html`<button
             type="button"
             class="file-viewer-action"
             ?disabled=${reading.saving}
@@ -171,16 +179,16 @@ function viewerTpl(view: ViewerView): TemplateResult {
             Cancel</button
           ><button
             type="button"
-            class="btn primary file-viewer-save"
-            ?disabled=${reading.saving || !reading.changed}
+            class="btn primary dark file-viewer-save"
+            ?disabled=${reading.saving || !reading.changed || reading.stale}
             @click=${view.save}
           >
             ${reading.saving ? "Saving…" : "Save"}
           </button>`;
   return html`${viewerBar({
       name: file.name,
-      facts: [file.detail ?? "", view.place].filter(Boolean),
-      href: file.href,
+      facts: reading.draft === null ? [file.detail ?? "", view.place].filter(Boolean) : [],
+      ...(reading.draft === null ? { href: file.href } : {}),
       actions,
       close: view.close,
     })}
@@ -227,6 +235,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   let request = new AbortController();
   let reading = unread();
   let stopEditor: (() => void) | undefined;
+  let afterSave: (() => void) | undefined;
   let closing = false;
   const opener = document.activeElement as HTMLElement | null;
   const dialog = document.createElement("dialog");
@@ -243,10 +252,11 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     !window.confirm("Discard your unsaved changes?");
 
   const close = (): void => {
+    if (reading.saving) return void (afterSave = close);
     if (closing || keepsDraft()) return;
     closing = true;
+    request.abort();
     leaveViewer(dialog, morph(false), () => {
-      request.abort();
       stopEditor?.();
       render(nothing, content);
       render(nothing, dialog);
@@ -284,6 +294,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
         copy: () => void copy(),
         edit: (editing) => {
           if (!editing && keepsDraft()) return;
+          if (reading.stale) return reload();
           const text = reading.text ?? "";
           Object.assign(reading, { draft: editing ? () => text : null, changed: false, error: "" });
           void present().then(draw);
@@ -337,20 +348,22 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     draw();
     try {
       const etag = draft === reading.text ? source.etag : await file.save(source.bom + draft, source.etag);
+      if (live.aborted) return;
       Object.assign(reading, { text: draft, source: { ...source, etag }, copied: false });
     } catch (err) {
       if (live.aborted) return reportHandledError("web:file_viewer_save", err);
+      afterSave = undefined;
       Object.assign(reading, {
         saving: false,
+        stale: (err as { status?: number }).status === 412,
         error: `Couldn't save: ${errMessage(err, "the file was not updated.")}`,
       });
       return draw();
     }
-    if (live.aborted) return;
     reading.saving = false;
     if (reading.draft === edited) Object.assign(reading, { draft: null, changed: false });
     try {
-      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size));
+      Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
       if (live.aborted) return;
       if (reading.draft === null) await present();
     } catch (err) {
@@ -361,7 +374,11 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       });
       if (reading.draft === null) await present();
     }
-    if (!live.aborted) draw();
+    if (live.aborted) return;
+    draw();
+    const leave = afterSave;
+    afterSave = undefined;
+    leave?.();
   };
 
   const load = async (): Promise<void> => {
@@ -385,16 +402,21 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (!live.aborted) draw();
   };
 
-  const show = (next: number): void => {
-    if (next < 0 || next >= files.length || next === index || keepsDraft()) return;
+  const reload = (): void => {
     request.abort();
     stopEditor?.();
     stopEditor = undefined;
     request = new AbortController();
     reading = unread();
+    void load();
+  };
+
+  const show = (next: number): void => {
+    if (reading.saving) return void (afterSave = () => show(next));
+    if (next < 0 || next >= files.length || next === index || keepsDraft()) return;
     index = next;
     options.onShow?.(index);
-    void load();
+    reload();
   };
 
   installMarkdownSanitizer();

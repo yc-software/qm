@@ -1,4 +1,5 @@
 import { swallow } from "../../chassis/src/errors";
+import { reportHandledError } from "./browser-errors";
 import { fileContentUrl, webFetch, withBase } from "./core-bridge";
 import type { FileItem } from "./file-list";
 import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
@@ -23,9 +24,18 @@ export async function uploadFile(file: File, scope: string | null): Promise<void
   await sendFile("POST", withBase("/api/files/upload"), q, file);
 }
 
-export async function saveFileText(id: string, text: string, etag: string): Promise<{ file: FileItem; etag: string }> {
+export async function saveFileText(
+  id: string,
+  text: string,
+  etag: string,
+): Promise<{ file: FileItem | null; etag: string }> {
   const r = await sendFile("PUT", fileContentUrl(id), new URLSearchParams(), new Blob([text]), { "if-match": etag });
-  return { file: ((await r.json()) as { file: FileItem }).file, etag: r.headers.get("etag") ?? "" };
+  const saved = r.headers.get("etag") ?? "";
+  const file = await (r.json() as Promise<{ file: FileItem }>).then(
+    (body) => body.file,
+    (err: unknown) => (reportHandledError("web:file_save_reply", err), null),
+  );
+  return { file, etag: saved };
 }
 
 async function sendFile(
@@ -50,7 +60,7 @@ async function sendFile(
   } catch {
     if (text.trim()) message = text.trim();
   }
-  throw new Error(message);
+  throw Object.assign(new Error(message), { status: r.status });
 }
 
 export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; troubles: string[] }> {

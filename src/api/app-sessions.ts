@@ -175,6 +175,7 @@ export function createSessionMethods(
     membershipControlsScope,
     authorizesCapabilityScope,
     principalManagesArtifactHome,
+    rulesForRequest,
     artifactAuthor,
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
@@ -328,6 +329,7 @@ export function createSessionMethods(
       myScopes?: () => Promise<ScopeId[]>;
       artifact?: (fileId: string) => Promise<FileArtifact | null>;
       grants?: (art: FileArtifact) => Promise<Grant[]>;
+      canReadScope?: (principalId: string, scope: ScopeId) => Promise<boolean>;
     },
   ) => {
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
@@ -361,7 +363,7 @@ export function createSessionMethods(
     }
     const myScopes = await (cached?.myScopes
       ? cached.myScopes()
-      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId));
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId, cached?.canReadScope));
     if (myScopes.includes(art.ownerScopeId)) return art;
     return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
   };
@@ -845,17 +847,20 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
-    async editFileForViewer(tenant, id, principalId, input) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, false);
+    async editFileForViewer(tenant, id, principalId, ifMatch) {
+      const rules = rulesForRequest();
+      const art = await fileArtifactForViewer(tenant, id, principalId, false, undefined, {
+        canReadScope: rules.canReadScope,
+      });
       if (!art) return "not_found";
-      if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
-      const edited =
-        fileEtag(art) === input.ifMatch
-          ? await deps.files.replaceContent(tenant, art, input.data, MAX_ATTACHMENT_BYTES, principalId)
-          : null;
-      if (!edited) return "stale";
-      const etag = fileEtag(edited);
-      return { file: { ...toFileItem(edited), etag, editable: true }, etag };
+      if (!(await rules.managesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
+      if (fileEtag(art) !== ifMatch) return "stale";
+      return async (data) => {
+        const edited = await deps.files.replaceContent(tenant, art, data, MAX_ATTACHMENT_BYTES, principalId);
+        if (!edited) return "stale";
+        const etag = fileEtag(edited);
+        return { file: { ...toFileItem(edited), etag, editable: true }, etag };
+      };
     },
 
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {

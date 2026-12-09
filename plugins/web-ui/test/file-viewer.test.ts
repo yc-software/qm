@@ -59,7 +59,11 @@ test("an editable text file saves its edit with the byte order mark and line end
     Object.assign(globalThis, { MutationObserver: dom.window.MutationObserver });
     Object.assign(dom.window, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => undefined });
     const saved: string[][] = [];
-    const save = async (text: string, etag: string) => `"v${saved.push([text, etag]) + 1}"`;
+    let finish = (): void => undefined;
+    const save = async (text: string, etag: string) => {
+      await new Promise<void>((done) => (finish = done));
+      return `"v${saved.push([text, etag]) + 1}"`;
+    };
     const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
     const { EditorView } = await vite.ssrLoadModule("@codemirror/view");
     openFileViewer([
@@ -78,12 +82,14 @@ test("an editable text file saves its edit with the byte order mark and line end
     editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
     await until(() => !button("Save")!.disabled);
     button("Save")!.click();
-    await until(() => dialog.querySelectorAll("tr").length === 2);
-    assert.deepEqual(saved, [["\ufeffa,1\r\nb,2\r\n", '"v1"']]);
+    button("Next")!.click();
+    assert.equal(dialog.getAttribute("aria-label"), "plan.csv");
+    finish();
     for (const name of ["latin.csv", "fixed.csv"]) {
-      button("Next")!.click();
       await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
+      assert.deepEqual(saved, [["\ufeffa,1\r\nb,2\r\n", '"v1"']]);
       assert.equal(button("Edit"), undefined);
+      if (name === "latin.csv") button("Next")!.click();
     }
   } finally {
     await close();

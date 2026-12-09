@@ -553,8 +553,13 @@ export interface App {
     tenant: Tenant,
     id: string,
     principalId: string,
-    input: { ifMatch: string; data: AsyncIterable<Uint8Array> },
-  ): Promise<{ file: FileListItem; etag: string } | "not_found" | "forbidden" | "stale">;
+    ifMatch: string,
+  ): Promise<
+    | "not_found"
+    | "forbidden"
+    | "stale"
+    | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | "stale">)
+  >;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,

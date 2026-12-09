@@ -127,19 +127,22 @@ export function browserUploadFields(ctx: ApiCtx): { name: string; mimetype: stri
   };
 }
 
-export async function stageBrowserUpload(ctx: ApiCtx): Promise<BlobInfo | null> {
+function browserUploadSha(ctx: ApiCtx): string | null {
   const { req, res, url } = ctx;
   if (!usesBrowserSession(req, { browser: true })) {
     sendJson(res, 401, { error: "unauthorized", message: "a sign-in session for this organization is required" });
     return null;
   }
   const sha256 = url.searchParams.get("sha") ?? "";
-  if (!SHA256_HEX.test(sha256)) {
-    req.resume();
-    sendJson(res, 400, { error: "bad_request", message: "sha (hex sha-256) required" });
-    return null;
-  }
-  return stageRequestBlob(ctx, MAX_BLOB_BYTES, sha256);
+  if (SHA256_HEX.test(sha256)) return sha256;
+  req.resume();
+  sendJson(res, 400, { error: "bad_request", message: "sha (hex sha-256) required" });
+  return null;
+}
+
+export async function stageBrowserUpload(ctx: ApiCtx): Promise<BlobInfo | null> {
+  const sha256 = browserUploadSha(ctx);
+  return sha256 ? stageRequestBlob(ctx, MAX_BLOB_BYTES, sha256) : null;
 }
 
 async function putBrowserBlob(ctx: ApiCtx): Promise<void> {
@@ -158,15 +161,23 @@ async function getBlob(ctx: BaseCtx): Promise<void> {
   return;
 }
 
-async function withStagedFile(ctx: ApiCtx, use: (data: Readable) => Promise<void>): Promise<void> {
-  const { res, deps } = ctx;
-  const staged = await stageBrowserUpload(ctx);
+async function withStagedFile<T>(
+  ctx: ApiCtx,
+  admit: () => Promise<T | undefined>,
+  use: (data: Readable, admitted: T) => Promise<void>,
+): Promise<void> {
+  const { req, res, deps } = ctx;
+  const sha256 = browserUploadSha(ctx);
+  if (!sha256) return;
+  const admitted = await admit();
+  if (admitted === undefined) return void req.resume();
+  const staged = await stageRequestBlob(ctx, MAX_BLOB_BYTES, sha256);
   if (!staged) return;
   const opened = await deps.blobTransfer.open(staged.blobId);
   if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
   return withCleanup(
     () =>
-      use(opened.stream).catch((e: unknown) => {
+      use(opened.stream, admitted).catch((e: unknown) => {
         if (!(e instanceof ByteSourceTooLargeError)) throw e;
         sendJson(res, 413, { error: "payload_too_large", message: e.message });
       }),
@@ -181,16 +192,20 @@ function uploadFile(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const { name, mimetype } = browserUploadFields(ctx);
   const scopeId = (url.searchParams.get("scope") || undefined) as ScopeId | undefined;
-  return withStagedFile(ctx, async (data) => {
-    const file = await app.uploadFileForViewer(tenantOf(ctx), ctx.actor!.p, {
-      ...(scopeId ? { scopeId } : {}),
-      name,
-      mimetype,
-      data,
-    });
-    if (!file) return sendJson(res, 403, { error: "forbidden", message: "you can only upload to your own contexts" });
-    return sendJson(res, 200, { file });
-  });
+  return withStagedFile(
+    ctx,
+    async () => true,
+    async (data) => {
+      const file = await app.uploadFileForViewer(tenantOf(ctx), ctx.actor!.p, {
+        ...(scopeId ? { scopeId } : {}),
+        name,
+        mimetype,
+        data,
+      });
+      if (!file) return sendJson(res, 403, { error: "forbidden", message: "you can only upload to your own contexts" });
+      return sendJson(res, 200, { file });
+    },
+  );
 }
 
 const EDIT_REFUSALS = {
@@ -204,18 +219,28 @@ const EDIT_REFUSALS = {
 
 function editFile(ctx: ApiCtx): Promise<void> {
   const { req, res, app, params } = ctx;
-  return withStagedFile(ctx, async (data) => {
-    const edited = await app.editFileForViewer(tenantOf(ctx), params.id!, ctx.actor!.p, {
-      ifMatch: headerValue(req, "if-match") ?? "",
-      data,
-    });
-    if (typeof edited === "string") {
-      const [status, message] = EDIT_REFUSALS[edited];
-      return sendJson(res, status, { error: edited, message });
-    }
-    res.setHeader("etag", edited.etag);
-    return sendJson(res, 200, { file: edited.file });
-  });
+  const refuse = (why: keyof typeof EDIT_REFUSALS): undefined => {
+    const [status, message] = EDIT_REFUSALS[why];
+    sendJson(res, status, { error: why, message });
+  };
+  return withStagedFile(
+    ctx,
+    async () => {
+      const save = await app.editFileForViewer(
+        tenantOf(ctx),
+        params.id!,
+        ctx.actor!.p,
+        headerValue(req, "if-match") ?? "",
+      );
+      return typeof save === "string" ? refuse(save) : save;
+    },
+    async (data, save) => {
+      const edited = await save(data);
+      if (edited === "stale") return refuse(edited);
+      res.setHeader("etag", edited.etag);
+      return sendJson(res, 200, { file: edited.file });
+    },
+  );
 }
 
 export const browserUploadRoutes: ReadonlyArray<Route<ApiCtx>> = [

@@ -86,7 +86,7 @@ export interface PersonaStore {
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
-  roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
+  roles(grantees: readonly ScopeId[], ids?: readonly string[]): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
@@ -328,12 +328,12 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       );
       return rows.map((r) => r.grantee_scope_id as ScopeId);
     },
-    async roles(grantees, id) {
+    async roles(grantees, ids) {
       const rows = await q(
         `SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-          WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} AND ($2::text IS NULL OR persona_id = $2)
+          WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} AND ($2::text[] IS NULL OR persona_id = ANY($2))
           GROUP BY persona_id`,
-        [[...new Set(grantees)], id ?? null],
+        [[...new Set(grantees)], ids ?? null],
       );
       return new Map(rows.map((r) => [r.persona_id as string, r.role as PersonaRole]));
     },

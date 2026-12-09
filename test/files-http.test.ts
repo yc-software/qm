@@ -30,10 +30,14 @@ function makeUploadApp(
   botRoles: Record<string, "owner" | "write" | "read"> = {},
   channelLookups: string[] = [],
   rosterLookups: string[] = [],
+  roleLookups: string[] = [],
 ) {
   const personas = {
     list: async (principalId: string) => ({ status: "ok", value: botRoles[principalId] ? [{ id: "B1" }] : [] }),
-    role: async (principalId: string, personaId: string) => (personaId === "B1" ? botRoles[principalId] : undefined),
+    role: async (principalId: string, personaId: string) => (
+      roleLookups.push(principalId),
+      personaId === "B1" ? botRoles[principalId] : undefined
+    ),
     roles: async (principalId: string) => new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : []),
   };
   const identity = {
@@ -312,7 +316,8 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   });
   const lookups: string[] = [];
   const rosters: string[] = [];
-  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U5: "read" }, lookups, rosters);
+  const roleReads: string[] = [];
+  const app = makeUploadApp(files, acl, { U1: "write", U2: "read", U5: "read" }, lookups, rosters, roleReads);
   const bot = scopeId("persona", "B1");
   const upload = (who: string, scope?: ScopeId) =>
     app.uploadFileForViewer(tenant, who, { ...(scope ? { scopeId: scope } : {}), name: "a.md", data: chunks(PNG) });
@@ -343,12 +348,20 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   const listed = async (who: string) =>
     (await app.listFilesForViewer(tenant, who, { ownerScope: bot, withEditing: true })).owned[0]!;
   const opened = (await app.openFileForViewer(tenant, file!.id, "U2", false))!;
-  const edit = (who: string) =>
-    app.editFileForViewer(tenant, file!.id, who, { ifMatch: opened.etag, data: chunks(Buffer.from("# new")) });
+  const edit = async (
+    who: string,
+    etag = opened.etag,
+    data: AsyncIterable<Uint8Array> = chunks(Buffer.from("# new")),
+  ) => {
+    const save = await app.editFileForViewer(tenant, file!.id, who, etag);
+    return typeof save === "string" ? save : save(data);
+  };
   assert.deepEqual([(await listed("U1")).editable, (await listed("U2")).editable], [true, undefined]);
   assert.deepEqual([await edit("U2"), await edit("U3")], ["forbidden", "not_found"]);
+  roleReads.length = 0;
   const edited = await edit("U1");
   assert.ok(typeof edited !== "string" && edited.etag !== opened.etag);
+  assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1"]]);
   assert.deepEqual([edited.file.sizeBytes, (await listed("U2")).sizeBytes, await edit("U1")], [5, 5, "stale"]);
   assert.deepEqual(
     (await createPostgresAuditLog(database).tail(tenant, { limit: 9 })).map((event) => [
@@ -358,13 +371,14 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     ]),
     [["file.edit", "U1", bot]],
   );
-  const moved = await app.editFileForViewer(tenant, file!.id, "U1", {
-    ifMatch: edited.etag,
-    data: (async function* () {
+  const moved = await edit(
+    "U1",
+    edited.etag,
+    (async function* () {
       await files.setOwnerScope(tenant, file!.id, scopeId("persona", "B2"));
       yield Buffer.from("moved away");
     })(),
-  });
+  );
   await files.setOwnerScope(tenant, file!.id, bot);
   assert.deepEqual([moved, (await listed("U2")).sizeBytes], ["stale", 5]);
 

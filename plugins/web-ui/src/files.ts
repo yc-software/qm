@@ -325,10 +325,12 @@ function previewOf(f: FileRow): PreviewFile {
   if (f.editable)
     preview.save = async (text, etag) => {
       const saved = await saveFileText(f.id, text, etag);
-      const row = { ...saved.file, source: f.source };
-      mergeRows([row]);
-      drawFiles();
-      Object.assign(preview, facts(row));
+      if (saved.file) {
+        const row = { ...saved.file, source: f.source };
+        mergeRows([row]);
+        drawFiles();
+        Object.assign(preview, facts(row));
+      }
       return saved.etag;
     };
   return preview;

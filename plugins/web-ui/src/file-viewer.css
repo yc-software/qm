@@ -100,6 +100,9 @@ dialog.file-viewer[open] {
 }
 .file-viewer-save {
   margin: 2px 0 2px 6px;
+  --cta: var(--accent-foreground);
+  --cta-hover: var(--foreground);
+  --cta-foreground: var(--background);
 }
 .file-viewer-action:disabled {
   opacity: 0.45;
