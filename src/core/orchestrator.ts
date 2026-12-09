@@ -989,7 +989,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
       const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
-      const connectorTurn = (!external || mcpSource !== undefined) && !appEdit;
+      const connectorAccess = !external || mcpSource !== undefined;
+      const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = () =>
         connectorTurn && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
@@ -2062,7 +2063,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...((!external || mcpSource) && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
+          ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
@@ -2098,7 +2099,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
         }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
-        const tools = external ? externalTools(baseTools, accessResource, externalDenial, !!mcpSource) : baseTools;
+        const tools = external ? externalTools(baseTools, accessResource, externalDenial, connectorTurn) : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const script =

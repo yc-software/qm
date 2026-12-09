@@ -391,7 +391,7 @@ export function createGenericChatInbound(deps: {
       humans,
       replyThread,
       guests,
-      message.scoped_connector && !event.origin
+      message.scoped_connector
         ? { connector: message.scoped_connector, account: event.account, chatId: chat.id, messageId: message.id }
         : undefined,
     );
