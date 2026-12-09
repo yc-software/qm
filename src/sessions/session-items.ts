@@ -439,7 +439,7 @@ export function createSessionItems(deps: {
 
     async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
       const speakerExpr =
-        "COALESCE(NULLIF(i.body ->> 'speakerId', ''), CASE WHEN i.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(i.body ->> 'name'), '') IS NOT NULL THEN i.author END)";
+        "NULLIF(BTRIM(COALESCE(NULLIF(u.body ->> 'speakerId', ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
       const [screenedRows, labelRows] = await Promise.all([
         db.forTenant(tenant).q(
           `SELECT i.body -> 'screenedLabels' AS screened_labels
@@ -451,62 +451,65 @@ export function createSessionItems(deps: {
           [tenant.id, sessionId],
         ),
         db.forTenant(tenant).q(
-          `SELECT DISTINCT
-             ${includeSpeakers ? `${speakerExpr} AS speaker_id, NULLIF(BTRIM(i.body ->> 'name'), '') AS name,` : "NULL::text AS speaker_id, NULL::text AS name,"}
-             i.body -> 'environmentLabels' AS env_labels
-           FROM items i
-           WHERE i.tenant_id = $1 AND i.session_id = $2
-             AND ${userTurn("i")}
-             AND NOT (i.body @> '{"slackReplyReceipt":true}')
-             ${includeSpeakers ? "" : "AND i.body ? 'environmentLabels'"}`,
-          [tenant.id, sessionId],
+          `WITH user_items AS (
+             SELECT i.created_at, i.author, i.hidden, i.body
+             FROM items i
+             WHERE i.tenant_id = $1 AND i.session_id = $2
+               AND ${userTurn("i")}
+               AND NOT (i.body @> '{"slackReplyReceipt":true}')
+           )
+           SELECT DISTINCT 'speaker'::text AS kind, speaker_id AS id, NULL::text AS owner_id, name AS label, NULL::double precision AS last_user_at
+           FROM (
+             SELECT ${speakerExpr} AS speaker_id, NULLIF(BTRIM(u.body ->> 'name'), '') AS name
+             FROM user_items u
+             UNION ALL
+             SELECT NULLIF(BTRIM(s ->> 'id'), ''), NULLIF(BTRIM(s ->> 'name'), '')
+             FROM user_items u,
+               LATERAL jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'speakers') = 'array'
+                   THEN u.body -> 'environmentLabels' -> 'speakers'
+                   ELSE '[]'::jsonb
+                 END
+               ) AS s
+           ) speakers
+           WHERE $3::boolean AND speaker_id IS NOT NULL AND name IS NOT NULL
+           UNION ALL
+           SELECT DISTINCT 'credential'::text AS kind,
+             NULLIF(BTRIM(c ->> 'id'), '') AS id,
+             NULLIF(BTRIM(c ->> 'ownerId'), '') AS owner_id,
+             NULLIF(BTRIM(c ->> 'label'), '') AS label,
+             NULL::double precision AS last_user_at
+           FROM user_items u,
+             LATERAL jsonb_array_elements(
+               CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'credentials') = 'array'
+                 THEN u.body -> 'environmentLabels' -> 'credentials'
+                 ELSE '[]'::jsonb
+               END
+             ) AS c
+           WHERE NULLIF(BTRIM(c ->> 'id'), '') IS NOT NULL
+             AND NULLIF(BTRIM(c ->> 'ownerId'), '') IS NOT NULL
+             AND NULLIF(BTRIM(c ->> 'label'), '') IS NOT NULL
+           UNION ALL
+           SELECT 'meta'::text AS kind, NULL::text, NULL::text, NULL::text, MAX(${msOf("u.created_at")}) AS last_user_at
+           FROM user_items u`,
+          [tenant.id, sessionId, includeSpeakers],
         ),
       ]);
       const speakers: Array<{ id: string; name: string }> = [];
-      const seenSpeakers = new Set<string>();
-      const addSpeaker = (id: unknown, name: unknown) => {
-        const trimmed = typeof name === "string" ? name.trim() : "";
-        if (typeof id !== "string" || !id.trim() || !trimmed) return;
-        const key = `${id}\0${trimmed}`;
-        if (seenSpeakers.has(key)) return;
-        seenSpeakers.add(key);
-        speakers.push({ id, name: trimmed });
-      };
       const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
-      const seenCredentials = new Set<string>();
-      const addCredential = (id: unknown, ownerId: unknown, label: unknown) => {
-        const trimmed = typeof label === "string" ? label.trim() : "";
-        if (typeof id !== "string" || !id.trim() || typeof ownerId !== "string" || !ownerId.trim() || !trimmed) return;
-        const key = `${id}\0${ownerId}\0${trimmed}`;
-        if (seenCredentials.has(key)) return;
-        seenCredentials.add(key);
-        credentials.push({ id, ownerId, label: trimmed });
-      };
+      let lastUserAt: number | undefined;
       for (const row of labelRows) {
-        if (includeSpeakers) addSpeaker(row.speaker_id, row.name);
-        const env = row.env_labels;
-        if (!env || typeof env !== "object") continue;
-        const record = env as { speakers?: unknown; credentials?: unknown };
-        if (includeSpeakers && Array.isArray(record.speakers)) {
-          for (const entry of record.speakers) {
-            if (entry && typeof entry === "object")
-              addSpeaker((entry as Record<string, unknown>).id, (entry as Record<string, unknown>).name);
-          }
-        }
-        if (Array.isArray(record.credentials)) {
-          for (const entry of record.credentials) {
-            if (entry && typeof entry === "object") {
-              const item = entry as Record<string, unknown>;
-              addCredential(item.id, item.ownerId, item.label);
-            }
-          }
-        }
+        if (row.kind === "speaker") speakers.push({ id: row.id as string, name: row.label as string });
+        else if (row.kind === "credential")
+          credentials.push({ id: row.id as string, ownerId: row.owner_id as string, label: row.label as string });
+        else if (row.kind === "meta" && row.last_user_at != null) lastUserAt = Number(row.last_user_at);
       }
       const raw = screenedRows[0]?.screened_labels;
       return {
         speakers,
         credentials,
         ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}),
+        ...(lastUserAt !== undefined ? { lastUserAt } : {}),
       };
     },
 

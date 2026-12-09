@@ -17,10 +17,15 @@ import type { EnvironmentLabels, ScreenedLabels } from "../../sessions/session-s
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
+import type { AskResolutionNotice, KeychainManifestEntry } from "../../credentials/keychain.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
+import type { LabeledLine } from "./prompt-snapshot.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
   `${m.displayName} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
+
+const rosterMemberLine = (m: { principalId: string; displayName: string; slackId?: string }): string =>
+  `- ${memberLabel(m)}`;
 
 export function renderSandboxProviders(
   names: readonly string[],
@@ -150,66 +155,32 @@ export function peopleToScreen(
   });
 }
 
-function promptDeltaSectionLines(promptDelta: string, prefix: string): Array<{ heading: string; text: string }> {
-  if (!promptDelta) return [];
-  const out: Array<{ heading: string; text: string }> = [];
-  let heading: string | undefined;
-  for (const line of promptDelta.split("\n")) {
-    if (line.startsWith('Added to "') && line.endsWith('":')) {
-      const label = line.slice(10, -2);
-      heading = label === prefix || label.startsWith(`${prefix} › `) ? label : undefined;
-      continue;
-    }
-    if (line === "Added:" || line.startsWith("Removed ")) {
-      heading = undefined;
-      continue;
-    }
-    if (heading) out.push({ heading, text: line });
-  }
-  return out;
-}
-
 export function environmentLabelsForTurn(input: {
-  promptDelta: string;
+  promptDeltaAdded: readonly LabeledLine[];
   rosterMembers?: readonly DirectoryMember[];
-  keychainOwners: ReadonlyArray<{ id: string; name?: string }>;
-  credentials: ReadonlyArray<{ id: string; ownerId: string; label: string }>;
-  resolvedAskOwners?: ReadonlyArray<{ id: string; name?: string }>;
-  resolvedAskCredentials?: ReadonlyArray<{ id: string; ownerId: string; label: string }>;
+  manifestEntries?: readonly KeychainManifestEntry[];
+  askNotice?: AskResolutionNotice;
 }): EnvironmentLabels | undefined {
-  const rosterLines = promptDeltaSectionLines(input.promptDelta, "Who's in this conversation");
-  const credentialLines = promptDeltaSectionLines(input.promptDelta, "Credentials");
-  const credentialHeadings = new Set(
-    credentialLines
-      .map((line) => line.heading)
-      .filter((heading) => heading.startsWith("Credentials › "))
-      .map((heading) => heading.slice("Credentials › ".length)),
+  const addedRoster = new Set(
+    input.promptDeltaAdded.filter((line) => line.label === "Who's in this conversation").map((line) => line.text),
+  );
+  const addedCredentials = new Set(
+    input.promptDeltaAdded
+      .filter((line) => line.label.startsWith("Credentials › "))
+      .map((line) => pairKey(line.label, line.text)),
   );
   const speakersByKey = new Map<string, { id: string; name: string }>();
   const addSpeaker = (id: string, name: string | undefined) => {
     const trimmed = name?.trim();
-    if (!trimmed || isSystemActor(id)) return;
+    if (!trimmed || isSystemActor(id) || samePerson(id, "Organization")) return;
     const key = pairKey(personKey(id), trimmed);
     if (!speakersByKey.has(key)) speakersByKey.set(key, { id, name: trimmed });
   };
-  if (rosterLines.length) {
+  if (addedRoster.size) {
     for (const member of rosterShown(input.rosterMembers ?? [])) {
-      if (
-        rosterLines.some(
-          (line) => line.text.includes(`(${member.principalId})`) || line.text.includes(`(${member.principalId}, `),
-        )
-      )
-        addSpeaker(member.principalId, member.displayName);
+      if (addedRoster.has(rosterMemberLine(member))) addSpeaker(member.principalId, member.displayName);
     }
   }
-  if (credentialHeadings.size) {
-    for (const owner of input.keychainOwners) {
-      const name = owner.name?.trim();
-      if (name && credentialHeadings.has(name)) addSpeaker(owner.id, name);
-    }
-  }
-  for (const owner of input.resolvedAskOwners ?? []) addSpeaker(owner.id, owner.name);
-
   const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
   const addCredential = (credential: { id: string; ownerId: string; label: string }) => {
     const label = credential.label.trim();
@@ -217,12 +188,15 @@ export function environmentLabelsForTurn(input: {
     const key = pairKey(credential.id, label);
     if (!credsByKey.has(key)) credsByKey.set(key, { id: credential.id, ownerId: credential.ownerId, label });
   };
-  if (credentialLines.length) {
-    for (const credential of input.credentials) {
-      if (credentialLines.some((line) => line.text.includes(`:${credential.id}\``))) addCredential(credential);
+  if (addedCredentials.size) {
+    for (const entry of input.manifestEntries ?? []) {
+      if (!addedCredentials.has(pairKey(`Credentials › ${entry.ownerName}`, entry.text))) continue;
+      addSpeaker(entry.ownerId, entry.ownerName);
+      if (entry.credential) addCredential(entry.credential);
     }
   }
-  for (const credential of input.resolvedAskCredentials ?? []) addCredential(credential);
+  for (const owner of input.askNotice?.owners ?? []) addSpeaker(owner.id, owner.name);
+  for (const credential of input.askNotice?.credentials ?? []) addCredential(credential);
 
   const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
   const credentials = [...credsByKey.values()].sort(
@@ -551,7 +525,7 @@ function rosterShown(members: readonly DirectoryMember[]): DirectoryMember[] {
 
 export function renderConversationRoster(members: DirectoryMember[]): string | null {
   if (members.length === 0) return null;
-  const lines = rosterShown(members).map((m) => `- ${memberLabel(m)}`);
+  const lines = rosterShown(members).map(rosterMemberLine);
   const more = members.length > ROSTER_CAP ? `\n…and ${members.length - ROSTER_CAP} more in this conversation.` : "";
   return (
     [

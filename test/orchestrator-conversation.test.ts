@@ -956,6 +956,26 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   screened.length = 0;
   assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
   assert.ok(!screened.join().includes("Old Ben"));
+
+  const privateCred = await keychain!.save({ ownerId: "UR0", service: "private_svc", secret: "s", envKey: "P_TOK" });
+  const { ask: oldAsk } = await keychain!.createAsk({
+    credentialId: privateCred.id,
+    requesterId: "UR1",
+    requesterScopeId: scope,
+    purpose: "old ask",
+  });
+  await keychain!.declineAsk({ askId: oldAsk.id, ownerId: "UR0" });
+  assert.equal((await turn("ch:hard:old-ask", 1)).status, "ok");
+  await keychain!.save({
+    ownerId: "UR0",
+    service: "private_svc",
+    secret: "s",
+    envKey: "P_TOK",
+    accountLabel: "FLAGGED_PRIVATE_ACCT",
+  });
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:old-ask", 1)).status, "ok");
+  assert.ok(!screened.join().includes("FLAGGED_PRIVATE_ACCT"));
 });
 
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {

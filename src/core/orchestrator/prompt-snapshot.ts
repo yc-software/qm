@@ -25,14 +25,14 @@ export interface PromptSnapshot {
   lastBody?: string;
 }
 
-interface Labeled {
+export interface LabeledLine {
   label: string;
   text: string;
 }
 
 interface ParsedPrompt {
   headings: string[];
-  lines: Labeled[];
+  lines: LabeledLine[];
 }
 
 export function snapshotLastBody(snapshot: Pick<PromptSnapshot, "body" | "lastBody">): string {
@@ -43,7 +43,7 @@ function parsePrompt(prompt: string): ParsedPrompt {
   let section = "";
   let group = "";
   const headings: string[] = [];
-  const lines: Labeled[] = [];
+  const lines: LabeledLine[] = [];
   for (const token of new Lexer({ tokenizer: new FlatTokenizer() }).blockTokens(prompt.replaceAll("\r\n", "\n"), [])) {
     if (token.type === "heading" && token.depth <= 3) {
       if (token.depth === 3) {
@@ -74,7 +74,7 @@ function minus<T>(from: readonly T[], other: readonly T[], key: (item: T) => str
   });
 }
 
-const lineKey = (line: Labeled) => `${line.label}\n${line.text}`;
+const lineKey = (line: LabeledLine) => `${line.label}\n${line.text}`;
 
 function hasRemoved(before: ParsedPrompt, after: ParsedPrompt): boolean {
   return (
@@ -83,10 +83,10 @@ function hasRemoved(before: ParsedPrompt, after: ParsedPrompt): boolean {
   );
 }
 
-function formatChanges(before: ParsedPrompt, after: ParsedPrompt): string {
+function diffPrompt(before: ParsedPrompt, after: ParsedPrompt): { changes: string; added: LabeledLine[] } {
   const removed = minus(before.lines, after.lines, lineKey);
   const added = minus(after.lines, before.lines, lineKey);
-  if (!removed.length && !added.length) return "";
+  if (!removed.length && !added.length) return { changes: "", added: [] };
   const removedNotes = [...new Set(removed.map((line) => line.label))].map((label) => {
     if (!label) return "Removed earlier lines from the system prompt.";
     const count = removed.filter((line) => line.label === label).length;
@@ -97,7 +97,7 @@ function formatChanges(before: ParsedPrompt, after: ParsedPrompt): string {
     const texts = added.filter((line) => line.label === label).map((line) => line.text);
     return [label ? `Added to "${label}":` : "Added:", ...texts];
   });
-  return ["## Changed since the system prompt", ...removedNotes, ...addedNotes].join("\n");
+  return { changes: ["## Changed since the system prompt", ...removedNotes, ...addedNotes].join("\n"), added };
 }
 
 function shouldReset(
@@ -132,7 +132,7 @@ export async function systemPromptSnapshot(
   sessionId: string,
   fresh: PromptSnapshot,
   opts?: { keepFrame?: boolean; evicted?: boolean },
-): Promise<{ snapshot: PromptSnapshot; changes: string }> {
+): Promise<{ snapshot: PromptSnapshot; changes: string; added: LabeledLine[] }> {
   const parsed = new Map<string, ParsedPrompt>();
   const parse = (body: string) => {
     let hit = parsed.get(body);
@@ -159,8 +159,9 @@ export async function systemPromptSnapshot(
       )) ?? (await store.putIfAbsent(sessionId, initial));
   }
   const previousBody = snapshotLastBody(snapshot);
-  const changes = previousBody === initial.body ? "" : formatChanges(parse(previousBody), parse(initial.body));
-  return { snapshot, changes };
+  const { changes, added } =
+    previousBody === initial.body ? { changes: "", added: [] } : diffPrompt(parse(previousBody), parse(initial.body));
+  return { snapshot, changes, added };
 }
 
 export async function recordPromptBody(
@@ -198,5 +199,5 @@ export function turnFrameNote(frame: string): string {
 
 export function promptChanges(previous: string, fresh: string): string {
   if (previous === fresh) return "";
-  return formatChanges(parsePrompt(previous), parsePrompt(fresh));
+  return diffPrompt(parsePrompt(previous), parsePrompt(fresh)).changes;
 }

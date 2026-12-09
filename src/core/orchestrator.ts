@@ -124,7 +124,6 @@ import { appEditTurnPolicy } from "./orchestrator/app-edit.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 import { supportsScopeProfile } from "../sandbox/sandbox.ts";
 import { firedByPoll } from "../triggers/run-trigger.ts";
-import { askResolutionEvents } from "../credentials/keychain.ts";
 import { configuredConnectorProviders } from "../credentials/connector-status.ts";
 import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
@@ -265,6 +264,7 @@ import {
   keychainCredentialLabels,
   keychainOwners,
   replacesReply,
+  resolveAskNotice,
   rewriteTargets,
   supersedeMarker,
   wakeTurnEvent,
@@ -793,7 +793,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         hasRoster && storedSession ? deps.sessions.latestRosterItem(storedSession.id) : undefined,
         storedSession && securityPolicy.screening !== "off"
           ? deps.sessions.screeningState(tenant, storedSession.id, conversation.kind !== "dm")
-          : { speakers: [], credentials: [], screened: undefined },
+          : { speakers: [], credentials: [], screened: undefined, lastUserAt: undefined },
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
         strictReadOnly || external
@@ -811,19 +811,23 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (key && displayName !== undefined && !knownNames.has(key)) knownNames.set(key, displayName);
       }
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
-      const keychainNames = keychainOwners(keychainView, boundGrants, nameOf);
-      const currentCredentialLabels = keychainCredentialLabels(boundGrants, [
-        ...(keychainView?.askCredentials.values() ?? []),
-      ]);
-      const allCredentialLabels = [
-        ...currentCredentialLabels,
-        ...screeningState.credentials.filter(
-          (historical) =>
-            !currentCredentialLabels.some(
-              (current) => current.id === historical.id && current.label === historical.label,
-            ),
-        ),
-      ];
+      const preScreenedAskNotice =
+        storedSession && securityPolicy.screening !== "off" && keychainView
+          ? await resolveAskNotice(
+              deps,
+              keychainView,
+              boundGrants,
+              screeningState.lastUserAt ?? storedSession.createdAt,
+              nameOf,
+            )
+          : undefined;
+      const keychainNames = keychainOwners(keychainView, boundGrants, preScreenedAskNotice?.owners ?? []);
+      const currentCredentialLabels = keychainCredentialLabels(boundGrants);
+      const allCredentialLabels: Array<{ id: string; ownerId: string; label: string }> = [...currentCredentialLabels];
+      for (const extra of [...(preScreenedAskNotice?.credentials ?? []), ...screeningState.credentials]) {
+        if (!allCredentialLabels.some((item) => item.id === extra.id && item.label === extra.label))
+          allCredentialLabels.push(extra);
+      }
       const otherCredentialLabels = allCredentialLabels.filter((c) => !samePerson(c.ownerId, actor.id));
       const unscreenedCredentials = unscreenedCredentialLabels(otherCredentialLabels, screeningState.screened);
       const shownPeople = peopleToScreen(
@@ -1719,7 +1723,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ephemeral,
           ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
-        await addConversationBlocks({
+        const { manifestEntries } = await addConversationBlocks({
           deps,
           actor,
           conversation,
@@ -2368,28 +2372,24 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             frame: modeFrame,
             body: freshBody,
           };
-          const { snapshot: promptSnapshot, changes: promptDelta } = appEdit
-            ? { snapshot: freshPrompt, changes: "" }
+          const {
+            snapshot: promptSnapshot,
+            changes: promptDelta,
+            added: promptDeltaAdded,
+          } = appEdit
+            ? { snapshot: freshPrompt, changes: "", added: [] }
             : await systemPromptSnapshot(deps.promptSnapshots, session.id, freshPrompt, {
                 keepFrame: isResumedRootSession,
                 evicted: historyEvicted(windowed, full),
               });
-          return { promptSnapshot, promptDelta };
+          return { promptSnapshot, promptDelta, promptDeltaAdded };
         };
         let currentPromptState = await resolvePromptState(history, visibleHistory);
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
-        const askEventSince = lastUserAt ?? session.createdAt;
-        const resolvedAsks = (keychainView?.asks ?? []).filter(
-          (ask) => ask.status !== "pending" && ask.resolvedAt !== undefined && ask.resolvedAt > askEventSince,
-        );
-        const initialAskEvents = deps.keychain
-          ? await askResolutionEvents(
-              resolvedAsks,
-              askEventSince,
-              (ownerId) => nameOf(ownerId) ?? ownerId,
-              (id) => Promise.resolve(keychainView?.askCredentials.get(id) ?? null),
-            )
-          : "";
+        const askNotice =
+          preScreenedAskNotice ??
+          (await resolveAskNotice(deps, keychainView, boundGrants, lastUserAt ?? session.createdAt, nameOf));
+        const initialAskEvents = askNotice.text;
         const buildTurnEnvironmentContents = (
           promptSnapshot: PromptSnapshot,
           promptDelta: string,
@@ -2638,7 +2638,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ) {
             currentPromptState = await resolvePromptState(segmentHistory, segmentFullHistory);
           }
-          const { promptSnapshot, promptDelta } = currentPromptState;
+          const { promptSnapshot, promptDelta, promptDeltaAdded } = currentPromptState;
           const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id, {
             desktopClientId: input.desktopClientId,
             desktopName: input.desktopName,
@@ -2678,27 +2678,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             promptDelta,
             clientSurfaceNote: clientSurface.text,
           });
-          const actorDisplayName = actor.displayName?.trim() || nameOf(actor.id)?.trim();
           const environmentLabels = environment
             ? environmentLabelsForTurn({
-                promptDelta,
+                promptDeltaAdded,
                 rosterMembers,
-                keychainOwners: [
-                  ...(actorDisplayName ? [{ id: actor.id, name: actorDisplayName }] : []),
-                  ...keychainNames,
-                ],
-                credentials: keychainCredentialLabels(boundGrants, [
-                  ...(keychainView?.entriesByOwner.get(actor.id) ?? []),
-                  ...(keychainView?.askCredentials.values() ?? []),
-                ]),
-                resolvedAskOwners: resolvedAsks.map((ask) => ({ id: ask.ownerId, name: nameOf(ask.ownerId) })),
-                resolvedAskCredentials: keychainCredentialLabels(
-                  [],
-                  resolvedAsks.flatMap((ask) => {
-                    const cred = keychainView?.askCredentials.get(ask.credentialId);
-                    return cred ? [cred] : [];
-                  }),
-                ),
+                manifestEntries,
+                askNotice,
               })
             : undefined;
           let recordedRecall = false;
@@ -2789,6 +2774,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 promptSnapshot:
                   promptSnapshot.body === freshBody ? promptSnapshot : { ...promptSnapshot, lastBody: freshBody },
                 promptDelta: "",
+                promptDeltaAdded: [],
               };
             }
             const userMessage = isUserItem(appended);

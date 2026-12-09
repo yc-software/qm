@@ -224,8 +224,13 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     cred("4", "U2", "vercel", "edited-after"),
     cred("5", "U2", "changed-svc", "team-ok"),
   ];
+  const sharedConnector = {
+    ...cred("6", "U2", "github", ""),
+    managed: "connector" as const,
+    host: "github.com",
+  };
   const blocks: Record<string, string> = {};
-  const shared = [ok, late, edited, serviceEdited];
+  const shared = [ok, late, edited, serviceEdited, sharedConnector];
   const grants = shared.map((credential) => ({
     grant: {
       id: credential.id,
@@ -246,12 +251,20 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     scopeId: scope,
     external: false,
     turnContextBlocks: blocks,
-    credentialDescriptions: [own, ...shared].map((c) => ({
-      handle: `${c.service}:${c.id}`,
-      ownerId: c.ownerId,
-      credentialId: c.id,
-      description: c.service,
-    })),
+    credentialDescriptions: [
+      ...[own, ok, late, edited, serviceEdited].map((c) => ({
+        handle: `${c.service}:${c.id}`,
+        ownerId: c.ownerId,
+        credentialId: c.id,
+        description: c.service,
+      })),
+      {
+        handle: "connector:github.com",
+        ownerId: "U2",
+        credentialId: sharedConnector.id,
+        description: "github.com connector",
+      },
+    ],
     openOwnerKeychain: true,
     scopeKeychainGrants: async () => grants,
     rosterMembers: undefined,
@@ -266,7 +279,6 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       ]),
       connectorsByOwner: new Map(),
       asks: [],
-      askCredentials: new Map(),
     },
     keychainNames: [{ id: "U2" }],
     screenedCredentials: new Map([
@@ -277,7 +289,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
   });
   const text = blocks["Credentials"] ?? "";
   assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
-  assert.ok(text.includes("`vercel:4` — vercel;"));
+  assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
   assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
   assert.ok(!text.includes("changed-svc"));
 });
