@@ -230,10 +230,10 @@ describe("company app links", () => {
     }
   });
 
-  it("links a company's apps as <handle>-<app> on the apps domain, with the handle defaulting to its org slug, hyphens kept", async () => {
+  it("links a company's apps as <handle>-<app> on the apps domain from its handle alone, never its org slug", async () => {
     const [a, b] = db.tenants;
-    await db.owner.q(`UPDATE tenants SET settings = '{"orgSlug":"nitro-duck"}' WHERE id = $1`, [a]);
-    await db.owner.q(`UPDATE tenants SET settings = '{"handle":"beta7","orgSlug":"beta-co"}' WHERE id = $1`, [b]);
+    await db.owner.q(`UPDATE tenants SET settings = '{"handle":"nitro-duck"}' WHERE id = $1`, [a]);
+    await db.owner.q(`UPDATE tenants SET settings = '{"orgSlug":"beta-co"}' WHERE id = $1`, [b]);
     const stop = onTenantLoad(() => loadTenantSettings(db.app));
     try {
       const link = (tenant: string, appsDomain?: string) =>
@@ -248,21 +248,20 @@ describe("company app links", () => {
         "nitro-duck",
         "https://nitro-duck-sales-dashboard.qm.example.test/",
       ]);
-      assert.deepEqual(await link(b, "qm.example.test"), ["beta7", "https://beta7-sales-dashboard.qm.example.test/"]);
-      assert.deepEqual(await link(b), ["beta7", "https://mt.example.test/d/sales-dashboard/"]);
+      assert.deepEqual(await link(b, "qm.example.test"), [undefined, "https://mt.example.test/d/sales-dashboard/"]);
     } finally {
       stop();
       await db.owner.q(`UPDATE tenants SET settings = '{}' WHERE id = ANY($1)`, [[a, b]]);
     }
   });
 
-  it("refuses a handle that is malformed, reserved or already another company's, including its derived default", async () => {
+  it("refuses a handle that is malformed, reserved or already another company's", async () => {
     const [a, b] = db.tenants;
     for (const bad of ["a", "-lead", "trail-", "UPPER", "x".repeat(62), "admin", "mt", "www"])
       assert.equal(tenantSettingsSchema.safeParse({ handle: bad }).success, false, bad);
     for (const good of ["nitroduck2", "acme-labs", "x".repeat(61)])
       assert.equal(tenantSettingsSchema.safeParse({ handle: good }).success, true, good);
-    await db.owner.q(`UPDATE tenants SET settings = '{"orgSlug":"nitro-duck"}' WHERE id = $1`, [a]);
+    await db.owner.q(`UPDATE tenants SET settings = '{"handle":"nitro-duck"}' WHERE id = $1`, [a]);
     try {
       await assert.rejects(
         db.owner.q(`UPDATE tenants SET settings = '{"handle":"nitro-duck"}' WHERE id = $1`, [b]),
@@ -291,18 +290,36 @@ describe("company app links", () => {
       assert.equal(found[0]?.id, b);
       const unpublished = await db.app.q(`SELECT qm_tenant_for_app_host('beta-7-other')::text AS id`);
       assert.equal(unpublished[0]?.id, null);
-      const derived = await db.app.q(`SELECT qm_tenant_for_app_host('nitro-duck-x')::text AS id`);
-      assert.equal(derived[0]?.id, a);
-      const longSlug = `nitro-${"duck".repeat(10)}`;
-      await db.owner.q(`UPDATE tenants SET settings = jsonb_build_object('orgSlug', $2::text) WHERE id = $1`, [
-        a,
-        longSlug,
-      ]);
-      const longDerived = await db.app.q(`SELECT qm_tenant_for_app_host($1)::text AS id`, [`${longSlug}-x`]);
-      assert.equal(longDerived[0]?.id, a);
+      const other = await db.app.q(`SELECT qm_tenant_for_app_host('nitro-duck-x')::text AS id`);
+      assert.equal(other[0]?.id, a);
     } finally {
       await db.owner.q(`DELETE FROM deployments WHERE tenant_id = ANY($1)`, [[a, b]]);
       await db.owner.q(`UPDATE tenants SET settings = '{}' WHERE id = ANY($1)`, [[a, b]]);
+    }
+  });
+
+  it("gives each self-served workspace a free handle from its brand", async () => {
+    const serve = async (org: string, brand: string) => {
+      const [row] = await db.owner.q(`SELECT tenant FROM qm_self_serve_tenant('iss', $1, $2)`, [org, brand]);
+      return (await db.owner.q(`SELECT settings->>'handle' AS h FROM tenants WHERE id = $1`, [row?.tenant]))[0]?.h;
+    };
+    await db.owner.q(`UPDATE tenants SET settings = '{"orgSlug":"acme-robotics"}' WHERE id = $1`, [db.tenants[0]]);
+    try {
+      assert.equal(await serve("1", "  Acme   Robotics, Inc. "), "acme-robotics-inc");
+      assert.equal(await serve("2", "Acme Robotics"), "acme-robotics");
+      assert.equal(await serve("3", "ACME robotics!"), "acme-robotics-2");
+      assert.equal(await serve("1", "Renamed"), "acme-robotics-inc");
+      assert.equal(await serve("4", "Admin"), "admin-2");
+      assert.equal(await serve("5", "X"), "x-2");
+      assert.equal(await serve("6", "日本"), "workspace");
+      assert.equal(await serve("7", "!!!"), "workspace-2");
+      assert.equal(await serve("8", `-${"long".repeat(20)}`), "long".repeat(14));
+    } finally {
+      await db.owner.q(
+        `WITH gone AS (DELETE FROM tenant_external_orgs WHERE issuer = 'iss' RETURNING tenant)
+         DELETE FROM tenants WHERE id IN (SELECT tenant FROM gone)`,
+      );
+      await db.owner.q(`UPDATE tenants SET settings = '{}' WHERE id = $1`, [db.tenants[0]]);
     }
   });
 });
