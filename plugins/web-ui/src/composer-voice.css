@@ -66,6 +66,11 @@
 .voice-pick {
   flex: none;
 }
-.composer-wrap.compact :is(.voice-call-note, .voice-pick) {
+.split-canvas:not(.single-pane) :is(.voice-call-note, .voice-pick) {
   display: none;
+}
+@container chat (max-width: 540px) {
+  :is(.voice-call-note, .voice-pick) {
+    display: none;
+  }
 }
