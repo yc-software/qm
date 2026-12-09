@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync } from "node:fs";
 import { createHmac } from "node:crypto";
+import { jwtVerify } from "jose";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -37,6 +38,8 @@ import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
+import { configurePublicFetch } from "../src/util/network.ts";
+import { startMcpTestServer } from "./support/mcp-test-server.ts";
 
 import { createServer as createApiServer } from "../src/api/server.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
@@ -315,6 +318,65 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
     };
     assert.equal((await deliver(click)).body.ignored, "guest");
   } finally {
+    await genericChat.close();
+  }
+});
+
+test("a signed guest turn uses only its source-bound organization connector", async (t) => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  const remote = await startMcpTestServer(t, {
+    stateless: true,
+    json: true,
+    tools: [{ name: "project.read", description: "Read the project", inputSchema: { type: "object" } }],
+  });
+  configurePublicFetch(new Set([new URL(remote.url).origin]), () => false);
+  try {
+    for (const id of ["records", "other"]) {
+      await built.mcpServers.put({
+        id,
+        name: id,
+        url: remote.url,
+        auth: "organization",
+        credentialScope: "shared",
+        attestActor: true,
+        attestAudience: "any",
+        catalog: true,
+        readOnly: true,
+        enabled: true,
+        updatedAt: Date.now(),
+        updatedBy: "admin",
+      });
+    }
+    const ask = event({ protocol: 2, body: "!hold source-connector", mentions: true, messageId: "1401" });
+    ask.chat.members.push({ id: "guest", name: "A guest", bot: false });
+    await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
+    await settle(async () => mockHeldTurns.get("source-connector") !== undefined);
+    const turn = mockHeldTurns.get("source-connector")!;
+    assert.deepEqual(
+      (await turn.tools.mcpTools())?.map((tool) => tool.name),
+      ["records"],
+    );
+    await assert.rejects(turn.tools.callMcpTool("other", { operation: "search" }));
+    assert.match(
+      await turn.tools.callMcpTool("records", { operation: "invoke", tool: "project.read" }),
+      /ran project.read/,
+    );
+    const scoped = remote.requests.filter(({ rpc }) => rpc === "tools/list" || rpc === "tools/call");
+    assert.deepEqual(
+      scoped.map(({ rpc }) => rpc),
+      ["tools/list", "tools/call"],
+    );
+    for (const { authorization } of scoped) {
+      const { payload } = await jwtVerify(authorization!.slice("Bearer ".length), new TextEncoder().encode(SECRET), {
+        algorithms: ["HS256"],
+        audience: "qm-organization-source",
+        subject: "7001",
+      });
+      assert.deepEqual([payload.chatId, payload.messageId], ["88", "1401"]);
+    }
+  } finally {
+    configurePublicFetch(new Set());
+    mockHeldTurns.release("source-connector");
     await genericChat.close();
   }
 });

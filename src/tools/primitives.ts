@@ -88,7 +88,7 @@ import {
   type MemoryWrite,
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
-import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { McpSourceScope, McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -570,6 +570,7 @@ export interface ToolContextDeps {
   memoryScopeId?: ScopeId;
   memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   mcp?: McpToolService;
+  mcpSource?: McpSourceScope;
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
@@ -1348,7 +1349,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId },
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
         onToolsChanged,
       );
     },
@@ -1387,6 +1388,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
         actAsActor: deps.actAsActor,
         botActor: deps.botActor,
+        source: deps.mcpSource,
       });
     },
 

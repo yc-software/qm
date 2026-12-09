@@ -1,5 +1,6 @@
 import { samePerson } from "../directory/person.ts";
 import type { Run } from "../runs/run-store.ts";
+import { connectorSourceKey } from "../surfaces/contract.ts";
 import type { TurnOrigin } from "../types.ts";
 
 export function isHalt(text: string, selfHandle = ""): boolean {
@@ -18,6 +19,7 @@ export interface Incoming {
   hasFiles: boolean;
   actorId: string;
   modelAccount?: string;
+  connectorSource?: string;
   dedupKey?: string;
   routed: boolean;
   bot?: boolean;
@@ -29,6 +31,7 @@ export type LiveTurn =
       origin: TurnOrigin["kind"];
       actorId: string;
       modelAccount?: string;
+      connectorSource?: string;
       dedupKey?: string | null;
       handlesThisMessage: boolean;
       bot?: boolean;
@@ -45,6 +48,7 @@ type TurnReason =
   | "only-subagents-live"
   | "duplicate"
   | "account"
+  | "connector-source"
   | "automation-live"
   | "unprompted-live"
   | "queue-preference"
@@ -66,11 +70,13 @@ export function stopsLiveWork(message: Pick<Incoming, "origin" | "text" | "selfH
 }
 
 export function liveTurnOf(run: Run, handlesThisMessage = false): LiveTurn {
+  const connectorSource = connectorSourceKey(run.request.surfaceOrigin);
   return {
     kind: "run",
     origin: run.request.origin.kind,
     actorId: run.request.actor.id,
     modelAccount: run.request.modelAccount ?? "company",
+    ...(connectorSource ? { connectorSource } : {}),
     dedupKey: run.dedupKey ?? null,
     handlesThisMessage,
     ...(run.request.botActor ? { bot: true } : {}),
@@ -101,6 +107,7 @@ export function routeIncoming(message: Incoming, live: LiveTurn | null, prefs: I
     message.modelAccount === live.modelAccount &&
     (message.modelAccount === "company" || message.actorId === live.actorId);
   if (!sameAccount) return { kind: "turn", reason: "account" };
+  if (message.connectorSource !== live.connectorSource) return { kind: "turn", reason: "connector-source" };
   if (botIntoPersonsWork) return { kind: "turn", reason: "bot-message" };
   if (!live.handlesThisMessage) {
     if (live.origin === "automation" && message.person && prefs.midTurn !== "steer")

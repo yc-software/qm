@@ -28,6 +28,7 @@ import {
   type DispatchTrace,
 } from "../../plugins/chassis/src/error-reporting.ts";
 import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
+import { connectorSourceOf } from "../surfaces/contract.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
@@ -981,10 +982,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
-      const connectorTurn = !external && !appEdit;
+      const mcpSource = appEdit ? undefined : connectorSourceOf(surfaceOrigin);
+      const connectorTurn = !appEdit && (!external || mcpSource !== undefined);
       const listConnectorTools = () =>
         connectorTurn && deps.mcp
-          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
+          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
           : undefined;
       const mcpToolsReady = listConnectorTools();
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
@@ -1132,7 +1134,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let systemPrompt = `${basePrompt}\n\n${sharedCore}`;
       if (external && surfaceOrigin.guests)
         systemPrompt +=
-          "\n\nThis group chat includes guests from outside your organization. Answer and run code here only with what is in this chat and your own computer. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable, and nothing private may be shared here. When a request needs them, say briefly that you can't do that with guests present and suggest the requester ask you in a private chat.";
+          "\n\nThis group chat includes guests from outside your organization. Use only this chat, your own computer, and any connector tools provided for this turn. Access organization data only through those tools and share only information authorized for everyone here. Personal memory, files, keychains, and administrative tools are unavailable. If a request needs unavailable access, briefly explain and suggest a private chat.";
       else if (external)
         systemPrompt +=
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
@@ -1944,7 +1946,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const liveNote = async () =>
           (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
         const personAuthority = carriesPersonAuthority(runtimeClaims);
-        const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
+        const listTurnMcpTools = (listing = listConnectorTools()) => {
+          if (mcpSource) return listing;
+          return connectorTurn ? context.mcpTools(personAuthority, listing) : undefined;
+        };
+        const turnMcpTools = listTurnMcpTools(mcpToolsReady);
         const baseTools = createToolContext({
           tenant,
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
@@ -2052,9 +2058,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
+          ...((!external || mcpSource) && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
-          ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
+          ...(turnMcpTools ? { mcpTools: async () => listTurnMcpTools() } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
           ...(deps.deploymentLayer
@@ -2088,7 +2094,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
         }
         const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
-        const tools = external ? externalTools(baseTools, accessResource, externalDenial) : baseTools;
+        const tools = external ? externalTools(baseTools, accessResource, externalDenial, !!mcpSource) : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const script =

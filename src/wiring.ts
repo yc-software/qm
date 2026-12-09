@@ -441,7 +441,11 @@ import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
 import { createGenericChatTurns } from "./surfaces/generic-chat/turns.ts";
 import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surfaces/generic-chat/approvals.ts";
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
-import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
+import {
+  GENERIC_CHAT,
+  genericChatOrganizationBearer,
+  genericChatScopedBearer,
+} from "./surfaces/generic-chat/protocol.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 
 export interface Runtime {
@@ -1351,15 +1355,19 @@ export function buildApp(
     config.brokerCredentials ?? [],
   );
   const genericChat = config.genericChat;
+  const boundConnectorOrganization = () =>
+    genericChat && sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
   const mcpToolService = createMcpToolService({
     servers: mcpServers,
     audit: auditLog,
     ...(genericChat
       ? {
           organizationBearer: async () => {
-            const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
+            const org = await boundConnectorOrganization();
             return org && genericChatOrganizationBearer(genericChat.secret, org);
           },
+          organizationSourceBearer: async (source) =>
+            genericChatScopedBearer(genericChat.secret, await boundConnectorOrganization(), source),
         }
       : {}),
     ...(keychain ? { userTokens: keychain } : {}),
