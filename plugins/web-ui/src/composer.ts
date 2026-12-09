@@ -456,7 +456,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     },
     talkable: () => !options.prepareSubmit && !ctx.chat.state.ephemeral && Boolean(ctx.chat.state.threadRef),
     call: (onChange) =>
-      createVoiceCall({ threadRef: ctx.chat.state.threadRef!, scopeId: ctx.chat.state.scopeId, onChange }),
+      createVoiceCall({
+        threadRef: ctx.chat.state.threadRef!,
+        scopeId: ctx.chat.state.scopeId,
+        sessionId: () => ctx.chat.state.sessionId,
+        onChange,
+      }),
   });
 
   function resetComposer(): void {
