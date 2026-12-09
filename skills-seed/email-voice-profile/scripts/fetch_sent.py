@@ -9,6 +9,8 @@ Each corpus line: {"id", "date", "to", "cc", "subject", "audience", "body"} wher
 audience is "internal" (all recipients share the sender's work domain) or "external".
 """
 
+from __future__ import annotations
+
 import argparse
 import base64
 import html

@@ -87,7 +87,7 @@ import {
   type SeededMessage,
 } from "./replay.ts";
 import { estimateHistoryTokens } from "./context-compaction.ts";
-import { createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
+import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
 import { summarizeHistory } from "./history-summary.ts";
 import { countTokens } from "../util/tokens.ts";
@@ -573,6 +573,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         let steerWake = new AbortController();
         entry.ref.steered = steerWake.signal;
         const pendingSteers: Array<SteerIntake & { prompt: string; documents?: AgentTurnInput["documents"] }> = [];
+        const answersBeforeSteers = answersBeforeRecordedSteers(turn.history, turn.runId);
+        const withAnswersBeforeSteers = (reply: string): string =>
+          [...answersBeforeSteers, reply].filter((text) => text.trim()).join("\n\n");
         const unrecordedPrompts = new Set<string>();
         const retractedMessages = new Set<unknown>();
         const checked = { retry: [] as string[], prod: [] as string[] };
@@ -601,12 +604,13 @@ export function createAgent(opts?: AgentOptions): Agent {
             triggerSeen = true;
             entry.ref.steering?.start();
           } else if (role === "user") {
-            steps.flush();
+            const answered = steps.flush();
             const text = textFromContent((message as { content?: unknown }).content);
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
             if (steer) entry.ref.steering?.start();
+            if (steer && answered.trim()) answersBeforeSteers.push(answered);
             if (steer?.documents?.length) {
               entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
             }
@@ -1086,11 +1090,11 @@ export function createAgent(opts?: AgentOptions): Agent {
           const lastFreshAssistant =
             trailing?.role === "assistant" && trailing.stopReason !== "toolUse" ? trailing : undefined;
           const partial = lastFreshAssistant ? textFromContent(lastFreshAssistant.content) : "";
-          const reply = partial.trim() ? partial : "";
+          const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
           await recordStoppedTurn(
             turn,
-            partial,
+            reply,
             userAborted ? abortReason : "because the run was cancelled",
             steps.closing(reply),
             userAborted,
@@ -1104,13 +1108,13 @@ export function createAgent(opts?: AgentOptions): Agent {
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : closingText;
+        const reply = withAnswersBeforeSteers(entry.ref.silentRequested ? "" : closingText);
         const closing = steps.closing(reply);
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
         const finished = result(reply, {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
-          ...(entry.ref.silentRequested ? { silent: true } : {}),
+          ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
         });
         await turn.emit({
           kind: "AgentMessage",

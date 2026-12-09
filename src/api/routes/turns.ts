@@ -151,7 +151,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
 
 export async function postTurn(
   ctx: ApiCtx,
-  linkedWebContinuation?: TurnRequest["linkedWebContinuation"],
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
 ): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
@@ -162,7 +162,7 @@ export async function postTurn(
   if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
   const result = await app.turn({
     ...sanitized.request,
-    ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
+    ...trusted,
     async: wantAsync,
   });
   if (result.status === "queued") return sendJson(res, 202, result);

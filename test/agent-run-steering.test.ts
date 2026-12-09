@@ -11,6 +11,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { PARKED } from "../src/runs/run-store.ts";
+import { forModelContext } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
 
 type Sink = {
@@ -164,7 +165,12 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         assert.equal(pending[0]?.signal.text, "actually, do it differently");
         return;
       }
-      assert.equal(result.reply, "final reply");
+      assert.equal(
+        result.reply,
+        variant === "documents" ? "first step\n\nfinal reply\n\nfinal reply" : "first step\n\nfinal reply",
+        "an answer written before a steer is delivered with the run's reply",
+      );
+      assert.equal(sink.entries.filter(isAgentReply).at(-1)?.text, result.reply);
 
       if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes("YWJj"));
       if (variant === "documents") {
@@ -193,6 +199,23 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         ["user", "assistant", "user"],
         "the steer was injected into the model context after the first reply",
       );
+      await agent.runTurn(turnInput("steer-order", { entries: [] }, { history: forModelContext(sink.entries) }));
+      assert.equal(JSON.stringify(requestMessages.at(-1)).split("first step").length, 2, "replayed once");
+      const steered = sink.entries.findIndex((entry) => entry.kind === "SteeringMessage");
+      const interrupted = sink.entries.slice(0, steered + 1).map((entry) => ({ ...entry, turnId: "run-order" }));
+      const resumed = await agent.runTurn(
+        turnInput(
+          "steer-order",
+          { entries: [] },
+          {
+            runId: "run-order",
+            continueTurn: true,
+            resumeUserSeq: interrupted[0]!.seq,
+            history: forModelContext(interrupted),
+          },
+        ),
+      );
+      assert.equal(resumed.reply, "first step\n\nfinal reply", "a resumed run still delivers the earlier answer");
     } finally {
       globalThis.fetch = realFetch;
     }

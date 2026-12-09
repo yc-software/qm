@@ -9,6 +9,7 @@ export function createRunReads(
   | "getByDedupKey"
   | "requestSources"
   | "activeForThreads"
+  | "hasRunningForThreads"
   | "activeForThread"
   | "inFlightForThread"
   | "inFlight"
@@ -21,6 +22,7 @@ export function createRunReads(
     | "getByDedupKey"
     | "requestSources"
     | "activeForThreads"
+    | "hasRunningForThreads"
     | "activeForThread"
     | "inFlightForThread"
     | "inFlight"
@@ -69,6 +71,17 @@ export function createRunReads(
         }),
       );
     },
+    async hasRunningForThreads(tenant, threadRefs): Promise<boolean> {
+      if (!threadRefs.length) return false;
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          "SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status = 'running') AS running",
+          [tenant.id, [...new Set(threadRefs)]],
+        );
+      return Boolean(rows[0]?.running);
+    },
+
     async activeForThread(sessionId: string): Promise<Run | null> {
       return (await reads.activeForThreads([sessionId])).get(sessionId) ?? null;
     },
