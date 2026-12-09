@@ -1088,7 +1088,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 ));
               const worn = binding.request.personaId;
               let personaId = worn;
-              const via = binding.session.spawnMeta?.personaVia ?? [];
+              const via = binding.session.spawnMeta?.personaVia;
               if (input.persona) {
                 if (
                   !binding.tenant ||
@@ -1141,7 +1141,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 origin: caller.origin,
                 openFingerprint: fingerprint,
                 personaId,
-                personaVia: input.persona && worn && worn !== personaId ? [...via, worn] : via.length ? via : undefined,
+                personaVia: input.persona && worn && worn !== personaId ? [...(via ?? []), worn] : via,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
                 ...(input.persistent ? { persistent: true } : {}),
