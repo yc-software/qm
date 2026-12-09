@@ -331,17 +331,13 @@ export async function openShare(
     async (term) => {
       error = "";
       const bots = type === "bot" ? personaSeeds().filter((p) => p.scopeId !== `persona:${id}`) : [];
-      if (chatOnly)
-        return bots
-          .filter(
-            (p) => p.name.toLowerCase().includes(term.toLowerCase()) && !botAccess.some((g) => g.scopeId === p.scopeId),
-          )
-          .map((p) => ({ principalId: p.scopeId, scopeId: p.scopeId, displayName: p.name, type: "context" as const }));
-      const [response, matchedTeams, contexts] = await Promise.all([
-        api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(term)}`),
-        teamDir.match(term).catch(swallowAs("share dialog: teams", [] as TeamMatch[])),
-        ensureContexts(),
-      ]);
+      const [response, matchedTeams, contexts] = chatOnly
+        ? ([{ matches: [] }, [], []] as const)
+        : await Promise.all([
+            api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(term)}`),
+            teamDir.match(term).catch(swallowAs("share dialog: teams", [] as TeamMatch[])),
+            ensureContexts(),
+          ]);
       const lower = term.toLowerCase();
       const teamMatches = matchedTeams.map(teamToMatch);
       const places = [...contexts, ...bots]

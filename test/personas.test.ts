@@ -92,6 +92,7 @@ test("sharing a bot with another bot does not share it with that bot's users", a
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "object");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "string");
+  ok(await personas.setAccess(BOB, b.id, [{ scopeId: `persona:${a.id}`, role: "owner" }]));
 });
 
 test("a reader of both bots can extend chat to the receiving bot's users", async () => {
