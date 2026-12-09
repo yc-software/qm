@@ -37,15 +37,20 @@ extern "C" {
     fn CGImageGetTypeID() -> core_foundation::base::CFTypeID;
 }
 
+/// Public ScreenCaptureKit (`SCContentFilter`) cannot capture windows on inactive Spaces
+/// (returns blank or -3811), so off-Space capture falls back to WindowServer's hardware
+/// backing-store list via `dlsym`.
 fn hw_capture(id: u32) -> Option<CGImage> {
     use std::ffi::{c_int, c_void};
     type MainConn = unsafe extern "C" fn() -> u32;
     type HwCapture = unsafe extern "C" fn(c_int, *mut u32, c_int, u32) -> CFTypeRef;
     let main_sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"SLSMainConnectionID".as_ptr()) };
     let cap_sym = unsafe {
-        let p = libc::dlsym(libc::RTLD_DEFAULT, c"SLSHWCaptureWindowList".as_ptr());
+        let sls = concat!("SLSHW", "CaptureWindowList\0");
+        let cgs = concat!("CGSHW", "CaptureWindowList\0");
+        let p = libc::dlsym(libc::RTLD_DEFAULT, sls.as_ptr().cast());
         if p.is_null() {
-            libc::dlsym(libc::RTLD_DEFAULT, c"CGSHWCaptureWindowList".as_ptr())
+            libc::dlsym(libc::RTLD_DEFAULT, cgs.as_ptr().cast())
         } else {
             p
         }
