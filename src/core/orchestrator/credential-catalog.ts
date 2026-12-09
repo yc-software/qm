@@ -53,7 +53,7 @@ export interface CredentialCatalogTurn {
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
 
 const githubTokenRefusal = (handle: string) =>
-  `auto-pilot keeps raw GitHub tokens off this computer, and ${handle} holds one. Use a personal github token credential instead: core adds it to each request through the git proxy and the credential broker (the auto-pilot skill's approve.md).`;
+  `auto-pilot keeps raw GitHub tokens off this computer, and ${handle} holds one. Use your own github token or gh login instead: core adds it to each request through the git proxy and the credential broker (the auto-pilot skill's approve.md).`;
 
 export function withoutGitHubTokens(credential: CommandCredential): CommandCredential {
   const { resolve } = credential;
@@ -252,7 +252,7 @@ export async function registerKeychainCredentials(
       {
         handle: credentialHandle(credential),
         github: !gitBroker && isGitHubCredential(credential),
-        ...(credential.kind === "file" ? { scratchOnly: true } : {}),
+        ...(credential.kind === "file" && !(gitBroker && catalog.reviewGate) ? { scratchOnly: true } : {}),
         resolve: async () => {
           await authorizeOwnerCredentials();
           const resolved = resolvedCredential(
@@ -261,7 +261,7 @@ export async function registerKeychainCredentials(
           );
           if (!gitBroker) return resolved;
           const broker = { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() };
-          return { ...resolved, env: catalog.reviewGate ? [broker] : [...resolved.env, broker] };
+          return catalog.reviewGate ? { env: [broker] } : { ...resolved, env: [...resolved.env, broker] };
         },
       },
       credential.service,
