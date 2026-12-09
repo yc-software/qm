@@ -78,7 +78,7 @@ scope `persona:<id>`, so it stays with the persona when the person who made it l
 | Crons     | `persona` on create (the default in a DM wearing it)            | write and owner holders manage; fires wear the persona       |
 | Webhooks  | `persona` on create                                             | write and owner holders list and disable; fires wear it      |
 | Loops     | `persona` on `POST /v1/loops`                                   | only its creator steers it; fires wear the persona           |
-| Files     | moved in (`POST /v1/share` with `move: true`)                   | everyone with a role reads it; turns wearing the persona too |
+| Files     | added on its Files page, or `POST /v1/share` with `move: true`  | every role and turns wearing it read; write and owner add it |
 | Apps      | moved in (`POST /v1/share` with `move: true`, an approval card) | write and owner holders manage; every role can open it       |
 | Computers | `persona: true` on the sandbox tool's create                    | write and owner holders, from a turn wearing the persona     |
 

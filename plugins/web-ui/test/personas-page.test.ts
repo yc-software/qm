@@ -211,6 +211,8 @@ const { vite, dom, close } = await browserEnv({
         effective: { modelId: "alpha" },
         scopeOverride: null,
       });
+    if (path.startsWith("/api/files?"))
+      return json({ owned: [{ id: "f1", name: "plan.md", mimetype: "text/x-plan", sizeBytes: 9, createdAt: 5 }] });
     return json({});
   },
 });
@@ -675,6 +677,53 @@ test("the only owner's row renders a static Owner label with no role menu, until
     roleOptions(again.main, "personal:tester").some((o) => o.getAttribute("aria-disabled") === "true"),
     false,
   );
+});
+
+test("a bot's Files button opens the Files page at that bot's address, where only an editor can add", async () => {
+  const { main } = await mountPage();
+  const shown = async () => {
+    await settle();
+    await settle();
+    return {
+      asked: calls.find((call) => call.path.startsWith("/api/files?"))?.path,
+      names: [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent),
+      back: main.querySelector(".context-back")?.textContent?.trim() ?? null,
+      canAdd: Boolean(main.querySelector(".list-page-action")),
+    };
+  };
+  openBot(main, "Bo");
+  await settle();
+  calls = [];
+  button(main, "Files").click();
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-bo",
+    names: ["plan.md"],
+    back: "Bo",
+    canAdd: true,
+  });
+  assert.equal(`${location.pathname}${location.search}`, "/files?owner=persona%3Ap-bo");
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "nomatch";
+  search.dispatchEvent(new window.Event("input"));
+  const beforeBack = history.length;
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  assert.equal(main.querySelector(".bot-head-name")!.textContent, "Bo");
+  assert.equal(history.length, beforeBack + 1);
+  calls = [];
+  history.pushState(null, "", "/files?owner=persona%3Ap-cy");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-cy",
+    names: ["plan.md"],
+    back: "Cy",
+    canAdd: false,
+  });
+  calls = [];
+  history.pushState(null, "", "/files?owner=personal%3Atester");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), { asked: "/api/files?limit=60", names: ["plan.md"], back: null, canAdd: true });
+  assert.equal(`${location.pathname}${location.search}`, "/files");
 });
 
 test("a reader sees their role, the owners to ask, and no controls", async () => {

@@ -722,62 +722,71 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
   ): Promise<FileListPage> {
-    const toRefs = (handles: ReadonlyArray<{ ownerScopeId: ScopeId; fileId: string }>) =>
-      handles
-        .filter((h) => loadsScopeContext(principalId, h.ownerScopeId, ownScopeBotWork))
-        .map((h) => ({ ownerScopeId: h.ownerScopeId, id: h.fileId }));
-    const toPage = (
-      page: Awaited<ReturnType<typeof deps.files.listDocuments>>,
+    const listOptions = { ...opts, ...(inScope ? { createdInScope: inScope } : {}) };
+    const listPage = async (
+      scopes: readonly ScopeId[],
+      refs: Parameters<typeof deps.files.listDocuments>[1],
       isOwned: (ownerScopeId: ScopeId) => boolean,
-    ): FileListPage => ({
-      owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
-      shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-    });
+    ): Promise<FileListPage> => {
+      const page = await deps.files.listDocuments(scopes, refs, listOptions);
+      return {
+        owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
+        shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      };
+    };
+    const owner = opts?.ownerScope;
+    const sharedFileRefs = async (
+      granteeScopeIds: readonly ScopeId[],
+      skip: boolean,
+      keep: (group: Grant[]) => boolean = () => true,
+    ) => {
+      if (skip) return [];
+      const grants = await deps.acl.find(tenant, { granteeScopeIds, ...(owner ? { ownerScopeId: owner } : {}) });
+      return [
+        ...Map.groupBy(
+          grants.filter(
+            (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
+          ),
+          resourceKey,
+        ).values(),
+      ]
+        .filter(keep)
+        .map((group) => ({ ownerScopeId: group[0]!.ownerScopeId, id: group[0]!.ref }));
+    };
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
-      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork);
-      const handles = await deps.acl.handlesFor(tenant, myScopes);
+      const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork, owner);
       const ownedScopes = new Set(myScopes);
-      return toPage(
-        await deps.files.listDocuments(myScopes, toRefs(handles), {
-          ...opts,
-          ...(inScope ? { createdInScope: inScope } : {}),
-        }),
-        (ownerScopeId) => ownedScopes.has(ownerScopeId),
-      );
+      const refs = await sharedFileRefs(myScopes, !myScopes.length || Boolean(owner && ownedScopes.has(owner)));
+      return listPage(myScopes, refs, (ownerScopeId) => ownedScopes.has(ownerScopeId));
     }
     if (!roomScope || (inScope && inScope !== roomScope) || !(await authorizesAudienceScope(capability!, roomScope))) {
       return { owned: [], shared: [] };
     }
+    if (owner === roomScope) return listPage([roomScope], [], () => true);
     const orgScope = scopeId("org", orgIdOf());
     const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
-    const fileGrants = (await deps.acl.find(tenant, { granteeScopeIds })).filter(
-      (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
-    );
-    const byFile = Map.groupBy(fileGrants, (g) => `${g.ownerScopeId}\n${g.ref}`);
-    const refs = [...byFile.values()]
-      .filter((grants) => grantsReachRoom(grants[0]!.ownerScopeId, grants, roomScope, effectiveInternal, audienceSets))
-      .map((grants) => ({ ownerScopeId: grants[0]!.ownerScopeId, id: grants[0]!.ref }));
     const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
-    return toPage(
-      await deps.files.listDocuments(readableScopes, refs, {
-        ...opts,
-        ...(inScope ? { createdInScope: inScope } : {}),
-      }),
-      (ownerScopeId) => {
-        if (ownerScopeId === roomScope) return true;
-        if (ownScopeBotWork) return false;
-        const parsed = parseScopeId(ownerScopeId);
-        return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
-      },
+    const refs = await sharedFileRefs(granteeScopeIds, Boolean(owner && readableScopes.includes(owner)), (group) =>
+      grantsReachRoom(group[0]!.ownerScopeId, group, roomScope, effectiveInternal, audienceSets),
     );
+    return listPage(readableScopes, refs, (ownerScopeId) => {
+      if (ownerScopeId === roomScope) return true;
+      if (ownScopeBotWork) return false;
+      const parsed = parseScopeId(ownerScopeId);
+      return parsed.kind === "personal" && samePerson(parsed.ref, principalId);
+    });
   }
 
-  async function currentResourceScopesForViewer(principalId: string, ownScopeBotWork: boolean): Promise<ScopeId[]> {
+  async function currentResourceScopesForViewer(
+    principalId: string,
+    ownScopeBotWork: boolean,
+    owner?: ScopeId,
+  ): Promise<ScopeId[]> {
     const actor = deps.identity?.classify(principalId);
     if (actor && !deps.identity?.isInternal(actor)) return [];
     const scopes = new Set<ScopeId>([
@@ -786,6 +795,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       scopeId("org", orgIdOf()),
     ]);
     try {
+      if (
+        owner &&
+        loadsScopeContext(principalId, owner, ownScopeBotWork) &&
+        (scopes.has(owner) ||
+          (parseScopeId(owner).kind === "persona" && (await principalCanReadScope(principalId, owner))))
+      ) {
+        return [owner];
+      }
       const [sessionScopes, channels, groups, personas] = await Promise.all([
         deps.sessions ? scopesForViewer(principalId) : Promise.resolve([]),
         deps.directory ? deps.directory.listChannelsFor(principalId) : Promise.resolve([]),
