@@ -163,7 +163,15 @@ const { built, stop } = await startQm(
     orgId,
     signingSecret: secret,
   },
-  { env: { ...process.env, CORE_SIGNING_SECRET: secret, PORTAL_SESSION_SECRET: sessionSecret } },
+  {
+    env: {
+      ...process.env,
+      CORE_SIGNING_SECRET: secret,
+      PORTAL_SESSION_SECRET: sessionSecret,
+      PORTAL_LOCAL_AUTH_BYPASS: interactive ? "1" : "0",
+      PORTAL_DEV_PRINCIPAL: actor,
+    },
+  },
 );
 
 try {
@@ -194,7 +202,7 @@ try {
 
   const unauth = await fetch(
     `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,
-    { redirect: "manual" },
+    { ...(interactive ? { headers: { cookie: "portal_local_logout=1" } } : {}), redirect: "manual" },
   );
   if (unauth.status !== 401)
     throw new Error(`web callback route did not refuse unauthenticated callback (HTTP ${unauth.status})`);
