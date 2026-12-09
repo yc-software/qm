@@ -165,7 +165,7 @@ export async function startMcpTestServer(
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
       ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),
       ...(req.headers["x-qm-source-chat"]
-        ? { source: `${req.headers["x-qm-source-chat"]}/${req.headers["x-qm-source-message"]}` }
+        ? { source: ["account", "chat", "message"].map((part) => req.headers[`x-qm-source-${part}`]).join("/") }
         : {}),
     });
     if (!authorized(authorization)) {

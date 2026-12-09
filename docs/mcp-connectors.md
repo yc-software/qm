@@ -19,9 +19,10 @@ acts for: whoever asked QM or wrote the message it answers unprompted, the perso
 started a session or subagent, and the owner of scheduled work. It is refused for QM
 system actors, guests and bots. `guests`, for an `organization` connector, also
 serves a guest-visible chat message whose signed event names the connector in
-`scoped_connector`; each call then carries `x-qm-source-chat` and
-`x-qm-source-message`, and the server must return only what that chat's members
-may see.
+`scoped_connector`; each call then carries `x-qm-source-account`,
+`x-qm-source-chat` and `x-qm-source-message`, and the server must check that the
+account is the organization its bearer names and return only what that chat's
+members may see.
 `any` requires `attestActor`; an update that omits `attestAudience` keeps it, and
 turning `attestActor` off resets it to `personal`.
 

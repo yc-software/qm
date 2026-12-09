@@ -338,7 +338,7 @@ test("a guest chat message the host scopes to a connector gets only that connect
     await assert.rejects(tools.callMcpTool("other", { operation: "invoke", tool: "query" }));
     assert.equal(await tools.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
     const call = remote.requests.find((r) => r.rpc === "tools/call");
-    assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "88/1401"]);
+    assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "7001/88/1401"]);
   } finally {
     configurePublicFetch(new Set());
     mockHeldTurns.release("scoped");

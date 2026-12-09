@@ -392,7 +392,7 @@ export function createGenericChatInbound(deps: {
       replyThread,
       guests,
       message.scoped_connector && !event.origin
-        ? { connector: message.scoped_connector, chatId: chat.id, messageId: message.id }
+        ? { connector: message.scoped_connector, account: event.account, chatId: chat.id, messageId: message.id }
         : undefined,
     );
     const replyTarget = frame.deliveryTarget;

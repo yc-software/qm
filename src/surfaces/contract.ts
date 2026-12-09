@@ -40,7 +40,7 @@ export type TurnSurfaceOrigin = {
   | { audience: "external"; access: ExternalAudienceAccess; guests?: true; connectorSource?: ConnectorSource }
 );
 
-export type ConnectorSource = { connector: string; chatId: string; messageId: string };
+export type ConnectorSource = { connector: string; account: string; chatId: string; messageId: string };
 
 export function accountOf(origin: TurnSurfaceOrigin): SurfaceAccount {
   return { id: origin.author.account, workspace: origin.workspace };

@@ -239,7 +239,13 @@ function headersFor(
     ...attestedActorHeaders(actor),
     ...(approval ? { "x-qm-approval": approval } : {}),
     ...(turn.messageId ? { "x-qm-message-id": turn.messageId } : {}),
-    ...(turn.source ? { "x-qm-source-chat": turn.source.chatId, "x-qm-source-message": turn.source.messageId } : {}),
+    ...(turn.source
+      ? {
+          "x-qm-source-account": turn.source.account,
+          "x-qm-source-chat": turn.source.chatId,
+          "x-qm-source-message": turn.source.messageId,
+        }
+      : {}),
   };
 }
 
