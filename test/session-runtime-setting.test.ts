@@ -23,6 +23,12 @@ test("a conversation keeps its own model until the setting it ran under changes"
   await built.config.setRuntimeSelection(personalScope("alice"), { modelId: "claude-opus-4-8" });
   assert.equal(await turn(), "claude-opus-4-8");
   assert.equal(await turn(), "claude-opus-4-8");
+
+  await built.config.setRuntimeSelection(personalScope("alice"), { modelId: "retired-model" });
+  await built.config.setRuntimeSelection("org:default-org", { modelId: "claude-haiku-4-5" });
+  assert.equal(await turn(), "claude-haiku-4-5");
+  await built.config.setRuntimeSelection("org:default-org", { modelId: "claude-sonnet-4-6" });
+  assert.equal(await turn(), "claude-sonnet-4-6");
 });
 
 test("a new persona conversation can use its model when the scope model is unavailable", async () => {

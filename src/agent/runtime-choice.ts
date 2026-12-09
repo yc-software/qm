@@ -80,8 +80,21 @@ export async function readChatRuntimeSettings(
     scope === orgScopeId ? null : config.getBaseModelOwnDurable(scope),
   ]);
   const org = orgStored ? storedChoice(orgStored) : { modelId: orgLegacy ?? fallback.modelId };
-  const scoped = scopedStored ? storedChoice(scopedStored) : scopedLegacy ? { modelId: scopedLegacy } : undefined;
-  return { org, scoped, settingModelId: (scoped ?? org).modelId };
+  const legacy = scopedLegacy ? { modelId: scopedLegacy } : undefined;
+  const scoped = scopedStored ? storedChoice(scopedStored) : legacy;
+  return { org, scoped, catalogModelIds: [scopedStored?.modelId, orgStored?.modelId] };
+}
+
+export function effectiveChatSetting(
+  { org, scoped }: Awaited<ReturnType<typeof readChatRuntimeSettings>>,
+  fallback: RuntimeChoice,
+) {
+  const safeFallback = modelSupported(fallback.modelId) ? fallback : { modelId: defaultModel(fallback.modelId) };
+  const base = modelSupported(org.modelId) ? org : safeFallback;
+  const configured = scoped ?? org;
+  const unavailable = modelUnavailableReason(configured.modelId);
+  const choice = modelSupported(configured.modelId) ? configured : base;
+  return { choice, configured, settingModelId: unavailable ? configured.modelId : choice.modelId };
 }
 
 export async function resolveRuntimeChoice(
@@ -96,7 +109,7 @@ export async function resolveRuntimeChoice(
 ): Promise<ResolvedRuntime> {
   const sessionRuntime = purpose ? undefined : conversation?.runtime;
   if (purpose === "infrequentCron") scope = orgScopeId;
-  const [{ org: configuredOrg, scoped, settingModelId }, purposeRuntime] = await Promise.all([
+  const [settings, purposeRuntime] = await Promise.all([
     readChatRuntimeSettings(config, orgScopeId, scope, fallback),
     purpose ? config.getPurposeRuntimeDurable(purpose) : undefined,
   ]);
@@ -105,8 +118,7 @@ export async function resolveRuntimeChoice(
       requested?.modelId,
       purposeRuntime?.modelId,
       sessionRuntime?.modelId,
-      scoped?.modelId,
-      configuredOrg.modelId,
+      ...settings.catalogModelIds,
     ];
     if (candidates.some((modelId) => modelId && !resolveModel(modelId))) await hydrateModelCatalog();
   }
@@ -128,9 +140,7 @@ export async function resolveRuntimeChoice(
   }
   if (purpose === "cron")
     requested = { effortLevel: NON_INTERACTIVE_THINKING_LEVEL, fastMode: NON_INTERACTIVE_FAST_MODE, ...requested };
-  const safeFallback = modelSupported(fallback.modelId) ? fallback : { modelId: defaultModel(fallback.modelId) };
-  const org = modelSupported(configuredOrg.modelId) ? configuredOrg : safeFallback;
-  const setting = scoped ?? org;
+  const { choice: setting, configured, settingModelId } = effectiveChatSetting(settings, fallback);
   const settingSnapshot = !purpose && conversation ? { settingModelId } : {};
   const sessionModelId = sessionRuntime?.modelId;
   const sessionStored =
@@ -140,16 +150,13 @@ export async function resolveRuntimeChoice(
     !modelUnavailableReason(sessionModelId)
       ? { modelId: sessionModelId }
       : undefined;
-  const configuredId = requested?.modelId ?? sessionStored?.modelId ?? settingModelId;
+  const configuredId = requested?.modelId ?? sessionStored?.modelId ?? configured.modelId;
   const unavailableReason = modelUnavailableReason(configuredId);
   if (unavailableReason) throw new NonRetryableTurnError(`${configuredId}: ${unavailableReason}`);
+  if (requested?.modelId && !modelSupported(requested.modelId))
+    throw new NonRetryableTurnError(`runtime ${requested.modelId} is not approved`);
   const inherited = sessionStored && requested?.modelId === undefined ? sessionStored : setting;
-  const choice = { ...inherited, ...requested };
-  if (!modelSupported(choice.modelId)) {
-    if (requested?.modelId) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
-    return { ...normalizeRuntimeChoice({ ...org, ...requested }), ...settingSnapshot };
-  }
-  return { ...normalizeRuntimeChoice(choice), ...settingSnapshot };
+  return { ...normalizeRuntimeChoice({ ...inherited, ...requested }), ...settingSnapshot };
 }
 
 export function withResolvedRuntime(
