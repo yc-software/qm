@@ -1,0 +1,99 @@
+.composer-wrap.voice-active :is(.composer-input, .composer-mention-layer, .composer-toolbar) {
+  display: none;
+}
+.composer-voice-btn {
+  flex: none;
+}
+.composer-voice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 82px;
+  outline: 0;
+}
+.composer-voice.calling {
+  gap: 12px;
+  padding-inline: 6px 2px;
+}
+.voice-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+}
+.voice-wave {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: var(--foreground);
+  transition: opacity 0.2s ease;
+}
+.composer-voice:is(.requesting, .transcribing) .voice-wave {
+  opacity: 0;
+}
+.voice-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  pointer-events: none;
+}
+.voice-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: voice-spin 0.7s linear infinite;
+}
+@keyframes voice-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.voice-mark {
+  flex: none;
+  width: 44px;
+  height: 40px;
+  color: var(--foreground);
+}
+.voice-call-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.voice-call-status {
+  font-size: var(--composer-font-size);
+  font-weight: 500;
+}
+.voice-call-note {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-pick {
+  flex: none;
+}
+.voice-end {
+  width: auto;
+  padding: 0 14px;
+  font: inherit;
+  font-size: var(--font-13);
+  font-weight: 500;
+}
+.composer-wrap.compact .voice-call-note,
+.composer-wrap.compact .voice-pick {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-spinner {
+    animation-duration: 2s;
+  }
+}
