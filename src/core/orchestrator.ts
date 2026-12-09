@@ -1142,7 +1142,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let systemPrompt = `${basePrompt}\n\n${sharedCore}`;
       if (external && surfaceOrigin.guests)
         systemPrompt +=
-          "\n\nThis group chat includes guests from outside your organization. Answer and run code here only with what is in this chat and your own computer. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable, and nothing private may be shared here. When a request needs them, say briefly that you can't do that with guests present and suggest the requester ask you in a private chat.";
+          "\n\nThis group chat includes guests from outside your organization. Use only this chat, your own computer, and any connector tools provided for this turn. Access organization data only through those tools and share only information authorized for everyone here. Personal memory, files, keychains, and administrative tools are unavailable. If a request needs unavailable access, briefly explain and suggest a private chat.";
       else if (external)
         systemPrompt +=
           "\n\nThis conversation has an external Slack audience. Answer and run code here using only the explicitly provided shared service credentials. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. When personal access is needed, say briefly that you are continuing privately, and include [[continue-private: task]] in your final answer. The continuation goes only to the authenticated requester; never put private results in this channel.";
