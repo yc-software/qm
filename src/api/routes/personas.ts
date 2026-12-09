@@ -264,7 +264,6 @@ async function credentialExposureWarning(
   services: readonly string[],
   allOwn = true,
 ): Promise<string | null> {
-  const includesBots = scopes.some((scope) => parseScopeId(scope).kind === "persona");
   let hasOrg = false;
   const channelRefs: string[] = [];
   for (const scope of scopes) {
@@ -291,18 +290,16 @@ async function credentialExposureWarning(
       if (ch.isPrivate !== true) publicChannels.push(label);
     }
   }
-  if (!includesBots && !hasOrg && !publicChannels.length && !externalChannels.length && !unknownChannels.length)
-    return null;
+  if (!hasOrg && !publicChannels.length && !externalChannels.length && !unknownChannels.length) return null;
   const branding = await resolveBranding(ctx.deps.config, orgScope(ctx.deps), ctx.deps.brandingDefault);
   const org = branding.orgName?.trim() || "your organization";
   const fmt = new Intl.ListFormat("en", { type: "conjunction" });
   const uniqueServices = [...new Set(services)];
   const ownerPrefix = allOwn ? "your" : "the attached";
   const credPhrase = `${ownerPrefix} ${fmt.format(uniqueServices)} ${uniqueServices.length === 1 ? "credential" : "credentials"}`;
-  if (!includesBots && !hasOrg && !externalChannels.length && !unknownChannels.length)
+  if (!hasOrg && !externalChannels.length && !unknownChannels.length)
     return `Anyone in ${org} can join ${fmt.format(publicChannels)} and use ${credPhrase} through ${botName}.`;
   const audiences: string[] = [];
-  if (includesBots) audiences.push("anyone who can use the bots you share this with, now or later");
   if (hasOrg) audiences.push(`anyone in ${org}`);
   else if (publicChannels.length) audiences.push(`anyone in ${org} who joins ${fmt.format(publicChannels)}`);
   if (externalChannels.length) audiences.push(`people outside ${org} in ${fmt.format(externalChannels)}`);
@@ -491,12 +488,10 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   await withPersonaAccessLock(ctx, id, async () => {
     const chatBot = typeof body.chatBot === "string" ? body.chatBot : undefined;
-    const validated = chatBot
-      ? { ok: true as const, entries: [{ scopeId: scopeId("persona", chatBot), role: "read" as const }] }
-      : personas.validateAccess(access);
-    if (validated.ok) {
+    const validated = personas.validateAccess(access);
+    if (!chatBot && validated.ok) {
       const current = await personas.detail(principalId, id);
-      if (current.status === "ok" && (current.value.role === "owner" || chatBot)) {
+      if (current.status === "ok" && current.value.role === "owner") {
         const alreadyPinned = new Set<string>(
           current.value.access.filter((grant) => grant.pinned).map((grant) => grant.scopeId),
         );

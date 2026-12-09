@@ -759,6 +759,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const childFloor = delegatedSession?.spawnMeta?.readOnly === true;
       const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
       const hasRoster = !external && conversation.kind !== "dm";
+      const via = delegatedSession?.spawnMeta?.personaVia;
+      const credentialScope = (scope?: ScopeId) => (via?.length ? undefined : scope);
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
@@ -782,12 +784,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personaRead =
         external || !deps.personas
           ? Promise.resolve(null)
-          : deps.personas.forTurn(
-              input.personaId ?? thread.kept,
-              actor.id,
-              scopeId,
-              delegatedSession?.spawnMeta?.personaVia,
-            );
+          : deps.personas.forTurn(input.personaId ?? thread.kept, actor.id, scopeId, via);
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona, boundGrants] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
@@ -802,9 +799,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         personaRead,
         strictReadOnly || external
           ? []
-          : personaRead.then((bound) => credentialGrants(bound && typeof bound === "object" ? bound.scope : undefined)),
+          : personaRead.then((bound) =>
+              credentialGrants(credentialScope(bound && typeof bound === "object" ? bound.scope : undefined)),
+            ),
       ]);
-      if (delegatedSession?.spawnMeta?.personaVia?.length && (!boundPersona || typeof boundPersona === "string"))
+      if (via?.length && (!boundPersona || typeof boundPersona === "string"))
         return { status: "refused", reason: "The calling bot no longer has access to this bot." };
       const rosterHistory = rosterItem ? [rosterItem] : [];
       const previousNames = previousRoster(rosterHistory);
@@ -1049,7 +1048,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
       }
-      const scopeKeychainGrants = () => credentialGrants(persona?.scope);
+      const scopeKeychainGrants = () => credentialGrants(credentialScope(persona?.scope));
 
       const context = await resolveTurnContext({
         tenant,
@@ -1213,7 +1212,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         deps,
         conversation,
         scopeId,
-        resolution,
+        resolution: { ...resolution, personaScopeId: credentialScope(resolution.personaScopeId) },
         strictReadOnly,
         serviceAllowed,
       });

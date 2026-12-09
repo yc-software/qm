@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeActor, scopeId, type Destination, type TurnRequest } from "../src/types.ts";
+import { failedTurnError } from "./support/failed-turn.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { unsharedAppRefusal, type PersonaResult } from "../src/personas/persona-service.ts";
 import { orgId } from "../src/config.ts";
@@ -35,11 +37,12 @@ const ALICE = "U_ALICE";
 const BOB = "U_BOB";
 const CAROL = "U_CAROL";
 
-function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
+function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: number) {
   const built = buildApp(
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "personas-")),
       signingSecret: "test-secret",
+      ...(maxAttempts ? { maxAttempts } : {}),
       apiBaseUrl: "https://core.example.com",
     }),
     overrides,
@@ -313,6 +316,85 @@ test("credentials attached by an owner reach every turn that uses the persona, a
 
   ok(await personas.remove(ALICE, ada.id, () => {}));
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
+});
+
+test("relayed chat uses the requester's credential grants, not the answering bot's", async () => {
+  const { built, personas } = setup({}, 1);
+  const relay = ok(
+    await personas.create(ALICE, {
+      name: "Relay",
+      access: [BOB, CAROL].map((id) => ({ scopeId: scopeId("personal", id), role: "read" })),
+    }),
+  );
+  const target = ok(
+    await personas.create(ALICE, { name: "Records", access: [{ scopeId: `persona:${relay.id}`, role: "read" }] }),
+  );
+  const keychain = built.keychain!;
+  const cred = await keychain.save({
+    ownerId: ALICE,
+    service: "records",
+    envKey: "RECORDS_TEST",
+    secret: "fixture-only",
+  });
+  ok(await personas.attachCredential(ALICE, target.id, cred.id));
+  const grant = await keychain.createGrant({
+    ownerId: ALICE,
+    credentialId: cred.id,
+    audienceScopeId: scopeId("personal", BOB),
+    mode: "standing",
+    purpose: "test",
+  });
+  const org = scopeId("org", orgId());
+  const service = "records-search";
+  await built.serviceCreds.setServiceCredential(org, {
+    slug: service,
+    name: "Search",
+    secret: "fixture",
+    host: "records.example.com",
+  });
+  for (const granteeScopeId of [scopeId("persona", target.id), scopeId("personal", BOB)])
+    await built.acl.grant(testTenant, {
+      ownerScopeId: org,
+      ref: encodeRef(serviceCredRef(service)),
+      granteeScopeId,
+      permission: "read",
+      grantedBy: ALICE,
+    });
+  const request = async (id: string) => {
+    const scope = scopeId("personal", id);
+    await selectDefaultSandbox(built, id, scope);
+    const parent = await built.sessions.getOrCreateByThread(`dm:${id}:relay`, "dm", scope);
+    const child = await built.sessions.getOrCreateByThread(`agent:main:subagent:${id}-relay`, "dm", scope);
+    const actor = { id, type: "internal" as const };
+    await built.sessions.setParentSession(child.id, parent.id);
+    await built.sessions.setPersona(child.id, target.id);
+    await built.sessions.addParticipant(child.id, id);
+    await built.sessions.setSpawnMeta(child.id, {
+      surface: "web",
+      actor,
+      conversation: { kind: "dm", threadRef: parent.threadRef, audience: [actor] },
+      personaId: target.id,
+      personaVia: [relay.id],
+    });
+    return {
+      surface: "web",
+      actor: { externalId: id },
+      conversation: { kind: "dm", threadRef: child.threadRef },
+      personaId: target.id,
+      text: `!execute ${JSON.stringify({ command: 'test -n "$RECORDS_TEST" && echo available', credentials: [credentialHandle(cred)] })}`,
+      origin: { kind: "automation" },
+    } as TurnRequest;
+  };
+  const allow = await request(BOB);
+  const deny = await request(CAROL);
+  assert.ok((await built.app.turn({ ...allow, text: "!sysprompt" })).reply?.includes(service));
+  assert.ok(!(await built.app.turn({ ...deny, text: "!sysprompt" })).reply?.includes(service));
+  const result = await built.app.turn(allow);
+  assert.equal(result.status, "ok", JSON.stringify(result));
+  assert.match(result.reply ?? "", /available/);
+  assert.match(await failedTurnError(built, deny), /credential handle is not available/);
+  await keychain.revokeGrant(ALICE, grant.id);
+  assert.match(await failedTurnError(built, allow), /credential handle is not available/);
 });
 
 const ownerOf = (who: string) => ({ scopeId: scopeId("personal", who), role: "owner" as const });
@@ -1470,7 +1552,7 @@ test("public Slack channel or org share with an attached personal credential req
         { scopeId: `persona:${publicBot.id}`, role: "read" },
       ],
     });
-    assert.equal(botShare.json.error, "confirm_credential_exposure");
+    assert.equal(botShare.status, 200);
     const unknownPrivacyBlocked = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
       principalId: ALICE,
       access: [

@@ -91,7 +91,10 @@ export function scopeIdentity(scope: string, fallbackLabel?: string | null): { a
   }
   if (scope.startsWith("persona:")) {
     const id = scope.slice("persona:".length);
-    return { avatar: personaGlyph(id, 18), label: personaById(id)?.name ?? "Bot" };
+    return {
+      avatar: html`<span class="project-member-avatar" aria-hidden="true">${personaGlyph(id, 18)}</span>`,
+      label: personaById(id)?.name ?? "Bot",
+    };
   }
   if (scope.startsWith("team:")) {
     const name = fallbackLabel?.trim() || scopeName(scope) || `Team ${scope.slice("team:".length)}`;
@@ -175,7 +178,7 @@ export async function openShare(
     if (chatOnly) {
       const response = await api<{ access: PersonaAccessInput[] }>(`/api/personas/${encodeURIComponent(id)}/access`, {
         method: "PUT",
-        body: JSON.stringify({ chatBot: scope.slice("persona:".length), confirmPublicCredentialAccess: confirmed }),
+        body: JSON.stringify({ chatBot: scope.slice("persona:".length) }),
       });
       botAccess = response.access;
       return personaGrantsOf(botAccess);
