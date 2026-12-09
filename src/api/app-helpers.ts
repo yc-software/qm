@@ -736,26 +736,29 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       };
     };
     const owner = opts?.ownerScope;
-    const fileGrantGroups = (grants: readonly Grant[]) => [
-      ...Map.groupBy(
-        grants.filter(
-          (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
-        ),
-        resourceKey,
-      ).values(),
-    ];
+    const sharedFileRefs = async (
+      granteeScopeIds: readonly ScopeId[],
+      skip: boolean,
+      keep: (group: Grant[]) => boolean = () => true,
+    ) => {
+      if (skip) return [];
+      const grants = await deps.acl.find(tenant, { granteeScopeIds, ...(owner ? { ownerScopeId: owner } : {}) });
+      return [
+        ...Map.groupBy(
+          grants.filter(
+            (g) => parseRef(g.ref).kind === "file" && loadsScopeContext(principalId, g.ownerScopeId, ownScopeBotWork),
+          ),
+          resourceKey,
+        ).values(),
+      ]
+        .filter(keep)
+        .map((group) => ({ ownerScopeId: group[0]!.ownerScopeId, id: group[0]!.ref }));
+    };
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
     if (inOwnPrivate) {
       const myScopes = await currentResourceScopesForViewer(principalId, ownScopeBotWork, owner);
       const ownedScopes = new Set(myScopes);
-      const grants =
-        !myScopes.length || (owner && ownedScopes.has(owner))
-          ? []
-          : await deps.acl.find(tenant, { granteeScopeIds: myScopes, ...(owner ? { ownerScopeId: owner } : {}) });
-      const refs = fileGrantGroups(grants).map((group) => ({
-        ownerScopeId: group[0]!.ownerScopeId,
-        id: group[0]!.ref,
-      }));
+      const refs = await sharedFileRefs(myScopes, !myScopes.length || Boolean(owner && ownedScopes.has(owner)));
       return listPage(myScopes, refs, (ownerScopeId) => ownedScopes.has(ownerScopeId));
     }
     if (!roomScope || (inScope && inScope !== roomScope) || !(await authorizesAudienceScope(capability!, roomScope))) {
@@ -768,13 +771,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
     const readableScopes = effectiveInternal ? [roomScope, orgScope] : [roomScope];
-    const grants =
-      owner && readableScopes.includes(owner)
-        ? []
-        : await deps.acl.find(tenant, { granteeScopeIds, ...(owner ? { ownerScopeId: owner } : {}) });
-    const refs = fileGrantGroups(grants)
-      .filter((group) => grantsReachRoom(group[0]!.ownerScopeId, group, roomScope, effectiveInternal, audienceSets))
-      .map((group) => ({ ownerScopeId: group[0]!.ownerScopeId, id: group[0]!.ref }));
+    const refs = await sharedFileRefs(granteeScopeIds, Boolean(owner && readableScopes.includes(owner)), (group) =>
+      grantsReachRoom(group[0]!.ownerScopeId, group, roomScope, effectiveInternal, audienceSets),
+    );
     return listPage(readableScopes, refs, (ownerScopeId) => {
       if (ownerScopeId === roomScope) return true;
       if (ownScopeBotWork) return false;
