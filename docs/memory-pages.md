@@ -62,7 +62,7 @@ on (`src/memory/page-recall.ts`):
   and summary, ordered by notebook then page ID, capped at 200 lines or 25 KB.
 - For a person's message of more than one word, a selector model (`PI_PAGE_SELECTOR_MODEL`,
   default `claude-sonnet-5-5`) starts beside the turn and picks up to five indexed pages not
-  yet attached in the conversation. If the provider refuses it, up to two other Sonnet models
+  yet attached or read with the `memory` tool in the conversation. If the provider refuses it, up to two other Sonnet models
   at the same or lower input price are tried; any failure only skips page recall.
 - At the first model call after the selector finishes, its pages are read again under the
   same disclosure and appended once as a hidden `Wake` item whose `memoryPages` lists their

@@ -99,9 +99,12 @@ export function pageIndex(
 
 const attachedPages = (history: readonly Item[]): Set<string> =>
   new Set(
-    history.flatMap((item) =>
-      item.kind === "Wake" && Array.isArray(item.body.memoryPages) ? item.body.memoryPages.map(String) : [],
-    ),
+    history.flatMap((item) => {
+      if (item.kind === "Wake" && Array.isArray(item.body.memoryPages)) return item.body.memoryPages.map(String);
+      return item.kind === "ToolCall" && item.body.tool === "memory" && typeof item.body.page === "string"
+        ? [item.body.page]
+        : [];
+    }),
   );
 
 function parseSelection(reply: string | undefined, candidates: readonly RecallablePage[]): string[] {

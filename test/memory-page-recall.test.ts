@@ -98,8 +98,12 @@ test("one-word messages, attached pages and selector failures skip recall withou
   const oneWord = recall(never, "thanks").recall;
   const attached: Item[] = [
     storedItem(
-      { kind: "Wake", wakeCause: "system", body: { text: "x", memoryPages: ["2", "3"] } },
+      { kind: "Wake", wakeCause: "system", body: { text: "x", memoryPages: ["2"] } },
       { sessionId: "s", seq: 1, createdAt: 1 },
+    ),
+    storedItem(
+      { kind: "ToolCall", tool: "memory", callId: "c", body: { tool: "memory", action: "read", page: "3" } },
+      { sessionId: "s", seq: 2, createdAt: 2 },
     ),
   ];
   const seen = recall(never, "how is the fundraise going", attached).recall;
