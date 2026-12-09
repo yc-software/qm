@@ -3142,7 +3142,7 @@ export function buildApp(
   const approvalExpirySweeper = createSweeper(
     () =>
       claimThenBind(approvals.claimTenants, (_id, tenant) =>
-        expireStaleApprovals({ approvals, sessions, audit: auditLog }, tenant, orgScope),
+        expireStaleApprovals({ approvals, sessions, audit: auditLog, deliveries }, tenant, orgScope),
       ),
     60_000,
     { label: "approval expiry", immediate: true },

@@ -34,7 +34,7 @@ import {
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
-import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
+import { cleanAgentReplyForSlack, stripSlackDirectives, updateSlackMessage } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -411,6 +411,13 @@ export function createSlackDeliverer(deps: {
             await deliverKeychainCard(core, client, d, dm, d.destination.threadTs, appPersonaOf(d), deps.chatWebUrl);
             return undefined;
           }
+          if (d.destination.edit) {
+            const dm = await openConversationFor(client, [d.destination.target]);
+            await updateSlackMessage(client, dm, d.destination.edit.messageTs, toSlackMrkdwn(d.text)).catch((err) => {
+              if (slackErrorCode(err) !== "message_not_found") throw err;
+            });
+            return undefined;
+          }
           const commandApproval = d.destination.commandApprovalId
             ? await core.getApproval(d.destination.commandApprovalId)
             : null;
@@ -447,6 +454,7 @@ export function createSlackDeliverer(deps: {
           const blocks = card?.blocks ?? (footer.length ? blocksWithContext(text, footer) : undefined);
           let uploadError: unknown;
           let reused = false;
+          let cardTs: string | undefined;
           if (text.trim() || blocks) {
             const posted = await postWithVerify(
               client,
@@ -462,6 +470,7 @@ export function createSlackDeliverer(deps: {
               recoveredRow(d) ? { verifyFirst: true, verifyOldest: String((d.createdAt! - 5_000) / 1000) } : undefined,
             );
             reused = Boolean(posted.reused);
+            if (commandApproval) cardTs = posted.ts;
           }
           if (d.attachments?.length && !reused) {
             try {
@@ -483,7 +492,7 @@ export function createSlackDeliverer(deps: {
               )
               .catch(swallowAs("slack: post principal upload-failure note", undefined));
           }
-          return { recipientThreadRef: dmThreadRef(channel, threadTs) };
+          return { recipientThreadRef: dmThreadRef(channel, threadTs), ...(cardTs ? { messageTs: cardTs } : {}) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);
         }

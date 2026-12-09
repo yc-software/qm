@@ -3,6 +3,8 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
+import { closeApprovalCards } from "../surfaces/approval-store.ts";
+import { swallowAs } from "../util/errors.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -98,11 +100,13 @@ export async function expireStaleApprovals(
     approvals: DurableMap<PendingApprovalRecord>;
     sessions: Pick<SessionStore, "append">;
     audit: Pick<AuditLog, "record">;
+    deliveries?: Parameters<typeof closeApprovalCards>[0];
   },
   tenant: Tenant,
   scopeLabel: ScopeId,
 ): Promise<void> {
   const cutoff = Date.now() - APPROVAL_LIFETIME_MS;
+  const expired: Array<[string, PendingApprovalRecord]> = [];
   for (const [id, record] of await deps.approvals.entries()) {
     if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
     await recordDeclined(
@@ -128,6 +132,9 @@ export async function expireStaleApprovals(
         requester: record.request?.actor.externalId,
       }),
     });
-    await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt);
+    if (await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))
+      expired.push([id, record]);
   }
+  if (deps.deliveries)
+    await closeApprovalCards(deps.deliveries, expired, "Expired").catch(swallowAs("approvals: close cards", undefined));
 }

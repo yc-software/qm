@@ -22,7 +22,6 @@ import {
 } from "./lib.ts";
 import {
   APPROVAL_ACTION_IDS,
-  APPROVAL_EXPIRED,
   APPROVAL_REQUESTER_ONLY,
   AWAITING_APPROVAL,
   type ApprovalDecisionRecord,
@@ -200,22 +199,17 @@ export function createApprovals(deps: {
       }
       return;
     }
+    const closeInactiveCard = async (): Promise<void> => {
+      if (!channel) return;
+      const posted = (body as { message?: { text?: string; blocks?: Array<{ type?: string }> } }).message;
+      const blocks = (posted?.blocks ?? []).filter((block) => block.type !== "actions");
+      await updateSlackMessage(client, channel, messageTs, posted?.text ?? "", blocks).catch(
+        swallowAs("slack: update approval message", undefined),
+      );
+    };
     if (fetched.state === "gone") {
       pendingSlackApprovals.settle(requestId);
-      if (channel && messageTs) {
-        await updateSlackMessage(client, channel, messageTs, `_${APPROVAL_EXPIRED}_`).catch(
-          swallowAs("slack: update approval message", undefined),
-        );
-      } else if (channel && clickerId) {
-        await client.chat
-          .postEphemeral({
-            channel,
-            user: clickerId,
-            text: APPROVAL_EXPIRED,
-          })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      }
-      return;
+      return closeInactiveCard();
     }
     const rebuilt =
       fetched.state === "found"
@@ -239,22 +233,7 @@ export function createApprovals(deps: {
       };
     }
 
-    if (!ctx) {
-      if (channel && messageTs) {
-        await updateSlackMessage(client, channel, messageTs, `_${APPROVAL_EXPIRED}_`).catch(
-          swallowAs("slack: update approval message", undefined),
-        );
-      } else if (channel && clickerId) {
-        await client.chat
-          .postEphemeral({
-            channel,
-            user: clickerId,
-            text: APPROVAL_EXPIRED,
-          })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      }
-      return;
-    }
+    if (!ctx) return closeInactiveCard();
 
     const requesterMatches =
       clickerId === ctx.requesterId ||

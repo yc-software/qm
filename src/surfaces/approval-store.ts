@@ -13,6 +13,28 @@ export type ApprovalCardRoute = (
   sessionId: string,
 ) => Destination | undefined | Promise<Destination | undefined>;
 
+export async function closeApprovalCards(
+  deliveries: Pick<DeliveryStore, "listByKeys" | "enqueueMany">,
+  cards: ReadonlyArray<[string, PendingApprovalRecord]>,
+  label: string,
+): Promise<void> {
+  const byKey = new Map(cards.map(([id, record]) => [approvalDeliveryKey(id, record), record]));
+  const posted = byKey.size ? await deliveries.listByKeys([...byKey.keys()]) : [];
+  const edits = posted.flatMap(({ destination, messageTs, idempotencyKey }) => {
+    const record = byKey.get(idempotencyKey);
+    if (!messageTs || !record) return [];
+    const { commandApprovalId: _card, webHome: _home, ...where } = destination;
+    return [
+      {
+        destination: { ...where, edit: { messageTs } },
+        text: `${label} · ${record.summary ?? record.command}`,
+        idempotencyKey: `${idempotencyKey}:${label.toLowerCase()}`,
+      },
+    ];
+  });
+  if (edits.length) await deliveries.enqueueMany(edits);
+}
+
 export function createApprovalStore(
   backing: DurableMap<PendingApprovalRecord>,
   deliveries: Pick<DeliveryStore, "enqueue">,

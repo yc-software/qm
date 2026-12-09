@@ -83,7 +83,11 @@ function fixture() {
     const hilo = handlers.find((h) => h.pattern.test(actionId))!;
     await hilo.handler({
       ack: async () => {},
-      body: { user: { id: clickerId }, channel: { id: "C1" }, message: { ts: "1.0" } },
+      body: {
+        user: { id: clickerId },
+        channel: { id: "C1" },
+        message: { ts: "1.0", text: "Run rm?", blocks: [{ type: "section" }, { type: "actions" }] },
+      },
       action: { action_id: actionId, value: "req-1" },
       client,
     });
@@ -120,14 +124,16 @@ test("a click resumes from the stored record, not from whatever the card registr
   assert.equal(f.submitted[0].approval.approved, true);
 });
 
-test("a click on a card whose record is already consumed reports expiry instead of submitting a doomed turn", async () => {
+test("a click on a card whose record is already consumed keeps the card, drops its buttons and posts nothing", async () => {
   const f = fixture();
   f.state.stored = null;
   f.rememberStale("U1", "please run it");
 
   await f.click("U1");
   assert.equal(f.submitted.length, 0);
-  assert.match(String(f.updates[0]?.text ?? ""), /approval request expired/);
+  assert.equal(f.posts.length + f.ephemerals.length, 0);
+  assert.equal(f.updates[0]?.text, "Run rm?");
+  assert.deepEqual(f.updates[0]?.blocks, [{ type: "section" }]);
 });
 
 test("a second click while the approved turn is still running says still-working, never expired", async () => {

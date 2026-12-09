@@ -8,7 +8,7 @@ import { errMessage } from "../../util/errors.ts";
 import {
   APPROVAL_ACTION_IDS,
   APPROVAL_DECISION_LABEL,
-  APPROVAL_EXPIRED,
+  APPROVAL_INACTIVE,
   APPROVAL_REQUESTER_ONLY,
   AWAITING_APPROVAL,
   KEYCHAIN_ACTION_IDS,
@@ -28,7 +28,14 @@ import {
 import type { SurfaceAction } from "../contract.ts";
 import type { GenericChatClient } from "./client.ts";
 import { editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
-import { GENERIC_CHAT, genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
+import {
+  GENERIC_CHAT,
+  chatContainer,
+  findMessage,
+  genericChatUserIds,
+  parseGenericChatAccount,
+  parseGenericChatRef,
+} from "./protocol.ts";
 
 type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind">;
 
@@ -212,8 +219,11 @@ export function createGenericChatApprovals(deps: {
       const dest = request ? automationDestination(request) : undefined;
       const target = request?.deliveryTarget ?? (dest?.type === GENERIC_CHAT ? dest.target : undefined);
       const ref = target ? parseGenericChatRef(target) : null;
-      if (!record || !request || ref?.account !== click.account || ref.chat !== click.chat)
-        return settle({ body: `_${APPROVAL_EXPIRED}_`, actions: [] });
+      if (!record || !request || ref?.account !== click.account || ref.chat !== click.chat) {
+        const cache = { readMessages: deps.app.readSurfaceMessages.bind(deps.app) };
+        const posted = await findMessage(cache, chatContainer(where), click.messageId, { self: true });
+        return settle({ body: posted?.text || `_${APPROVAL_INACTIVE}_`, actions: [] });
+      }
       if (!samePerson(request.actor.externalId, click.actor.externalId)) return tell(APPROVAL_REQUESTER_ONLY);
       const decision = approvalDecision(command);
       const queued = await deps.app.turn({
