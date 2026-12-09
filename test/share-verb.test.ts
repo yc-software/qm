@@ -9,6 +9,7 @@ import { parseScopeId, scopeId, personalScope } from "../src/types.ts";
 import type { ArtifactHome, ArtifactType } from "../src/api/artifact-share.ts";
 import type { RecipientResolution } from "../src/directory/directory-store.ts";
 import { shareArtifact as shareRoute } from "../src/api/routes/surface.ts";
+import { changeShares, readShares } from "../src/api/routes/sharing.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import { createSkillStore, type Skill } from "../src/skills/skill-store.ts";
 import { sleep } from "../src/util/async.ts";
@@ -25,6 +26,7 @@ import { signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import type { Tenant } from "../src/tenants/context.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const ORG = "default-org";
 
@@ -75,10 +77,25 @@ function fakeApp(state: FakeState): App {
     async getArtifactHome(type: ArtifactType, idOrName: string) {
       return state.artifacts[`${type}:${idOrName}`] ?? null;
     },
+    async channelName() {
+      return undefined;
+    },
+    async roomAudience(claims: CapabilityClaims) {
+      return { internalRoom: claims.internalAudience === true, members: claims.members ?? [] };
+    },
     async belongsToScope(principalId: string, scope: ScopeId) {
       if (parseScopeId(scope).kind === "org") return true;
       if (scope === scopeId("personal", principalId)) return true;
       const mine = state.scopesByPrincipal[principalId] ?? [scopeId("personal", principalId), scopeId("org", ORG)];
+      return mine.includes(scope);
+    },
+    async authorizesAudienceScope(claims: CapabilityClaims, scope: ScopeId) {
+      if (parseScopeId(scope).kind === "org") return true;
+      if (scope === scopeId("personal", claims.actorId)) return true;
+      const mine = state.scopesByPrincipal[claims.actorId] ?? [
+        scopeId("personal", claims.actorId),
+        scopeId("org", ORG),
+      ];
       return mine.includes(scope);
     },
     canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string) {
@@ -93,13 +110,19 @@ function fakeApp(state: FakeState): App {
     artifactGrantPermission: async () => null,
     membershipControlsScope: async () => false,
     managesScope: async () => false,
+    async grantees(t: Tenant, ownerScopeId: ScopeId, ref: string) {
+      return (await state.acl.grantsFor(t, ownerScopeId, ref)).map((g) => ({
+        scope: g.granteeScopeId,
+        permission: g.permission,
+      }));
+    },
     async grant(t: Tenant, g: Grant) {
       await state.acl.grant(t, g, authorOfGrant(state, g.ownerScopeId, g.ref));
     },
     async revokeGrant(t: Tenant, ownerScopeId: ScopeId, ref: string, granteeScopeId: ScopeId, revokedBy: string) {
       await state.acl.revoke(t, ownerScopeId, ref, granteeScopeId, revokedBy, authorOfGrant(state, ownerScopeId, ref));
     },
-    async moveArtifactHome(type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
+    async moveArtifactHome(_tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string) {
       if (type !== "skill" && type !== "deploy")
         throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       state.moves.push({ type, id, toScope, movedBy });
@@ -122,8 +145,10 @@ const cap = (actorId: string, scope?: ScopeId, personAuthority = true): Capabili
   ({
     actorId,
     scopeId: scope ?? scopeId("personal", actorId),
+    audienceScopeId: scope ?? scopeId("personal", actorId),
     exp: 9_999_999_999,
-    ...(personAuthority ? { internalAudience: true, personAuthority: true } : {}),
+    internalAudience: true,
+    personAuthority,
   }) as CapabilityClaims;
 
 function baseState(over: Partial<FakeState> = {}): FakeState {
@@ -740,6 +765,38 @@ test("POST /v1/share: a single toScope (scope id) → 200 grant; a name → dire
   const byName = await callShareRoute(await ownerState(), cap("U1"), { type: "file", id: "F1", toScope: "carol" });
   assert.equal(byName.status, 200);
   assert.equal(byName.body.target.label, "Carol");
+
+  const state = await ownerState();
+  const callBrowser = async (fn: (ctx: ApiCtx) => Promise<void>, body?: unknown) => {
+    const out: { status?: number; body?: any } = {};
+    const res = {
+      getHeader() {},
+      writeHead(s: number) {
+        out.status = s;
+      },
+      end(d?: string) {
+        out.body = d ? JSON.parse(d) : undefined;
+      },
+    };
+    const app = fakeApp(state);
+    await fn({
+      res,
+      app,
+      method: body ? "POST" : "GET",
+      url: new URL("http://localhost/v1/shares/file/F1"),
+      params: { type: "file", id: "F1" },
+      req: { headers: {} },
+      tenant: testTenant,
+      deps: { control: createControlService(app) },
+      actor: { p: "U1", exp: 9_999_999_999 },
+      body,
+    } as unknown as ApiCtx);
+    return out;
+  };
+  assert.equal((await callBrowser(readShares)).status, 200);
+  const posted = await callBrowser(changeShares, { scope: scopeId("channel", "C1"), access: "view" });
+  assert.equal(posted.status, 200);
+  assert.equal(posted.body.target.scope, scopeId("channel", "C1"));
 });
 
 test("POST /v1/share: no capability → 403; bad type/missing fields → 400; non-admin org cede → 403", async () => {
@@ -875,4 +932,26 @@ test("SkillStore.promote supersedes an existing same-name org record instead of 
   assert.equal(second.version, first.version + 1);
   const orgRecords = (await store.list()).filter((x) => x.scopeId === scopeId("org", ORG) && x.status === "published");
   assert.equal(orgRecords.length, 1);
+});
+
+test("shared-room, guest-room, and cross-scope tokens cannot inspect or share a personal file", async () => {
+  const state = await ownerState();
+  const svc = createControlService(fakeApp(state));
+  const ch = scopeId("channel", "C1");
+  const tokens: CapabilityClaims[] = [
+    cap("U1", ch),
+    { ...cap("U1", ch), internalAudience: false },
+    {
+      ...cap("U1"),
+      audienceScopeId: undefined,
+      destination: { type: "slack", target: "C1", audienceScopeId: ch },
+    },
+  ];
+  for (const tok of tokens) {
+    const access = await svc.shareAccess("file", "F1", tok, { id: "default" } as Tenant);
+    assert.ok(!access.ok && access.code === "not_found");
+    const shared = await svc.shareArtifact({ type: "file", id: "F1", scope: ch }, tok);
+    assert.ok(!shared.ok && shared.code === "not_found");
+  }
+  assert.equal((await grantsOf(state)).length, 0);
 });

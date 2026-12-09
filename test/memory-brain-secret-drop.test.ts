@@ -12,6 +12,7 @@ import {
   type CapabilityClaims,
 } from "../src/auth/capability-token.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { orgId } from "../src/config.ts";
 import {
   memberBrainId,
@@ -22,6 +23,7 @@ import {
   setMemberBrains,
 } from "../src/memory/registry.ts";
 import type { DropResolution } from "../src/triggers/keychain-ask.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
@@ -82,8 +84,7 @@ async function setup(
       method,
       headers: {
         ...signedRequestHeaders(SECRET, method, path, body),
-        "x-drop-owner": owner,
-        "x-drop-owner-org": orgId(),
+        [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: owner, exp: Date.now() + 60_000 }, SECRET),
         ...(body ? { "content-type": "application/json" } : {}),
       },
       ...(body ? { body } : {}),
@@ -168,28 +169,46 @@ async function setup(
   return { base, built, change, mint, self, browserMint, servedSecret };
 }
 
-test("an org admin's brain link saves the client secret core-only, from a project whose members change and from a DM", async (t) => {
+test("an org admin's brain link saves the client secret core-only, from a shared chat whose members change and from a DM", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
   await built.app.upsertDirectory([
     { principalId: "admin-alice", displayName: "Alice", type: "internal" },
     { principalId: "member-bob", displayName: "Bob", type: "internal" },
+    { principalId: "member-carol", displayName: "Carol", type: "internal" },
   ]);
-  const project = await built.app.createProject("admin-alice", "Brain setup");
-  assert.ok(project);
-  const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
-  const fromProject = await mint(
+  const spawned = await built.app.spawnSession("admin-alice", { scopeId: personalScope("admin-alice") });
+  assert.ok(spawned);
+  assert.equal(
+    (await built.app.addSessionParticipants(tenant, spawned.session.id, "admin-alice", ["member-bob"], ["member-bob"]))
+      .status,
+    "ok",
+  );
+  const chatScope = sharedChatScope(spawned.session.threadRef);
+  const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
+  const fromShared = await mint(
     "admin-alice",
     { memoryBrain: "acme-personal", purpose: "connect Acme personal memory" },
-    project.scopeId,
+    chatScope,
     scopeVersion ? { scopeVersion } : {},
   );
-  assert.equal(fromProject.status, 200);
-  const form = await fromProject.form();
+  assert.equal(fromShared.status, 200);
+  const form = await fromShared.form();
   assert.equal(form.status, 200);
   assert.match(form.text, /Acme personal memory at https:\/\/brain\.acme\.example\/mcp<\/strong>/);
   assert.match(form.text, /every member&#39;s personal memory/);
-  assert.equal((await built.app.addProjectMember(project.id, "admin-alice", "member-bob")).status, "ok");
-  const saved = await fromProject.redeem("brain-secret-one");
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        tenant,
+        spawned.session.id,
+        "admin-alice",
+        ["member-carol"],
+        ["member-carol"],
+      )
+    ).status,
+    "ok",
+  );
+  const saved = await fromShared.redeem("brain-secret-one");
   assert.equal(saved.status, 200);
   assert.deepEqual(JSON.parse(saved.text), { ok: true, brain: "acme-personal" });
   assert.equal(await servedSecret(), "brain-secret-one");

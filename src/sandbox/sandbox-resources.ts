@@ -19,14 +19,19 @@ import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { intersectEgressPolicies } from "../resolution/egress-policy.ts";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
-import { NoDefaultSandboxError, type SandboxBackendName } from "./sandbox-routing.ts";
+import {
+  NoDefaultSandboxError,
+  requireTenantSeparation,
+  tenantMayUse,
+  type SandboxBackendName,
+} from "./sandbox-routing.ts";
 import type { Sandbox, AgentComputerSpec, ProvisionOptions, ComputerStatus, EgressEnforcement } from "./sandbox.ts";
 import type { SandboxImages } from "./sandbox-settings.ts";
 import { JOB_COMPUTER_SCOPE_PREFIX } from "./home-snapshot.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import type { LoadSample } from "./load-probe.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
-import { errMessage, errText } from "../util/errors.ts";
+import { errMessage, errText, swallow } from "../util/errors.ts";
 
 export interface SandboxResource {
   id: string;
@@ -152,10 +157,19 @@ export async function accessConversationSandbox(
 ): Promise<SandboxResource> {
   if (!id.trim()) throw new SandboxAccessError("sandbox_id must be a non-empty sandbox ID");
   const resource = await resources?.access(actorId, id);
+  const refusal = await sandboxRefusal(resource, canUseScope, botMayUse);
+  if (refusal) throw refusal;
+  return resource!;
+}
+
+async function sandboxRefusal(
+  resource: SandboxResource | undefined,
+  canUseScope: (scope: ScopeId) => boolean | Promise<boolean>,
+  botMayUse?: (resource: SandboxResource) => Promise<boolean>,
+): Promise<Error | undefined> {
   if (!resource || resource.state === "retired" || !(await canUseScope(resource.ownerScopeId)))
-    throw new SandboxAccessError("sandbox access is no longer authorized in this conversation");
-  if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
-  return resource;
+    return new SandboxAccessError("sandbox access is no longer authorized in this conversation");
+  if (botMayUse && !(await botMayUse(resource))) return new BotComputerRefusedError();
 }
 
 export async function assertBotMayUseComputer(
@@ -177,9 +191,10 @@ export async function defaultComputer(
   resources: Pick<SandboxResources, "resolve"> | undefined,
   scopeId: ScopeId,
   botMayUse: ((resource: SandboxResource) => Promise<boolean>) | undefined,
+  createDefault?: () => Promise<SandboxResource>,
 ): Promise<SandboxResource | undefined> {
   if (!resources) return;
-  const resource = await resources.resolve(scopeId);
+  const resource = (await resources.resolve(scopeId)) ?? (await createDefault?.());
   if (!resource) throw new NoDefaultSandboxError();
   if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
   return resource;
@@ -217,6 +232,11 @@ export function createSandboxResources(opts: {
       ...(backend.restartComputer ? ["restart"] : []),
       ...(backend.destroyScope ? ["retire"] : []),
     ];
+  };
+  const provider = (name: string): Sandbox | undefined => {
+    if (!Object.hasOwn(opts.backends, name)) return undefined;
+    requireTenantSeparation(name as SandboxBackendName);
+    return opts.backends[name as SandboxBackendName];
   };
   const authorize = async (actorId: string, scopeId: ScopeId): Promise<void> => {
     if (!parseScopeId(scopeId).kind || !(await opts.canUseScope(actorId, scopeId)))
@@ -259,7 +279,7 @@ export function createSandboxResources(opts: {
   };
   const profiles = (): SandboxProviderProfile[] =>
     (Object.entries(opts.backends) as Array<[SandboxBackendName, Sandbox]>)
-      .filter(([, backend]) => !!backend)
+      .filter(([name, backend]) => !!backend && tenantMayUse(name))
       .map(([name, backend]) => ({
         name,
         ...(backend.profile.spec ? { spec: backend.profile.spec } : {}),
@@ -373,7 +393,7 @@ export function createSandboxResources(opts: {
     access: agentRecord,
     async status(actorId, id) {
       const record = await agentRecord(actorId, id);
-      const backend = opts.backends[record.backend];
+      const backend = provider(record.backend);
       if (!backend?.computerStatus) throw new Error(`sandbox status unavailable: ${record.backend}`);
       return use(id, () => backend.computerStatus!(record.backingScopeId));
     },
@@ -381,7 +401,7 @@ export function createSandboxResources(opts: {
       await initialize();
       const record = await agentRecord(actorId, id);
       if (record.state === "retired") throw new Error("sandbox has been retired");
-      const backend = opts.backends[record.backend];
+      const backend = provider(record.backend);
       if (!backend?.restartComputer) throw new Error(`sandbox restart unavailable: ${record.backend}`);
       checkMemory(backend, memoryGb);
       await use(
@@ -403,10 +423,18 @@ export function createSandboxResources(opts: {
       await initialize();
       const route = await opts.defaults.get(scopeId);
       const sandboxes: SandboxResource[] = [];
+      const usable = new Map<ScopeId, Promise<boolean>>();
+      const canUse = (scope: ScopeId) => {
+        let decision = usable.get(scope);
+        if (!decision) usable.set(scope, (decision = opts.canUseScope(actorId, scope)));
+        return decision;
+      };
       for (const record of await opts.records.all()) {
-        if (record.jobOnly || !(await opts.canUseScope(actorId, record.ownerScopeId))) continue;
+        if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
-        let availableActions = actionsFor(backend).filter((action) => action !== "create");
+        let availableActions = actionsFor(backend).filter(
+          (action) => action !== "create" && (action === "retire" || tenantMayUse(record.backend)),
+        );
         if (record.state === "retired")
           availableActions = (record.cleanupPending || record.error) && backend?.destroyScope ? ["retire"] : [];
         sandboxes.push({ ...record, holders: undefined, availableActions });
@@ -421,12 +449,12 @@ export function createSandboxResources(opts: {
     async create(actorId, scopeId, backend, name, reservationId, jobOnly, machine, swarmId, personUsed) {
       await initialize();
       await authorize(actorId, scopeId);
-      if (!Object.hasOwn(opts.backends, backend) || !opts.backends[backend as SandboxBackendName])
-        throw new Error(`sandbox backend unavailable: ${backend}`);
+      const sandbox = provider(backend);
+      if (!sandbox) throw new Error(`sandbox backend unavailable: ${backend}`);
       const { memoryGb, image } = machine ?? {};
-      checkMemory(opts.backends[backend as SandboxBackendName]!, memoryGb);
+      checkMemory(sandbox, memoryGb);
       imageRef({ backend: backend as SandboxBackendName, image });
-      if (jobOnly && !opts.backends[backend as SandboxBackendName]?.destroyScope)
+      if (jobOnly && !sandbox.destroyScope)
         throw new Error(
           `background jobs with private credentials need a computer that ${backend} can retire; run the command in the foreground`,
         );
@@ -464,7 +492,6 @@ export function createSandboxResources(opts: {
             error: undefined,
           }));
         else await opts.records.put(id, record);
-        const sandbox = opts.backends[record.backend]!;
         try {
           await sandbox.provision(record.backingScopeId, {
             ...(await opts.provisionOptions?.(scopeId)),
@@ -520,7 +547,7 @@ export function createTurnSandboxAccess(ctx: {
   const { deps, actor, resolution, scopeId, openResourceAccess, botMayUse } = ctx;
   const writableScopeId = resolution.writableScopeId;
   const canUseSandboxScope = async (target: ScopeId): Promise<boolean> => {
-    if (target === writableScopeId || target === scopeId) return true;
+    if (target === writableScopeId || target === scopeId || target === resolution.personaScopeId) return true;
     if (!openResourceAccess || actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember)
       return false;
     const personal = personalScope(actor.id);
@@ -559,9 +586,25 @@ export function createTurnSandboxAccess(ctx: {
       ...(credentialScopeId ? { credentialScopeId } : {}),
     };
   };
+  const usableResources = async (records: readonly SandboxResource[]): Promise<SandboxResource[]> => {
+    const scopes = new Map<ScopeId, Promise<boolean>>();
+    const canUse = (scope: ScopeId) => {
+      let decision = scopes.get(scope);
+      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope)));
+      return decision;
+    };
+    const usable: SandboxResource[] = [];
+    for (const record of records) {
+      const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(
+        (error: unknown) => (swallow("sandbox inventory: access check", error), error),
+      );
+      if (!refusal) usable.push(record);
+    }
+    return usable;
+  };
   const jobComputerPlan = async (resource: SandboxResource): Promise<SandboxAccessPlan> => {
     if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
     return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
   };
-  return { accessResource, jobComputerPlan };
+  return { accessResource, usableResources, jobComputerPlan };
 }

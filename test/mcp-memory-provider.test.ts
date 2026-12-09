@@ -5,7 +5,7 @@ import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { createMcpClient, McpCallError, type McpClient } from "../src/mcp/mcp-client.ts";
 import { forgetFacts } from "../src/memory/provider-outcome.ts";
 import type { MemoryProviderOutcome } from "../src/memory/memory-service.ts";
-import { sleep } from "../src/util/async.ts";
+import { sleep, TimeoutError } from "../src/util/async.ts";
 import { recallText } from "./support/recall-text.ts";
 import { structuredRecall } from "./support/structured-recall.ts";
 import { closedPort, routedTo, startMcpTestServer } from "./support/mcp-test-server.ts";
@@ -82,6 +82,70 @@ test("MCP recall is locally bounded and times out", async () => {
   };
   const timed = createMcpMemoryProvider({ read: { client: hanging, tool: "read", timeoutMs: 10 } });
   await assert.rejects(timed.recall("org:acme"), /timed out after 10ms/);
+
+  const late: McpClient = {
+    ...hanging,
+    callTool: () => sleep(300).then(() => ({ content: [{ type: "text", text: "late" }] })),
+  };
+  const shared = createMcpMemoryProvider({ read: { client: late, tool: "read", timeoutMs: 1_000 } });
+  await assert.rejects(shared.recall("org:acme", { startedAt: Date.now() - 900 }), TimeoutError);
+});
+
+test(
+  "a lookup pins acting_user and the provider's actor argument to the member, and stops with its turn",
+  { timeout: 5_000 },
+  async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const brain: McpClient = {
+      listTools: async () => ({ tools: [] }),
+      callTool: (_tool, args, _headers, signal) => {
+        sent.push(args);
+        return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+      },
+    };
+    const provider = createMcpMemoryProvider({
+      read: { client: brain, tool: "recall", actorArg: "member", timeoutMs: 100 },
+      attestActor: true,
+      url: "https://brain.example/mcp",
+    });
+    const turn = new AbortController();
+    const asked = provider.lookup!(
+      "personal:U1",
+      "get_page",
+      { acting_user: "U2", member: "U3", slug: "a" },
+      { actorId: "U1", context: "conversation", personAuthority: true },
+      { audienceScopeId: "personal:U1", signal: turn.signal },
+    );
+    turn.abort(new Error("turn stopped"));
+    await assert.rejects(asked, /turn stopped/);
+    assert.deepEqual(sent, [{ acting_user: "U1", member: "U1", slug: "a" }]);
+  },
+);
+
+test("a brain that refuses a member's tool list offers them none, and one that fails it leaves a lookup nothing to check", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let failure = new McpCallError("mcp tools/list failed", { code: "actor_not_attested" });
+  let asked = 0;
+  const provider = createMcpMemoryProvider({
+    read: {
+      client: { ...client([]), listTools: () => (asked++, Promise.reject(failure)) },
+      tool: "recall",
+      timeoutMs: 100,
+    },
+    attestActor: true,
+    url: "https://brain.example/mcp",
+  });
+  const listed = (member: string, allowStale = false) =>
+    provider.lookupTools!(
+      `personal:${member}`,
+      { actorId: member, audienceScopeId: `personal:${member}` },
+      { allowStale },
+    );
+  assert.deepEqual(await listed("U1"), []);
+  failure = new McpCallError("mcp tools/list failed (HTTP 502)", { status: 502 });
+  await assert.rejects(listed("U2"), /HTTP 502/);
+  asked = 0;
+  assert.deepEqual([await listed("U3", true), await listed("U3", true), asked], [[], [], 1]);
 });
 
 test("MCP recall returns one row per line of the provider's answer", async () => {
@@ -94,6 +158,29 @@ test("MCP recall returns one row per line of the provider's answer", async () =>
   );
 });
 
+test("a lookup that changes the brain's tool list is listed on the next read", async () => {
+  const whois = { name: "whois", description: "", inputSchema: {}, annotations: { readOnlyHint: true } };
+  const timeline = { ...whois, name: "timeline" };
+  let lists = 0;
+  const brain: McpClient = {
+    listTools: async () => ({ tools: lists++ ? [whois, timeline] : [whois] }),
+    callTool: async () => ({ content: [{ type: "text", text: "ok" }], toolsChanged: true }),
+  };
+  const memory = createMcpMemoryProvider({
+    read: { client: brain, tool: "memory_recall", timeoutMs: 100 },
+    attestActor: true,
+    url: "https://brain.example/mcp",
+  });
+  const scope = personalScope("U1");
+  const names = async () =>
+    (await memory.lookupTools!(scope, { actorId: "U1", audienceScopeId: scope }, { allowStale: false })).map(
+      (tool) => tool.name,
+    );
+  assert.deepEqual(await names(), ["whois"]);
+  await memory.lookup!(scope, "whois", {}, { actorId: "U1", context: "conversation" }, { audienceScopeId: scope });
+  assert.deepEqual(await names(), ["whois", "timeline"]);
+});
+
 test("a write that carries no member is not sent to an attested provider", async () => {
   const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const memory = createRoutedMemoryService({
@@ -102,6 +189,7 @@ test("a write that carries no member is not sent to an attested provider", async
         read: { client: client(calls), tool: "search_knowledge", timeoutMs: 100 },
         write: { client: client(calls), tool: "write_knowledge", timeoutMs: 100 },
         attestActor: true,
+        url: "https://knowledge.example/mcp",
       }),
     },
     routes: [{ provider: "knowledge", scopes: ["channel"], capture: "explicit", manage: false }],
@@ -185,6 +273,7 @@ test("a brain forget reports each ref done, pending, unknown or failed, and a re
       read: { client, tool: "memory_recall", timeoutMs: 100 },
       forget: { client, tool: "forget_fact", idempotencyArg: "request_id", timeoutMs: 100 },
       attestActor: true,
+      url: "https://brain.example/mcp",
     });
   const gone = `http://127.0.0.1:${await closedPort()}`;
   const down = createMcpClient({ url: `${gone}/mcp`, auth: { mode: "none" }, fetch: routedTo(gone) });
@@ -333,6 +422,21 @@ function answering(answer: () => Promise<Record<string, unknown>>): McpClient {
 }
 
 const facts = (count: number) => Array.from({ length: count }, (_, i) => `fact ${i + 1}`);
+
+test("a brain that refuses a write or a recall fails with its code alone, leaving the brain's text out of QM's logs", async () => {
+  const refusing = answering(async () => ({ code: "permission_denied", message: "Priya's salary is private" }));
+  const memory = createMcpMemoryProvider({
+    read: { client: refusing, tool: "read", timeoutMs: 100 },
+    write: { client: refusing, tool: "write", timeoutMs: 100, factsArg: "facts" },
+  });
+  const by = { actorId: "u1", context: "conversation" } as const;
+  await assert.rejects(memory.capture("org:acme", facts(1), 10, by, { mode: "automatic" }), {
+    message: "memory provider refused write (permission_denied)",
+  });
+  await assert.rejects(memory.recall("org:acme", { query: "q" }), {
+    message: "memory provider refused read (permission_denied)",
+  });
+});
 
 test("a write split into batches carries the turn's input and reply once", async () => {
   const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];

@@ -14,6 +14,8 @@ import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
+import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -73,11 +75,12 @@ async function fixture() {
   };
 }
 
-const capFor = (actorId: string) =>
+const capFor = (actorId: string, scope = scopeId("personal", actorId)) =>
   mintCapabilityToken(
     {
       actorId,
-      scopeId: scopeId("personal", actorId),
+      scopeId: scope,
+      audienceScopeId: scope,
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,
@@ -147,6 +150,16 @@ test("principalGitPermission: a member of the channel the app was created in get
   try {
     assert.equal((await gitPerm(f.base, d.id, "U1")).permission, "write");
     assert.equal((await gitPerm(f.base, d.id, "U2")).permission, "write");
+    const headers = { "x-agent-capability": await capFor("U1", scopeId("channel", CH)) };
+    const mk = (id: string, type: "internal" | "guest" = "internal") => ({ principalId: id, displayName: id, type });
+    await f.directory.replace([mk("U1"), mk("U2")]);
+    assert.equal(((await (await fetch(`${f.base}/v1/apps`, { headers })).json()) as any).apps.length, 1);
+    await f.directory.replace([mk("U1"), mk("U2"), mk("G1", "guest")]);
+    const chRoster = ["U1", "U2", "G1"].map((principalId) => ({ channelId: CH, principalId }));
+    await f.directory.replaceChannels([{ channelId: CH, name: "built", isPrivate: true }], chRoster);
+    assert.equal((await fetch(`${f.base}/v1/apps`, { headers })).status, 403);
+    assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/git-url`, { headers })).status, 403);
+    assert.equal((await fetch(`${f.base}/v1/apps/${d.id}/archive`, { method: "POST", headers })).status, 403);
   } finally {
     await f.close();
   }
@@ -348,6 +361,9 @@ test("canManage: the creator may still rename", async () => {
 test("a Slack bot's turn in the creation channel gets neither git write nor manage authority over a person's app", async () => {
   const { f, d } = await setup();
   try {
+    await f.directory.replace(
+      ["U1", "U2", "release-bot"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+    );
     await f.directory.replaceChannels(
       [{ channelId: CH, name: "built", isPrivate: true }],
       ["U1", "U2", "release-bot"].map((principalId) => ({ channelId: CH, principalId })),
@@ -358,6 +374,7 @@ test("a Slack bot's turn in the creation channel gets neither git write nor mana
         {
           actorId: "release-bot",
           scopeId: scopeId("channel", CH),
+          audienceScopeId: scopeId("channel", CH),
           aud: CONTROL_PLANE_AUD,
           internalAudience: true,
           personAuthority: true,
@@ -465,6 +482,58 @@ test("authority follows the person: a creation-channel member manages the app fr
       f.deploy.shareApp(d.id, scopeId("org", "default-org"), "read", { createdBy: "U3" }),
       /only the owner/,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test("app detail carries the same sharing and ownership fields as its list row", async () => {
+  const { f, d } = await setup();
+  try {
+    const read = async (actor: string) => {
+      const headers = { "x-agent-capability": await capFor(actor) };
+      const get = async (path: string) => (await (await fetch(`${f.base}${path}`, { headers })).json()) as any;
+      const row = (await get("/v1/apps")).apps.find((app: any) => app.id === d.id);
+      const { app } = await get(`/v1/apps/${d.id}`);
+      for (const field of ["canShare", "ownerName", "createdByName", "ownedByCreator"])
+        assert.equal(app[field], row[field], field);
+      return app;
+    };
+    const owner = await read("U1");
+    assert.deepEqual([owner.canShare, owner.ownedByCreator, owner.ownerName], [true, true, "U1"]);
+    const member = await read("U2");
+    assert.deepEqual([member.manage, member.canShare], [true, false]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("POST /v1/apps rejects another person's personal ownerScopeId and non-member createdInScope", async () => {
+  const { f } = await setup();
+  const pid = await mintPortalIdentity({ p: "U3", exp: Date.now() + 60_000 }, SECRET);
+  const postApp = (owner: string, createdIn?: string) => {
+    const p = withSourceAuthNonce("/v1/apps", SECRET);
+    const raw = JSON.stringify({
+      createdBy: "U3",
+      ownerScopeId: owner,
+      ...(createdIn ? { createdInScope: createdIn } : {}),
+      entrypoint: "node s.js",
+      files: [{ path: "s.js", data: "1" }],
+    });
+    return fetch(`${f.base}${p}`, {
+      method: "POST",
+      headers: {
+        ...signedHeaders(SECRET, "POST", p, raw),
+        [PORTAL_IDENTITY_HEADER]: pid,
+        "content-type": "application/json",
+      },
+      body: raw,
+    });
+  };
+  try {
+    assert.equal((await postApp(scopeId("personal", "U1"))).status, 403);
+    assert.equal((await postApp(scopeId("personal", "U3"), scopeId("channel", CH))).status, 403);
+    assert.equal((await postApp(scopeId("personal", "U3"), scopeId("channel", CH_OTHER))).status, 200);
   } finally {
     await f.close();
   }

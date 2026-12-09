@@ -1,3 +1,4 @@
+import { getAdminCron, listAdminCrons } from "./admin/cron-reads.ts";
 import { modelRegistry, lookupRegistryModel, enableBuiltinModel } from "./admin/model-registry.ts";
 import { withAdmin, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -16,6 +17,7 @@ import {
   listAdminSessions,
   listAdminShadowDeliveries,
   putAdminSessionPersona,
+  unlockSessions,
 } from "./admin/sessions.ts";
 import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } from "./admin/files.ts";
 import {
@@ -98,10 +100,11 @@ const timed =
     }
   };
 
-const GRANTS = "admin grant changes (promote/revoke) are portal-only — the agent cannot manage who governs the org";
 const IMPERSONATE = "impersonating a user is portal-only — the agent cannot act as another person";
 const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
+const CUSTOM_PROVIDERS =
+  "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent";
 const LINKS = "identity links are portal-only — the agent cannot decide which sign-ins belong to one person";
 const MEMORY_REGISTRY_DELETE =
   "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";
@@ -128,14 +131,12 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/slack-installation/start",
       auth: "either",
-      admin: { owner: true },
       handle: startSlackInstallation,
     },
     {
       method: "POST",
       path: "/v1/admin/slack-installation/create",
       auth: "either",
-      admin: { owner: true },
       handle: createSlackInstallation,
     },
     {
@@ -150,7 +151,6 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/slack-installation",
       auth: "either",
-      admin: { owner: true },
       handle: putSlackInstallation,
     },
     {
@@ -257,7 +257,7 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/custom-providers/:provider",
       auth: "either",
-      admin: { owner: true },
+      admin: { agent: { portalOnly: CUSTOM_PROVIDERS }, owner: true },
       handle: putCustomProvider,
     },
     {
@@ -320,27 +320,24 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/sessions",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: listAdminSessions,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id/llm",
       auth: "either",
-      admin: { privateRead: "always" },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSessionLlm,
     },
     {
       method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
-      admin: {
-        privateRead: "always",
-      },
+      admin: { privateRead: "always", unlock: true },
       handle: getAdminSession,
     },
+    { method: "POST", path: "/v1/admin/unlocks", auth: "either", handle: unlockSessions },
     {
       method: "PUT",
       path: "/v1/admin/sessions/:id/persona",
@@ -424,7 +421,7 @@ const routes: Route<ApiCtx>[] = [
       path: "/v1/admin/crons",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminCrons,
     },
     {
       method: "GET",
@@ -439,6 +436,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { privateRead: "always" },
       handle: listAdminArtifacts,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/crons/:id",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: getAdminCron,
     },
     { method: "PUT", path: "/v1/admin/crons/:id/runtime", auth: "either", handle: putAdminCronRuntime },
     { method: "PUT", path: "/v1/admin/crons/:id/destination", auth: "either", handle: putAdminCronDestination },
@@ -575,14 +579,14 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/grants",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS }, owner: true },
+      admin: { owner: true },
       handle: createAdminGrant,
     },
     {
       method: "DELETE",
       path: "/v1/admin/grants/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: GRANTS }, owner: true },
+      admin: { owner: true },
       handle: revokeAdminGrant,
     },
     { method: "POST", path: "/v1/admin/users/invite", auth: "either", admin: { owner: true }, handle: inviteTeammate },

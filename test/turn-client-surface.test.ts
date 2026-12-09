@@ -10,6 +10,7 @@ import { createServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { testConfig } from "./support/test-config.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
@@ -71,6 +72,35 @@ test("a client surface is kept on turns of other surfaces, as approval replays i
   assert.equal(response.status, 202);
   const { runId } = (await response.json()) as { runId: string };
   assert.equal((await built.runs.get(runId))?.request.clientSurface, "browser");
+});
+
+test("each message a person sends gets its own QM id on any surface, kept on its run and not shown to the agent", async () => {
+  const seen: string[] = [];
+  const mock = createMockAgent();
+  const { app, runs } = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "turn-message-id-")) }), {
+    agent: { ...mock, runTurn: (turn) => (seen.push(turn.environment ?? ""), mock.runTurn(turn)) },
+  });
+  const ids: Array<string | undefined> = [];
+  for (const [surface, threadRef, origin] of [
+    ["web", "web:U1:message-id", { kind: "human" }],
+    ["web", "web:U1:message-id", { kind: "human" }],
+    ["slack", "dm:D-message-id", { kind: "human", messageTs: "100.1" }],
+    ["cron", "cron:message-id", { kind: "automation" }],
+  ] as const) {
+    await app.turn({
+      surface,
+      actor: { externalId: "U1" },
+      conversation: { kind: "dm", threadRef },
+      text: "hello",
+      origin,
+    });
+    const stored = (await runs.list({ threadRef, limit: 1 }))[0]!.request.origin;
+    assert.deepEqual({ ...stored, id: undefined }, { ...origin, id: undefined }, "the surface's own id is untouched");
+    ids.push("id" in stored ? stored.id : undefined);
+    if (ids.at(-1)) assert.ok(!seen.at(-1)!.includes(ids.at(-1)!), "the agent is not shown the id its run stores");
+  }
+  assert.equal(ids[3], undefined, "scheduled work is not a person's message");
+  assert.equal(new Set(ids.slice(0, 3).filter(Boolean)).size, 3);
 });
 
 test("an unknown client surface is refused", async () => {

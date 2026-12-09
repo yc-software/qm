@@ -35,7 +35,8 @@ export function replyVersions(messages: readonly AgentMessage[]): ReplyVersions 
   const absorbed = new Set<AgentMessage>();
   const folded = new Map<AgentMessage, AssistantWork>();
   const inlined = new Set<number>();
-  const marked = (message: AgentMessage) => !!(message as AssistantWork).supersedes?.length;
+  const marked = (message: AgentMessage) =>
+    !!((message as AssistantWork).supersedes?.length || (message as AssistantWork).edits?.length);
   if (!messages.some(marked)) return { earlier, superseded, absorbed, folded, inlined };
   const narration = new Set(
     messages.flatMap((message) =>
@@ -61,7 +62,12 @@ export function replyVersions(messages: readonly AgentMessage[]): ReplyVersions 
     }
     for (const seq of reply.entrySeqs ?? []) replies.set(seq, reply);
   }
-  for (const latest of earlier.keys()) {
+  const chains = [...earlier.keys()];
+  for (const message of messages) {
+    const edits = (message as AssistantWork).edits;
+    if (edits?.length) earlier.set(message, [...(earlier.get(message) ?? []), ...edits]);
+  }
+  for (const latest of chains) {
     const end = messages.indexOf(latest);
     let start = end;
     while (start > 0 && foldable(messages[start - 1]!, superseded)) start--;

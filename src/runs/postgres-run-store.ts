@@ -239,6 +239,24 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
         ]);
     },
 
+    async rehome(tenant, runId, leaseToken, request): Promise<void> {
+      await pg.forTenant(tenant).q(
+        `UPDATE runs SET request = (request::jsonb || $4::jsonb)::text
+         WHERE tenant_id = $1 AND id = $2 AND lease_token = $3 AND status = 'running'`,
+        [tenant.id, runId, leaseToken, pgTextSafe(JSON.stringify(request))],
+      );
+    },
+
+    async rehomeInFlight(tenant, requests): Promise<void> {
+      if (!requests.size) return;
+      await pg.forTenant(tenant).q(
+        `UPDATE runs r SET request = (r.request::jsonb || m.request::jsonb)::text
+           FROM unnest($2::text[], $3::text[]) AS m(thread_ref, request)
+          WHERE r.tenant_id = $1 AND r.session_id = m.thread_ref AND r.status IN ('pending', 'running')`,
+        [tenant.id, [...requests.keys()], [...requests.values()].map((request) => pgTextSafe(JSON.stringify(request)))],
+      );
+    },
+
     onTerminal(listener): void {
       terminalListeners.push(listener);
     },
@@ -275,7 +293,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
          ), sent AS (
            INSERT INTO run_signals(run_id,kind,text,payload,created_at,dedupe_key)
            SELECT $2,$3,$4,$5,$6,$7 FROM moved RETURNING id
-         ) SELECT pg_notify('run_signals',$2) FROM sent`,
+         ) SELECT id, pg_notify('run_signals',$2) FROM sent`,
         [
           queuedRunId,
           targetRunId,
@@ -286,7 +304,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           signal.dedupeKey ?? null,
         ],
       );
-      return rows.length > 0;
+      return rows[0] ? String(rows[0].id) : undefined;
     },
 
     async reapExpired(opts?: {

@@ -98,9 +98,13 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const call = async (path: string, token: string, body: unknown, headers: Record<string, string> = {}) => {
     const res = await fetch(`http://localhost:${port}${path}`, {
-      method: "POST",
-      headers: { "x-agent-capability": token, "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        "x-agent-capability": token,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...headers,
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
@@ -123,6 +127,7 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
         {
           actorId,
           scopeId: personalScope(actorId),
+          audienceScopeId: personalScope(actorId),
           aud: CONTROL_PLANE_AUD,
           ...liveRunClaims(actorId),
           sessionId: "dm:live",
@@ -239,8 +244,36 @@ test("public apps cannot borrow connectors", async (t) => {
   await h.app.setAppPublic(h.d.id, true, publisher);
   assert.match(String((await h.lend(PUBLISHER, ["slack.com"])).json.message), /public app cannot borrow/);
   await h.app.setAppPublic(h.d.id, false, publisher);
+  assert.equal(await h.app.canSetAppPublic(h.d.id, { createdBy: PUBLISHER }), true);
   await h.lend(PUBLISHER, ["slack.com"]);
+  assert.equal(await h.app.canSetAppPublic(h.d.id, { createdBy: PUBLISHER }), false);
   await assert.rejects(h.app.setAppPublic(h.d.id, true, publisher), /cannot be public/);
+});
+
+test("a guest in the room blocks a public-link change before it is stored", async (t) => {
+  const h = await agent(t);
+  await h.app.setAppPublic(h.d.id, true, { createdBy: PUBLISHER, signOff: async () => true });
+  const people = [
+    { principalId: PUBLISHER, displayName: "Publisher", type: "internal" as const },
+    { principalId: "guest@ext.test", displayName: "Guest", type: "guest" as const },
+  ];
+  await h.app.upsertDirectory(people);
+  await h.app.upsertChannels(
+    [{ channelId: "C1", name: "eng", isPrivate: true }],
+    people.map(({ principalId }) => ({ channelId: "C1", principalId })),
+  );
+  const room = scopeId("channel", "C1");
+  const path = `/v1/shares/deploy/${h.d.id}`;
+  const refused = await h.control(path, { public: false }, { scopeId: room, audienceScopeId: room }, PUBLISHER, true);
+  assert.deepEqual([refused.status, refused.json.error], [403, "internal_audience_required"]);
+  assert.equal((await h.app.getApp(h.d.id))?.public, true);
+  const scopeRefused = await h.control(
+    `/v1/scope-labels?scope=${encodeURIComponent(scopeId("personal", PUBLISHER))}`,
+    undefined,
+    { scopeId: room, audienceScopeId: room },
+    PUBLISHER,
+  );
+  assert.deepEqual([scopeRefused.status, scopeRefused.json.error], [403, "internal_audience_required"]);
 });
 
 test("a new running version from anyone but the publisher withdraws the loan", async (t) => {

@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
@@ -210,6 +211,27 @@ test("while impersonating someone, a new message reaches the agent as a direct t
     assert.equal((await post(path, body, { cookie })).status, 403, path);
   assert.deepEqual([turns.length, signals.length], counts);
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
+});
+
+test("a fire-and-forget send reaches the agent only in the person's own chat, new or existing", async () => {
+  const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
+  const first = await sentTurn(fire);
+  assert.equal(first.fireAndForget, true);
+  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default", `web:alice:welcome:${randomUUID()}`])
+    assert.equal(await refused("/api/turn", { ...fire, threadRef }, 403), "forbidden", threadRef);
+  assert.equal(await refused("/api/turn", { ...fire, ephemeral: true }, 403), "forbidden");
+  const session = await built.sessions.getOrCreateByThread(
+    fire.threadRef,
+    "dm",
+    scopeId("personal", "alice"),
+    undefined,
+    "web",
+    {
+      fireAndForget: true,
+    },
+  );
+  assert.equal((await sentTurn(fire)).fireAndForget, true, "an existing chat can be handed off too");
+  assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 
 test("a turn with nothing to send is refused before it reaches the agent", async () => {

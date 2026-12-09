@@ -6,16 +6,17 @@ export type TenantKey =
   | "webhook"
   | "loop_ingress"
   | "oauth_flow"
-  | "consent_link"
   | "deployment"
   | "share"
   | "secret_drop"
+  | "consent_link"
   | "slack_bridge"
   | "app_host";
 
 export interface TenantLookup {
   tenantFor(key: TenantKey, value: string | undefined): Promise<string | undefined>;
   externalOrgTenant(issuer: string, org: string): Promise<string | undefined>;
+  isServingExternalOrg(tenant: Tenant, issuer: string, org: string): Promise<boolean>;
   boundExternalOrg(tenant: Tenant, issuer: string): Promise<string | undefined>;
   gmailTenants(email: string): Promise<string[]>;
   slackTenants(): Promise<string[]>;
@@ -33,6 +34,12 @@ export function tenantLookup(pg: Pick<PgPool, "q" | "forTenant">): TenantLookup 
     },
     externalOrgTenant: (issuer, org) =>
       tenantFrom("SELECT qm_tenant_for_external_org($1, $2)::text AS tenant", [issuer, org]),
+    async isServingExternalOrg(tenant, issuer, org) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT qm_tenant_for_external_org($1, $2) = $3::uuid AS matches", [issuer, org, tenant.id]);
+      return rows[0]?.matches === true;
+    },
     async boundExternalOrg(tenant, issuer) {
       const org = (await pg.forTenant(tenant).q("SELECT qm_bound_external_org($1) AS org", [issuer]))[0]?.org;
       return typeof org === "string" ? org : undefined;

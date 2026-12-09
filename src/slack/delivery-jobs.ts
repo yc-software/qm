@@ -1,15 +1,15 @@
 import type { Job } from "pg-boss";
 import { poolBoss } from "../cron/job-queue.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import { queryPoolSize, type PgPool } from "../persistence/pg-pool.ts";
+import type { PgPool } from "../persistence/pg-pool.ts";
 import { inTenant } from "../tenants/claim.ts";
 import { type Tenant, withoutTenant } from "../tenants/context.ts";
-import type { Delivery } from "../types.ts";
+import { SLACK_DELIVERY_TYPES, type Delivery } from "../types.ts";
 import { errorAlreadyReported, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { slackRetryAfterMs } from "./delivery.ts";
 
 export const SLACK_DELIVERY_CLAIM_MS = 15_000;
-const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
+const SLACK_DELIVERY_WORKERS = 10;
 const QUEUE = "slack-delivery";
 const SWEEP = "slack-delivery-sweep";
 
@@ -101,7 +101,7 @@ export function createSlackDeliveryJobs(
       await boss.createQueue(QUEUE, { policy: "short", retryDelay: Math.ceil(claimMs / 1000), heartbeatSeconds: 10 });
       await boss.createQueue(SWEEP, { policy: "short" });
       await boss.schedule(SWEEP, "* * * * *");
-      for (let i = 0; i < Math.ceil(queryPoolSize() / 2); i++)
+      for (let i = 0; i < SLACK_DELIVERY_WORKERS; i++)
         workers.push(
           await boss.work<Conversation>(QUEUE, { pollingIntervalSeconds: 10, groupConcurrency: 1 }, deliver),
         );

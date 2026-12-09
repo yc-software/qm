@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { scopeId, type Principal } from "../src/types.ts";
 import { testAdvisoryLock, testMap, testDatabaseUrl } from "./support/test-database.ts";
@@ -21,8 +21,10 @@ test("session search reuses indexed search with participant intersection and bou
     testConfig({ dataDir: mkdtempSync(join(tmpdir(), "session-search-tool-")), publicWebUrl: "https://qm.example" }),
   );
   const scope = scopeId("group", "room");
+  await app.upsertDirectory([{ principalId: alice.id, displayName: "Alice", type: "internal" }]);
+  await app.upsertGroups([{ groupId: "room", principalId: alice.id }], Date.now(), ["room"], ["room"]);
   const current = await sessions.getOrCreateByThread("web:room", "group", scope);
-  const source = await sessions.getOrCreateByThread("web:source", "group", scopeId("group", "source"));
+  const source = await sessions.getOrCreateByThread("slack:room:source", "group", scope, undefined, "slack");
   await sessions.addParticipant(source.id, alice.id);
   const writer = { sessionId: source.id };
   await sessions.append(writer, {
@@ -41,13 +43,17 @@ test("session search reuses indexed search with participant intersection and bou
     sessions,
     runs,
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     mailbox: createSessionMailbox(testMap<SessionMessage>()),
     maxAttempts: 1,
     advisoryLock: testAdvisoryLock(),
     prepareRequest: async (request) => ({
       ...request,
       conversation: { ...request.conversation, publishMembers: members },
+    }),
+    roomAudience: async (cap) => ({
+      internalRoom: cap.internalAudience === true && !members?.some((p) => p.type !== "internal"),
+      members: members ?? cap.members ?? [alice],
     }),
     conversations: {
       list: async () => [],
@@ -79,4 +85,22 @@ test("session search reuses indexed search with participant intersection and bou
   assert.equal((await tools.search!({ query: "memo", limit: 1 })).hits.length, 1);
   members = [bob, { id: "outsider@example.com", type: "internal" }];
   assert.deepEqual((await tools.search!({ query: "memo" })).hits, []);
+  members = [alice, { id: "guest@ext.test", type: "guest" }];
+  await assert.rejects(() => tools.search!({ query: "memo" }), /all-internal/);
+  members = undefined;
+  const dmScope = scopeId("personal", alice.id);
+  const retargeted = factory.forTurn({
+    session: await sessions.getOrCreateByThread("cron:1", "dm", dmScope),
+    scopeId: dmScope,
+    request: {
+      surface: "cron",
+      actor: alice,
+      origin: {
+        kind: "automation",
+        destination: { type: "slack", target: "C-G", audienceScopeId: scopeId("channel", "C-G") },
+      },
+      conversation: { kind: "dm", threadRef: "cron:1", audience: [alice] },
+    },
+  });
+  await assert.rejects(() => retargeted.search!({ query: "memo" }), /all-internal/);
 });

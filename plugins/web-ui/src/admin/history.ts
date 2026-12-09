@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { fieldSelect, relTime } from "../ui.ts";
-import { bareCard, denseList, pageHeader } from "./shared.ts";
+import { bareCard, card, denseList, pageHeader, skeleton, skeletonList } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import * as transcript from "./transcript.ts";
 
@@ -15,7 +15,9 @@ const PAGE_SIZE = 50;
 let scopes: Row[] | null = null;
 
 export const loadScopes = (page: AdminPage) =>
-  scopes ? null : page.api("GET", "/api/scopes").then((r) => (scopes = r.ok ? r.data?.scopes || [] : null));
+  scopes || !page.fullAdmin
+    ? null
+    : page.api("GET", "/api/scopes").then((r) => (scopes = r.ok ? r.data?.scopes || [] : null));
 
 const scopeKind = (id: string) => String(id || "").split(":")[0] || "scope";
 
@@ -32,6 +34,27 @@ export function shortName(id: string) {
     return /^[a-z]/.test(local) ? local[0]!.toUpperCase() + local.slice(1) : local || rest;
   }
   return rest || id;
+}
+
+export function lockedSessions(page: AdminPage, reload: () => unknown) {
+  const unlock = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const reason = new FormData(event.target as HTMLFormElement).get("reason");
+    const r = await page.api("POST", "/api/unlocks", { scope: page.scope, reason });
+    if (r.ok) return reload();
+    alert(r.data?.message || `Unlock failed (${r.status}).`);
+  };
+  return card(
+    `${shortName(page.scope)}'s sessions are locked`,
+    "Unlocking opens them to you for one hour and is recorded in the audit log.",
+    html`<form class="grant-form" @submit=${unlock}>
+      <div class="f grow">
+        <label for="unlock-reason">Reason</label>
+        <input id="unlock-reason" name="reason" required placeholder="What you are debugging" />
+      </div>
+      <button class="btn primary">Unlock for one hour</button>
+    </form>`,
+  );
 }
 
 export function cronName(cron: Row | null | undefined) {
@@ -92,7 +115,8 @@ export async function mount(page: AdminPage) {
       cron,
       ...extra,
     });
-  const session = (id: string) => page.href("history", {}, "/s/" + encodeURIComponent(id));
+  const session = (id: string) =>
+    page.href("history", { scope: orgWide ? null : page.scope }, "/s/" + encodeURIComponent(id));
   let path = `/api/sessions?scope=${encodeURIComponent(page.scope)}&limit=${PAGE_SIZE}`;
   path += `&category=${kind === "conversation" ? kind : "background"}`;
   if (cursor) path += `&cursor=${encodeURIComponent(cursor)}`;
@@ -115,18 +139,21 @@ export async function mount(page: AdminPage) {
             active: key === kind,
             href: list({ kind: key === "conversation" ? null : key, cron: null }),
           })),
-          actions: fieldSelect({
-            ariaLabel: "Filter by scope",
-            value: orgWide ? page.orgScope : page.scope,
-            onChange: (next) => page.go(list({ scope: scopeKind(next) === "org" ? null : next, cron: null })),
-            options: html`<option value=${page.orgScope} ?selected=${orgWide}>All scopes</option>
-              ${options.map(
-                (row) =>
-                  html`<option value=${row.scopeId} ?selected=${row.scopeId === page.scope}>
-                    ${shortName(row.scopeId)}
-                  </option>`,
-              )}`,
-          }),
+          context: page.fullAdmin ? "" : shortName(page.scope),
+          actions: page.fullAdmin
+            ? fieldSelect({
+                ariaLabel: "Filter by scope",
+                value: orgWide ? page.orgScope : page.scope,
+                onChange: (next) => page.go(list({ scope: scopeKind(next) === "org" ? null : next, cron: null })),
+                options: html`<option value=${page.orgScope} ?selected=${orgWide}>All scopes</option>
+                  ${options.map(
+                    (row) =>
+                      html`<option value=${row.scopeId} ?selected=${row.scopeId === page.scope}>
+                        ${shortName(row.scopeId)}
+                      </option>`,
+                  )}`,
+              })
+            : nothing,
         });
     const rows = d
       ? html`${bareCard(
@@ -155,13 +182,15 @@ export async function mount(page: AdminPage) {
       : nothing;
     render(html`${header}${body ?? rows}`, page.host);
   };
-  draw(null, html`<p class="empty">Loading…</p>`);
+  draw(null, skeleton("Loading " + KIND_LABEL[kind]!.toLowerCase() + "…", bareCard(skeletonList(14))));
   const [result] = await Promise.all([page.api("GET", path), loadScopes(page)]);
   if (!page.current()) return;
   if (!result.ok)
     return draw(
       null,
-      html`<p class="empty">${result.data?.message || `Failed to load sessions (${result.status}).`}</p>`,
+      result.data?.error === "locked"
+        ? lockedSessions(page, () => void mount(page))
+        : html`<p class="empty">${result.data?.message || `Failed to load sessions (${result.status}).`}</p>`,
     );
   draw(result.data, null);
 }

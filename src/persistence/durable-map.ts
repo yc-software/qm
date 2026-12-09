@@ -26,9 +26,10 @@ export interface DurableMap<T> {
   insertIfAbsent(id: string, value: T): Promise<boolean>;
   merge(id: string, patch: Partial<T>): Promise<T | null>;
   update(id: string, fn: (value: T) => T): Promise<T | null>;
-  mutateMany(updates: readonly { id: string; apply: (value: T | null) => T }[]): Promise<T[]>;
+  mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
   deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
   delete(id: string): Promise<void>;
+  deleteMany(ids: readonly string[]): Promise<void>;
   take(id: string): Promise<T | null>;
   claimIds(): Promise<ClaimedRow[]>;
   claimTenants(): Promise<ClaimedRow[]>;
@@ -51,27 +52,28 @@ export function createPostgresMap<T>(
   pg: PgPool,
   table: string,
   indexedFields: readonly Extract<keyof T, string>[] = [],
-  { tenanted = true }: { tenanted?: boolean } = {},
+  { tenanted = true, versioned = true }: { tenanted?: boolean; versioned?: boolean } = {},
 ): DurableMap<T> {
   assertTableName(table);
   const key = tenanted ? "tenant_id, id" : "id";
+  const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
      ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = ${VERSIONS_TABLE}.v + 1`;
   async function withBump<R>(fn: (client: PoolClient) => Promise<R>): Promise<R> {
     return withPgTransaction(await pg.pool(), async (client) => {
-      if (tenanted) await client.query(bumpSql);
+      if (trackVersion) await client.query(bumpSql);
       return fn(client);
     });
   }
   const CACHE_MAX_AGE_MS = 15_000;
   const caches = perTenant<{ last?: { v: string; fetchedAt: number; entries: Array<[string, T]> } }>(() => ({}));
   async function version(): Promise<string> {
-    if (!tenanted) return randomUUID();
+    if (!trackVersion) return randomUUID();
     const vRows = await pg.q(`SELECT v FROM ${VERSIONS_TABLE} WHERE tbl = '${table}'`);
     return vRows.length ? String(vRows[0]!.v) : "";
   }
   async function snapshot(): Promise<Array<[string, T]>> {
-    if (!tenanted) {
+    if (!trackVersion) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
       return rows.map((row) => [row.id as string, row.json as T]);
     }
@@ -119,6 +121,10 @@ export function createPostgresMap<T>(
     }
     const rows = await pg.q(sql, params);
     return rows.map((row) => [row.id as string, row.json as Omit<T, K>]);
+  }
+  async function deleteMany(ids: readonly string[]): Promise<void> {
+    if (!ids.length) return;
+    await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = ANY($1::text[])`, [ids]));
   }
   return {
     async all() {
@@ -218,16 +224,20 @@ export function createPostgresMap<T>(
         );
         const current = new Map(rows.rows.map((row) => [row.id as string, row.json as T]));
         const pending = new Map<string, T>();
-        const results = updates.map(({ id, apply }) => {
+        const results: T[] = [];
+        for (const { id, apply } of updates) {
           const next = apply(structuredClone(pending.get(id) ?? current.get(id) ?? null));
+          if (next === null) continue;
           pending.set(id, next);
-          return next;
-        });
-        await client.query(
-          `INSERT INTO ${table} (id, json) SELECT id, json FROM jsonb_to_recordset($1::jsonb) AS batch(id text, json jsonb)
-           ON CONFLICT (${key}) DO UPDATE SET json = EXCLUDED.json`,
-          [jsonbStringify([...pending].map(([id, json]) => ({ id, json })))],
-        );
+          results.push(next);
+        }
+        if (pending.size) {
+          await client.query(
+            `INSERT INTO ${table} (id, json) SELECT id, json FROM jsonb_to_recordset($1::jsonb) AS batch(id text, json jsonb)
+             ON CONFLICT (${key}) DO UPDATE SET json = EXCLUDED.json`,
+            [jsonbStringify([...pending].map(([id, json]) => ({ id, json })))],
+          );
+        }
         return results;
       });
     },
@@ -240,8 +250,9 @@ export function createPostgresMap<T>(
       });
     },
     async delete(id) {
-      await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1`, [id]));
+      await deleteMany([id]);
     },
+    deleteMany,
     async take(id) {
       const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
       return res.rows.length ? (res.rows[0]!.json as T) : null;

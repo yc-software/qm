@@ -309,6 +309,15 @@ test("floor cap policy: unmet floor holds the cap open in one-minute rechecks", 
   assert.equal(h.policy.extendMs(), GOAL_FLOOR_RECHECK_MS, "an hour in, the floor still owed time keeps extending");
 });
 
+test("floor cap policy: time left is unknown without a cap or while a floor is owed", () => {
+  assert.equal(policyHarness({ goal: null, capMs: 0 }).policy.timeLeftMs(), undefined);
+  const owed = policyHarness({ goal: createGoalRecord({ objective: "grind", floor: { minMs: 120_000 } }) });
+  assert.equal(owed.policy.timeLeftMs(), undefined);
+  const plain = policyHarness({ goal: null, capMs: 600_000 });
+  plain.advance(700_000);
+  assert.equal(plain.policy.timeLeftMs(), 0);
+});
+
 test("floor cap policy: a sole time floor grants the cap from the exact floor deadline", () => {
   const goal = createGoalRecord({ objective: "grind", floor: { minMs: 120_000 } });
   const h = policyHarness({ goal, capMs: 600_000 });

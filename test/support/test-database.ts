@@ -178,6 +178,7 @@ export function testDeployBackings(
     databaseUrl,
     deployments: maps.map<import("../../src/deploy/deploy-store.ts").PublishedApp>("deployments"),
     drafts: maps.map<import("../../src/deploy/deploy-store.ts").AppDraft>("deployment_drafts"),
+    thumbnails: maps.map<import("../../src/deploy/deploy-store.ts").AppThumbnail>("deployment_thumbnails"),
     pg: maps.pool,
     ...backings,
   };

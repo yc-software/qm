@@ -6,10 +6,11 @@ import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import type { Run } from "../src/runs/run-store.ts";
-import type { TurnRequest } from "../src/types.ts";
+import { personalScope, type TurnRequest } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { isAgentReply, USER_ITEM_KINDS } from "../src/sessions/items.ts";
-import { scopeId } from "../src/types.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
+import { testCapability } from "./support/session-syscalls.ts";
 
 async function conversation(built: ReturnType<typeof buildApp>, threadRef: string, extra: Partial<TurnRequest> = {}) {
   await built.app.turn({
@@ -23,14 +24,17 @@ async function conversation(built: ReturnType<typeof buildApp>, threadRef: strin
   const run = (await built.runs.list({ threadRef, limit: 1 }).then(([run]) => run))!;
   const session = (await built.sessions.getByThread(threadRef))!;
   const request = { ...run.request, runId: run.id };
-  const bind = (extra: Partial<typeof request> = {}) =>
-    built.sessionSyscalls.forTurn({ session, scopeId: session.scopeId, request: { ...request, ...extra } });
+  const bind = (extra: Partial<typeof request> = {}) => {
+    const binding = { session, scopeId: session.scopeId, request: { ...request, ...extra } };
+    return built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) });
+  };
   return { run, session, bind, syscalls: bind() };
 }
 
 test("a subagent shows its delegated tasks while the parent's completion wake stays hidden", async () => {
   const built = buildApp(testConfig({ memoryCapture: "off" }));
   const { syscalls } = await conversation(built, "dm:U1:subagent-visibility", { surfaceTools: true });
+  await built.userModelCredentials.setApiKey("U1", "openai", "personal-openai");
   await built.config.setPersonalModelAuth("U1", true, "openai");
   const finished = async (lookup: () => Promise<Run | null | undefined>) => {
     let run: Run | null | undefined;
@@ -62,7 +66,7 @@ test("a subagent shows its delegated tasks while the parent's completion wake st
   assert.deepEqual(await userEntry(second), { hidden: false, display: "Check the tests too" });
 });
 
-test("a wake's reply in a web conversation replaces the agent's reply since the person last typed, for people with the flag", async () => {
+test("a wake's reply in a web conversation replaces the agent's reply since the person last typed", async () => {
   const built = buildApp(testConfig({ memoryCapture: "off" }));
   const threadRef = "web:U1:wake-rewrite";
   const dm = await conversation(built, threadRef, { surface: "web" });
@@ -83,20 +87,13 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
     return replyTo(() => built.runs.getByDedupKey(`subagent-return:${task!.id}`), parent.session.id);
   };
 
-  const stacked = await subagentReply();
-  assert.equal(stacked.body.supersedes, undefined, "flag off: the wake adds a message");
-  await built.featureFlags.setEnabled("wake_reply_rewrite", scopeId("personal", "U1"), true, "test");
   const greeting = (await built.sessions.getItems(session.id)).find(isAgentReply)!;
+  const stacked = await subagentReply();
+  assert.deepEqual(stacked.body.supersedes, [greeting.seq], "the reply since the person last typed is replaced");
   const rewritten = await subagentReply();
-  assert.deepEqual(
-    rewritten.body.supersedes,
-    [greeting.seq, stacked.seq],
-    "every reply since the person last typed is replaced",
-  );
+  assert.deepEqual(rewritten.body.supersedes, [stacked.seq], "a later wake replaces the rewrite");
   assert.ok(
-    rewritten.text!.includes(
-      `your 2 messages to the person since they last wrote, the latest beginning "${stacked.text!.slice(0, 20)}`,
-    ),
+    rewritten.text!.includes(`your last message to the person, the one beginning "${stacked.text!.slice(0, 20)}`),
   );
 
   assert.ok((await peer.syscalls.write({ wake: true, target: session.id, text: "take this over" })).ok);
@@ -138,11 +135,13 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
   const afterNarration = await subagentReply();
   assert.deepEqual(afterNarration.body.supersedes, [answered.seq]);
 
-  const project = (await built.app.createProject("U1", "Launch"))!;
-  await built.app.upsertDirectory([{ principalId: "U2", displayName: "Second", type: "internal" }]);
-  await built.app.addProjectMember(project.id, "U1", "U2");
-  const channelRef = project.scopeId.slice("group:".length);
-  const chat = { kind: "group" as const, channelRef, threadRef: "web:U1:wake-rewrite-shared" };
+  await built.app.upsertDirectory([
+    { principalId: "U1", displayName: "First", type: "internal" },
+    { principalId: "U2", displayName: "Second", type: "internal" },
+  ]);
+  const spawned = (await built.app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
+  assert.equal((await built.app.addSessionParticipants(testTenant, spawned.id, "U1", ["U2"], ["U2"])).status, "ok");
+  const chat = { kind: "group" as const, channelRef: spawned.threadRef, threadRef: spawned.threadRef };
   const shared = await conversation(built, chat.threadRef, { surface: "web", conversation: chat });
   const answer = await lastReply(shared.session.id);
   assert.deepEqual((await subagentReply(shared)).body.supersedes, [answer.seq], "a shared web chat is covered");
@@ -156,7 +155,6 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
   assert.ok(added.seq > theirs.seq && added.body.supersedes === undefined, "a reply to someone else is not replaced");
   await built.app.turn({ ...turn, conversation: chat });
   const mine = await lastReply(shared.session.id);
-  await built.featureFlags.setEnabled("wake_reply_rewrite", scopeId("personal", "U2"), true, "test");
   assert.equal((await subagentReply(second)).body.supersedes, undefined, "their wake leaves my reply alone");
   assert.deepEqual((await subagentReply(shared)).body.supersedes, [mine.seq], "my wake passes over their report");
 });
@@ -251,6 +249,7 @@ for (const fork of [false, true]) {
       surface: "web",
       text: "start another task",
     });
+    await built.userModelCredentials.setApiKey("U1", "openai", "personal-openai");
     await built.config.setPersonalModelAuth("U1", true, "openai");
     const out = await startSession(built.app, built.sessions, "U1", {
       scopeId: session.scopeId,
@@ -262,7 +261,7 @@ for (const fork of [false, true]) {
     });
     assert.ok("session" in out);
     const queued = (await built.runs.list({ threadRef: out.session.threadRef, limit: 1 }).then(([run]) => run))!;
-    assert.equal(queued.request.modelAccount, "company");
+    assert.equal(queued.request.modelAccount, "openai");
     built.runtime.start();
     await settle(async () => (await built.runs.get(queued.id))!.status === "done");
     const run = (await built.runs.get(queued.id))!;

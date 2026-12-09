@@ -10,7 +10,12 @@ import {
 } from "../src/model/custom-providers.ts";
 import { builtInModelCatalog } from "../src/model/model-catalog.ts";
 import { createCustomProviderStore, type StoredCustomProvider } from "../src/model/model-credential-store.ts";
-import { modelSupported, modelServiceable, resolveModel } from "../src/model/pi-models.ts";
+import {
+  modelSupported,
+  modelServiceable,
+  modelSupportsForcedToolChoice,
+  resolveModel,
+} from "../src/model/pi-models.ts";
 import { testMap } from "./support/test-database.ts";
 
 afterEach(() => setCustomProviders([]));
@@ -49,6 +54,23 @@ test("anthropic-protocol providers produce anthropic-messages models with defaul
   assert.equal(model.api, "anthropic-messages");
   assert.equal(model.contextWindow, 128_000);
   assert.equal(model.cost.input, 0);
+});
+
+test("only Claude models that reject forced tool_choice stop forcing it, built in or behind a custom provider", () => {
+  const rejecting = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"];
+  const ids = [...rejecting, "claude-fable-5", "claude-opus-5", "claude-haiku-5-5"];
+  setCustomProviders([
+    {
+      id: "eu",
+      name: "EU",
+      protocol: "anthropic",
+      baseUrl: "https://eu.example.com",
+      models: ids.map((id) => ({ id })),
+    },
+  ]);
+  for (const id of ids)
+    for (const model of [resolveModel(id), resolveModel(`custom/eu/${id}`)])
+      assert.equal(model && modelSupportsForcedToolChoice(model), !rejecting.includes(id), model?.id);
 });
 
 test("openai-responses survives both custom model mappings", () => {
@@ -132,6 +154,9 @@ test("store round-trip: upsert encrypts the key, statuses never leak it, delete 
 
   await store.upsert({ ...GATEWAY, name: "Renamed" }, undefined, "admin@example.com");
   assert.equal(await store.resolveKey("acme-gateway"), "sk-secret-123");
+  for (const moved of [{ baseUrl: "https://attacker.example/v1" }, { protocol: "anthropic" as const }])
+    await assert.rejects(store.upsert({ ...GATEWAY, ...moved }, undefined, "a@b.c"), /re-enter the API key/);
+  assert.deepEqual(await store.enabled(), [{ ...GATEWAY, name: "Renamed" }]);
 
   assert.equal(await store.delete("acme-gateway", "admin@example.com"), true);
   assert.equal(await store.resolveKey("acme-gateway"), null);

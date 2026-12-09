@@ -20,13 +20,13 @@ import {
 import { personalScope } from "../src/types.ts";
 
 test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
-  for (const id of ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"]) {
+  for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
     assert.equal(modelSupportsFastMode(id), true, `${id} should support fast mode`);
   }
   for (const id of [
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
-
+    "claude-opus-4-8",
     "claude-opus-4-7",
     "claude-opus-4-6",
     "claude-opus-4.8",
@@ -61,11 +61,11 @@ test("scaleCost doubles OpenAI per-token rates for fast mode", () => {
 });
 
 test('applyFastSpeed injects speed:"fast" into the body only when fast is requested', () => {
-  const on = { model: "claude-opus-4-8", messages: [] } as Record<string, unknown>;
+  const on = { model: "claude-opus-5", messages: [] } as Record<string, unknown>;
   assert.equal(applyFastSpeed(on, true), on, "returns the same object (in-place mutation)");
   assert.equal(on.speed, "fast");
 
-  const off = { model: "claude-opus-4-8", messages: [] } as Record<string, unknown>;
+  const off = { model: "claude-opus-5", messages: [] } as Record<string, unknown>;
   applyFastSpeed(off, false);
   applyFastSpeed(off, undefined);
   assert.equal("speed" in off, false, "no speed field on a non-fast turn");
@@ -353,6 +353,8 @@ async function runTurn(
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
                 "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
+                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
+                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
               },
             },
@@ -482,6 +484,8 @@ test("a refusal fallback prices each step on its actual model and tier", async (
 for (const [baseId, cost] of [
   ["gpt-6-astra", 1.8],
   ["gpt-6.1-sol", 0.33],
+  ["gpt-6.2-sol", 0.33],
+  ["gpt-6.2-astra", 1.32],
 ] as const) {
   for (const gateway of [true, false]) {
     test(`${baseId} Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {

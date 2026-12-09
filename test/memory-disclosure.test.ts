@@ -74,19 +74,15 @@ function fixture() {
   };
 }
 
-test("Open memory continuity shares ordinary personal facts, not sensitive, restricted, unknown or incomplete siblings", async () => {
+test("Open shared rooms cannot read personal notebooks or personal sources, even with only the owner present", async () => {
   const f = fixture();
-  for (const label of ["ordinary", "sensitive", "restricted", "unknown"] as const)
-    f.put(personalScope("alice"), label, label);
-  f.put(personalScope("alice"), "incomplete", "ordinary", personalScope("alice"), true);
+  const personal = personalScope("alice");
+  f.access.audience = [actor];
+  f.put(personal, "room copy", "ordinary", f.access.targetScope);
+  f.put(f.access.targetScope, "personal copy", "ordinary", personal);
   const view = disclosedMemory(f.raw, f.access);
-  assert.equal(await view.read(personalScope("alice")), "- (2026-01-02) ordinary");
-  assert.deepEqual(
-    (await view.query(personalScope("alice"), "ordinary")).map(({ text }) => text),
-    ["#1 (2026-01-02) ordinary"],
-  );
-  assert.deepEqual(await view.query(personalScope("alice"), "sensitive"), []);
-  assert.equal((await view.facts!(personalScope("alice"))).length, 1);
+  assert.equal(await view.read(personal), "");
+  assert.deepEqual(await view.query(f.access.targetScope, "copy"), []);
 });
 
 test("copying a private fact to a readable notebook does not make its audience eligible", async () => {
@@ -141,9 +137,11 @@ test("opaque providers stay within their original audience, including routed que
 
 test("empty audience and authorization lookup failures fail closed", async () => {
   const f = fixture();
-  f.put(personalScope("alice"), "ORDINARY_SENTINEL", "ordinary");
+  f.access.audience = [actor];
+  f.put("group:room", "ORDINARY_SENTINEL", "ordinary", "group:source");
   for (const patch of [
     { audience: [], currentScopeMembers: async () => [] },
+    { currentScopeMembers: async () => undefined },
     { config: undefined },
     {
       config: {
@@ -153,15 +151,15 @@ test("empty audience and authorization lookup failures fail closed", async () =>
       },
     },
   ]) {
-    assert.equal(await disclosedMemory(f.raw, { ...f.access, ...patch }).read(personalScope("alice")), "");
+    assert.equal(await disclosedMemory(f.raw, { ...f.access, ...patch }).read("group:room"), "");
   }
 });
 
 test("source authorization requires every source, not merely the notebook owner", async () => {
   const f = fixture();
-  f.put(personalScope("alice"), "MERGED_SENTINEL", "ordinary");
-  f.notebooks.get(personalScope("alice"))![0]!.sources.push("group:source");
-  assert.equal(await disclosedMemory(f.raw, f.access).read(personalScope("alice")), "");
+  f.put("group:room", "MERGED_SENTINEL", "ordinary");
+  f.notebooks.get("group:room")![0]!.sources.push("group:source");
+  assert.equal(await disclosedMemory(f.raw, f.access).read("group:room"), "");
 });
 
 test("native org memory and private owner legacy memory retain their original visibility", async () => {
@@ -192,13 +190,6 @@ test("current destination members override an old audience snapshot on every rea
   members = [actor, bob];
   assert.equal(await view.read("group:room"), "");
   assert.deepEqual(await view.query("group:room", "SOURCE_SENTINEL"), []);
-});
-
-test("unknown destination roster cannot authorize cross-context disclosure", async () => {
-  const f = fixture();
-  f.access.currentScopeMembers = async () => undefined;
-  f.put(personalScope("alice"), "ORDINARY_SENTINEL", "ordinary");
-  assert.equal(await disclosedMemory(f.raw, f.access).read(personalScope("alice")), "");
 });
 
 test("edits refuse hidden facts as missing and foreign notebooks as denied, without writing", async () => {
@@ -232,10 +223,10 @@ test("a structured provider's opaque query cannot resurrect denied source record
 test("each routed provider is filtered independently and a failure does not invoke a raw fallback", async () => {
   const first = fixture();
   const second = fixture();
-  first.put(personalScope("alice"), "FIRST_PRIVATE_SENTINEL", "sensitive");
-  first.put(personalScope("alice"), "FIRST_ORDINARY_SENTINEL", "ordinary");
-  second.put(personalScope("alice"), "SECOND_PRIVATE_SENTINEL", "restricted");
-  second.put(personalScope("alice"), "SECOND_ORDINARY_SENTINEL", "ordinary");
+  first.put("group:room", "FIRST_PRIVATE_SENTINEL", "sensitive", "group:source");
+  first.put("group:room", "FIRST_ORDINARY_SENTINEL", "ordinary");
+  second.put("group:room", "SECOND_PRIVATE_SENTINEL", "restricted", "group:source");
+  second.put("group:room", "SECOND_ORDINARY_SENTINEL", "ordinary");
   const broken: MemoryService = {
     ...first.raw,
     facts: async () => {
@@ -247,7 +238,7 @@ test("each routed provider is filtered independently and a failure does not invo
   };
   const routes = ["first", "second", "broken"].map((provider) => ({
     provider,
-    scopes: [personalScope("alice")],
+    scopes: ["group:room"],
     failOpen: true,
   }));
   const routed = createRoutedMemoryService({ providers: { first: first.raw, second: second.raw, broken }, routes });
@@ -255,11 +246,11 @@ test("each routed provider is filtered independently and a failure does not invo
   const wrapped = { ...routed, capture: async () => ++captures };
   const view = disclosedMemory(wrapped, first.access);
   assert.deepEqual(
-    (await view.query(personalScope("alice"), "SENTINEL")).map(({ text }) => text),
+    (await view.query("group:room", "SENTINEL")).map(({ text }) => text),
     ["#2 (2026-01-02) FIRST_ORDINARY_SENTINEL", "#2 (2026-01-02) SECOND_ORDINARY_SENTINEL"],
   );
-  assert.doesNotMatch(recallText(await view.recall(personalScope("alice"))), /PRIVATE_SENTINEL/);
-  await view.capture(personalScope("alice"), ["new fact"], 1);
+  assert.doesNotMatch(recallText(await view.recall("group:room")), /PRIVATE_SENTINEL/);
+  await view.capture("group:room", ["new fact"], 1);
   assert.equal(captures, 1);
 });
 
@@ -272,11 +263,12 @@ test("source decisions are shared within one read but never cached across reads"
       return "open";
     },
   };
-  for (let i = 0; i < 100; i++) f.put(personalScope("alice"), `ORDINARY_${i}`, "ordinary");
+  f.access.audience = [actor];
+  for (let i = 0; i < 100; i++) f.put("group:room", `ORDINARY_${i}`, "ordinary", "group:source");
   const view = disclosedMemory(f.raw, f.access);
-  assert.match(await view.read(personalScope("alice")), /ORDINARY_99/);
+  assert.match(await view.read("group:room"), /ORDINARY_99/);
   assert.equal(checks, 2);
-  await view.read(personalScope("alice"));
+  await view.read("group:room");
   assert.equal(checks, 4);
 });
 
@@ -326,8 +318,9 @@ test("a recall-only routed provider still reaches prompt recall through disclosu
 
 test("semantic recall ranks only currently disclosed facts and rechecks membership on every recall", async () => {
   const f = fixture();
-  f.put(personalScope("alice"), "hidden", "restricted");
-  f.put(personalScope("alice"), "late ordinary fact", "ordinary");
+  f.access.audience = [actor];
+  f.put("group:room", "hidden", "restricted", personalScope("alice"));
+  f.put("group:room", "late ordinary fact", "ordinary", "group:source");
   const queries: string[][] = [];
   const semantic = createSemanticMemoryService(f.raw, async () => ({ id: "test", embed: async () => [[1, 0]] }), {
     async search(input) {
@@ -339,9 +332,24 @@ test("semantic recall ranks only currently disclosed facts and rechecks membersh
     },
   });
   const view = disclosedMemory(semantic, f.access);
-  assert.match((await view.recall(personalScope("alice"), { query: "recall" }))[0]!.text, /late ordinary fact/);
+  assert.match((await view.recall("group:room", { query: "recall" }))[0]!.text, /late ordinary fact/);
   assert.deepEqual(queries, [["2"]]);
   f.access.currentScopeMembers = async () => [];
-  assert.deepEqual(await view.recall(personalScope("alice"), { query: "recall" }), []);
+  assert.deepEqual(await view.recall("group:room", { query: "recall" }), []);
   assert.deepEqual(queries, [["2"]]);
+});
+
+test("notebooks read together share each membership and audience decision", async () => {
+  const f = fixture();
+  const homes = ["group:room", "org:test", personalScope("alice")];
+  for (const home of homes)
+    for (const source of [personalScope("alice"), "group:source"]) f.put(home, home, "ordinary", source);
+  const reads: string[] = [];
+  const member = f.access.isCurrentSharedScopeMember!;
+  f.access.isCurrentSharedScopeMember = async (id, scope) => (reads.push(`${id}:${scope}`), member(id, scope));
+  f.access.currentScopeMembers = async () => (reads.push("audience"), [...f.access.audience]);
+  const memory = disclosedMemory(f.raw, f.access);
+  const shown = await Promise.all(homes.map(async (home) => (await memory.facts!(home)).length));
+  assert.deepEqual(shown, [0, 0, 0]);
+  assert.equal(new Set(reads).size, reads.length);
 });

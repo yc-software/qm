@@ -55,6 +55,27 @@ apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board" })
 
 `apps` action `publish` returns `{ id, name, version, url, dataDir? }` — give the user the full absolute `url`, whose path is `/d/<name>/`.
 
+## Thumbnail
+
+On the first publish, pass `thumbnail`: a self-contained HTML document rendered in a fixed
+360x220 px frame (no scrolling, no scripts, no external resources, no network). It is the
+app's card on the Apps page, shown small in a grid so people recognize and remember the
+app at a glance.
+
+- It must look like a miniature of THIS app: same background and accent colors, fonts
+  (system fallbacks ok), layout skeleton, and the app's single most recognizable element
+  (header, signature card, chart, chat bubble, etc.), with its real title text.
+- Show little data: the title and at most a couple of short real labels; everything else
+  becomes simplified shapes/placeholder bars in the app's colors. Bigger type than the
+  real app, since it renders at about 200px wide.
+- Start with `<style>` or `<body>`. The frame already supplies the doctype, a white page
+  and a body that fills it with no margin and no scrolling.
+- A few KB of CSS and text is plenty; more than 32 KB is refused.
+
+A later publish that omits `thumbnail` keeps the stored one. Send a new one only when the
+app's look or purpose changed substantially. To replace it without publishing,
+`POST /v1/apps/:id/thumbnail` with `{thumbnail}`.
+
 ## App bar and editing
 
 On a configured app subdomain, signed-in people who can manage the app automatically

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import type { ScopeId } from "../types.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { ByteRange, ByteSource } from "./durable-byte-store.ts";
 
 export type FileDirection = "in" | "out";
@@ -55,6 +57,7 @@ export interface ListOwnedOptions {
   cursor?: string;
   includeDisabled?: boolean;
   createdInScope?: ScopeId;
+  ownerScope?: ScopeId;
   nameQuery?: string;
   name?: string;
 }
@@ -73,7 +76,14 @@ export interface FileArtifactStore {
 
   get(id: string, opts?: { includeDisabled?: boolean }): Promise<FileArtifact | null>;
 
+  getMany?(ids: readonly string[]): Promise<FileArtifact[]>;
+
   open(id: string, range?: ByteRange): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
+
+  openArtifact?(
+    artifact: FileArtifact,
+    range?: ByteRange,
+  ): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null>;
 
   listOwnedByScopes(scopes: readonly ScopeId[], opts?: ListOwnedOptions): Promise<FilePage>;
 
@@ -87,11 +97,23 @@ export interface FileArtifactStore {
 
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
+  setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
+
   delete(id: string): Promise<void>;
 }
 
 export function fileArtifactId(seed: string, direction: FileDirection, batchIndex: number): string {
   return createHash("sha256").update(`${seed}:${direction}:${batchIndex}`).digest("hex").slice(0, 32);
+}
+
+export async function latestOwnedFile(
+  files: Pick<FileArtifactStore, "listOwnedByScopes" | "open">,
+  owner: ScopeId,
+  name: string,
+): Promise<{ artifact: FileArtifact; text: string } | undefined> {
+  const [artifact] = (await files.listOwnedByScopes([owner], { name, limit: 1 })).files;
+  const opened = artifact ? await files.open(artifact.id) : null;
+  return opened ? { artifact: opened.artifact, text: (await text(opened.stream)).trim() } : undefined;
 }
 
 export function artifactPath(id: string, name: string): string {

@@ -49,7 +49,14 @@ export interface FireSummary {
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
-export class DuplicateLoopFireError extends Error {}
+export class DuplicateLoopFireError extends Error {
+  readonly inFlight: boolean;
+
+  constructor(message: string, inFlight = false) {
+    super(message);
+    this.inFlight = inFlight;
+  }
+}
 
 function emptySummary(loop: Loop, ran: boolean): FireSummary {
   return {

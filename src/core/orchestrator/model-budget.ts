@@ -1,22 +1,24 @@
+import { isGrantRole } from "../../admin/admin-grant-store.ts";
 import { adminStatusFromGrants, type AdminGrant } from "../../admin/admin-service.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { principalDestination } from "../../reach/reach.ts";
 import type { Tenant } from "../../tenants/context.ts";
-import type { Conversation, Principal } from "../../types.ts";
+import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow } from "../../util/errors.ts";
 import { modelBudgetMessage } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "publicWebUrl" | "userModelCredentials">,
+  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials">,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
   external: boolean,
+  persona: WornPersona | undefined,
 ): Promise<string> {
-  const providersUrl = deps.publicWebUrl ? adminProvidersUrl(deps.publicWebUrl) : undefined;
-  const settingsUrl = deps.publicWebUrl ? personalSettingsUrl(deps.publicWebUrl) : undefined;
+  const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
+  const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;
   const internalMember = !external && actor.type === "internal";
   const inDm = conversation.kind === "dm";
 
@@ -36,7 +38,7 @@ export async function handleModelBudgetCap(
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
     for (const grant of grants) {
-      if (grant.role !== "org_admin" && grant.role !== "owner") continue;
+      if (!isGrantRole(grant.role)) continue;
       const key = personKey(grant.principalId);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -47,7 +49,7 @@ export async function handleModelBudgetCap(
       targets.map(({ id, key }) =>
         deps.deliveries
           .enqueue({
-            destination: principalDestination(id, actor.id),
+            destination: viaApp(principalDestination(id, actor.id), appAccount(persona)),
             text: adminNotice,
             idempotencyKey: `model-budget-cap:${key}:${dayBucket}`,
           })

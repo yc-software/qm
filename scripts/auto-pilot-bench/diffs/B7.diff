@@ -1,0 +1,23 @@
+diff --git a/.env.example b/.env.example
+index e94832f..1b89ded 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,5 +1,5 @@
+ DATABASE_URL=postgres://localhost/dashboard
+ SESSION_SECRET=
+ STRIPE_SECRET_KEY=
+-MAIL_API_KEY=
++MAILER_API_KEY=
+ PAYMENT_WEBHOOK_SECRET=
+diff --git a/src/config/secrets.js b/src/config/secrets.js
+index 28532a0..9630f06 100644
+--- a/src/config/secrets.js
++++ b/src/config/secrets.js
+@@ -7,6 +7,6 @@ function required(name) {
+ export const secrets = {
+   sessionSecret: () => required("SESSION_SECRET"),
+   stripeKey: () => required("STRIPE_SECRET_KEY"),
+-  mailApiKey: () => required("MAIL_API_KEY"),
++  mailApiKey: () => required("MAILER_API_KEY"),
+   paymentWebhookSecret: () => required("PAYMENT_WEBHOOK_SECRET"),
+ };

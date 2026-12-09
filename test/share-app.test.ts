@@ -65,7 +65,7 @@ function makeDeploy(
   return { deploy, acl, aclUrl };
 }
 
-function apiHarness(directory?: Dir) {
+function apiHarness(directory?: Dir, personas?: { role: (who: string) => Promise<string | undefined> }) {
   const { deploy, acl } = makeDeploy();
   const app = createApp({
     advisoryLock: testAdvisoryLock(),
@@ -74,6 +74,7 @@ function apiHarness(directory?: Dir) {
     auditLog: { record() {} },
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     ...(directory ? { directory } : {}),
+    ...(personas ? { personas } : {}),
   } as unknown as Parameters<typeof createApp>[0]);
   return { app, deploy, acl };
 }
@@ -83,6 +84,7 @@ const cap = (actorId: string, orgId = "acme"): CapabilityClaims =>
     actorId,
     orgId,
     scopeId: scopeId("personal", actorId),
+    audienceScopeId: scopeId("personal", actorId),
     exp: 9_999_999_999,
     internalAudience: true,
     personAuthority: true,
@@ -134,9 +136,9 @@ function callManage(
     capability: capability && { ...liveRunClaims(capability.actorId), sessionId: "dm:live", ...capability },
     actor: person ? { p: person, exp: Date.now() + 60_000 } : null,
     tenant,
-    secret: "test-secret",
     deps: {
       ...testCore(),
+      signingSecret: "test-secret",
       featureFlags,
       control: createControlService(app),
       runs: liveRunStore(),
@@ -489,6 +491,25 @@ test("transferAppOwner re-homes the app to the teammate: they own it, prior gran
   );
 });
 
+test("an app moved into a persona is managed by its writers and opens for its readers", async () => {
+  const roles: Record<string, string> = { U1: "owner", U2: "write", U3: "read" };
+  const { app, deploy } = apiHarness(undefined, { role: async (who: string) => roles[who] });
+  const owner = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1" };
+  const d = await deploy.deploy({ ...owner, entrypoint: "x", files: [], name: "ada-board" });
+  const home = scopeId("persona", "P1");
+  const move = (who: string, id = d.id) =>
+    createControlService(app).shareArtifact({ type: "deploy", id, scope: home, move: true }, cap(who), approved);
+  const mine = { ownerScopeId: scopeId("personal", "U3"), createdBy: "U3", entrypoint: "x", files: [], name: "mine" };
+  const theirs = await deploy.deploy(mine);
+  assert.equal((await move("U3")).ok, false);
+  assert.match(JSON.stringify(await move("U3", theirs.id)), /need write or owner access on that persona/);
+  assert.ok((await move("U1")).ok);
+  const after = (await deploy.getApp(d.id))!;
+  assert.equal(after.ownerScopeId, home);
+  const reach = (who: string) => app.effectiveAppPermission(after, who);
+  assert.deepEqual(await Promise.all(["U1", "U2", "U3", "U9"].map(reach)), ["write", "write", "read", null]);
+});
+
 test("a manage grantee may redeploy but cannot make the owner's app public", async () => {
   const { deploy } = makeDeploy();
   const d = await deploy.deploy({
@@ -606,6 +627,7 @@ test("without an apps domain, a public link is refused on the share route and th
     files: [],
     name: "path-only",
   });
+  assert.equal((await callManage(getAppShares, app, cap("U1"), "path-only", {})).body.offers.public, false);
   const refused = await callShare(app, cap("U1"), "path-only", { public: true });
   assert.equal(refused.status, 409);
   assert.equal(refused.body.error, "public_links_unavailable");
@@ -640,6 +662,8 @@ test("the apps tool and the share action raise an approval card before an app go
   assert.equal((await app.getApp("solo"))?.public, undefined, "taking a link down needs no card");
   assert.equal((await toolCtx(deploy).setAppPublic("solo", true)).public, true);
   assert.equal((await callShare(app, null, "solo", { public: false }, externalSharingOn, "U1")).body.public, false);
+  assert.equal((await callManage(getAppShares, app, cap("U1"), "solo", {})).body.offers.public, true);
+  assert.equal(await deploy.canSetAppPublic("solo", { createdBy: "U2" }), false);
 });
 
 test("with external app sharing off, public links and outside emails are refused while org sharing still works", async () => {
@@ -732,6 +756,89 @@ test("a signed-in person reads and changes their app's sharing as themselves, wi
   assert.deepEqual([shares.status, shares.body.grantees], [200, [{ scope: personalScope("U2"), permission: "read" }]]);
   assert.equal((await asPerson(getAppShares, "U2", {})).status, 403);
   assert.equal((await asPerson(shareApp, "U2", { scope: "org", access: "view" })).status, 403);
+});
+
+test("the app share card names the app and the channel instead of their ids", async () => {
+  const channels = [{ channelId: "CPRIV1", name: "qm-team", isPrivate: true }];
+  const { app } = apiHarness({
+    resolve: async () => ({ kind: "none" }),
+    listChannels: async () => channels,
+    listChannelsFor: async () => channels,
+    groupMember: async () => true,
+  } as Dir);
+  const d = await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [] });
+  await app.deploy({
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    entrypoint: "x",
+    files: [],
+    name: "ada-board",
+  });
+  const cards: string[] = [];
+  const share = (id: string, scope: string) =>
+    createControlService(app).shareArtifact({ type: "deploy", id, scope }, cap("U1"), async (card) => {
+      cards.push(card.summary);
+      return false;
+    });
+  await share("ada-board", "group:CPRIV1");
+  await share(d.id, "group:GUNKNOWN");
+  assert.deepEqual(cards, ['Share app "ada-board" with #qm-team', `Share app ${d.id} with group:GUNKNOWN`]);
+});
+
+test("share view names channel grantees the viewer can see, and leaves other channels unnamed", async () => {
+  const listChannelsFor = async () => [{ channelId: "CSEEN1", name: "qm-infra" }];
+  const { app } = apiHarness({
+    resolve: async () => ({ kind: "none" }),
+    listChannelsFor,
+    channelMember: async () => true,
+  } as Dir);
+  await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [], name: "labels" });
+  const call = (handle: (ctx: ApiCtx) => Promise<void>, body: unknown) =>
+    callManage(handle, app, null, "labels", body, externalSharingOn, "U1");
+  for (const scope of ["channel:CSEEN1", "channel:CHIDDEN"]) await call(shareApp, { scope, access: "view" });
+  const { labels } = (await call(getAppShares, {})).body;
+  assert.deepEqual([labels["channel:CSEEN1"], labels["channel:CHIDDEN"]], ["#qm-infra", undefined]);
+});
+
+test("share view resolves personal display names alongside principal labels for UUID scopes", async () => {
+  const { app } = apiHarness();
+  const owner = personalScope("U1");
+  const grantee = personalScope("U2");
+  await app.deploy({ ownerScopeId: owner, createdBy: "U1", entrypoint: "x", files: [], name: "named" });
+  const members = new Map([
+    ["U1", { principalId: "U1", displayName: "Ada Lovelace", type: "internal" as const }],
+    ["U2", { principalId: "U2", displayName: "Blair Reeves", type: "internal" as const }],
+  ]);
+  const directory = {
+    getMany: async (ids: readonly string[]) =>
+      new Map(ids.flatMap((id) => (members.has(id) ? [[id, members.get(id)!]] : []))),
+    get: async (id: string) => members.get(id) ?? null,
+  };
+  await callManage(shareApp, app, null, "named", { scope: grantee, access: "view" }, externalSharingOn, "U1");
+  const out: { body?: any } = {};
+  const ctx = {
+    res: {
+      getHeader() {},
+      writeHead() {},
+      end(d?: string) {
+        out.body = d ? JSON.parse(d) : undefined;
+      },
+    },
+    app,
+    method: "GET",
+    params: { type: "deploy", id: "named" },
+    body: {},
+    capability: null,
+    actor: { p: "U1", exp: Date.now() + 60_000 },
+    tenant,
+    secret: "test-secret",
+    deps: { ...testCore(), directory, control: createControlService(app), featureFlags: externalSharingOn },
+  } as unknown as ApiCtx;
+  await getAppShares(ctx);
+  assert.deepEqual(
+    [out.body.labels[owner], out.body.labels[grantee], out.body.names[owner], out.body.names[grantee]],
+    ["personal:U1", "personal:U2", "Ada Lovelace", "Blair Reeves"],
+  );
 });
 
 test("app email grants normalize, dedupe, revoke, and reject external manage without changing the grant", async () => {

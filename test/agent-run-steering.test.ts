@@ -102,7 +102,13 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       requestMessages.push((JSON.parse(String(init?.body ?? "{}")) as { messages?: [] }).messages ?? []);
       if (calls === 1) {
         setTimeout(() => {
-          void signals.send("run-order", { kind: "steer", text: "actually, do it differently", ts: "1712.001" });
+          void signals
+            .send("run-order", { kind: "steer", text: "actually, do it differently", ts: "1712.001" })
+            .then(() =>
+              variant === "documents"
+                ? signals.send("run-order", { kind: "steer", text: "second steer upload", ts: "1712.002" })
+                : undefined,
+            );
         }, 30);
         const events = textReplyEvents("first step");
         if (variant === "text") {
@@ -126,31 +132,36 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         if (item.kind === "Reasoning") await new Promise((resolve) => setTimeout(resolve, 100));
         return emit(item);
       };
+      const secondDocBase64 = Buffer.from("SECOND-STEER-DOC-ONLY").toString("base64");
+      let preparedCount = 0;
       turn.prepareSteer = async (text) => {
+        preparedCount += 1;
         if (finishDuringPreparation) {
           releaseFirstStep();
           await new Promise((resolve) => setTimeout(resolve, 150));
-        } else {
+        } else if (variant !== "documents" || preparedCount === 2) {
           setTimeout(() => {
             releaseFirstStep();
             assert.equal(sink.entries.filter(isUserItem).length, 1, "enqueue is not model intake");
           });
         }
         if (!withImages) return { text };
+        const doc =
+          text === "second steer upload"
+            ? { name: "second.txt", mimeType: "text/plain", dataBase64: secondDocBase64 }
+            : { name: "steered.pdf", mimeType: "application/pdf", dataBase64: documentBase64 };
         return {
           text: `${text}\nFile available in inbox/photo.png`,
           images: [{ mimeType: "image/png", dataBase64: "YWJj", artifactId: "steered-photo" }],
-          ...(variant === "documents"
-            ? { documents: [{ name: "steered.pdf", mimeType: "application/pdf", dataBase64: documentBase64 }] }
-            : {}),
+          ...(variant === "documents" ? { documents: [doc] } : {}),
         };
       };
       const result = await agent.runTurn(turn);
       if (finishDuringPreparation) {
         assert.equal(result.reply, "first step");
-        const pending = await signals.takePending("run-order");
+        const pending = await signals.pending("run-order");
         assert.equal(pending.length, 1);
-        assert.equal(pending[0]?.text, "actually, do it differently");
+        assert.equal(pending[0]?.signal.text, "actually, do it differently");
         return;
       }
       assert.equal(result.reply, "final reply");
@@ -158,7 +169,12 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes("YWJj"));
       if (variant === "documents") {
         assert.ok(!JSON.stringify(requestMessages[0]).includes(documentBase64));
-        assert.ok(JSON.stringify(requestMessages[1]).includes(documentBase64));
+        assert.ok(JSON.stringify(requestMessages[1]![2]).includes(documentBase64));
+        assert.ok(!JSON.stringify(requestMessages[1]).includes("SECOND-STEER-DOC-ONLY"));
+        const strip = (v: unknown) =>
+          JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
+        assert.deepEqual(strip(requestMessages[2]![2]), strip(requestMessages[1]![2]));
+        assert.ok(JSON.stringify(requestMessages[2]![4]).includes("SECOND-STEER-DOC-ONLY"));
         assert.ok(!JSON.stringify(sink.entries).includes(documentBase64));
       }
       const steeredEntry = sink.entries.find((entry) => entry.kind === "SteeringMessage");
@@ -170,8 +186,8 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         );
       assert.equal(messageTs(steeredEntry), "1712.001", "the steer entry is stamped with its arrival ts");
       assert.match(steeredEntry.text ?? "", /actually, do it differently/);
-      assert.deepEqual(await signals.takePending("run-order"), [], "consumed steer is acknowledged");
-      assert.equal(calls, 2);
+      assert.deepEqual(await signals.pending("run-order"), [], "consumed steer is acknowledged");
+      assert.equal(calls, variant === "documents" ? 3 : 2);
       assert.deepEqual(
         requestMessages[1]!.map((message) => message.role),
         ["user", "assistant", "user"],
@@ -321,20 +337,43 @@ test("native document bytes reach the provider on every step without entering se
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
   const sink: Sink = { entries: [] };
   const realFetch = globalThis.fetch;
-  const requests: Array<Record<string, unknown>> = [];
+  const requests: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
   const dataBase64 = (await readFile(new URL("./fixtures/documents/sample.pdf", import.meta.url))).toString("base64");
+  let step = 0;
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
+    if (++step <= 2) {
+      const events = textReplyEvents("");
+      events[1] = {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: `c${step}`, name: "ping", input: {} },
+      };
+      events[2] = { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } };
+      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
+      return sse(events);
+    }
     return sse(textReplyEvents("read the document"));
   }) as typeof fetch;
   try {
     await agent.runTurn(
       turnInput("native-documents", sink, {
+        tools: { awaitClientResult: async () => ({ content: "pong" }) } as unknown as AgentTurnInput["tools"],
+        clientTools: [{ name: "ping", description: "ping", inputSchema: { type: "object", properties: {} } }],
         documents: [{ name: "report.pdf", mimeType: "application/pdf", dataBase64, artifactId: "doc1" }],
       }),
     );
-    assert.match(JSON.stringify(requests), /"type":"document"/);
-    assert.ok(JSON.stringify(requests).includes(dataBase64));
+    assert.equal(requests.length, 3);
+    const stripCache = (v: unknown) =>
+      JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
+    const firstUser = stripCache(requests[0]!.messages[0]);
+    assert.ok(JSON.stringify(firstUser).includes('"type":"document"'));
+    assert.ok(JSON.stringify(firstUser).includes(dataBase64));
+    assert.ok(JSON.stringify((requests[0]!.messages[0]!.content as unknown[]).at(-1)).includes("cache_control"));
+    for (const req of requests.slice(1)) {
+      assert.deepEqual(stripCache(req.messages[0]), firstUser);
+      assert.ok(!JSON.stringify(req.messages.slice(1)).includes(dataBase64));
+    }
     assert.ok(!JSON.stringify(sink.entries).includes(dataBase64));
     await agent.runTurn(turnInput("native-documents", sink));
     assert.ok(

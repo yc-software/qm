@@ -1,10 +1,10 @@
 import { JSDOM, type ConstructorOptions } from "jsdom";
-import type { PluginOption, ViteDevServer } from "vite";
-import { testViteServer } from "./vite-server.ts";
+import type { PluginOption } from "vite";
+import { testViteServer, type TestViteServer } from "./vite-server.ts";
 
 export interface BrowserEnv {
   dom: JSDOM;
-  vite: ViteDevServer;
+  vite: TestViteServer;
   close: () => Promise<void>;
 }
 
@@ -26,6 +26,7 @@ export async function browserEnv(
   });
   dom.window.HTMLElement.prototype.getAnimations = () => [];
   dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  dom.window.HTMLElement.prototype.scrollTo = () => {};
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const realSetTimeout = globalThis.setTimeout;
   const realSetInterval = globalThis.setInterval;
@@ -56,6 +57,17 @@ export async function browserEnv(
       unobserve() {}
       disconnect() {}
     },
+    IntersectionObserver: class {
+      readonly inView: IntersectionObserverCallback;
+      constructor(inView: IntersectionObserverCallback) {
+        this.inView = inView;
+      }
+      observe(target: Element) {
+        this.inView([{ isIntersecting: true, target } as IntersectionObserverEntry], this as never);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
     EventSource: undefined,
     fetch: options.fetch ?? globalThis.fetch,
     setTimeout: ((...args: Parameters<typeof setTimeout>) => track(realSetTimeout(...args))) as typeof setTimeout,
@@ -77,7 +89,7 @@ export async function browserEnv(
     }
     dom.window.close();
   };
-  let vite: ViteDevServer;
+  let vite: TestViteServer;
   try {
     vite = await testViteServer({
       plugins: options.plugins,

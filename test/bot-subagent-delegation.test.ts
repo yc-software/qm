@@ -11,7 +11,8 @@ import { createResolutionService } from "../src/resolution/resolution-service.ts
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
-import { createSessionSyscalls, stopSessionRuns } from "../src/sessions/session-syscalls.ts";
+import { stopSessionRuns } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { liveTurnOf } from "../src/wake/route-incoming.ts";
 import type { Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
@@ -102,7 +103,7 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
       runs,
       mailbox: createSessionMailbox(testMap<SessionMessage>()),
       signals,
-      steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+      steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
       maxAttempts: 1,
     }),
     mcp: {

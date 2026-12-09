@@ -6,7 +6,13 @@ import {
   resolveGatewayModel,
 } from "./gateway-models.ts";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  type Api,
+  type Model,
+  type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import {
   isEmbeddingModel,
   overlayModel,
@@ -72,6 +78,12 @@ export function modelSupportsAdaptiveThinking(model: Pick<Model<Api>, "api" | "r
   );
 }
 
+export function modelSupportsForcedToolChoice(model: Pick<Model<Api>, "compat">): boolean {
+  return (model.compat as { supportsForcedToolChoice?: boolean } | undefined)?.supportsForcedToolChoice !== false;
+}
+
+const REJECTS_FORCED_TOOL_CHOICE = { supportsForcedToolChoice: false } as PiModel["compat"];
+
 export function modelSupportsProviderDefault(model: Pick<Model<Api>, "api" | "compat">): boolean {
   return (
     ["anthropic-messages", "openai-responses", "openai-codex-responses"].includes(model.api) ||
@@ -82,11 +94,27 @@ export function modelSupportsProviderDefault(model: Pick<Model<Api>, "api" | "co
 
 export function thinkingLevelsFor(modelId?: string): readonly string[] {
   const model = modelId ? resolveModel(modelId) : undefined;
+  const supported: readonly string[] | undefined = model && getSupportedThinkingLevels(model);
   return THINKING_LEVELS.filter((level) => {
     if (level === "adaptive") return !modelId || (!!model && modelSupportsAdaptiveThinking(model));
     if (level === "default") return !modelId || (!!model && modelSupportsProviderDefault(model));
-    return true;
+    if (level === "auto" || !supported) return true;
+    return supported.includes(providerEffortLevel(level));
   });
+}
+
+export function providerEffortLevel(level: string): string {
+  return level === "ultracode" ? "max" : level;
+}
+
+export function supportedEffortLevel(modelId: string, level: string): string | undefined {
+  const levels = thinkingLevelsFor(modelId);
+  if (levels.includes(level)) return level;
+  const model = resolveModel(modelId);
+  if (!model || ["auto", "default", "adaptive"].includes(level) || !THINKING_LEVELS.includes(level as never))
+    return undefined;
+  const clamped = clampThinkingLevel(model, providerEffortLevel(level) as ModelThinkingLevel);
+  return levels.includes(clamped) ? clamped : undefined;
 }
 type PiModel = Model<Api>;
 
@@ -142,6 +170,7 @@ export function overlayModelCatalog(): Array<{ id: string; name: string; provide
 export function fastModeModelIds(): readonly string[] {
   return [
     ...FAST_MODE_MODEL_IDS.filter(modelSupportsFastMode),
+    ...FAST_MODE_MODEL_IDS.map(codexSubscriptionModelId).filter(modelSupportsFastMode),
     ...chatOverlays()
       .filter((m) => modelSupportsFastMode(m.id))
       .map((m) => m.id),
@@ -183,7 +212,9 @@ function cloneModel(model: PiModel, id: string, name: string, overrides: Partial
     ...(model.thinkingLevelMap || overrides.thinkingLevelMap
       ? { thinkingLevelMap: { ...model.thinkingLevelMap, ...overrides.thinkingLevelMap } }
       : {}),
-    ...(model.compat ? { compat: { ...(model.compat as Record<string, unknown>) } as PiModel["compat"] } : {}),
+    ...(model.compat || overrides.compat
+      ? { compat: { ...(model.compat as object), ...(overrides.compat as object) } as PiModel["compat"] }
+      : {}),
   };
 }
 
@@ -248,6 +279,7 @@ export function resolveBuiltinModel(id: string): PiModel | undefined {
           contextWindow: entry.clone.contextWindow,
           maxTokens: entry.clone.maxTokens,
           ...(entry.clone.thinkingLevelMap ? { thinkingLevelMap: entry.clone.thinkingLevelMap } : {}),
+          ...(entry.clone.supportsForcedToolChoice === false ? { compat: REJECTS_FORCED_TOOL_CHOICE } : {}),
           cost: {
             input: entry.clone.input,
             output: entry.clone.output,
@@ -286,11 +318,17 @@ function customPiModel(custom: CustomRuntimeModel): PiModel {
   const model = custom as unknown as PiModel;
   if (model.api !== "anthropic-messages") return model;
   const known = resolveBuiltinModel(custom.upstreamId);
-  if (known?.api !== "anthropic-messages" || !modelSupportsAdaptiveThinking(known)) return model;
+  if (known?.api !== "anthropic-messages") return model;
+  const adaptive = modelSupportsAdaptiveThinking(known);
+  const forceable = modelSupportsForcedToolChoice(known);
+  if (!adaptive && forceable) return model;
   return {
     ...model,
-    compat: { forceAdaptiveThinking: true },
-    ...(known.thinkingLevelMap ? { thinkingLevelMap: known.thinkingLevelMap } : {}),
+    compat: {
+      ...(adaptive ? { forceAdaptiveThinking: true } : (model.compat as object)),
+      ...(forceable ? {} : REJECTS_FORCED_TOOL_CHOICE),
+    } as PiModel["compat"],
+    ...(adaptive && known.thinkingLevelMap ? { thinkingLevelMap: known.thinkingLevelMap } : {}),
   };
 }
 
@@ -419,6 +457,8 @@ export function getRequiredModel(id: string, useOrgEndpoints = true): PiModel {
 
 export function modelSupportsFastMode(modelId: string | undefined): boolean {
   if (!modelId) return false;
+  if (modelId.startsWith(CODEX_SUBSCRIPTION_PREFIX))
+    return !!resolveBuiltinModel(modelId) && modelSupportsFastMode(codexProviderModelId(modelId));
   if (overlayUnavailableReason(modelId) !== undefined) return false;
   const overlay = overlayModel(modelId);
   return (

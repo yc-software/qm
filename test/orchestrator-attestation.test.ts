@@ -544,7 +544,10 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
   assert.match(adminPrompt.reply ?? "", /System administration is not limited to the admin dashboard/);
   assert.match(adminPrompt.reply ?? "", /including resources owned by other users/);
   assert.match(adminPrompt.reply ?? "", /Ordinary resource-owner restrictions do not by themselves prohibit/);
-  assert.match(adminPrompt.reply ?? "", /admin grant changes and impersonation are portal-only/);
+  assert.match(
+    adminPrompt.reply ?? "",
+    /role changes wait on the admin's approval card, and impersonation is portal-only/,
+  );
   assert.doesNotMatch(
     adminPrompt.reply ?? "",
     /private-content reads work only from a DM|bulk configuration imports require/,
@@ -736,4 +739,29 @@ test("admin reach rides turns with person authority and an all-internal audience
       ["admin-alice"],
     );
   }
+});
+
+test("a connector call carries the id of the message the turn answers, unchanged by mid-turn messages", async () => {
+  const sent: (string | undefined)[] = [];
+  const mock = createMockAgent();
+  const runTurn: Agent["runTurn"] = async (input) => {
+    const call = () => input.tools.callMcpTool("records", { operation: "invoke", tool: "find-record", arguments: {} });
+    await call();
+    if (sent.length === 1) {
+      await input.prepareSteer?.(
+        "and another",
+        dm("and another", { origin: { kind: "human", id: "000000000000000b" } }),
+      );
+      await call();
+    }
+    return mock.runTurn(input);
+  };
+  const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-")) });
+  config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
+  const built = buildApp(config, { agent: { ...mock, runTurn } });
+  built.mcpToolService.call = async (_n, _a, _p, _ap, _au, turn) => (sent.push(turn?.messageId), "found");
+  const first = dm("first", { origin: { kind: "direct", id: "000000000000000a" } });
+  for (const request of [first, dm("scheduled", { origin: { kind: "automation" } })])
+    assert.equal((await built.app.turn(request)).status, "ok");
+  assert.deepEqual(sent, ["000000000000000a", "000000000000000a", undefined]);
 });

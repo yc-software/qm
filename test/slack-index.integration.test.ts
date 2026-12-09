@@ -238,6 +238,7 @@ class FakeCore implements SlackCoreClient {
   invitedExternal = () => false;
   readonly turns: any[] = [];
   readonly ingests: any[][] = [];
+  readonly remembered: any[][] = [];
   readonly directories: any[] = [];
   readonly ackPicks: Array<{ text: string; candidates: readonly string[] }> = [];
   externalParticipants = false;
@@ -293,6 +294,9 @@ class FakeCore implements SlackCoreClient {
   async ingestSurfaceEvents(events: any[]): Promise<void> {
     this.ingests.push(events);
   }
+  async rememberSurfaceHistory(events: any[]): Promise<void> {
+    this.remembered.push(events);
+  }
   async submitTurn(body: any): Promise<TurnResult> {
     this.turns.push(body);
     if (this.submitError) throw this.submitError;
@@ -333,7 +337,9 @@ class FakeCore implements SlackCoreClient {
     this.directories.push(body);
     return true;
   }
-  async registerGroupRoster(): Promise<void> {}
+  async registerGroupRoster(): Promise<boolean> {
+    return true;
+  }
   holdDirectorySync<T>(_team: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null> {
     return fn(new Promise<void>(() => {}));
   }
@@ -353,11 +359,16 @@ class FakeCore implements SlackCoreClient {
     return [];
   }
   contextSubscriptions = 0;
-  onContextRequest(): () => void {
+  contextListener?: (r: any) => void;
+  readonly fulfilled = new Map<string, any>();
+  onContextRequest(listener: (r: any) => void): () => void {
     this.contextSubscriptions++;
+    this.contextListener = listener;
     return () => {};
   }
-  async fulfillContextRequest(): Promise<void> {}
+  async fulfillContextRequest(id: string, outcome: any): Promise<void> {
+    this.fulfilled.set(id, outcome);
+  }
 }
 
 const internalUser = (id: string, name: string) => ({
@@ -388,6 +399,8 @@ async function fixture(
     allowFrom?: string[];
     denyMessage?: string;
     coreSingleton?: boolean;
+    personaApp?: string;
+    externalAccess?: import("../src/slack/external-access.ts").ExternalSlackAccess;
   } = {},
 ) {
   const core = new FakeCore();
@@ -401,7 +414,11 @@ async function fixture(
         ...(options.allowFrom ? { allowFrom: options.allowFrom } : {}),
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
-        ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
+        ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
+        ...(options.webUiPublicUrl
+          ? { webUiPublicUrl: options.webUiPublicUrl, chatWebUrl: options.webUiPublicUrl }
+          : {}),
+        ...(options.personaApp ? { accountId: `persona:${options.personaApp}`, personaId: options.personaApp } : {}),
       },
       core,
       TENANT,
@@ -653,6 +670,8 @@ test("a DM becomes one scoped live turn and one Slack reply", async () => {
   }
 });
 
+const ADA_ICON = { kind: "emoji" as const, value: "🎨" };
+
 test("a DM reply wearing a persona posts under its name and icon", async () => {
   const f = await fixture();
   try {
@@ -670,6 +689,23 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
         elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
       });
     }
+  } finally {
+    await f.stop();
+  }
+});
+
+test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
+  const f = await fixture({ personaApp: "p1", webUiPublicUrl: "https://claw.example.dev" });
+  try {
+    f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada", icon: ADA_ICON } };
+    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
+    const [reply] = f.client.posts;
+    assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
+    f.core.headerPinScopes.add("channel:C1");
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.1" }, "Ev-ada-join");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(f.client.posts.length, 1);
+    assert.equal(f.client.pinnedByChannel.get("C1"), undefined);
   } finally {
     await f.stop();
   }
@@ -922,7 +958,7 @@ test("joining a channel posts the welcome and a pinned header naming the model a
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(
       f.client.pinnedByChannel.get("C1")?.map((m) => m.text),
-      ["Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>"],
+      ["Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>"],
     );
     assert.deepEqual(f.client.topics, [], "a channel's topic stays the members' own scratch space");
   } finally {
@@ -951,7 +987,7 @@ test("flipping the toggle on creates the pinned header; flipping it off removes 
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(
       f.client.pinnedByChannel.get("C1")?.map((m) => m.text),
-      ["Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>"],
+      ["Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>"],
       "toggle-on posts and pins the header",
     );
     f.core.headerPinScopes.delete("channel:C1");
@@ -987,7 +1023,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
       {
         ts: "50.0",
         user: "UBOT",
-        text: "Using Claude Sonnet 5 here. <https://claw.example.dev/projects/channel/C1|More settings>",
+        text: "Using Claude Sonnet 5 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>",
       },
     ]);
     for (const listener of f.core.modelChangeListeners) withTenant(TENANT, () => listener("channel:C1"));
@@ -998,7 +1034,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
         {
           channel: "C1",
           ts: "50.0",
-          text: "Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>",
+          text: "Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>",
         },
       ],
     );
@@ -1313,8 +1349,8 @@ test("an unaddressed top-level channel message is mirrored but never becomes a t
   }
 });
 
-test("a group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
-  const f = await fixture();
+test("a persona app's group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
+  const f = await fixture({ personaApp: "p1" });
   try {
     f.client.channelsById.set("G1", { id: "G1", name: "", is_member: true, is_private: true, is_mpim: true });
     f.client.membersByChannel.set("G1", ["U1", "U2", "UBOT"]);
@@ -1338,6 +1374,8 @@ test("a group-DM thread-follow runs unprompted yet attests its author's liveness
     );
     assert.equal(f.core.turns[0].conversation.kind, "group");
     assert.equal(f.core.turns[0].conversation.threadRef, "grp:G1:300.1");
+    const m300 = f.core.ingests.flat().filter((e: any) => e.ts === "300.3");
+    assert.ok(m300.length >= 2 && m300.every((e: any) => !e.handled && e.ambientClaimed));
   } finally {
     await f.stop();
   }
@@ -1873,4 +1911,109 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
   } finally {
     await f.stop();
   }
+});
+
+test("bot join, thread stake, surface-context, and externalAccess gate external and guest rooms", async (t) => {
+  const ask = async (f: Awaited<ReturnType<typeof fixture>>, id: string, query: Record<string, unknown>) => {
+    f.core.contextListener!({ id, source: "slack", createdAt: Date.now(), status: "pending", query });
+    await waitFor(() => f.core.fulfilled.has(id));
+    return f.core.fulfilled.get(id);
+  };
+  const setup = async (opts?: Parameters<typeof fixture>[0]) => {
+    const f = await fixture(opts);
+    t.after(() => f.stop());
+    f.client.usersById.set("UG1", { id: "UG1", team_id: "T1", is_ultra_restricted: true, name: "g1" });
+    f.client.usersById.set("UG2", { id: "UG2", team_id: "T1", is_restricted: true, name: "g2" });
+    for (const [id, g] of Object.entries({ CG1: "UG1", CG2: "UG2" })) {
+      f.client.channelsById.set(id, { id, name: id, is_member: true, is_private: false });
+      f.client.membersByChannel.set(id, ["U1", g, "UBOT"]);
+    }
+    const msg = { ts: "1.0", user: "U1", text: "secret", files: [{ id: "F1", name: "a.txt" }] };
+    for (const ch of ["C1", "CX", "CG1", "CG2"]) f.client.messagesByChannel.set(ch, [msg]);
+    return f;
+  };
+  const f = await setup();
+  for (const ch of ["CX", "CG1", "CG2"])
+    await f.app.emitEvent("member_joined_channel", { channel: ch, user: "UBOT", event_ts: ch });
+  const del = (ch: string, ct: string, dts: string, ts: string) =>
+    f.app.emitMessage({ channel: ch, channel_type: ct, subtype: "message_deleted", deleted_ts: dts, ts });
+  await f.app.emitMessage({
+    channel: "CG1",
+    channel_type: "channel",
+    user: "U1",
+    text: "r",
+    ts: "2.0",
+    thread_ts: "1.0",
+  });
+  await del("CG1", "channel", "1.0", "2.1");
+  await f.app.emitMessage({
+    channel: "CX",
+    channel_type: "channel",
+    subtype: "message_changed",
+    ts: "2.2",
+    message: { subtype: "tombstone", ts: "1.0" },
+  });
+  const qs = [
+    { channelId: "CG1" },
+    { channelId: "CG2", file: { ts: "1.0" } },
+    { channelId: "CG1", fileIds: ["F1"] },
+    { conversationTarget: "CG1:1.0" },
+  ];
+  for (const [i, q] of qs.entries()) assert.match((await ask(f, `g${i}`, q)).error, /external participants or guests/);
+  assert.deepEqual([f.core.remembered, f.core.ingests], [[], []]);
+  f.client.membershipFailures.add("C1");
+  assert.match((await ask(f, "err", { channelId: "C1" })).error, /missing conversations:read/);
+  f.client.membershipFailures.delete("C1");
+  const beforeC1 = f.client.membershipListings.get("C1") ?? 0;
+  assert.equal((await ask(f, "ok", { channelId: "C1" })).result.messages.length, 1);
+  assert.equal((f.client.membershipListings.get("C1") ?? 0) - beforeC1, 1);
+  const mpim = (id: string, extra?: object) => ({
+    id,
+    name: "",
+    is_member: true,
+    is_private: true,
+    is_mpim: true,
+    ...extra,
+  });
+  f.client.channelsById.set("GM2", mpim("GM2", { is_ext_shared: true }));
+  f.client.membersByChannel.set("GM2", ["U1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM2", channel_type: "mpim", user: "U1", text: "ext-mpim", ts: "2.9" });
+  await del("GM2", "mpim", "2.9", "2.91");
+  assert.equal(f.core.ingests.length, 0);
+  assert.match((await ask(f, "gm2-ext", { conversationTarget: "GM2" })).error, /external participants or guests/);
+  f.client.channelsById.set("GM1", mpim("GM1"));
+  f.client.membersByChannel.set("GM1", ["U1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "warm", ts: "3.0" });
+  const ingestsAfterWarm = f.core.ingests.length;
+  (f.core as any).readSurfaceMessages = async (c: string, o?: { at?: string }) =>
+    f.core.ingests.flat().filter((e: any) => e.container === c && (!o?.at || e.ts === o.at));
+  f.client.membersByChannel.set("GM1", ["U1", "UG1", "UBOT"]);
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", subtype: "group_join", ts: "3.1" });
+  await f.app.emitMessage({ channel: "GM1", channel_type: "mpim", user: "U1", text: "after-guest", ts: "3.2" });
+  assert.equal(f.core.ingests.length, ingestsAfterWarm);
+  f.client.membershipFailures.add("GM1");
+  await del("GM1", "mpim", "3.0", "3.3");
+  assert.ok(f.core.ingests.flat().some((e: any) => e.container === "GM1" && e.ts === "3.0" && e.deleted));
+  await f.stop();
+  const on = await setup({ externalParticipants: true });
+  assert.match((await ask(on, "ext", { channelId: "CX" })).error, /externally shared/);
+  assert.equal((await ask(on, "guest", { channelId: "CG1" })).result.messages.length, 1);
+  await on.stop();
+  const extCfg = { companyDomains: ["a.co"], companyTeamIds: ["T1"], serviceCredentials: [] };
+  const ext = await setup({ externalAccess: extCfg });
+  assert.equal(ext.core.contextSubscriptions, 1);
+  assert.deepEqual((await ask(ext, "sync", { syncDirectory: true })).result, { messages: [] });
+  for (const [i, q] of [
+    { openGroup: { participants: ["U1", "U2"] } },
+    { searchAll: "hi" },
+    { channelId: "C1" },
+    { conversationTarget: "D1" },
+    { conversationTarget: "D1", file: { ts: "1.0" } },
+    { conversationTarget: "D1", fileIds: ["F1"] },
+  ].entries())
+    assert.match((await ask(ext, `e${i}`, q)).error, /external Slack accounts/);
+  await ext.app.emitEvent("member_joined_channel", { channel: "C1", user: "UBOT", event_ts: "je" });
+  const hi = { channel: "C1", channel_type: "channel", user: "U1", text: "<@UBOT> hi", ts: "2.0" };
+  await ext.app.emitEvent("app_mention", hi);
+  assert.deepEqual([ext.core.remembered, ext.core.ingests], [[], []]);
 });

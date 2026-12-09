@@ -67,3 +67,19 @@ test("a migration whose ROLLBACK fails keeps its error and discards the connecti
   assert.ok(released[0] instanceof Error);
   assert.equal((released[0] as Error).message, "connection lost");
 });
+
+test("a migration whose advisory unlock fails discards the connection", async () => {
+  const released: unknown[] = [];
+  const client = {
+    query: async (sql: string) => {
+      if (sql.includes("pg_advisory_unlock")) throw new Error("unlock lost");
+      if (sql.includes("pg_has_role")) return { rows: [{ owns: true }], rowCount: 1 };
+      return { rows: sql.includes("pg_try_advisory_lock") ? [{ locked: true }] : [], rowCount: 0 };
+    },
+    release: (value?: unknown) => released.push(value),
+  };
+  await applyPgMigrations({ connect: async () => client } as unknown as Pool, [
+    definePgMigration({ id: "test/unlock/0001", statements: ["SELECT 1"] }),
+  ]);
+  assert.ok(released[0] instanceof Error && released[0].message === "unlock lost");
+});

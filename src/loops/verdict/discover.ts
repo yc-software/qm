@@ -5,7 +5,9 @@ import { slackConversationRef } from "../sources/slack.ts";
 import type { SourceClients } from "./fetch.ts";
 
 const SCAN_OVERLAP_MS = 30 * 60 * 1000;
-const FIRST_SCAN_MS = 3 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FIRST_SCAN_MS = 3 * DAY_MS;
+const SEARCH_DATE_SLACK_MS = 2 * DAY_MS;
 const SLACK_SEARCH_COUNT = 100;
 const GMAIL_PAGE = 100;
 
@@ -30,7 +32,7 @@ export function createDiscoverer(clients: SourceClients): Discoverer {
     const token = await clients.slackToken(loop.owner);
     if (!token) return [];
     const identity = await clients.slackIdentity(loop.owner, token);
-    const after = new Date(since).toISOString().slice(0, 10);
+    const after = new Date(since - SEARCH_DATE_SLACK_MS).toISOString().slice(0, 10);
     const found = new Map<string, IngestEntryInput>();
     for (const query of [`with:me -from:me after:${after}`, `<@${identity.userId}> after:${after}`]) {
       for (let page = 1; ; page++) {

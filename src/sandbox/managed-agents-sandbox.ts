@@ -5,7 +5,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { commandScript, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -21,7 +21,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { hasParentPathSegment, visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
@@ -468,13 +468,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         ({ coldStart } = await ensureSession(scope, name, provOpts?.onStatus));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress
-        ? forceThroughProxyEnv(`http://127.0.0.1:${EGRESS_FORWARD_PORT}`, provOpts!.egressToken!, turnEnv)
-        : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl && `http://127.0.0.1:${EGRESS_FORWARD_PORT}`, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
@@ -487,7 +481,11 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       try {
         const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(HOME_DIR, opts.credentialPaths ?? [])}`;
         const forward = opts.egressProxyUrl ? ` && ${egressForwardInstallScript(opts.egressProxyUrl)}` : "";
-        const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}${forward}`, 60);
+        const prep = await execRaw(
+          name,
+          `mkdir -p ${shq(workspaceDir)}${credLinks}${forward}${LINK_DEV_FD_IF_MISSING}`,
+          60,
+        );
         if (prep.code !== 0)
           throw new Error(`do-managed-agents provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
 
@@ -505,26 +503,14 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
 
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execNetworked(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = (): void => {
-        execRaw(handle.id, killScript(killUid), 15).catch(
-          swallowAs("managed-agents-sandbox: kill in-flight exec", undefined),
-        );
-      };
-      signal.throwIfAborted();
-      const onAbort = (): void => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        return await execNetworked(handle.id, killableScript(script, killUid), timeoutSec);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      const script = commandScript(handle, command);
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execNetworked(handle.id, s, timeoutSec),
+        (s) => execRaw(handle.id, s, 15),
+        "managed-agents-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

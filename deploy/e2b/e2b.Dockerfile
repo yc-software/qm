@@ -1,4 +1,4 @@
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -7,6 +7,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client gnupg less vim-tiny \
   && rm -rf /var/lib/apt/lists/* \
   && node --version && npm --version
+
+ARG PG_MAJOR=16
+ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/trusted.gpg.d/apt.postgresql.org.asc \
+  && echo "${PGDG_KEY_SHA256}  /etc/apt/trusted.gpg.d/apt.postgresql.org.asc" | sha256sum -c - \
+  && echo "deb https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+  && apt-get update && apt-get install -y --no-install-recommends \
+    sudo postgresql-${PG_MAJOR} postgresql-${PG_MAJOR}-pgvector \
+  && rm -rf /var/lib/apt/lists/* \
+  && cd /etc/postgresql/${PG_MAJOR}/main \
+  && echo 'local all all trust' > pg_hba.conf \
+  && echo 'host all all 127.0.0.1/32 trust' >> pg_hba.conf \
+  && echo 'host all all ::1/128 trust' >> pg_hba.conf \
+  && echo 'fsync = off' > conf.d/agent.conf \
+  && echo 'synchronous_commit = off' >> conf.d/agent.conf \
+  && echo 'full_page_writes = off' >> conf.d/agent.conf \
+  && pg_ctlcluster ${PG_MAJOR} main start \
+  && su postgres -c 'createuser --superuser user && createdb --owner user user' \
+  && pg_ctlcluster ${PG_MAJOR} main stop
 
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code \
       @anthropic-ai/claude-code@2.1.210 \
@@ -44,3 +63,14 @@ RUN id -u user >/dev/null 2>&1 || useradd --create-home --user-group --shell /bi
 RUN chown -R user:user /opt/agent-venv \
   && mkdir -p /home/user/workspace /home/user/.config /home/user/.cache /home/user/.local/bin \
   && chown -R user:user /home/user
+
+RUN echo 'Defaults env_keep += "HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"' > /etc/sudoers.d/agent \
+  && echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' >> /etc/sudoers.d/agent \
+  && chmod 0440 /etc/sudoers.d/agent \
+  && visudo -c
+
+ARG PLAYWRIGHT_VERSION=1.65.2
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
+  && rm -rf /var/lib/apt/lists/* /root/.npm \
+  && chown -R user:user /opt/ms-playwright \
+  && ln -s /opt/ms-playwright /home/user/.cache/ms-playwright

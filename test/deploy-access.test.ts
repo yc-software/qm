@@ -154,7 +154,7 @@ companyTest("approve is audited and idempotent, preserves manage access, and res
   await f.decide();
   assert.deepEqual(await f.grants(), [{ scope: person(requester), permission: "write" }]);
   assert.equal((await f.notices()).length, 2);
-  await f.app.moveArtifactHome("deploy", f.d.id, person(requester), owner);
+  await f.app.moveArtifactHome(tenant, "deploy", f.d.id, person(requester), owner);
   await assert.rejects(f.decide(), /owner/);
   await assert.rejects(f.decide(owner, false), /owner/);
 });
@@ -197,7 +197,13 @@ test("direct share paths notify only after successful grants; org, self and revo
   await f.share("read", scopeId("org", "acme"));
   const control = createControlService(f.app);
   const cap = (actorId: string) =>
-    ({ actorId, scopeId: person(actorId), internalAudience: true, personAuthority: true }) as CapabilityClaims;
+    ({
+      actorId,
+      scopeId: person(actorId),
+      audienceScopeId: person(actorId),
+      internalAudience: true,
+      personAuthority: true,
+    }) as CapabilityClaims;
   const request = { type: "deploy" as const, id: f.d.id, scope: person(requester) };
   const approved = async () => true;
   assert.equal((await control.shareArtifact(request, cap(requester), approved)).ok, false);
@@ -230,6 +236,7 @@ companyTest("notify:false grants access on every direct share path without a DM 
   const cap = {
     actorId: owner,
     scopeId: person(owner),
+    audienceScopeId: person(owner),
     internalAudience: true,
     personAuthority: true,
   } as CapabilityClaims;
@@ -311,7 +318,7 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
 test("shared-home members can approve and decline, outsiders cannot", async (t) => {
   const f = await fixture(t);
   await f.directory.upsertGroup("G1", [owner, "carol@example.com"], "slack");
-  await f.app.moveArtifactHome("deploy", f.d.id, scopeId("group", "G1"), owner);
+  await f.app.moveArtifactHome(tenant, "deploy", f.d.id, scopeId("group", "G1"), owner);
   assert.match(await f.decide("carol@example.com", false), /^Declined\./);
   assert.match(await f.decide("carol@example.com"), /^Approved\./);
   await assert.rejects(f.decide(requester, false), /owner/);

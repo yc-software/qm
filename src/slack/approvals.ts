@@ -2,7 +2,7 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { samePerson } from "../directory/person.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
-import { turnFailureText } from "../surfaces/turn-flow.ts";
+import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
 import {
@@ -36,6 +36,8 @@ import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
+
+const RESULTS_RETURN = "Results will return to the original conversation.";
 
 interface ActionArgs {
   ack: () => Promise<void>;
@@ -73,12 +75,13 @@ export interface Approvals {
 }
 
 export function createApprovals(deps: {
+  personaId?: string;
   externalAccess?: boolean;
   core: SlackCoreClient;
   flow: TurnFlow;
   directory: Directory;
   threads: ReturnType<typeof createThreadTracker>;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
 }): Approvals {
   const { core, flow, directory, threads } = deps;
 
@@ -152,7 +155,8 @@ export function createApprovals(deps: {
       threadOnly: ctx.threadOnly,
       unfurlLinks: false,
       persona,
-      webUiPublicUrl: deps.webUiPublicUrl,
+      appPersonaId: deps.personaId,
+      chatWebUrl: deps.chatWebUrl,
     });
     for (const batch of batchPostMessageArgs(args)) {
       await client.chat.postMessage(batch);
@@ -294,10 +298,11 @@ export function createApprovals(deps: {
     };
 
     const delegated = isSubagentThreadRef(ctx.turn.conversation.threadRef);
-    const deliversElsewhere = Boolean(automationDestination(ctx.turn));
+    const automated = Boolean(automationDestination(ctx.turn));
+    const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const cardChannel = ctx.approvalChannel;
     const cardIsRemote = cardChannel !== ctx.channel;
-    const decided: ApprovalDecisionRecord = { decision: selected, by: clickerId, at: Date.now(), state: "done" };
+    const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
     const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
     const updateCard = (card: { text: string; blocks: Array<Record<string, unknown>> }) =>
       updateSlackMessage(client, cardChannel, messageTs, card.text, card.blocks);
@@ -307,7 +312,7 @@ export function createApprovals(deps: {
     try {
       const approver = await directory.classifyActor(client, clickerId);
       const onQueued =
-        messageTs && !cardIsRemote && !delegated && !deliversElsewhere
+        messageTs && !cardIsRemote && !delegated && !deliversElsewhere && !ctx.turn.surfaceTools
           ? (runId: string): void => {
               void core
                 .reportRunEditRef(runId, messageTs)
@@ -369,7 +374,7 @@ export function createApprovals(deps: {
           decisionCard([
             result.status === "failed" || result.status === "refused"
               ? `The delegated task could not continue: ${result.reason ?? "execution failed"}`
-              : "Results will return to the original conversation.",
+              : RESULTS_RETURN,
           ]),
         );
         return;
@@ -377,7 +382,9 @@ export function createApprovals(deps: {
 
       if (result.status === "ok") {
         if (deliversElsewhere) {
-          await updateCard(decisionCard(["Results will be delivered to the destination."]));
+          await updateCard(
+            decisionCard([automated ? "Results will be delivered to the destination." : RESULTS_RETURN]),
+          );
           return;
         }
         if (ctx.threadOnly && ctx.replyThreadTs) threads.mark(ctx.channel, ctx.replyThreadTs, true);

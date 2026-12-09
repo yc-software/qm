@@ -15,9 +15,9 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppView,
 } from "../src/app-view.ts";
+import { friendlyPrincipal } from "../src/scope-labels.ts";
 
 const BLAIR = {
   user: "blair@example.com",
@@ -46,6 +46,7 @@ test("app labels prefer friendly metadata and retain durable fallbacks", () => {
   assert.equal(appSlug(publishedApp({ name: undefined, id: "stable-id" })), "stable-id");
   assert.equal(friendlyPrincipal("blair.reeves@example.com"), "Blair Reeves");
   assert.equal(friendlyPrincipal("oidc:5f2a:NzkzOTE"), "Unknown person");
+  assert.equal(friendlyPrincipal("9a4cc3d9-d316-43c8-a524-0282ec0aff08"), "Unknown person");
 });
 
 test("app context prefers its creation scope and filtering accepts either creation or ownership", () => {
@@ -236,6 +237,23 @@ test("sorting supports newest, name, and status without changing the filtered se
   assert.deepEqual(
     filterApps(publishedApps, { ...options, sort: "status" }).map((d) => d.id),
     ["a", "z"],
+  );
+});
+
+test("pinned apps sort first, in pin order, ahead of any other sort", () => {
+  const publishedApps = [
+    publishedApp({ id: "new", displayName: "Newest", versions: [{ version: 1, createdAt: 300 }] }),
+    publishedApp({ id: "mid", displayName: "Middle", versions: [{ version: 1, createdAt: 200 }] }),
+    publishedApp({ id: "old", displayName: "Oldest", versions: [{ version: 1, createdAt: 100 }] }),
+  ];
+  const options = { tab: "yours" as const, scope: null, query: "", viewer: BLAIR, pinned: ["old", "mid", "gone"] };
+  assert.deepEqual(
+    filterApps(publishedApps, { ...options, sort: "newest" }).map((d) => d.id),
+    ["old", "mid", "new"],
+  );
+  assert.deepEqual(
+    filterApps(publishedApps, { ...options, query: "e", pinned: ["mid"] }).map((d) => d.id),
+    ["mid", "new", "old"],
   );
 });
 

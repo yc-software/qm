@@ -10,6 +10,8 @@ SET LOCAL row_security = off;
 
 CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA public;
 
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+
 CREATE TYPE public.item_kind AS ENUM (
     'UserMessage',
     'SteeringMessage',
@@ -64,15 +66,31 @@ CREATE FUNCTION public.claim_activity_seeds_configs_tenants() RETURNS TABLE(tena
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'activity_seeds_configs'::text FROM activity_seeds_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.claim_ambient_cursors() RETURNS TABLE(tenant_id uuid, id text)
+CREATE FUNCTION public.claim_apns_devices() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT tenant_id, id FROM ambient_cursors WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+    AS $$ SELECT tenant_id, id FROM apns_devices WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
 
-CREATE FUNCTION public.claim_ambient_cursors_tenants() RETURNS TABLE(tenant_id uuid, id text)
+CREATE FUNCTION public.claim_apns_devices_tenants() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'ambient_cursors'::text FROM ambient_cursors WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+    AS $$ SELECT DISTINCT tenant_id, 'apns_devices'::text FROM apns_devices WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_apns_devices_tenants_by_principalid(value text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'apns_devices'::text FROM apns_devices
+                WHERE lower(json->>'principalId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_app_pins() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM app_pins WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_app_pins_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'app_pins'::text FROM app_pins WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_approval_grant_modes() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -121,6 +139,16 @@ CREATE FUNCTION public.claim_approvals_tenants_by_sessionid(value text) RETURNS 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'approvals'::text FROM approvals
                 WHERE lower(json->>'sessionId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_auto_pilot_reviews() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM auto_pilot_reviews WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_auto_pilot_reviews_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'auto_pilot_reviews'::text FROM auto_pilot_reviews WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_available_runs(now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -342,6 +370,16 @@ CREATE FUNCTION public.claim_deployment_identity_tenants() RETURNS TABLE(tenant_
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'deployment_identity'::text FROM deployment_identity WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_deployment_thumbnails() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM deployment_thumbnails WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_deployment_thumbnails_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'deployment_thumbnails'::text FROM deployment_thumbnails WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_deployments() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -460,6 +498,16 @@ CREATE FUNCTION public.claim_fly_deploy_configs_tenants() RETURNS TABLE(tenant_i
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'fly_deploy_configs'::text FROM fly_deploy_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_held_pushes() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_held_pushes_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'held_pushes'::text FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_idempotency() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -717,6 +765,30 @@ CREATE FUNCTION public.claim_org_ambient_flag_tenants() RETURNS TABLE(tenant_id 
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'org_ambient_flag'::text FROM org_ambient_flag WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_passive_memory_tenants(p_org_id text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  SELECT t.tenant_id, 'channel_messages'::text AS id
+  FROM public.qm_serving_tenants() AS t(tenant_id)
+  CROSS JOIN LATERAL (
+    SELECT 1
+    FROM public.channel_messages cm
+    WHERE cm.tenant_id = t.tenant_id
+      AND cm.org_id = p_org_id
+      AND cm.memory_claimed = FALSE
+      AND cm.deleted = FALSE
+      AND cm.handled = FALSE
+      AND cm.self = FALSE
+      AND cm.bot = FALSE
+      AND cm.bot_id IS NULL
+      AND cm.mentions_self = FALSE
+      AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
+      AND length(btrim(cm.text)) > 0
+    LIMIT 1
+  ) AS hit;
+$$;
 
 CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -1202,6 +1274,16 @@ CREATE FUNCTION public.claim_terminal_runs(before bigint, after_finished bigint,
          AND (finished_at > $2 OR (finished_at = $2 AND id > $3))
        ORDER BY finished_at, id LIMIT $4 $_$;
 
+CREATE FUNCTION public.claim_todo_profiles() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM todo_profiles WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_todo_profiles_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'todo_profiles'::text FROM todo_profiles WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1226,6 +1308,16 @@ CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RET
     OFFSET 0
   ) AND candidate.tenant_id IN (SELECT qm_serving_tenants())
          AND candidate.claim_priority=0 AND candidate.created_at <= $1 LIMIT 1 $_$;
+
+CREATE FUNCTION public.claim_web_activity() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM web_activity WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_web_activity_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'web_activity'::text FROM web_activity WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_web_ui_state() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -1380,31 +1472,6 @@ BEGIN
   END IF;
   RETURN bound::uuid;
 END $$;
-
-CREATE FUNCTION public.qm_external_org_account_check() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$
-  DECLARE bound uuid;
-  BEGIN
-    IF TG_TABLE_NAME = 'tenants' THEN
-      bound := NEW.id;
-    ELSE
-      bound := NEW.tenant;
-    END IF;
-    IF qm_external_org_account_differs(bound) THEN
-      RAISE EXCEPTION 'tenant % partnerChatAccount differs from its external organization id', bound USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NULL;
-  END $$;
-
-CREATE FUNCTION public.qm_external_org_account_differs(tenant uuid) RETURNS boolean
-    LANGUAGE sql STABLE
-    SET search_path TO 'public', 'pg_temp'
-    AS $_$
-  SELECT EXISTS (SELECT 1 FROM tenants t JOIN tenant_external_orgs o ON o.tenant = t.id
-    WHERE t.id = $1 AND t.settings ? 'partnerChatAccount' AND t.settings->>'partnerChatAccount' IS DISTINCT FROM o.org_id)
-  $_$;
 
 CREATE FUNCTION public.qm_move_exact_personal_scopes() RETURNS TABLE(scope_table text, scope_tenant uuid, moved_rows bigint, dropped_rows bigint)
     LANGUAGE plpgsql
@@ -1616,6 +1683,14 @@ BEGIN
   DELETE FROM personal_scope_tally;
 END $_$;
 
+CREATE FUNCTION public.qm_refuse_project_write() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'Projects moved to Bots; stop the old writer and upgrade it' USING ERRCODE = '55000';
+END
+$$;
+
 CREATE FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1752,11 +1827,6 @@ CREATE FUNCTION public.qm_tenant_for_oauth_flow(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $_$ SELECT (array_agg(DISTINCT tenant_id))[1] FROM (SELECT tenant_id FROM oauth_flows WHERE id = $1) found HAVING count(DISTINCT tenant_id) = 1 $_$;
-
-CREATE FUNCTION public.qm_tenant_for_partner_chat(key text) RETURNS uuid
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $_$ SELECT id FROM tenants WHERE settings->>'partnerChatAccount' = $1 AND id IN (SELECT qm_serving_tenants()) $_$;
 
 CREATE FUNCTION public.qm_tenant_for_secret_drop(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -1938,12 +2008,6 @@ CREATE TABLE public.admin_grants (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
-CREATE TABLE public.ambient_cursors (
-    id text NOT NULL,
-    json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
-);
-
 CREATE TABLE public.ambient_judgments (
     id bigint NOT NULL,
     org_id text NOT NULL,
@@ -1970,6 +2034,12 @@ CREATE SEQUENCE public.ambient_judgments_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.ambient_judgments_id_seq OWNED BY public.ambient_judgments.id;
+
+CREATE TABLE public.apns_devices (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
 
 CREATE TABLE public.app_hosts (
     label text NOT NULL,
@@ -1998,6 +2068,12 @@ CREATE SEQUENCE public.app_page_views_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.app_page_views_id_seq OWNED BY public.app_page_views.id;
+
+CREATE TABLE public.app_pins (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
 
 CREATE TABLE public.approval_grant_modes (
     id text NOT NULL,
@@ -2047,6 +2123,12 @@ CREATE TABLE public.auth_broker_sessions (
     expires_at timestamp with time zone NOT NULL,
     absolute_expires_at timestamp with time zone NOT NULL,
     idle_seconds integer NOT NULL
+);
+
+CREATE TABLE public.auto_pilot_reviews (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
 CREATE TABLE public.aws_deploy_bodies (
@@ -2161,7 +2243,8 @@ CREATE TABLE public.channel_messages (
     surface text DEFAULT 'slack'::text NOT NULL,
     account text DEFAULT ''::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    ambient_claimed boolean DEFAULT true NOT NULL
+    ambient_claimed boolean DEFAULT true NOT NULL,
+    memory_claimed boolean DEFAULT true NOT NULL
 );
 
 CREATE TABLE public.channel_policy (
@@ -2387,6 +2470,12 @@ CREATE TABLE public.deployment_layer (
     json jsonb NOT NULL
 );
 
+CREATE TABLE public.deployment_thumbnails (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.deployments (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -2424,7 +2513,8 @@ CREATE TABLE public.directory_groups (
     group_id text NOT NULL,
     roster_known boolean DEFAULT false NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    surface text NOT NULL
+    surface text NOT NULL,
+    observed_at bigint
 );
 
 CREATE TABLE public.directory_members (
@@ -2616,6 +2706,12 @@ CREATE TABLE public.fly_peer_claims (
     json jsonb NOT NULL
 );
 
+CREATE TABLE public.held_pushes (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.idempotency (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -2666,6 +2762,7 @@ CREATE TABLE public.items (
     search tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(text, ''::text))) STORED,
     body jsonb NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    target_seq bigint,
     CONSTRAINT items_approved_kind CHECK (((approved IS NULL) OR (kind = 'ElicitationResponse'::public.item_kind))),
     CONSTRAINT items_author_check CHECK ((author <> ''::text)),
     CONSTRAINT items_author_kind CHECK (((author IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'ElicitationResponse'::public.item_kind, 'Stop'::public.item_kind, 'RuntimeChange'::public.item_kind])))),
@@ -2684,6 +2781,7 @@ CREATE TABLE public.items (
     CONSTRAINT items_seq_check CHECK ((seq >= 0)),
     CONSTRAINT items_step_check CHECK ((step >= 0)),
     CONSTRAINT items_step_kind CHECK (((step IS NULL) OR (kind = ANY (ARRAY['ToolCall'::public.item_kind, 'ToolResult'::public.item_kind, 'Reasoning'::public.item_kind, 'AgentMessage'::public.item_kind])))),
+    CONSTRAINT items_target_seq_kind CHECK (((target_seq IS NULL) OR (kind = 'Retraction'::public.item_kind))),
     CONSTRAINT items_text_check CHECK ((text <> ''::text)),
     CONSTRAINT items_text_kind CHECK (((text IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind, 'Reasoning'::public.item_kind, 'ToolResult'::public.item_kind, 'Error'::public.item_kind, 'ContextCompaction'::public.item_kind])))),
     CONSTRAINT items_through_seq_kind CHECK (((through_seq IS NULL) OR (kind = 'ContextCompaction'::public.item_kind))),
@@ -2760,6 +2858,24 @@ CREATE TABLE public.mcp_servers (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.meetings (
+    id uuid NOT NULL,
+    session_id text NOT NULL,
+    owner text NOT NULL,
+    app text,
+    timezone text NOT NULL,
+    started_at bigint NOT NULL,
+    last_seen_at bigint NOT NULL,
+    ended_at bigint,
+    calendar jsonb NOT NULL,
+    start_run_id text,
+    stop_run_id text,
+    notes jsonb DEFAULT '{}'::jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    check_in_slot integer DEFAULT 0 NOT NULL,
+    shared_at bigint
 );
 
 CREATE TABLE public.memory_facts (
@@ -2886,6 +3002,15 @@ CREATE TABLE public.personas (
     CONSTRAINT personas_name_check CHECK ((btrim(name) <> ''::text))
 );
 
+CREATE TABLE public.pinned_sessions (
+    scope_id text NOT NULL,
+    session_id text NOT NULL,
+    pinned_by text NOT NULL,
+    pinned_at timestamp with time zone DEFAULT now() NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    CONSTRAINT pinned_sessions_scope_id_check CHECK (((split_part(scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'channel'::text, 'team'::text, 'org'::text, 'group'::text, 'persona'::text])) AND (POSITION((':'::text) IN (scope_id)) > 0) AND (substr(scope_id, (POSITION((':'::text) IN (scope_id)) + 1)) <> ''::text)))
+);
+
 CREATE TABLE public.porter_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -2907,6 +3032,16 @@ CREATE TABLE public.process_sessions (
     credential_files jsonb,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_actor text
+);
+
+CREATE TABLE public.project_bot_map (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    project_id text NOT NULL,
+    bot_id text,
+    action text NOT NULL,
+    migrated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_bot_map_action_check CHECK ((action = ANY (ARRAY['create'::text, 'skip'::text]))),
+    CONSTRAINT project_bot_map_check CHECK (((action = 'skip'::text) = (bot_id IS NULL)))
 );
 
 CREATE TABLE public.projects (
@@ -2997,7 +3132,8 @@ CREATE TABLE public.run_signals (
     created_at bigint NOT NULL,
     consumed_at bigint,
     dedupe_key text,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    replay_outcome jsonb
 );
 
 CREATE SEQUENCE public.run_signals_id_seq
@@ -3195,6 +3331,7 @@ CREATE TABLE public.sessions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
+    fire_and_forget boolean DEFAULT false NOT NULL,
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -3357,6 +3494,12 @@ CREATE TABLE public.tenants (
     CONSTRAINT tenants_settings_check CHECK ((jsonb_typeof(settings) = 'object'::text))
 );
 
+CREATE TABLE public.todo_profiles (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.user_links (
     alias_id text NOT NULL,
     user_id uuid NOT NULL,
@@ -3382,6 +3525,12 @@ CREATE TABLE public.users (
     CONSTRAINT users_display_name_check CHECK (((display_name IS NULL) OR ((display_name <> ''::text) AND (char_length(display_name) <= 200)))),
     CONSTRAINT users_kind_check CHECK ((kind = ANY (ARRAY['person'::text, 'app'::text]))),
     CONSTRAINT users_source_check CHECK ((source = ANY (ARRAY['turn'::text, 'invite'::text, 'admin'::text])))
+);
+
+CREATE TABLE public.web_activity (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
 CREATE TABLE public.web_ui_state (
@@ -3452,11 +3601,11 @@ ALTER TABLE ONLY public.activity_seeds_configs
 ALTER TABLE ONLY public.admin_grants
     ADD CONSTRAINT admin_grants_pkey PRIMARY KEY (tenant_id, principal_id, scope_id, role);
 
-ALTER TABLE ONLY public.ambient_cursors
-    ADD CONSTRAINT ambient_cursors_pkey PRIMARY KEY (tenant_id, id);
-
 ALTER TABLE ONLY public.ambient_judgments
     ADD CONSTRAINT ambient_judgments_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.apns_devices
+    ADD CONSTRAINT apns_devices_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.app_hosts
     ADD CONSTRAINT app_hosts_deployment UNIQUE (tenant, deployment_id);
@@ -3466,6 +3615,9 @@ ALTER TABLE ONLY public.app_hosts
 
 ALTER TABLE ONLY public.app_page_views
     ADD CONSTRAINT app_page_views_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.app_pins
+    ADD CONSTRAINT app_pins_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.approval_grant_modes
     ADD CONSTRAINT approval_grant_modes_pkey PRIMARY KEY (tenant_id, id);
@@ -3481,6 +3633,9 @@ ALTER TABLE ONLY public.audit_log
 
 ALTER TABLE ONLY public.auth_broker_sessions
     ADD CONSTRAINT auth_broker_sessions_pkey PRIMARY KEY (token_hash);
+
+ALTER TABLE ONLY public.auto_pilot_reviews
+    ADD CONSTRAINT auto_pilot_reviews_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.aws_deploy_bodies
     ADD CONSTRAINT aws_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -3584,6 +3739,9 @@ ALTER TABLE ONLY public.deployment_identity
 ALTER TABLE ONLY public.deployment_layer
     ADD CONSTRAINT deployment_layer_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.deployment_thumbnails
+    ADD CONSTRAINT deployment_thumbnails_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.deployments
     ADD CONSTRAINT deployments_pkey PRIMARY KEY (tenant_id, id);
 
@@ -3659,6 +3817,9 @@ ALTER TABLE ONLY public.fly_deploy_ports
 ALTER TABLE ONLY public.fly_peer_claims
     ADD CONSTRAINT fly_peer_claims_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_pkey PRIMARY KEY (tenant_id, id);
 
@@ -3707,6 +3868,12 @@ ALTER TABLE ONLY public.loops
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_pkey PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_session_key UNIQUE (tenant_id, session_id);
+
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_pkey PRIMARY KEY (tenant_id, id);
 
@@ -3746,11 +3913,17 @@ ALTER TABLE ONLY public.persona_versions
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_pkey PRIMARY KEY (tenant_id, scope_id, session_id);
+
 ALTER TABLE ONLY public.porter_deploy_bodies
     ADD CONSTRAINT porter_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_pkey PRIMARY KEY (tenant_id, process_id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_pkey PRIMARY KEY (tenant_id, project_id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (tenant_id, id);
@@ -3920,6 +4093,9 @@ ALTER TABLE ONLY public.tenant_external_orgs
 ALTER TABLE ONLY public.tenants
     ADD CONSTRAINT tenants_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.todo_profiles
+    ADD CONSTRAINT todo_profiles_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.user_links
     ADD CONSTRAINT user_links_pkey PRIMARY KEY (tenant_id, alias_id);
 
@@ -3931,6 +4107,9 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_primary_alias_key UNIQUE (tenant_id, primary_alias);
+
+ALTER TABLE ONLY public.web_activity
+    ADD CONSTRAINT web_activity_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.web_ui_state
     ADD CONSTRAINT web_ui_state_pkey PRIMARY KEY (tenant_id, id);
@@ -3958,6 +4137,10 @@ CREATE INDEX ambient_judgments_org_created ON public.ambient_judgments USING btr
 
 CREATE INDEX ambient_judgments_org_decision ON public.ambient_judgments USING btree (org_id, decision);
 
+CREATE INDEX apns_devices_principalid_fold ON public.apns_devices USING hash (lower((json ->> 'principalId'::text)));
+
+CREATE INDEX apns_devices_principalid_unicode ON public.apns_devices USING btree (id) WHERE ((json ->> 'principalId'::text) ~ '[^\x01-\x7f]'::text);
+
 CREATE INDEX app_page_views_by_at ON public.app_page_views USING btree (at);
 
 CREATE INDEX app_page_views_by_deployment_at ON public.app_page_views USING btree (deployment_id, at DESC);
@@ -3984,11 +4167,15 @@ CREATE UNIQUE INDEX audit_log_by_idempotency_key ON public.audit_log USING btree
 
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
 
+CREATE INDEX audit_log_resource_trgm ON public.audit_log USING gin (tenant_id, resource public.gin_trgm_ops);
+
 CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btree (email);
 
 CREATE INDEX auth_broker_sessions_expiry ON public.auth_broker_sessions USING btree (expires_at);
 
 CREATE INDEX budget_spend_by_principal_at ON public.budget_spend USING btree (principal_id, at);
+
+CREATE INDEX channel_messages_bots_by_container ON public.channel_messages USING btree (org_id, container, surface, account, COALESCE(bot_id, author_id), ts) WHERE (bot AND (NOT self));
 
 CREATE INDEX channel_messages_by_container ON public.channel_messages USING btree (org_id, container, ts);
 
@@ -4001,6 +4188,10 @@ CREATE INDEX channel_messages_edited_by_container ON public.channel_messages USI
 CREATE INDEX channel_messages_live_by_container ON public.channel_messages USING btree (org_id, container) WHERE (deleted = false);
 
 CREATE INDEX channel_messages_tsv ON public.channel_messages USING gin (tsv);
+
+CREATE INDEX channel_messages_unclaimed_memory ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, ts) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
+
+CREATE INDEX channel_messages_unclaimed_memory_latest ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, GREATEST(COALESCE(edited_at, (0)::bigint), created_at) DESC) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
 
 CREATE INDEX channel_policy_history_container ON public.channel_policy_history USING btree (org_id, container, id DESC);
 
@@ -4031,6 +4222,8 @@ CREATE INDEX deployments_inbound_name ON public.deployments USING btree (((json 
 CREATE UNIQUE INDEX deployments_name_unique ON public.deployments USING btree (tenant_id, ((json ->> 'name'::text))) WHERE ((json ->> 'name'::text) IS NOT NULL);
 
 CREATE INDEX deployments_resource_search_gin ON public.deployments USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'displayName'::text), (json ->> 'name'::text), ''::text) || ' '::text) || COALESCE((json ->> 'name'::text), ''::text))));
+
+CREATE INDEX directory_channel_members_principal ON public.directory_channel_members USING btree (org_id, principal_id, channel_id);
 
 CREATE INDEX directory_channels_lower_cid ON public.directory_channels USING btree (org_id, lower(channel_id));
 
@@ -4071,6 +4264,8 @@ CREATE INDEX file_uploads_retry ON public.file_uploads USING btree (next_attempt
 CREATE INDEX idx_cron_fires_cron_fired_at ON public.cron_fires USING btree (cron_id, fired_at DESC);
 
 CREATE INDEX idx_cron_fires_thread_ref ON public.cron_fires USING btree (thread_ref);
+
+CREATE INDEX idx_deliveries_message_ts ON public.deliveries USING btree (tenant_id, message_ts) WHERE (message_ts IS NOT NULL);
 
 CREATE INDEX idx_deliveries_pending ON public.deliveries USING btree (((destination ->> 'type'::text)), created_at) WHERE (delivered_at IS NULL);
 
@@ -4120,9 +4315,13 @@ CREATE INDEX items_by_elicit ON public.items USING btree (tenant_id, session_id,
 
 CREATE INDEX items_by_external_id ON public.items USING btree (tenant_id, session_id, external_id) WHERE (external_id IS NOT NULL);
 
+CREATE INDEX items_by_target_seq ON public.items USING btree (tenant_id, session_id, target_seq) WHERE (target_seq IS NOT NULL);
+
 CREATE INDEX items_by_turn ON public.items USING btree (tenant_id, turn_id, seq) WHERE (turn_id IS NOT NULL);
 
 CREATE INDEX items_human_prompt ON public.items USING btree (tenant_id, session_id, seq DESC) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind])) AND (hidden IS DISTINCT FROM true) AND (NOT (body @> '{"overheard": true}'::jsonb)) AND (((body ->> 'speakerId'::text) IS NOT NULL) OR (body @> '{"slackReplyReceipt": true}'::jsonb) OR ((kind = 'SteeringMessage'::public.item_kind) AND (author IS NOT NULL))));
+
+CREATE INDEX items_mentions ON public.items USING btree (tenant_id, session_id, created_at) WHERE (body ? 'mentions'::text);
 
 CREATE INDEX items_message_search ON public.items USING gin (tenant_id, search) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind])) AND (variant IS DISTINCT FROM 'files_delivered'::text) AND (text IS NOT NULL));
 
@@ -4168,11 +4367,19 @@ CREATE INDEX monitors_ownerscopeid_unicode ON public.monitors USING btree (id) W
 
 CREATE INDEX oauth_flows_inbound_id ON public.oauth_flows USING btree (id);
 
+CREATE INDEX participants_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE archived;
+
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
+
+CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
 
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
+
+CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
+
+CREATE INDEX pinned_sessions_by_session ON public.pinned_sessions USING btree (tenant_id, session_id);
 
 CREATE UNIQUE INDEX run_signals_by_dedupe_key ON public.run_signals USING btree (tenant_id, dedupe_key) WHERE (dedupe_key IS NOT NULL);
 
@@ -4212,6 +4419,10 @@ CREATE INDEX sessions_conversations_by_scope_activity ON public.sessions USING b
 
 CREATE INDEX sessions_other_background_by_scope_activity ON public.sessions USING btree (scope_id, COALESCE(last_activity, created_at) DESC, id DESC) WHERE (origin <> ALL (ARRAY['conversation'::text, 'cron'::text]));
 
+CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree (tenant_id, COALESCE(last_user_activity, created_at) DESC, id DESC) WHERE ((parent_session_id IS NULL) AND (NOT ephemeral));
+
+CREATE INDEX sessions_scope_channel_name ON public.sessions USING btree (tenant_id, scope_id, channel_name);
+
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
 
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
@@ -4234,8 +4445,6 @@ CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
 
-CREATE UNIQUE INDEX tenants_partner_chat_account ON public.tenants USING btree (((settings ->> 'partnerChatAccount'::text)));
-
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
 CREATE INDEX webhooks_ownerscopeid_fold ON public.webhooks USING hash (lower((json ->> 'ownerScopeId'::text)));
@@ -4243,6 +4452,8 @@ CREATE INDEX webhooks_ownerscopeid_fold ON public.webhooks USING hash (lower((js
 CREATE INDEX webhooks_ownerscopeid_unicode ON public.webhooks USING btree (id) WHERE ((json ->> 'ownerScopeId'::text) ~ '[^\x01-\x7f]'::text);
 
 CREATE INDEX webhooks_resource_search_gin ON public.webhooks USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'action'::text), ''::text) || ' '::text) || COALESCE(((json -> 'verification'::text) ->> 'scheme'::text), ''::text))));
+
+CREATE STATISTICS public.apns_devices_principalid_stats ON (json ->> 'principalId'::text) FROM public.apns_devices;
 
 CREATE STATISTICS public.approval_grants_actorid_stats ON (json ->> 'actorId'::text) FROM public.approval_grants;
 
@@ -4296,13 +4507,11 @@ CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEM
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
+CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
+
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
 CREATE TRIGGER sessions_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF id, scope_id, origin, thread_ref, parent_session_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.invalidate_session_spend();
-
-CREATE CONSTRAINT TRIGGER tenant_external_orgs_account AFTER INSERT OR UPDATE ON public.tenant_external_orgs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.qm_external_org_account_check();
-
-CREATE CONSTRAINT TRIGGER tenants_external_org_account AFTER INSERT OR UPDATE OF settings ON public.tenants DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.qm_external_org_account_check();
 
 ALTER TABLE ONLY public.ack_emoji_picks
     ADD CONSTRAINT ack_emoji_picks_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4322,11 +4531,11 @@ ALTER TABLE ONLY public.activity_seeds_configs
 ALTER TABLE ONLY public.admin_grants
     ADD CONSTRAINT admin_grants_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.ambient_cursors
-    ADD CONSTRAINT ambient_cursors_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.ambient_judgments
     ADD CONSTRAINT ambient_judgments_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.apns_devices
+    ADD CONSTRAINT apns_devices_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.app_hosts
     ADD CONSTRAINT app_hosts_deployment_fkey FOREIGN KEY (tenant, deployment_id) REFERENCES public.deployments(tenant_id, id) ON DELETE CASCADE;
@@ -4336,6 +4545,9 @@ ALTER TABLE ONLY public.app_page_views
 
 ALTER TABLE ONLY public.app_page_views
     ADD CONSTRAINT app_page_views_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.app_pins
+    ADD CONSTRAINT app_pins_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.approval_grant_modes
     ADD CONSTRAINT approval_grant_modes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4348,6 +4560,9 @@ ALTER TABLE ONLY public.approvals
 
 ALTER TABLE ONLY public.audit_log
     ADD CONSTRAINT audit_log_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.auto_pilot_reviews
+    ADD CONSTRAINT auto_pilot_reviews_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.aws_deploy_bodies
     ADD CONSTRAINT aws_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4451,6 +4666,9 @@ ALTER TABLE ONLY public.deployment_drafts
 ALTER TABLE ONLY public.deployment_identity
     ADD CONSTRAINT deployment_identity_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.deployment_thumbnails
+    ADD CONSTRAINT deployment_thumbnails_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.deployments
     ADD CONSTRAINT deployments_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4523,6 +4741,9 @@ ALTER TABLE ONLY public.file_uploads
 ALTER TABLE ONLY public.fly_deploy_configs
     ADD CONSTRAINT fly_deploy_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -4573,6 +4794,12 @@ ALTER TABLE ONLY public.loops
 
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4628,11 +4855,20 @@ ALTER TABLE ONLY public.personas
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.porter_deploy_bodies
     ADD CONSTRAINT porter_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4787,6 +5023,9 @@ ALTER TABLE ONLY public.teams
 ALTER TABLE ONLY public.tenant_external_orgs
     ADD CONSTRAINT tenant_external_orgs_tenant_fkey FOREIGN KEY (tenant) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.todo_profiles
+    ADD CONSTRAINT todo_profiles_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.user_links
     ADD CONSTRAINT user_links_linked_by_fkey FOREIGN KEY (tenant_id, linked_by) REFERENCES public.users(tenant_id, id) ON DELETE SET NULL (linked_by);
 
@@ -4804,6 +5043,9 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.web_activity
+    ADD CONSTRAINT web_activity_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.web_ui_state
     ADD CONSTRAINT web_ui_state_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4829,13 +5071,15 @@ ALTER TABLE public.activity_seeds_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.admin_grants ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.ambient_cursors ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.ambient_judgments ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.apns_devices ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.app_hosts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.app_page_views ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.app_pins ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.approval_grant_modes ENABLE ROW LEVEL SECURITY;
 
@@ -4844,6 +5088,8 @@ ALTER TABLE public.approval_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.approvals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.auto_pilot_reviews ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.aws_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
@@ -4909,6 +5155,8 @@ ALTER TABLE public.deployment_drafts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.deployment_identity ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.deployment_thumbnails ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.deployments ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.directory_channel_members ENABLE ROW LEVEL SECURITY;
@@ -4955,6 +5203,8 @@ ALTER TABLE public.file_uploads ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.fly_deploy_configs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.held_pushes ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.idempotency ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.individual_model_auth_flag ENABLE ROW LEVEL SECURITY;
@@ -4985,6 +5235,8 @@ ALTER TABLE public.loops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.mcp_servers ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_registry ENABLE ROW LEVEL SECURITY;
@@ -5011,9 +5263,13 @@ ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.personas ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.pinned_sessions ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.porter_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.process_sessions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.project_bot_map ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
@@ -5123,11 +5379,13 @@ CREATE POLICY tenant_isolation ON public.activity_seeds_configs USING ((tenant_i
 
 CREATE POLICY tenant_isolation ON public.admin_grants USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.ambient_cursors USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.ambient_judgments USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.apns_devices USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.app_page_views USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.app_pins USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.approval_grant_modes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5136,6 +5394,8 @@ CREATE POLICY tenant_isolation ON public.approval_grants USING ((tenant_id = pub
 CREATE POLICY tenant_isolation ON public.approvals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.audit_log USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.auto_pilot_reviews USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.aws_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5201,6 +5461,8 @@ CREATE POLICY tenant_isolation ON public.deployment_drafts USING ((tenant_id = p
 
 CREATE POLICY tenant_isolation ON public.deployment_identity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.deployment_thumbnails USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.deployments USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.directory_channel_members USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5247,6 +5509,8 @@ CREATE POLICY tenant_isolation ON public.file_uploads USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.fly_deploy_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.held_pushes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.idempotency USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.individual_model_auth_flag USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5277,6 +5541,8 @@ CREATE POLICY tenant_isolation ON public.loops USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.mcp_servers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_registry USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5303,9 +5569,13 @@ CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = pu
 
 CREATE POLICY tenant_isolation ON public.personas USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.pinned_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.porter_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.process_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.project_bot_map USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5403,9 +5673,13 @@ CREATE POLICY tenant_isolation ON public.teams USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.tenants FOR SELECT USING ((id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.todo_profiles USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.web_activity USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.web_ui_state USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5417,9 +5691,13 @@ CREATE POLICY tenant_isolation ON public.webui_model_configs USING ((tenant_id =
 
 ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.todo_profiles ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.web_activity ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.web_ui_state ENABLE ROW LEVEL SECURITY;
 
@@ -5429,13 +5707,45 @@ ALTER TABLE public.webhooks ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.webui_model_configs ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON FUNCTION public.qm_external_org_account_check() FROM PUBLIC;
-
-REVOKE ALL ON FUNCTION public.qm_external_org_account_differs(tenant uuid) FROM PUBLIC;
-
 REVOKE ALL ON FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand text) FROM PUBLIC;
 
 INSERT INTO public.tenants DEFAULT VALUES;
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0001-mark-earlier-links', 'a6a108bdf7d224393a5fa175ff5416e14e22303e3d76503d8559ac96f145425f');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0002-app-pins', 'ad02acf9be149621f4205af894072d9d616fc41aa8cc3095e8984ffab784134a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0003-fire-and-forget-sessions', 'a1984bed5933b7949874a437197a897f0116d754e5d555987cd78040e072fe24');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0004-own-chats-by-user-activity', 'd5fab192c10d7cc036ee7d554fc377e71af0c02e57fd6664d9e9b7c5dd901e0b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0005-participants-pinned-or-archived', 'ca0fd49fe2102bba61255c784738e75df10c4de5860cdc7d7db774a21272d47e');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0006-deployment-thumbnails', '8e5b6c841575bf3f7af210e309d10be0e11f203e247511e8175181b1699e7a94');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0007-run-signal-replay-outcome', '5d1b2e5b746340169af76adb0189b25d40f137792580d23b016ae8f7241634ba');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0008-persona-slack-app-id-from-bot-token', '5a6e509958684fb854c920b8aae95b2f7dc8b402bee04fb1c2fc7208fd88db86');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0009-trigger-bots-by-id', 'ecc275f9d59c55a78d511bfdca34efeb0398d6aa57d53cb9d450c1a4d0cfe813');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0010-channel-bots-index', 'cb4124e6ddaae703694d10a098a21e614f0f6f0f897ef8244b2d051e58434a22');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0011-apns-devices', '67d4061b7a1df7185c13be039ff88e2bb0ba66bde0e19e7150d0a8da01d3229b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0012-directory-groups-observed-at', '1181e1e64871654c7afecf06a547141edc04f46bea9a2f9540fd1435eecdcce8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0013-directory-channel-members-principal', '4ce8ab998ed61ec8cb2db291bf7c758e5e3c389234abaf3bb072276e7121ce69');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0014-pg-trgm', '1f7309074c0c2a1a618f6d18c5c647a2d87a40c89d4617534f402646f556f508');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0015-audit-log-resource-trgm', '6813bd2df2196eb260b01661bd54ff72494188a19d29fdcdfce8b573c3882e78');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0016-drop-partner-chat-account', '5ed2e71dda1705ad3086b8a3ee1b911b58def078060520a8e2b344a14f8e8c53');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0017-web-activity', 'ff854f9f7a3accc6077391ff9fe85b7242468de4da46c61a8680917c8b33b731');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0018-delete-stale-catalog-skill-copies', 'fa24b52d9df80b1231c43e3cf2cba9ca189036a98d4709c666bd8e209c3afb7d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-meetings', '9a01256c92df0fd1e91b42926426c0f2b44065738c3000977b31a0acf9d0efb9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-message-edits', 'a5193514fa150f7420c54e7bc81595f15d94ff6ea252afd3ab585edb6e0d3233');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-held-pushes', '2aa7645feeff8ced8c7f582610bedffe4947454f6b18c88b1811ee5818bf830c');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0031-items-mentions-index', '41ffab6bbe491ca5d492374fffec64ae476edf4919337e94a2c734211ee415ba');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-channel-messages-memory-claimed', '7239e496c803c4bf9c6df78a89339bbe0c36525d9d3dc24e1c8c7e7a5d4ffd66');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');

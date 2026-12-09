@@ -29,6 +29,9 @@ final class AppModel {
   private(set) var openThread: String?
   private(set) var hasLoadedConversations = false
   private(set) var updatingConversationIDs = Set<String>()
+  var pushToken: String?
+  var notifiedConversation: Conversation?
+  private var pushAccount: String?
   var showingInitialConversationLoad: Bool {
     loading && !hasLoadedConversations && conversations.isEmpty && error == nil
   }
@@ -195,6 +198,10 @@ final class AppModel {
         return
       }
       identity = user
+      if user.permissions?.contains("push") == true, pushAccount != account {
+        pushAccount = account
+        Task { await requestPushNotifications() }
+      }
       let list = try await fetchedList
       guard self.client === client, current == client.generation, loadRevision == revision else {
         return
@@ -351,6 +358,7 @@ final class AppModel {
         row.archived = resolved.archived
         row.color = resolved.color
         row.unread = resolved.unread
+        row.mentions = resolved.mentions
       }
     }
   }
@@ -371,6 +379,7 @@ final class AppModel {
     for index in conversations.indices
     where conversations[index].unread == true && threads.contains(conversations[index].threadRef) {
       conversations[index].unread = false
+      conversations[index].mentions = nil
       ids.append(conversations[index].id)
     }
     let generation = client.generation
@@ -395,6 +404,10 @@ final class AppModel {
 
   func signOut() {
     signIn.cancel()
+    if let client, let pushToken {
+      client.sendDetached(
+        "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
+    }
     if let client, let identity {
       DraftStore.removeAccount(client.baseURL.absoluteString + identity.user)
     }
@@ -409,6 +422,7 @@ final class AppModel {
     resetPaging()
     loading = false
     cleanedAccount = nil
+    pushAccount = nil
     identity = nil
     conversations = []
     filter = .active

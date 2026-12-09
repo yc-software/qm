@@ -20,7 +20,7 @@ Run it in your own cloud, with your own models and keys.
 
 Most agents are designed like personal assistants. You can make one work for a whole
 team, but it quickly gets complex. QM is designed for teams. Everyone gets
-their own isolated workspace, and can also collaborate with the agent in channels, group messages, and projects.
+their own isolated workspace, and can also collaborate with the agent in channels, shared chats, and bots.
 
 Each person and each room has its own scoped memory, files, keychain view, permissions,
 crons, web apps, and durable sandbox.
@@ -47,7 +47,7 @@ If you're at a bigger company and are interested in a hosted version of QM, let 
 ## Features
 
 - **Personal and shared scopes.** People customize the agent to be _theirs_, and still
-  work with it collaboratively in Slack channels and projects.
+  work with it collaboratively in Slack channels, shared chats, and bots.
 - **Slack and web.** The same identity and configuration carries between Slack and the
   web app.
 - **Admin control.** Set org-level configuration, security and sharing postures. Choose which
@@ -139,10 +139,15 @@ every posture, Dangerous included.
 
 Sharing posture is independent:
 
-- **Isolated** (default) — resources stay in their scope unless explicitly shared.
+- **Isolated** — saving this posture for an organization, person or room prevents recall from that room in the person's DM. The deployment default alone does not.
 - **Open** — on an authenticated internal turn that carries a person's authority, that
-  person's opted-in personal files, artifacts, skills, and memory may be read in an opted-in
-  shared room.
+  person's opted-in personal files, artifacts, and skills may be read in an opted-in
+  shared room. Shared rooms cannot read personal memory.
+
+Ask QM in your own DM about a room you belong to. It can recall its notes from that
+room or project, and messages it saw in a Slack channel or group DM. It never searches
+another person's DM. Once QM's roster records that you left, new searches stop finding
+the room's content; earlier replies stay in the conversation.
 
 [`SECURITY.md`](./SECURITY.md) has the threat model, the operator assumptions, and the
 known limitations.
@@ -259,6 +264,7 @@ upstream source history to merge.
 - [`.env.example`](./.env.example) — every knob, documented in place
 - [`docs/swarms.md`](./docs/swarms.md) — durable agent pools, scoped messages, and blank Modal workers
 - [`docs/model-gateway.md`](./docs/model-gateway.md) — discover and route models through a gateway
+- [`docs/ollama.md`](./docs/ollama.md) — run turns on local models with Ollama
 - [`plugins/`](./plugins) — the surfaces core hosts (web UI, portal, auth broker)
 
 ## License

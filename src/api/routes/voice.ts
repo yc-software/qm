@@ -10,7 +10,17 @@ import { reportBackendError } from "../../../plugins/chassis/src/error-reporting
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
-import { createLiveVoice, dictationFormats, LIVE_MODEL, transcribe, VoiceProviderError } from "../../voice/voice.ts";
+import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
+import {
+  createLiveVoice,
+  DEFAULT_LIVE_VOICE,
+  dictationFormats,
+  LIVE_MODEL,
+  LIVE_VOICES,
+  liveVoiceName,
+  transcribe,
+  VoiceProviderError,
+} from "../../voice/voice.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -58,10 +68,12 @@ function reportVoiceError(error: unknown, code: string, aborted = false): void {
   if (!aborted) reportBackendError(error, code, detail);
 }
 
-function voiceKey(ctx: ApiCtx): string | undefined {
+export function voiceKey(ctx: ApiCtx): string | undefined {
   ctx.res.setHeader("cache-control", "no-store");
   return ctx.actor?.imp ? undefined : ctx.deps.openaiApiKey?.trim() || undefined;
 }
+
+type UploadKind = "voice" | "dictation" | "meeting";
 
 interface Caller {
   user: string;
@@ -70,8 +82,28 @@ interface Caller {
   signal: AbortSignal;
 }
 
-function providerFailure(res: ServerResponse, error: unknown, dictation: boolean): void {
+function meetingFailure(res: ServerResponse, provider: VoiceProviderError | undefined): boolean {
+  const status = provider?.status;
+  if (status === 401 || status === 403 || status === 404 || provider?.code === "insufficient_quota") {
+    sendJson(res, 403, {
+      error: "transcription_refused",
+      message: "OpenAI refused this instance's transcription requests, so the meeting cannot be transcribed.",
+    });
+    return true;
+  }
+  if (status !== undefined && REJECTED_STATUSES.has(status)) {
+    sendJson(res, 422, {
+      error: "segment_rejected",
+      message: "OpenAI rejected this part of the recording. Retrying will not help.",
+    });
+    return true;
+  }
+  return false;
+}
+
+function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind): void {
   const provider = error instanceof VoiceProviderError ? error : undefined;
+  const dictation = kind !== "voice";
   if (provider?.status === 429 && provider.code !== "insufficient_quota") {
     if (provider.retryAfterS !== undefined)
       res.setHeader("retry-after", String(Math.min(provider.retryAfterS, MAX_RETRY_AFTER_S)));
@@ -88,6 +120,7 @@ function providerFailure(res: ServerResponse, error: unknown, dictation: boolean
     (provider.code === "unsupported_format" || (provider.code === "invalid_value" && provider.param === "file"))
   )
     return sendJson(res, 400, { error: "invalid_audio", message: "OpenAI could not read this recording." });
+  if (kind === "meeting" && meetingFailure(res, provider)) return;
   if (provider?.status !== undefined && REJECTED_STATUSES.has(provider.status))
     return sendJson(res, 502, {
       error: dictation ? "dictation_rejected" : "voice_rejected",
@@ -104,7 +137,7 @@ function providerFailure(res: ServerResponse, error: unknown, dictation: boolean
 async function callProvider(
   ctx: ApiCtx,
   apiKey: string,
-  dictation: boolean,
+  kind: UploadKind,
   work: (caller: (timeoutMs: number) => Caller, clientGone: AbortSignal) => Promise<void>,
 ): Promise<void> {
   const { res } = ctx;
@@ -125,23 +158,29 @@ async function callProvider(
       controller.signal,
     );
   } catch (error) {
-    reportVoiceError(error, dictation ? "dictation_provider" : "voice_provider", controller.signal.aborted);
-    if (!controller.signal.aborted) providerFailure(res, error, dictation);
+    reportVoiceError(error, kind === "voice" ? "voice_provider" : "dictation_provider", controller.signal.aborted);
+    if (!controller.signal.aborted) providerFailure(res, error, kind);
   } finally {
     finished.abort();
     res.off("close", disconnect);
   }
 }
 
-async function dictate(ctx: ApiCtx): Promise<void> {
+export async function transcribeUpload(
+  ctx: ApiCtx,
+  apiKey: string,
+  prompt?: string,
+  kind: UploadKind = "dictation",
+): Promise<string | null | undefined> {
   const { req, res } = ctx;
-  const apiKey = voiceKey(ctx);
-  if (!apiKey)
-    return sendJson(res, 404, { error: "dictation_disabled", message: "Dictation is not enabled for this account." });
   const mimeType = req.headers["content-type"]?.split(";")[0]?.trim() ?? "";
-  if (!Object.hasOwn(dictationFormats, mimeType)) return sendJson(res, 415, { error: "unsupported_audio" });
+  if (!Object.hasOwn(dictationFormats, mimeType)) {
+    sendJson(res, 415, { error: "unsupported_audio" });
+    return undefined;
+  }
   extendBodyDeadline(req, TRANSCRIBE_TIMEOUT_MS);
-  return callProvider(ctx, apiKey, true, async (caller, clientGone) => {
+  let text: string | null | undefined;
+  await callProvider(ctx, apiKey, kind, async (caller, clientGone) => {
     let audio: { file: string; size: number };
     try {
       audio = await spool(req, clientGone);
@@ -157,23 +196,70 @@ async function dictate(ctx: ApiCtx): Promise<void> {
         message: "The server could not store the recording.",
       });
     }
-    let text: string | null = null;
     try {
-      if (audio.size) text = await transcribe(audio.file, audio.size, mimeType, caller(TRANSCRIBE_TIMEOUT_MS));
+      text = audio.size
+        ? await transcribe(audio.file, audio.size, mimeType, caller(TRANSCRIBE_TIMEOUT_MS), prompt)
+        : null;
     } finally {
       await rm(audio.file, { force: true }).catch((error: unknown) => reportVoiceError(error, "dictation_cleanup"));
     }
-    return text === null ? sendJson(res, 400, { error: "empty_audio" }) : sendJson(res, 200, { text });
   });
+  return text;
+}
+
+async function dictate(ctx: ApiCtx): Promise<void> {
+  const apiKey = voiceKey(ctx);
+  if (!apiKey)
+    return sendJson(ctx.res, 404, {
+      error: "dictation_disabled",
+      message: "Dictation is not enabled for this account.",
+    });
+  const text = await transcribeUpload(ctx, apiKey);
+  if (text === undefined) return;
+  return text === null ? sendJson(ctx.res, 400, { error: "empty_audio" }) : sendJson(ctx.res, 200, { text });
+}
+
+const VOICE_PREFERENCE_KEY = "live-voice";
+
+async function savedVoice(ctx: ApiCtx): Promise<string | undefined> {
+  try {
+    return liveVoiceName((await ctx.deps.uiState.get(uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY)))?.value);
+  } catch (error) {
+    reportVoiceError(error, "voice_preference");
+    return undefined;
+  }
+}
+
+async function voiceSettings(ctx: ApiCtx): Promise<void> {
+  const enabled = Boolean(voiceKey(ctx));
+  return sendJson(ctx.res, 200, {
+    enabled,
+    model: LIVE_MODEL,
+    ...(enabled ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES } : {}),
+  });
+}
+
+async function chooseVoice(ctx: ApiCtx): Promise<void> {
+  if (!voiceKey(ctx)) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  const voice = liveVoiceName((ctx.body as { voice?: unknown } | null)?.voice);
+  if (!voice) return sendJson(ctx.res, 400, { error: "invalid_voice" });
+  await storeUiState(ctx.deps.uiState, uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY), {
+    value: voice,
+    updatedAt: Date.now(),
+  });
+  return sendJson(ctx.res, 200, { voice });
 }
 
 async function liveVoice(ctx: ApiCtx): Promise<void> {
   const { req, res } = ctx;
   const apiKey = voiceKey(ctx);
   if (!apiKey) return sendJson(res, 404, { error: "voice_disabled" });
-  let offer: { sdp?: unknown } | null;
+  let offer: { sdp?: unknown; briefing?: unknown } | null;
   try {
-    offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as { sdp?: unknown } | null;
+    offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as {
+      sdp?: unknown;
+      briefing?: unknown;
+    } | null;
   } catch (error) {
     if (error instanceof PayloadTooLargeError) {
       res.setHeader("connection", "close");
@@ -184,8 +270,17 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
   const sdp = offer?.sdp;
   if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
     return sendJson(res, 400, { error: "invalid_offer" });
-  return callProvider(ctx, apiKey, false, async (caller) =>
-    sendJson(res, 201, await createLiveVoice(sdp, caller(LIVE_SESSION_TIMEOUT_MS))),
+  return callProvider(ctx, apiKey, "voice", async (caller) =>
+    sendJson(
+      res,
+      201,
+      await createLiveVoice(
+        sdp,
+        caller(LIVE_SESSION_TIMEOUT_MS),
+        typeof offer?.briefing === "string" ? offer.briefing : undefined,
+        await savedVoice(ctx),
+      ),
+    ),
   );
 }
 
@@ -216,7 +311,15 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "source",
-    handle: (ctx) => sendJson(ctx.res, 200, { enabled: Boolean(voiceKey(ctx)), model: LIVE_MODEL }),
+    handle: voiceSettings,
+  },
+  {
+    method: "PUT",
+    path: "/v1/web/voice",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: chooseVoice,
   },
   {
     method: "POST",

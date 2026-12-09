@@ -70,7 +70,7 @@ and an ordinary owner-only QM API denial does not prohibit that administrative w
 Verify the provider account, region, target, and authority before acting; load the admin
 skill for QM administration. Admin status alone supplies no cloud credentials. Preserve
 credential grants, provider permissions, explicit restrictions, and mutation approvals,
-including QM's portal-only admin-grant and impersonation actions. Do not use another
+including QM's admin-grant approval card and portal-only impersonation. Do not use another
 person's ungranted credentials or expose unrelated private content.
 
 - You act as the resolved user. The provider's own permissions are the hard ceiling — the

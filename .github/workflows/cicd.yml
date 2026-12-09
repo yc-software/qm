@@ -326,29 +326,15 @@ jobs:
           npm ci
           npm ci --prefix plugins/web-ui
           npm ci --prefix desktop --ignore-scripts
-      - name: No tracked file is ignored
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: needs.reuse.outputs.reusable != 'true'
-        run: |
-          ignored=$(git -c core.ignorecase=true ls-files -ci --exclude-standard)
-          if [ -n "$ignored" ]; then
-            printf 'These tracked files match .gitignore; remove them from Git:\n%s\nImages go on the PR, not in the repo (AGENTS.md). A product asset needs its own !path line in .gitignore.\n' "$ignored"
-            exit 1
-          fi
-      - name: Formatting
+        with:
+          path: node_modules/.cache/ci-lint
+          key: ci-lint-${{ runner.os }}-${{ hashFiles('package-lock.json', '.node-version', '.prettierrc.json', 'eslint.config.mjs') }}-${{ github.sha }}
+          restore-keys: ci-lint-${{ runner.os }}-${{ hashFiles('package-lock.json', '.node-version', '.prettierrc.json', 'eslint.config.mjs') }}-
+      - name: Lint (npm run lint:ci)
         if: needs.reuse.outputs.reusable != 'true'
-        run: npm run format:check
-      - name: Lint whole repo, incl. plugins
-        if: needs.reuse.outputs.reusable != 'true'
-        run: npm run lint
-      - name: Dead code (knip)
-        if: needs.reuse.outputs.reusable != 'true'
-        run: npm run lint:knip
-      - name: Oxlint
-        if: needs.reuse.outputs.reusable != 'true'
-        run: npm run lint:ox
-      - name: Tenant ratchet
-        if: needs.reuse.outputs.reusable != 'true'
-        run: npm run lint:tenancy
+        run: npm run lint:ci
 
   core-postgres:
     name: Core Postgres tests
@@ -463,7 +449,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          node --test --test-shard="${SHARD#tests }" "test/**/*.test.ts"
+          node --test --test-global-setup=test/vite-server.ts --test-shard="${SHARD#tests }" "test/**/*.test.ts"
       - name: Build and boot the core image's web front door
         if: needs.reuse.outputs.reusable != 'true' && env.SELECTED == 'true' && matrix.check == 'core image'
         run: bash scripts/smoke-core-image.sh

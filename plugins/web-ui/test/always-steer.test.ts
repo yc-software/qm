@@ -61,6 +61,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
     const { seedRuntimeConfig, invalidateRuntimeConfigs } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
     const { setAlwaysSteer } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const { render } = await vite.ssrLoadModule("lit");
+    const { modKey } = await vite.ssrLoadModule("/src/composer-input.ts");
     appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     const model = {
       id: "alpha",
@@ -110,6 +111,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
           resolvingApprovals: new Set(),
         },
         isStopping: () => false,
+        currentSession: () => undefined,
         hasLiveRun: () => live,
         activePendingApprovals: () => [],
         turnRuntime: () => null,
@@ -209,6 +211,20 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       setAlwaysSteer(true);
     });
 
+    await t.test("the mid-run placeholder names the preferred action and the shortcut for the other", () => {
+      const formHost = document.createElement("div");
+      document.body.append(formHost);
+      const placeholder = (): string => {
+        render(composer!.composerForm(agent), formHost);
+        return formHost.querySelector("textarea")!.placeholder;
+      };
+      assert.equal(placeholder(), `Steer the running task… (${modKey}↵ to queue)`);
+      setAlwaysSteer(false);
+      assert.equal(placeholder(), `Queue a message for after this turn… (${modKey}↵ to steer)`);
+      formHost.remove();
+      setAlwaysSteer(true);
+    });
+
     await t.test("a run that has no live handle asks core to queue", async () => {
       live = false;
       await send("fourth");
@@ -223,6 +239,39 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       assert.deepEqual(turns.at(-1), { text: "fifth", midTurn: "steer" });
       assert.deepEqual(composer!.queuedRunsFor(threadRef), [{ runId: `q${turnId}`, text: "fifth" }]);
       reset();
+    });
+
+    await t.test("linked conversations queue follow-ups and hide queued-message steering", async () => {
+      const threadRef = "partner-chat:7001:dm:88";
+      ctx.chat.state.threadRef = threadRef;
+      const linkedSession: NonNullable<ConvCtx["chat"]["state"]["forkSession"]> = {
+        id: "s",
+        threadRef,
+        scopeId: "personal:tester",
+        type: "dm",
+        surface: "partner-chat",
+        createdAt: 1,
+      };
+      ctx.chat.state.forkSession = linkedSession;
+      setAlwaysSteer(true);
+      await send("linked follow-up");
+      setAlwaysSteer(false);
+      await cmdEnter("linked keyboard follow-up");
+      assert.deepEqual(turns.slice(-2), [
+        { text: "linked follow-up", midTurn: "queue" },
+        { text: "linked keyboard follow-up", midTurn: "queue" },
+      ]);
+      assert.deepEqual(chips(), ["Queued", "Queued"]);
+      assert.equal(
+        [...host.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Steer"),
+        false,
+      );
+      const form = document.createElement("div");
+      render(composer!.composerForm(agent), form);
+      assert.equal(form.querySelector('[aria-label="Attach files"]'), null);
+      ctx.chat.state.forkSession = { ...linkedSession, parentSessionId: "linked-root" };
+      render(composer!.composerForm(agent), form);
+      assert.ok(form.querySelector('[aria-label="Attach files"]'));
     });
   } finally {
     composer?.dispose?.();

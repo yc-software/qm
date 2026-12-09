@@ -10,15 +10,18 @@ import type {
   ScopeId,
   Session,
 } from "../types.ts";
+import { slackAppOf, wornOn } from "../types.ts";
 import {
   openGroupViaSurface,
   reachEnqueue,
+  throughItsPoster,
   resolveReachTarget,
   withReact,
   withEdit,
   withDelete,
   type ReachResolution,
 } from "../reach/reach.ts";
+import type { ResolvedRoomAudience } from "../reach/room-audience.ts";
 import { type SandboxHandle } from "../sandbox/sandbox.ts";
 import type {
   SurfaceToolDeps,
@@ -37,25 +40,29 @@ import {
   type OpenStoredFile,
   type ArtifactRegistration,
 } from "../core/attachments.ts";
-import { parseBotLedger, type BotPolicy, type ChannelPolicy } from "../surface-cache/channel-policy-store.ts";
+import {
+  parseTriggerBots,
+  otherBots,
+  type ChannelPolicy,
+  type TriggerBot,
+} from "../surface-cache/channel-policy-store.ts";
 import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
-  completedSurfaceEnqueues,
-  replaceThreadSegment,
+  itemsForRun,
   stripAckPrefix,
+  surfaceEnqueues,
   turnPostKeys,
   type TurnPostKeys,
 } from "../core/orchestrator/turn-helpers.ts";
 import { replyEditNote } from "../delivery/run-result-delivery.ts";
-import { editableIn, SLACK, turnCapabilities } from "./registry.ts";
-import { webTranscript } from "./web-spine.ts";
+import { editableIn, SLACK, threadTargetIn, turnCapabilities } from "./registry.ts";
 import { sleep } from "../util/async.ts";
-import { foldPrincipalId } from "../directory/person.ts";
+import { foldPrincipalId, ownPrivateConversation } from "../directory/person.ts";
 import { mentionedUserIds } from "../slack/mrkdwn.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { Item, NewItem } from "../sessions/items.ts";
+import type { Item } from "../sessions/items.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "../core/orchestrator/types.ts";
 
 const SURFACE_READ_MAX = 200;
@@ -106,7 +113,8 @@ export interface SpineState {
   surfaceOutboundCount: number;
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
-  transcript?: NewItem[];
+  occupiedPostKeys?: Set<string>;
+  reusablePosts?: Delivery[];
 }
 
 export interface SurfaceToolsContext {
@@ -117,6 +125,8 @@ export interface SurfaceToolsContext {
   conversation: Conversation;
   session: Session;
   scopeId: ScopeId;
+  internalAudience?: boolean;
+  roomAudience?: () => Promise<ResolvedRoomAudience>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -143,22 +153,154 @@ export function surfaceToolsActive(
   return !ctx.strictReadOnly && !!ctx.input.surfaceTools && !!ctx.defaultDestination;
 }
 
+function postActionKind(destination: Destination): "react" | "edit" | "delete" | "pin" | "post" {
+  if (destination.react) return "react";
+  if (destination.edit) return "edit";
+  if (destination.delete) return "delete";
+  if (destination.pin) return "pin";
+  return "post";
+}
+
+function sameAttachments(
+  a: readonly OutgoingAttachment[] | undefined,
+  b: readonly OutgoingAttachment[] | undefined,
+): boolean {
+  const xs = a ?? [];
+  const ys = b ?? [];
+  return (
+    xs.length === ys.length &&
+    xs.every(
+      (x, i) =>
+        Boolean(x.artifactId) &&
+        x.artifactId === ys[i]!.artifactId &&
+        x.name === ys[i]!.name &&
+        x.mimetype === ys[i]!.mimetype &&
+        x.sizeBytes === ys[i]!.sizeBytes,
+    )
+  );
+}
+
+function sameReusablePost(
+  d: Delivery,
+  destination: Destination,
+  attachments: readonly OutgoingAttachment[] | undefined,
+): boolean {
+  const a = d.destination;
+  return (
+    a.type === destination.type &&
+    a.target === destination.target &&
+    a.threadTs === destination.threadTs &&
+    postActionKind(a) === postActionKind(destination) &&
+    a.react?.messageTs === destination.react?.messageTs &&
+    a.react?.emoji === destination.react?.emoji &&
+    a.edit?.messageTs === destination.edit?.messageTs &&
+    a.delete?.messageTs === destination.delete?.messageTs &&
+    a.pin?.messageTs === destination.pin?.messageTs &&
+    a.pin?.remove === destination.pin?.remove &&
+    sameAttachments(d.attachments, destination.react || destination.delete ? undefined : attachments)
+  );
+}
+
+async function enqueueSkippingFailed(ctx: {
+  destination: Destination;
+  postKeys: TurnPostKeys;
+  occupied?: Set<string>;
+  firstKey?: string;
+  firstSeq?: number;
+  enqueueAt: (idempotencyKey: string) => Promise<Delivery>;
+}): Promise<Delivery> {
+  const nextKey = (seq?: number) => {
+    let key = ctx.postKeys.key(ctx.destination, seq ?? ctx.postKeys.take());
+    while (ctx.occupied?.has(key)) key = ctx.postKeys.key(ctx.destination, ctx.postKeys.take());
+    return key;
+  };
+  let key = ctx.firstKey ?? nextKey(ctx.firstSeq);
+  let delivery = await ctx.enqueueAt(key);
+  while (delivery.failedReason) {
+    ctx.occupied?.add(key);
+    key = nextKey();
+    delivery = await ctx.enqueueAt(key);
+  }
+  return delivery;
+}
+
 export async function enqueueDirectReply(ctx: {
   deliveries: DeliveryStore;
   destination: Destination;
   text: string;
-  key: string;
+  key: string | { postKeys: TurnPostKeys; occupied?: Set<string> };
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
   retracted?: readonly string[];
 }): Promise<void> {
   const editNote = replyEditNote(ctx.retracted);
-  await reachEnqueue({
-    deliveries: ctx.deliveries,
-    destination: editNote ? { ...ctx.destination, editNote } : ctx.destination,
-    text: ctx.text,
-    idempotencyKey: ctx.key,
-    provenance: ctx.postProvenance(ctx.key),
+  const destination = editNote ? { ...ctx.destination, editNote } : ctx.destination;
+  const enqueueAt = (idempotencyKey: string) =>
+    reachEnqueue({
+      deliveries: ctx.deliveries,
+      destination,
+      text: ctx.text,
+      idempotencyKey,
+      provenance: ctx.postProvenance(idempotencyKey),
+    });
+  if (typeof ctx.key === "string") {
+    await enqueueAt(ctx.key);
+    return;
+  }
+  await enqueueSkippingFailed({
+    destination: ctx.destination,
+    postKeys: ctx.key.postKeys,
+    ...(ctx.key.occupied ? { occupied: ctx.key.occupied } : {}),
+    enqueueAt,
   });
+}
+
+async function settlePostRows(
+  deliveries: DeliveryStore,
+  posts: readonly Delivery[],
+  fallbackProvenance: (deliveryKey: string) => DeliveryProvenance,
+): Promise<boolean> {
+  const expired = posts.filter((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
+  for (const d of expired)
+    await reachEnqueue({
+      deliveries,
+      destination: d.destination,
+      text: d.text,
+      ...(d.attachments?.length ? { attachments: d.attachments } : {}),
+      idempotencyKey: d.idempotencyKey,
+      provenance: d.provenance ?? fallbackProvenance(d.idempotencyKey),
+    });
+  return (
+    expired.length > 0 || posts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
+  );
+}
+
+export async function resolveRunPosts(ctx: {
+  deliveries: DeliveryStore;
+  runPosts: readonly Delivery[];
+  turnItems: readonly Item[];
+  sinceSeq: number;
+  surfaceName: string;
+  postProvenance: (deliveryKey: string) => DeliveryProvenance;
+}): Promise<{
+  posts: Delivery[];
+  enqueues: ReturnType<typeof surfaceEnqueues>;
+  settled: boolean;
+}> {
+  const { deliveries, runPosts, turnItems, sinceSeq, surfaceName, postProvenance } = ctx;
+  const recorded = surfaceEnqueues(turnItems, sinceSeq, surfaceName);
+  const knownIds = new Set(runPosts.map((d) => d.id));
+  const extraRows = (
+    await Promise.all(
+      [...new Set([...recorded.settledIds, ...recorded.interruptedIds])]
+        .filter((id) => !knownIds.has(id))
+        .map((id) => deliveries.get(id)),
+    )
+  ).filter((d): d is Delivery => d !== null);
+  const posts = [...runPosts, ...extraRows];
+  const settled = await settlePostRows(deliveries, posts, postProvenance);
+  const failedIds = new Set(posts.filter((d) => Boolean(d.failedReason)).map((d) => d.id));
+  const enqueues = failedIds.size ? surfaceEnqueues(turnItems, sinceSeq, surfaceName, failedIds) : recorded;
+  return { posts, enqueues, settled };
 }
 
 export async function replayRecordedSurfaceAnswer(ctx: {
@@ -169,21 +311,45 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   surfaceName: string;
   turnItems: readonly Item[];
   userSeq: number;
+  pendingSince?: number;
   text: string;
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
-}): Promise<void> {
+}): Promise<"settled" | "nudge"> {
   const { deps, input, defaultDestination } = ctx;
-  const posted = completedSurfaceEnqueues(ctx.turnItems, ctx.userSeq, ctx.surfaceName);
-  if (!input.addressed || posted > 0 || !defaultDestination || !input.runId) return;
+  if (!input.runId) return "settled";
   const keys = turnPostKeys(input.runId);
-  const directKey = keys.key(defaultDestination, posted);
-  const fallbackKey = keys.key(defaultDestination, posted + 1);
-  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return;
-  const ack = (await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef)).find(
-    (d) => d.idempotencyKey === keys.ackKey,
-  )?.text;
+  const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
+    idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
+  });
+  const items = itemsForRun(ctx.turnItems, input.runId);
+  const { posts, enqueues, settled } = await resolveRunPosts({
+    deliveries: deps.deliveries,
+    runPosts: sessionDeliveries.filter((d) => keys.isFinalPostKey(d.idempotencyKey)),
+    turnItems: items,
+    sinceSeq: ctx.pendingSince ?? ctx.userSeq,
+    surfaceName: ctx.surfaceName,
+    postProvenance: ctx.postProvenance,
+  });
+  if (settled) return "settled";
+  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination) return "settled";
+  if (enqueues.succeeded > 0) return "settled";
+  const failedKeys = new Set(posts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
+  let nextSeq = enqueues.completed;
+  let directKey: string;
+  for (;;) {
+    while (failedKeys.has(keys.key(defaultDestination, nextSeq))) nextSeq += 1;
+    directKey = keys.key(defaultDestination, nextSeq);
+    const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
+    const unchecked = [directKey, fallbackKey].filter((k) => !failedKeys.has(k));
+    const found = unchecked.length ? await deps.deliveries.listByKeys(unchecked) : [];
+    if (!found.length) break;
+    if (await settlePostRows(deps.deliveries, found, ctx.postProvenance)) return "settled";
+    for (const d of found) if (d.failedReason) failedKeys.add(d.idempotencyKey);
+  }
+  if (ctx.pendingSince !== undefined) return "nudge";
+  const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
-  if (!text) return;
+  if (!text) return "settled";
   await enqueueDirectReply({
     deliveries: deps.deliveries,
     destination: defaultDestination,
@@ -191,6 +357,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     key: directKey,
     postProvenance: ctx.postProvenance,
   });
+  return "settled";
 }
 
 export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps | undefined {
@@ -212,12 +379,21 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
   } = ctx;
   if (!surfaceToolsActive(ctx) || !defaultDestination) return undefined;
   const currentDestination = defaultDestination;
-  const transcript = spine?.transcript ? webTranscript(spine, spine.transcript, deps.sessions, session.id) : undefined;
-  const inTranscript = (d: Destination) => !!transcript && d === currentDestination;
   const textOnly = (d: Destination) => turnCapabilities(deps.surfaces.get(d.type), input)?.textOnly === true;
   const editable = (d: Destination) => editableIn(deps.surfaces, d.type, input);
+  const externalAccount = Boolean(
+    currentDestination.type === SLACK && deps.externalSlackPolicies?.[currentDestination.account?.id ?? "default"],
+  );
+  const internalAudience = ctx.internalAudience === true;
+  const crossScopeReadBlocked = !internalAudience && currentDestination.audienceScopeId !== scopeId;
+  const readBlockedMessage = crossScopeReadBlocked
+    ? "reading another conversation requires an all-internal audience"
+    : undefined;
+  const surfaceContext = externalAccount || crossScopeReadBlocked ? undefined : deps.surfaceContext;
+  const surfaceCache = externalAccount || crossScopeReadBlocked ? undefined : deps.surfaceCache;
   const homeSurface = deps.surfaces.get(currentDestination.type);
-  const mirroredHome = homeSurface?.capabilities.mirrored ? homeSurface : undefined;
+  const mirroredHome =
+    !externalAccount && !crossScopeReadBlocked && homeSurface?.capabilities.mirrored ? homeSurface : undefined;
   const rateLimitRecipient =
     input.origin?.kind === "human" &&
     !isSessionTurn(input) &&
@@ -277,10 +453,10 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
         groupMember: (g, p) => deps.directory.groupMember(g, p),
         directoryMember: (p) => deps.directory.get(p),
-        ...(deps.surfaceContext
+        ...(surfaceContext
           ? {
               openGroup: (parts: readonly string[]) =>
-                openGroupViaSurface((query) => deps.surfaceContext!.pull(SLACK, query), parts),
+                openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
               registerGroup: (g: string, parts: readonly string[]) => deps.directory.upsertGroup(g, parts, SLACK),
             }
           : {}),
@@ -294,8 +470,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       { mayOpenGroup: opts?.mayOpenGroup === true },
     );
     if (!r.ok) return { ok: false, message: r.message };
-    const persona = currentDestination.persona;
-    return { ok: true, destination: persona ? { ...r.destination, persona } : r.destination };
+    const { persona } = currentDestination;
+    return {
+      ok: true,
+      destination: persona ? wornOn(r.destination, persona, slackAppOf(currentDestination)) : r.destination,
+    };
   };
   const enqueue = async (
     destination: Destination,
@@ -304,14 +483,23 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     attachments?: OutgoingAttachment[],
   ): Promise<SurfacePostResult> => {
     try {
-      const idempotencyKey = postKeys.key(destination, seq);
-      const delivery = await reachEnqueue({
-        deliveries: deps.deliveries,
+      const target = await throughItsPoster(deps.deliveries, tenant, destination);
+      const reusableIdx = spine.reusablePosts?.findIndex((d) => sameReusablePost(d, target, attachments)) ?? -1;
+      const reusable = reusableIdx >= 0 ? spine.reusablePosts!.splice(reusableIdx, 1)[0] : undefined;
+      const delivery = await enqueueSkippingFailed({
         destination,
-        text: postText,
-        ...(attachments?.length ? { attachments } : {}),
-        idempotencyKey,
-        provenance: postProvenance(idempotencyKey),
+        postKeys,
+        ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}),
+        ...(reusable ? { firstKey: reusable.idempotencyKey } : { firstSeq: seq }),
+        enqueueAt: (idempotencyKey) =>
+          reachEnqueue({
+            deliveries: deps.deliveries,
+            destination: target,
+            text: postText,
+            ...(attachments?.length ? { attachments } : {}),
+            idempotencyKey,
+            provenance: postProvenance(idempotencyKey),
+          }),
       });
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);
@@ -336,17 +524,23 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     const contextUrl = spine.turnUserEntrySeq !== undefined ? `${base}?turn=${spine.turnUserEntrySeq}` : base;
     return `<${base}|session>   <${contextUrl}|context>`;
   };
+  const channelBots = async (container: string) => {
+    if (!surfaceCache) return [];
+    return mirroredHome
+      ? surfaceCache.bots(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
+      : surfaceCache.bots(container);
+  };
   let coverageChecked = false;
   let coverageSince: string | undefined;
   const coverageForTurn = async (): Promise<string | undefined> => {
     if (coverageChecked) return coverageSince;
     coverageChecked = true;
     const container = currentDestination.target ?? conversation.channelRef ?? conversation.threadRef;
-    if (!deps.surfaceCache || !container) return coverageSince;
+    if (!surfaceCache || !container) return coverageSince;
     const st = await (
       mirroredHome
-        ? deps.surfaceCache.containerState(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
-        : deps.surfaceCache.containerState(container)
+        ? surfaceCache.containerState(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
+        : surfaceCache.containerState(container)
     ).catch(swallowAs("surface cache: container coverage", null));
     coverageSince = st?.oldestTs ? isoFromTs(st.oldestTs) || undefined : undefined;
     return coverageSince;
@@ -381,13 +575,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       const seq = postKeys.take();
       let destination = currentDestination;
       if (opts?.ts && destination.type !== "principal") {
-        const surface = deps.surfaces.get(destination.type);
-        destination = {
-          ...destination,
-          target: surface?.threadTarget
-            ? await surface.threadTarget(destination.target, opts.ts)
-            : replaceThreadSegment(destination.target, opts.ts),
-        };
+        destination = { ...destination, target: await threadTargetIn(deps.surfaces, destination, opts.ts) };
       } else if (opts?.broadcast && destination.type !== "principal" && conversation.channelRef) {
         destination = { ...destination, target: conversation.channelRef };
       }
@@ -395,8 +583,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         return { ok: false, message: "This conversation takes text messages only; nothing was sent." };
       const f = await resolveFiles(files, sandboxId);
       if (!f.ok) return { ok: false, message: f.message };
-      if (transcript)
-        return transcript.post(postText, f.attachments?.length ? postedFileMetas(f.attachments) : undefined);
       let unknownMentions: string[] | undefined;
       if (postText.includes("<@") && deliversOwnMessageTs(destination)) {
         const roster = await rosterForMentions();
@@ -468,7 +654,6 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         ...(input.participants !== undefined ? { participants: input.participants } : {}),
       });
       if (!d.ok) return { ok: false, message: d.message };
-      if (inTranscript(d.destination)) return transcript!.edit(input.ref, input.text);
       if (!editable(d.destination))
         return { ok: false, message: "I can only edit a Slack message in a channel, group DM, or this conversation." };
       return enqueue(withEdit(d.destination, input.ref), input.text, seq);
@@ -484,9 +669,10 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return enqueue(withDelete(d.destination, { messageTs: input.ref }), "", seq);
     },
     readThread: async (opts?: { limit?: number }) => {
-      if (!deps.surfaceContext) return { ok: false, message: "the surface can't be read from this turn" };
+      if (!surfaceContext)
+        return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
       if (!currentDestination.target) return { ok: false, message: "this conversation has no thread to read" };
-      const result = await deps.surfaceContext.pull(input.surface ?? "unknown", {
+      const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: currentDestination.target,
         viewer: actor.id,
         ...rateLimitRecipient,
@@ -497,10 +683,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       return { ok: true, messages: result.messages, ...(result.note ? { message: result.note } : {}) };
     },
     whatsNew: async (opts?: { since?: string }) => {
-      if (!deps.surfaceContext) return { ok: false, message: "the surface can't be read from this turn" };
+      if (!surfaceContext)
+        return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
       const dest = currentDestination;
       if (!dest.target) return { ok: false, message: "this conversation has nothing to check" };
-      const result = await deps.surfaceContext.pull(input.surface ?? "unknown", {
+      const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
         viewer: actor.id,
         ...rateLimitRecipient,
@@ -561,12 +748,26 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
             message:
               "live search runs as a person's own Slack login, so a Slack bot's turn cannot use it; search the mirror",
           };
-        if (!deps.surfaceContext?.searchLive)
-          return { ok: false, message: "live search isn't available from this turn" };
+        const liveAudience = internalAudience && ctx.roomAudience ? await ctx.roomAudience() : undefined;
+        if (!liveAudience?.internalRoom)
+          return {
+            ok: false,
+            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
+          };
+        const ownDm =
+          conversation.kind === "dm" && ownPrivateConversation(actor.id, scopeId, currentDestination.audienceScopeId);
+        const viewerSlackId = liveAudience.viewerSlackId;
+        const searchRoom =
+          liveAudience.searchRoom && (liveAudience.searchRoom.kind !== "dm" || ownDm)
+            ? liveAudience.searchRoom
+            : { kind: "public" as const };
+        if (!surfaceContext?.searchLive) return { ok: false, message: "live search isn't available from this turn" };
         if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
-        const result = await deps.surfaceContext.searchLive(input.surface ?? "unknown", {
+        const result = await surfaceContext.searchLive(input.surface ?? "unknown", {
           conversationTarget: dest.target,
           viewer: actor.id,
+          ...(viewerSlackId ? { viewerSlackId } : {}),
+          searchRoom,
           ...rateLimitRecipient,
           count: SURFACE_READ_MAX,
           searchAll: q,
@@ -596,10 +797,11 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         });
       }
       const container = dest.target ?? conversation.channelRef ?? conversation.threadRef;
-      if (deps.surfaceCache && mirroredHome && container) {
-        const hits = await deps.surfaceCache.search(q, {
+      const containerId = mirroredHome && container ? mirroredHome.containerOf(container) : "";
+      if (surfaceCache && mirroredHome && containerId) {
+        const hits = await surfaceCache.search(q, {
           surface: mirroredHome.kind,
-          container: mirroredHome.containerOf(container),
+          container: containerId,
           limit,
         });
         return withCoverage({
@@ -615,11 +817,14 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         });
       }
       if (opts?.source === "mirror") {
-        return { ok: false, message: "Stored Slack message search is unavailable; no live search was performed." };
+        return {
+          ok: false,
+          message: readBlockedMessage ?? "Stored Slack message search is unavailable; no live search was performed.",
+        };
       }
-      if (!deps.surfaceContext) return { ok: false, message: "search isn't available from this turn" };
+      if (!surfaceContext) return { ok: false, message: readBlockedMessage ?? "search isn't available from this turn" };
       if (!dest.target) return { ok: false, message: "this conversation has nothing to search" };
-      const result = await deps.surfaceContext.pull(input.surface ?? "unknown", {
+      const result = await surfaceContext.pull(input.surface ?? "unknown", {
         conversationTarget: dest.target,
         viewer: actor.id,
         ...rateLimitRecipient,
@@ -639,17 +844,22 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (!deps.channelPolicy) return { ok: false, message: "standing orders aren't available on this turn" };
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — there isn't one for a DM." };
-      const p = await deps.channelPolicy.get(conversation.channelRef);
+      const [p, seen] = await Promise.all([
+        deps.channelPolicy.get(conversation.channelRef),
+        channelBots(conversation.channelRef),
+      ]);
+      const others = otherBots(seen, p?.bots);
       return {
         ok: true,
         orders: p?.orders ?? "",
         ...(p?.bots && Object.keys(p.bots).length ? { bots: p.bots } : {}),
+        ...(others.length ? { otherBots: others } : {}),
         ...(p?.ambientEnabled !== undefined ? { ambientEnabled: p.ambientEnabled } : {}),
       };
     },
     setStandingOrder: async (
       orders: string | undefined,
-      bots?: Record<string, BotPolicy>,
+      bots?: Record<string, boolean>,
       ambientEnabled?: boolean | null,
       expectedOrders?: string,
     ) => {
@@ -657,9 +867,20 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — you can only set one from inside a channel." };
       if (input.botActor) return { ok: false, message: "a Slack bot's turn cannot change this channel's guidance" };
-      let parsedBots: Record<string, BotPolicy> | undefined;
+      let parsedBots: Record<string, TriggerBot> | undefined;
       if (bots !== undefined) {
-        const parsed = parseBotLedger(bots);
+        const [current, seen] = await Promise.all([
+          deps.channelPolicy.get(conversation.channelRef),
+          channelBots(conversation.channelRef),
+        ]);
+        const names = new Map(seen.map((b) => [b.id, b.name]));
+        const next: Record<string, TriggerBot> = Object.assign(Object.create(null), current?.bots);
+        for (const [id, on] of Object.entries(bots)) {
+          const name = next[id]?.name || names.get(id);
+          if (!on) delete next[id];
+          else next[id] = name ? { name } : {};
+        }
+        const parsed = parseTriggerBots(next);
         if ("error" in parsed) return { ok: false, message: parsed.error };
         parsedBots = parsed.bots;
       }

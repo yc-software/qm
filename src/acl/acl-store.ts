@@ -44,7 +44,7 @@ function isMembershipManaged(scopeId: ScopeId): boolean {
 }
 
 export interface AclStore {
-  grant(tenant: Tenant, g: Grant, authoredBy?: string): Promise<void>;
+  grant(tenant: Tenant, g: Grant | readonly Grant[], authoredBy?: string): Promise<void>;
   revoke(
     tenant: Tenant,
     ownerScopeId: ScopeId,
@@ -88,6 +88,7 @@ export interface AclStore {
     entitled: ScopeEntitlement,
   ): Promise<Grant[]>;
   find(tenant: Tenant, query: GrantQuery): Promise<Grant[]>;
+  rehome(tenant: Tenant, ref: string, fromScope: ScopeId, toScope: ScopeId): Promise<void>;
 }
 
 type GrantQuery = {
@@ -109,8 +110,9 @@ export interface AclStoreOptions {
 
 export interface GrantPersistence {
   find(tenant: Tenant, query: GrantQuery): Promise<Grant[]>;
-  put(tenant: Tenant, g: Grant): Promise<void>;
+  put(tenant: Tenant, grants: Grant | readonly Grant[]): Promise<void>;
   remove(tenant: Tenant, g: Grant): Promise<void>;
+  rehome(tenant: Tenant, ref: string, fromScope: ScopeId, toScope: ScopeId): Promise<void>;
   replaceForResourceIfCurrent(
     tenant: Tenant,
     ownerScopeId: ScopeId,
@@ -144,10 +146,9 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
     return new Map(files?.filter((file) => file.enabled).map((file) => [file.id, file]));
   }
 
-  async function validateFileGrant(g: Grant): Promise<void> {
-    if (!isFileGrant(g)) return;
-    const file = (await resolveGrantedFiles([g])).get(g.ref);
-    if (!file || file.ownerScopeId !== g.ownerScopeId) {
+  async function validateFileGrants(grants: readonly Grant[]): Promise<void> {
+    const files = await resolveGrantedFiles(grants);
+    if (grants.filter(isFileGrant).some((g) => files.get(g.ref)?.ownerScopeId !== g.ownerScopeId)) {
       throw new Error(
         "file grants require an enabled Files record ID owned by the granting scope; put the file in Files first with the helper from GET /v1/files/upload-client, then share its ID",
       );
@@ -179,11 +180,14 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
   }
   return {
     async grant(tenant, g, authoredBy) {
-      if (!(await canManage(g.ownerScopeId, g.grantedBy, authoredBy))) {
-        throw new Error("only a manager of this scope may grant access (no transitive re-share)");
-      }
-      await validateFileGrant(g);
-      await persist.put(tenant, g);
+      const grants = [g].flat();
+      const grantors = new Map(grants.map((x) => [`${x.ownerScopeId}\n${x.grantedBy}`, x]));
+      for (const x of grantors.values())
+        if (!(await canManage(x.ownerScopeId, x.grantedBy, authoredBy))) {
+          throw new Error("only a manager of this scope may grant access (no transitive re-share)");
+        }
+      await validateFileGrants(grants);
+      await persist.put(tenant, grants);
     },
     async revoke(tenant, ownerScopeId, ref, granteeScopeId, revokedBy, authoredBy) {
       if (!(await canManage(ownerScopeId, revokedBy, authoredBy))) {
@@ -202,7 +206,7 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
       ) {
         throw new Error("replacement grants must belong to the selected resource");
       }
-      for (const grant of replacement) await validateFileGrant(grant);
+      await validateFileGrants(replacement);
       return persist.replaceForResourceIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
     async handlesFor(tenant, scopeIds) {
@@ -230,5 +234,6 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
       return (await persist.find(tenant, { kind, granteeScopeIds: union(scopes) })).filter(audienceReaches(scopes));
     },
     find: (tenant, query) => persist.find(tenant, query),
+    rehome: (tenant, ref, fromScope, toScope) => persist.rehome(tenant, ref, fromScope, toScope),
   };
 }

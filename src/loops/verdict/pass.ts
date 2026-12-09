@@ -41,17 +41,33 @@ export interface InboxPassSummary {
 export type InboxPass = (loop: Loop, options: InboxPassOptions) => Promise<InboxPassSummary>;
 
 const CONCURRENCY = 4;
+const SWEEP_MS = 2 * 60 * 60 * 1000;
 
 function passOrder(a: LoopItem, b: LoopItem): number {
   const open = Number(isResolved(a)) - Number(isResolved(b));
   return open || (a.verdict?.at ?? 0) - (b.verdict?.at ?? 0);
 }
 
-function alwaysRead(item: LoopItem): boolean {
+function mustRead(item: LoopItem): boolean {
   if (!item.verdict) return item.status !== "skipped";
-  if (item.status === "queued") return true;
+  return item.status === "queued";
+}
+
+function channelThread(item: LoopItem): boolean {
   const slack = isObj(item.sourcePayload?.slack) ? item.sourcePayload.slack : undefined;
   return slack !== undefined && typeof slack.threadTs === "string" && slack.isDirectMessage !== true;
+}
+
+function sweepOffset(id: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < id.length; index++) hash = Math.imul(hash ^ id.charCodeAt(index), 0x01000193);
+  return (hash >>> 0) % SWEEP_MS;
+}
+
+function sweepDue(id: string, previousPass: number | undefined, now: number): boolean {
+  if (previousPass === undefined || now - previousPass >= SWEEP_MS) return true;
+  const offset = sweepOffset(id);
+  return Math.floor((now + offset) / SWEEP_MS) > Math.floor((previousPass + offset) / SWEEP_MS);
 }
 
 function onlyOwnerSince(item: LoopItem, messages: Array<{ ts: string; at: number; owner: boolean }>): boolean {
@@ -130,6 +146,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       record(loop.owner, code, message, error);
     };
     let active: Set<string> | undefined;
+    let sourceLimited: unknown;
     if (options.discover)
       try {
         const tracked = new Set((await deps.items.byLoop(loop.id)).map((item) => item.sourceKey));
@@ -139,28 +156,48 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
         if (fresh.length) summary.discovered = (await deps.items.ingest(fresh)).created;
         summary.scanned = true;
       } catch (error) {
+        if (error instanceof SourceRateLimited) sourceLimited = error;
         fail("discover_failed", `Inbox scan for loop ${loop.id}: ${errMessage(error)}`, error);
       }
     const everything = options.discover && !summary.scanned;
-    const items = (await deps.items.byLoop(loop.id))
-      .filter((item) => everything || alwaysRead(item) || active?.has(item.sourceKey))
-      .sort(passOrder);
+    const startedAt = now();
+    const urgent = (item: LoopItem) => mustRead(item) || active?.has(item.sourceKey) === true;
+    const swept = (item: LoopItem) =>
+      (everything || channelThread(item)) && sweepDue(item.id, loop.lastScanAt, startedAt);
+    const items = sourceLimited
+      ? []
+      : (await deps.items.byLoop(loop.id))
+          .filter((item) => urgent(item) || swept(item))
+          .sort((a, b) => Number(urgent(b)) - Number(urgent(a)) || passOrder(a, b));
     const ownerName = await deps.ownerName?.(loop.owner).catch((error: unknown) => {
       record(loop.owner, "owner_name_failed", `Inbox owner name for loop ${loop.id}: ${errMessage(error)}`, error);
       return undefined;
     });
-    let stopped = false;
-    for (let index = 0; index < items.length && !stopped; index += CONCURRENCY) {
+    let limited: SourceRateLimited | undefined;
+    for (let index = 0; index < items.length && !limited; index += CONCURRENCY) {
       await Promise.all(
         items.slice(index, index + CONCURRENCY).map(async (item) => {
           try {
-            summary.checked++;
             if (await one(loop, item, ownerName, options.voiceProfile)) summary.verdicts++;
+            summary.checked++;
           } catch (error) {
-            if (error instanceof SourceRateLimited) stopped = true;
+            if (error instanceof SourceRateLimited) {
+              limited ??= error;
+              return;
+            }
+            summary.checked++;
             fail("verdict_failed", `Inbox verdict for item ${item.id}: ${errMessage(error)}`, error);
           }
         }),
+      );
+    }
+    if (limited) {
+      summary.scanned = false;
+      const deferred = items.length - summary.checked;
+      fail(
+        "verdict_deferred",
+        `Inbox pass for loop ${loop.id}: ${errMessage(limited)} (${deferred} of ${items.length} conversations deferred)`,
+        limited,
       );
     }
     await deps.items

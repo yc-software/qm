@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { answerDesktopCall, claimDesktopCall } from "../../surfaces/desktop-calls.ts";
+import { cleanDisplayName } from "../../identity/user-store.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, clientResultSchema, zodMessage } from "./turns.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const claimSchema = z.object({ desktopClientId: z.uuid() });
+const claimSchema = z.object({ desktopClientId: z.uuid(), name: z.string().optional().transform(cleanDisplayName) });
 const resultSchema = claimSchema.extend({ result: clientResultSchema.shape.result });
 
 async function claim(ctx: ApiCtx): Promise<void> {
@@ -14,7 +15,8 @@ async function claim(ctx: ApiCtx): Promise<void> {
   const parsed = claimSchema.safeParse(ctx.body);
   if (!parsed.success)
     return sendJson(ctx.res, 400, { error: "bad_request", message: zodMessage("claim", parsed.error) });
-  const call = await claimDesktopCall(ctx.deps.uiState, user, ctx.params.callId!, parsed.data.desktopClientId);
+  const { desktopClientId, name } = parsed.data;
+  const call = await claimDesktopCall(ctx.deps.uiState, user, ctx.params.callId!, desktopClientId, name);
   return call ? sendJson(ctx.res, 200, call) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 

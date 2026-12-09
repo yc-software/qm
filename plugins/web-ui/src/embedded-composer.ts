@@ -44,7 +44,7 @@ class EmbeddedComposer extends AsyncDirective {
         ensureDeliveryStream: () => {},
       };
       const ctx = { ...host } as ConvCtx;
-      const composerOptions: ComposerOptions = { ...options, preferenceKey: key, runtimeAccount: "company" };
+      const composerOptions: ComposerOptions = { ...options, preferenceKey: key };
       this.options = composerOptions;
       ctx.chat = createChatSurface(ctx);
       ctx.chat.drawActiveChat = () => {
@@ -71,6 +71,7 @@ class EmbeddedComposer extends AsyncDirective {
     this.ctx.pane = compact;
     this.options!.prepareSubmit = options.prepareSubmit;
     this.options!.slack = options.slack;
+    this.options!.placeholder = options.placeholder;
     return this.template();
   }
 

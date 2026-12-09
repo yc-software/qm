@@ -1,13 +1,17 @@
 import { samePerson, personKey } from "../../directory/person.ts";
-import type { DirectoryMember, DirectoryStore } from "../../directory/directory-store.ts";
-import { renderKeychainManifest, type KeychainAsk } from "../../credentials/keychain.ts";
+import type { DirectoryMember } from "../../directory/directory-store.ts";
+import {
+  renderKeychainManifest,
+  visibleAccountLabel,
+  type KeychainCredentialMeta,
+} from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByPoll } from "../../triggers/run-trigger.ts";
-import { personalScope, type ScopeId, type Session } from "../../types.ts";
+import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
-import type { FeatureName } from "../../feature-flags.ts";
 import { snippet } from "../../util/text.ts";
+import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { SIDE_CHAT_GUIDANCE, sideChatContext } from "../side-chat-context.ts";
@@ -41,6 +45,7 @@ export async function appendTurnGuidance(turn: {
   actorAdminRole?: TurnCapabilities["actorAdminRole"];
   orgMemoryWritable: TurnCapabilities["orgMemoryWritable"];
   ephemeral?: boolean;
+  fireAndForgetSessionId?: string;
 }): Promise<string> {
   const {
     deps,
@@ -75,7 +80,10 @@ export async function appendTurnGuidance(turn: {
       (orgMemoryWritable
         ? ', and for plain "remember this org-wide" requests the lighter path is `"scope":"org"` on the memory self-API (memory skill)'
         : "") +
-      ". Confirm before any mutation, and say exactly what you changed. Owners cannot read other people's private content (sessions, transcripts, personal memory, files, logs, keychain, sandboxes, or impersonation) — those require org_admin. Role changes and teammate invitations are portal-only.";
+      ". Confirm before any mutation, and say exactly what you changed. Owners cannot read other people's private content (sessions, transcripts, personal memory, files, logs, keychain, sandboxes, or impersonation) — those require org_admin. Role changes wait on the owner's approval card, and teammate invitations are portal-only.";
+    if (conversation.audience.some((p) => adminStatusFromGrants(adminGrants, p.id).developer))
+      systemPrompt +=
+        " One exception: a sender who is also a developer can open one person's or one conversation's sessions for an hour with an audited unlock they approve (`GET /v1/apis?q=unlock`).";
   } else if (hasOrgAdmin) {
     systemPrompt +=
       "\n\n## Acting for an org admin\n" +
@@ -83,12 +91,19 @@ export async function appendTurnGuidance(turn: {
       (orgMemoryWritable
         ? ', and for plain "remember this org-wide" requests the lighter path is `"scope":"org"` on the memory self-API (memory skill)'
         : "") +
-      ". You're acting as them: confirm before any mutation, and say exactly what you changed. Hard limits the API enforces: private-content reads require a DM or an Open conversation (organization, personal, and conversation sharing restrictions all apply); admin grant changes and impersonation are portal-only. Open admin reads can expose private data to everyone in the conversation: retrieve and report only what the request needs. Admin access to other people's private sessions, memory and files is for running and repairing the system, not a shortcut to answer questions about them: when a request needs something only another person's private context holds, use the hand-off skill even if admin access could reach it." +
+      ". You're acting as them: confirm before any mutation, and say exactly what you changed. Hard limits the API enforces: private-content reads require a DM or an Open conversation (organization, personal, and conversation sharing restrictions all apply); role changes wait on the admin's approval card, and impersonation is portal-only. Open admin reads can expose private data to everyone in the conversation: retrieve and report only what the request needs. Admin access to other people's private sessions, memory and files is for running and repairing the system, not a shortcut to answer questions about them: when a request needs something only another person's private context holds, use the hand-off skill even if admin access could reach it." +
       " System administration is not limited to the admin dashboard. Use the admin's independently authorized infrastructure or provider access to diagnose, repair, and manage this instance, including resources owned by other users. Ordinary resource-owner restrictions do not by themselves prohibit that administrative work or require the resource owner to do it. An owner-only API denial is not a denial of separately authorized system administration; verify that authority before taking another route. Using that independently authorized access as the admin is not impersonation or circumvention. Credential grants, provider permissions, explicit restrictions (including the portal-only actions above), mutation approvals, and audience privacy still apply. Keep actions attributed to the admin; never borrow another user's identity or credentials without authorization. Follow the admin and cloud-cli skills.";
   }
   if (turn.ephemeral) {
     turnContextBlocks["Ephemeral session"] =
       "## Ephemeral session\nThis is a temporary chat: nothing from it is saved to history, memory, or files. Keep deliverables inline in your reply.";
+  }
+  if (turn.fireAndForgetSessionId) {
+    const link = conversationWebUrl(deps.publicWebUrl, turn.fireAndForgetSessionId);
+    turnContextBlocks["Fire-and-forget session"] =
+      "## Fire-and-forget session\nThe person sent this request and left; nobody is watching this conversation. Carry it through on your own judgment: make the reasonable call instead of asking, and take the request as approval for the steps it plainly covers (asked to ship a fix: merge it, deploy it, check it landed). Your reply here when the work is done is the report; send no progress or success messages elsewhere. If you are truly blocked, needing something only they can give (a login, an approval, a decision the request leaves open that would be costly to get wrong), send them one direct message through `POST /v1/reach` with their name as `recipient`: say exactly what you need" +
+      (link ? ` and link this conversation (${link})` : "") +
+      ", then end your turn.";
   }
   if (!turn.ephemeral && deps.signingSecret && deps.apiBaseUrl && (deps.crons || deps.webhooks || deps.monitors)) {
     const nowMs = Date.now();
@@ -116,7 +131,12 @@ export async function appendTurnGuidance(turn: {
       obligations ??
       "## Crons scheduled here\nScheduled-work status is unavailable; check the live inventories before scheduling.";
   }
-  if (actorAdminRole === "owner") turnEvents.push("The sender is an org owner.");
+  if (actorAdminRole === "owner")
+    turnEvents.push(
+      adminStatusFromGrants(adminGrants, input.actor.id).developer
+        ? "The sender is an org owner and a developer."
+        : "The sender is an org owner.",
+    );
   else if (actorIsOrgAdmin) turnEvents.push("The sender is an org admin.");
   if (input.origin.kind === "automation" && input.origin.destination && !input.surfaceTools) {
     turnEvents.push(
@@ -138,13 +158,11 @@ const supersededIn = (items: readonly Item[]): Set<number> =>
   new Set(items.flatMap((item) => (Array.isArray(item.body.supersedes) ? item.body.supersedes : []))) as Set<number>;
 
 export async function rewriteTargets(
-  deps: Pick<OrchestratorDeps, "featureFlags" | "runs">,
+  deps: Pick<OrchestratorDeps, "runs">,
   tenant: TurnCapabilities["tenant"],
   personId: string,
   history: readonly Item[],
-  flag: FeatureName = "wake_reply_rewrite",
-): Promise<Item[] | undefined> {
-  if (!(await deps.featureFlags?.enabled(flag, personalScope(personId)))) return undefined;
+): Promise<Item[]> {
   const since = history.slice(history.findLastIndex(typedBy) + 1);
   const replaced = supersededIn(since);
   const spoken = since.filter((item) => isSpoken(item) && !!item.turnId && !replaced.has(item.seq));
@@ -154,10 +172,6 @@ export async function rewriteTargets(
     const source = sources?.get(item.turnId!);
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
-}
-
-export async function replyToRewrite(...args: Parameters<typeof rewriteTargets>): Promise<Item | undefined> {
-  return (await rewriteTargets(...args))?.findLast(isShownReply);
 }
 
 export function supersedeMarker(prior: readonly Item[], emitted: readonly Item[]): Record<string, unknown> {
@@ -183,84 +197,150 @@ export function wakeTurnEvent(childWake: boolean, replies: readonly Item[]): str
   );
 }
 
+export async function conversationRoster(
+  actor: OrchestratorInput["actor"],
+  conversation: OrchestratorInput["conversation"],
+  directoryIndex: () => Promise<Map<string, DirectoryMember>>,
+): Promise<DirectoryMember[]> {
+  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
+  const participants = [
+    ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
+    ...audienceMembers,
+  ];
+  const index = await directoryIndex();
+  const seen = new Set<string>();
+  const resolved: DirectoryMember[] = [];
+  for (const p of participants) {
+    if (seen.has(personKey(p.id))) continue;
+    seen.add(personKey(p.id));
+    const m = index.get(personKey(p.id));
+    if (m) resolved.push(m);
+    else if (p.displayName) resolved.push({ principalId: p.id, displayName: p.displayName, type: "internal" });
+  }
+  return resolved;
+}
+
+export async function conversationKeychain(
+  deps: OrchestratorDeps,
+  actor: OrchestratorInput["actor"],
+  conversation: OrchestratorInput["conversation"],
+  scopeId: ScopeId,
+  external: boolean,
+) {
+  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
+  const members = [...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]), ...audienceMembers].map(
+    (p) => ({ id: p.id, ...(p.displayName ? { displayName: p.displayName } : {}) }),
+  );
+  const keychain = external ? undefined : deps.keychain;
+  const [entriesByOwner, connectorsByOwner, asks] = await Promise.all([
+    keychain?.listByOwners(members.map((m) => m.id)) ?? new Map(),
+    keychain?.listConnectorsByOwners(members.map((m) => m.id)) ?? new Map(),
+    keychain?.listAsks({ requesterScopeId: scopeId }) ?? [],
+  ]);
+  return { members, entriesByOwner, connectorsByOwner, asks };
+}
+
+type ConversationKeychain = Awaited<ReturnType<typeof conversationKeychain>>;
+
+export function keychainOwners(
+  keychain: ConversationKeychain | undefined,
+  grants: ReadonlyArray<{ credential: { ownerId: string } }>,
+  nameOf: (id: string) => string | undefined,
+): Array<{ id: string; name?: string }> {
+  if (!keychain) return [];
+  const { members, connectorsByOwner, asks } = keychain;
+  const granted = new Set(grants.map(({ credential }) => personKey(credential.ownerId)));
+  return [
+    ...members
+      .filter(
+        (m) =>
+          granted.has(personKey(m.id)) ||
+          connectorsByOwner.get(m.id)?.some((c: { needsReconnect?: boolean }) => c.needsReconnect),
+      )
+      .map((m) => ({ id: m.id, name: m.displayName })),
+    ...asks.filter((ask) => ask.status !== "pending").map((ask) => ({ id: ask.ownerId, name: nameOf(ask.ownerId) })),
+  ];
+}
+
+export function keychainAccountLabels(
+  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
+): Array<{ id: string; ownerId: string; label: string }> {
+  return grants.flatMap(({ credential }) => {
+    const label = visibleAccountLabel(credential);
+    return label ? [{ id: credential.id, ownerId: credential.ownerId, label }] : [];
+  });
+}
+
 export async function addConversationBlocks(turn: {
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
   scopeId: ScopeId;
   external: boolean;
-  strictReadOnly: boolean;
   turnContextBlocks: SystemContextBlocks;
   credentialDescriptions: CredentialCatalog["credentialDescriptions"];
   openOwnerKeychain: CredentialCatalog["openOwnerKeychain"];
   scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifest>[0]["scopeGrants"]>;
-  directoryIndexFor: (directory: DirectoryStore) => Promise<Map<string, DirectoryMember>>;
   rosterMembers: DirectoryMember[] | undefined;
-  scopeAskList: KeychainAsk[];
-}): Promise<{ rosterMembers: DirectoryMember[] | undefined; scopeAskList: KeychainAsk[] }> {
+  keychain: ConversationKeychain | undefined;
+  keychainNames: ReadonlyArray<{ id: string }>;
+  screenedAccountLabels: ReadonlyMap<string, string>;
+}): Promise<void> {
   const {
     deps,
     actor,
     conversation,
     scopeId,
     external,
-    strictReadOnly,
     turnContextBlocks,
     credentialDescriptions,
     openOwnerKeychain,
     scopeKeychainGrants,
-    directoryIndexFor,
+    rosterMembers,
+    keychain,
+    keychainNames,
+    screenedAccountLabels,
   } = turn;
-  let { rosterMembers, scopeAskList } = turn;
-  if (!external && conversation.kind !== "dm") {
-    rosterMembers = await (async () => {
-      const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
-      const participants = [
-        ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
-        ...audienceMembers,
-      ];
-      const index = await directoryIndexFor(deps.directory);
-      const seen = new Set<string>();
-      const resolved: DirectoryMember[] = [];
-      for (const p of participants) {
-        if (seen.has(personKey(p.id))) continue;
-        seen.add(personKey(p.id));
-        const m = index.get(personKey(p.id));
-        if (m) resolved.push(m);
-        else if (p.displayName) resolved.push({ principalId: p.id, displayName: p.displayName, type: "internal" });
-      }
-      return resolved;
-    })().catch(swallowAs("orchestrator: conversation roster", undefined));
-    const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
-    if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
-  }
-  if (!strictReadOnly && (deps.keychain || credentialDescriptions.length)) {
-    const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
-    const members = [
-      ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
-      ...audienceMembers,
-    ].map((p) => ({ id: p.id, ...(p.displayName ? { displayName: p.displayName } : {}) }));
-    const [entriesByOwner, connectorsByOwner, scopeGrants, scopeAsks] = await Promise.all([
-      !external ? (deps.keychain?.listByOwners(members.map((m) => m.id)) ?? new Map()) : new Map(),
-      !external ? (deps.keychain?.listConnectorsByOwners(members.map((m) => m.id)) ?? new Map()) : new Map(),
-      !external ? scopeKeychainGrants() : [],
-      !external ? (deps.keychain?.listAsks({ requesterScopeId: scopeId }) ?? []) : [],
-    ]);
-    const keychainBlock = renderKeychainManifest({
-      scopeId,
-      conversationKind: conversation.kind,
-      openOwnerKeychain,
-      actorId: actor.id,
-      members,
-      entriesByOwner,
-      connectorsByOwner,
-      scopeGrants,
-      execution: credentialDescriptions,
-    });
-    if (keychainBlock) turnContextBlocks["Credentials"] = keychainBlock;
-    scopeAskList = scopeAsks;
-  }
-  return { rosterMembers, scopeAskList };
+  const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
+  if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
+  if (!keychain || !(deps.keychain || credentialDescriptions.length)) return;
+  const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));
+  const stripUnscreenedLabel = <T extends KeychainCredentialMeta>(credential: T): T => {
+    const label = visibleAccountLabel(credential);
+    if (!label || samePerson(credential.ownerId, actor.id) || screenedAccountLabels.get(credential.id) === label)
+      return credential;
+    const { accountLabel: _accountLabel, ...rest } = credential;
+    return rest as T;
+  };
+  const scopeGrants = external
+    ? []
+    : (await scopeKeychainGrants()).map((row) => ({ ...row, credential: stripUnscreenedLabel(row.credential) }));
+  const entriesByOwner = new Map(
+    [...keychain.entriesByOwner].map(([ownerId, entries]) => [ownerId, entries.map(stripUnscreenedLabel)]),
+  );
+  const keychainBlock = renderKeychainManifest({
+    scopeId,
+    conversationKind: conversation.kind,
+    openOwnerKeychain,
+    actorId: actor.id,
+    members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
+    entriesByOwner,
+    connectorsByOwner: keychain.connectorsByOwner,
+    scopeGrants,
+    execution: credentialDescriptions,
+  });
+  if (keychainBlock) turnContextBlocks["Credentials"] = keychainBlock;
+}
+
+export function forkTurnEvent(
+  session: Pick<Session, "forkedFrom" | "forkBoundarySeq" | "sideChat">,
+  history: readonly Pick<Item, "seq" | "kind" | "variant">[],
+): string {
+  const source = session.forkedFrom?.sessionId;
+  const boundary = session.forkBoundarySeq;
+  if (!source || boundary === undefined || session.sideChat) return "";
+  if (history.some((item) => item.seq > boundary && isAgentReply(item))) return "";
+  return `This conversation is a fork of session ${source}, copied up to the fork point. The person may want a different task here, especially if their message departs from that session's subject or narrows in on one part of it. Before starting, glance at what the original is doing now (\`sessions\` read, target ${source}) so you don't duplicate its work.`;
 }
 
 export async function finishSystemPrompt(turn: {

@@ -85,4 +85,11 @@ test("a child's effort is checked against the model it inherits", async () => {
     /adaptive reasoning is not supported by gpt-6.1-sol/,
   );
   assert.equal((await f.store.get(f.root.id))!.members.length, 2);
+  const [maxParent] = await f.service.spawn(f.caller, { requestId: "max", text: "work", effort: "max" });
+  await f.service.sweep();
+  const maxWorker = await f.workerCaller(maxParent!.id);
+  const [haiku] = await f.service.spawn(maxWorker, { requestId: "haiku", text: "sub", model: "claude-haiku-4-5" });
+  const [plain] = await f.service.spawn(maxWorker, { requestId: "plain", text: "sub", model: "gpt-4o" });
+  assert.deepEqual(haiku!.runtime, { model: "claude-haiku-4-5", thinkingLevel: "high" });
+  assert.deepEqual(plain!.runtime, { model: "gpt-4o" });
 });

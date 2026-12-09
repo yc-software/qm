@@ -13,22 +13,16 @@ export function surfaceTool(kit: ToolKit) {
   const surfaceLabel = opts?.surfacePrompt?.label ?? surfaceName;
   const mentionSyntax = opts?.surfacePrompt?.mentionSyntax;
   const textOnly = opts?.surfacePrompt?.textOnly === true;
-  const transcript = opts?.surfacePrompt?.transcript === true;
-  const sentText = (sent: string) => (transcript ? { bytes: sent.length } : { text: capText(sent) });
-  const endsTurn = (shown: boolean) => (transcript && shown ? { terminate: true } : {});
   const surface = defineTool({
     name: surfaceName,
     label: surfaceName,
-    description: transcript
-      ? `Everything you do on ${surfaceLabel} goes through this tool: posting (the ONLY way your words reach ` +
-        "people; end the turn without a post and you stay silent), editing your latest message here, and reaching " +
-        "other people. Pick an `action`."
-      : `Everything you do on ${surfaceLabel} goes through this tool — posting (the ONLY way your words ` +
-        "reach people; end the turn without a post and you stay silent), " +
-        (textOnly ? "" : "reacting, editing/deleting your own messages, ") +
-        "reading threads, checking what's new, searching" +
-        (textOnly ? ". This conversation takes text messages only." : ".") +
-        " Pick an `action`.",
+    description:
+      `Everything you do on ${surfaceLabel} goes through this tool — posting (the only way your words ` +
+      "reach people; end the turn without a post and you stay silent), " +
+      (textOnly ? "" : "reacting, editing/deleting your own messages, ") +
+      "reading threads, checking what's new, searching" +
+      (textOnly ? ". This conversation takes text messages only." : ".") +
+      " Pick an `action`.",
     parameters: Type.Object({
       action: Type.Union(
         [
@@ -42,17 +36,14 @@ export function surfaceTool(kit: ToolKit) {
           Type.Literal("search"),
         ],
         {
-          description: transcript
-            ? "What to do: post (reply HERE, in this conversation), edit (rewrite your latest message here), reach " +
-              "(send to a DIFFERENT audience: a teammate DM, another channel, a group — the ONLY way to leave this " +
-              "conversation)."
-            : "What to do: post (reply HERE, in this conversation — the normal way to answer), reach " +
-              "(send to a DIFFERENT audience: a teammate DM, another channel, a group — the ONLY way to " +
-              "leave this conversation), " +
-              (textOnly ? "" : "react (emoji on a message), edit/delete (revise/retract your OWN message), ") +
-              "read_thread (read stored thread messages, with live fallback for missing context), whats_new (pointers to what " +
-              "changed), search (find messages)." +
-              (textOnly ? " There is no way to react, edit, delete, or attach files here." : ""),
+          description:
+            "What to do: post (reply here, in this conversation — the normal way to answer), reach " +
+            "(send to a different audience: a teammate DM, another channel, a group — the only way to " +
+            "leave this conversation), " +
+            (textOnly ? "" : "react (emoji on a message), edit/delete (revise/retract your own message), ") +
+            "read_thread (read stored thread messages, with live fallback for missing context), whats_new (pointers to what " +
+            "changed), search (find messages)." +
+            (textOnly ? " There is no way to react, edit, delete, or attach files here." : ""),
         },
       ),
       text: Type.Optional(
@@ -67,9 +58,9 @@ export function surfaceTool(kit: ToolKit) {
       channel: Type.Optional(
         Type.String({
           description:
-            "reach: send to THIS named channel (a channel you and the recipient can both see). EXTREMELY IMPORTANT: a channel post is a broadcast to everyone there — pick the narrowest audience that can act. A question or errand for one person (or a few) goes to their DM via `recipient`, NEVER to a public channel; use a channel only when the person you're helping explicitly named it as the destination, or the message genuinely concerns that whole room." +
+            "reach: send to this named channel (a channel you and the recipient can both see). A channel post is a broadcast to everyone there, so pick the narrowest audience that can act: a question or errand for one person (or a few) goes to their DM via `recipient`, not a public channel; use a channel only when the person you're helping explicitly named it as the destination, or the message genuinely concerns that whole room." +
             (textOnly ? "" : " react/edit/delete: which channel the target message is in (omit for the current one).") +
-            " NOT valid on post — post only ever replies in the current conversation.",
+            " Not valid on post — post only ever replies in the current conversation.",
         }),
       ),
       recipient: Type.Optional(Type.String({ description: "reach: DM this teammate (by name). NOT valid on post." })),
@@ -83,7 +74,7 @@ export function surfaceTool(kit: ToolKit) {
       ts: Type.Optional(
         Type.String({
           description:
-            "post: reply under THIS message id (from read_thread/whats_new) — threads off it. You DON'T need it to answer where you were addressed; a plain post already lands in the current thread/DM. Only set it to reply under a DIFFERENT message here." +
+            "post: reply under this message id (from read_thread/whats_new) — threads off it. You don't need it to answer where you were addressed; a plain post already lands in the current thread/DM. Only set it to reply under a different message here." +
             (textOnly ? "" : " react: the message id to react to."),
         }),
       ),
@@ -98,9 +89,8 @@ export function surfaceTool(kit: ToolKit) {
       emoji: Type.Optional(Type.String({ description: 'react: emoji name without colons (e.g. "eyes", "tada").' })),
       ref: Type.Optional(
         Type.String({
-          description: transcript
-            ? "edit: the ref of your latest message here."
-            : "edit/delete: the id of your OWN message to rewrite/retract (its `ts` from read_thread, or the ts your own post/edit result returned).",
+          description:
+            "edit/delete: the id of your own message to rewrite/retract (its `ts` from read_thread, or the ts your own post/edit result returned).",
         }),
       ),
       limit: Type.Optional(
@@ -116,7 +106,7 @@ export function surfaceTool(kit: ToolKit) {
           description:
             "search: where to search — `mirror` (default) searches the local copy of recent messages: only channels I'm in, " +
             "and only back to each channel's coverage date, so it can miss both very recent and older messages. " +
-            "`slack` runs Slack's own full-history search AS THE ASKING PERSON, via their connected Slack login — it sees " +
+            "`slack` runs Slack's own full-history search as the asking person, via their connected Slack login — it sees " +
             "exactly what they can see, including their own DMs and private channels (never anyone else's). Retry with " +
             "`slack` when the mirror and this conversation's own history both come up empty; reading the conversation needs no personal login. " +
             "A message neither lens can see may still exist — say what you couldn't search, don't declare it nonexistent. " +
@@ -165,7 +155,7 @@ export function surfaceTool(kit: ToolKit) {
             tool: surfaceName,
             action: "post",
             ...opts,
-            ...sentText(params.text),
+            text: capText(params.text),
             ...(params.files?.length ? { files: params.files } : {}),
           });
           const r = await tc.post(params.text, opts, params.files, params.sandbox_id);
@@ -183,7 +173,7 @@ export function surfaceTool(kit: ToolKit) {
               ...(r.ok && r.ts ? { ts: r.ts } : {}),
               ...(r.ok && r.attachments?.length ? { files: r.attachments } : {}),
             },
-            { ...text(sent), ...endsTurn(r.ok) },
+            text(sent),
             !r.ok,
           );
         }
@@ -260,7 +250,7 @@ export function surfaceTool(kit: ToolKit) {
             tool: surfaceName,
             action: "edit",
             ref: params.ref,
-            ...sentText(params.text),
+            text: capText(params.text),
             ...routing,
           });
           const r = await tc.edit({ ref: params.ref, text: params.text, ...routing });
@@ -274,12 +264,9 @@ export function surfaceTool(kit: ToolKit) {
               ...(r.deliveryId ? { deliveryId: r.deliveryId } : {}),
               ...(r.ts ? { ts: r.ts } : {}),
             },
-            {
-              ...text(
-                r.ok ? `[edited ref=${params.ref}]` : `[not edited] ${r.message ?? "edit failed"} (ref ${params.ref})`,
-              ),
-              ...endsTurn(r.ok && !Object.keys(routing).length),
-            },
+            text(
+              r.ok ? `[edited ref=${params.ref}]` : `[not edited] ${r.message ?? "edit failed"} (ref ${params.ref})`,
+            ),
             !r.ok,
           );
         }
@@ -425,14 +412,9 @@ export function surfaceTool(kit: ToolKit) {
     },
   });
 
-  const narrowed = {
-    transcript: {
-      actions: ["react", "delete", "read_thread", "whats_new", "search"],
-      params: ["emoji", "limit", "query", "source", "since", "ts", "broadcast"],
-    },
-    textOnly: { actions: ["react", "edit", "delete"], params: ["sandbox_id", "files", "emoji", "ref", "source"] },
-  };
-  const unsupported = (transcript && narrowed.transcript) || (textOnly && narrowed.textOnly) || undefined;
+  const unsupported = textOnly
+    ? { actions: ["react", "edit", "delete"], params: ["sandbox_id", "files", "emoji", "ref", "source"] }
+    : undefined;
   if (unsupported) {
     const { action, ...rest } = surface.parameters.properties;
     surface.parameters = Type.Object({

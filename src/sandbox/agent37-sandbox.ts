@@ -4,7 +4,7 @@ import { createKeyedQueue, fetchWithRetry, sleep } from "../util/async.ts";
 import { withRequestId, swallowAs, errMessage } from "../util/errors.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { commandScript } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createExecExport,
@@ -18,10 +18,10 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { turnEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import type {
@@ -523,11 +523,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
         ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.memoryGb));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(opts.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
@@ -552,24 +548,14 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("agent37-sandbox: kill in-flight exec", undefined));
-      };
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        signal.throwIfAborted();
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      const script = commandScript(handle, command);
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec),
+        (s) => execRaw(handle.id, s, 15),
+        "agent37-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

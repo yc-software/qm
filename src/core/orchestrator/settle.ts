@@ -1,7 +1,9 @@
 import type { Tenant } from "../../tenants/context.ts";
 import type { AgentTurnResult } from "../../agent/agent.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
-import type { MemoryStrategy } from "../../memory/strategy.ts";
+import type { OverheardEntryPayload } from "../../agent/replay.ts";
+import type { MemoryChannelMessage, MemoryStrategy } from "../../memory/strategy.ts";
+import { resolveMentions } from "../../slack/mrkdwn.ts";
 import { isAgentReply, type Item } from "../../sessions/items.ts";
 import type { createSurfaceToolDeps, SpineState } from "../../surfaces/surface-tools.ts";
 import type { PendingApproval, PendingApprovalRecord, ScopeId, Session, TurnResult } from "../../types.ts";
@@ -14,6 +16,16 @@ import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 type QuarantineReleaseApproval = Awaited<ReturnType<typeof createApprovalLedger>>["quarantineReleaseApprovals"][number];
 
+function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined): MemoryChannelMessage[] {
+  if (!overheard?.length) return [];
+  return overheard
+    .filter((entry) => !entry.sourceRole && entry.text.trim().length > 0)
+    .map((entry) => ({
+      author: entry.name || entry.speakerId || "someone",
+      text: entry.mentions ? resolveMentions(entry.text, new Map(Object.entries(entry.mentions))) : entry.text,
+    }));
+}
+
 export function startMemoryCapture(turn: {
   tenant: Tenant;
   deps: OrchestratorDeps;
@@ -23,6 +35,7 @@ export function startMemoryCapture(turn: {
   scopeId: ScopeId;
   memoryScopeId: ScopeId;
   audienceScopeId: ScopeId | undefined;
+  shownRoomSources?: ReadonlySet<ScopeId>;
   memoryPolicy: MemoryPolicy;
   pendingCaptures: Map<ScopeId, Promise<void>>;
   onTurnEnd: MemoryStrategy["onTurnEnd"];
@@ -32,6 +45,7 @@ export function startMemoryCapture(turn: {
   useMemory: boolean;
   turnInput: string;
   reply: string;
+  overheard?: readonly OverheardEntryPayload[];
   spine: SpineState;
 }): void {
   const {
@@ -43,6 +57,7 @@ export function startMemoryCapture(turn: {
     scopeId,
     memoryScopeId,
     audienceScopeId,
+    shownRoomSources,
     memoryPolicy,
     pendingCaptures,
     onTurnEnd,
@@ -52,6 +67,7 @@ export function startMemoryCapture(turn: {
     useMemory,
     turnInput,
     reply,
+    overheard,
     spine,
   } = turn;
   if (
@@ -62,6 +78,8 @@ export function startMemoryCapture(turn: {
     memoryPolicy.capture !== "off" &&
     onTurnEnd
   ) {
+    const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
+    const capturedOverheard = humanOverheard(overheard);
     const prior = pendingCaptures.get(memoryScopeId);
     const capture = (async () => {
       if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
@@ -69,9 +87,11 @@ export function startMemoryCapture(turn: {
         await onTurnEnd({
           scopeId: memoryScopeId,
           conversationScopeId: scopeId,
+          ...(sources ? { sources } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           input: turnInput,
           reply,
+          ...(capturedOverheard.length ? { overheard: capturedOverheard } : {}),
           actorId: actor.id,
           sessionId: session.id,
           idempotencyKey: input.runId ?? `${session.id}:${spine.turnUserEntrySeq ?? "turn"}`,
@@ -117,7 +137,7 @@ export async function selectTurnResult(turn: {
   approvalSummary: (scopeId: ScopeId, command: string, reason: string, purpose?: string) => Promise<string | undefined>;
   issueApproval: (
     requestId: string,
-    fields: Omit<PendingApprovalRecord, "createdAt" | "request" | "homeChannel">,
+    fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
   ) => Promise<PendingApproval>;
   refuseApproval?: (command: string, reason: string) => TurnResult;
   withManagedRosterVersion: <T>(work: () => Promise<T>) => Promise<T>;

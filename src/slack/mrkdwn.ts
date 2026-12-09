@@ -22,7 +22,7 @@ export function mentionedUserIds(text: string): string[] {
   return [...text.matchAll(SLACK_MENTION)].map((m) => m[1]!);
 }
 
-export function resolveMentions(text: string, nameById: ReadonlyMap<string, string> | undefined): string {
+export function resolveMentions(text: string, nameById: Pick<ReadonlyMap<string, string>, "get"> | undefined): string {
   if (!nameById || !text.includes("<@")) return text;
   return text.replace(SLACK_MENTION, (m, id) => {
     const name = nameById.get(id);

@@ -1,4 +1,5 @@
-import type { SandboxHandle } from "./sandbox.ts";
+import { randomUUID } from "node:crypto";
+import type { ProvisionOptions, SandboxHandle } from "./sandbox.ts";
 import { shq } from "../util/shell.ts";
 export const NONINTERACTIVE_ENV: ReadonlyArray<readonly [string, string]> = [
   ["PAGER", "cat"],
@@ -14,6 +15,23 @@ export function nonInteractiveShellPrefix(): string {
     def === "" ? `export ${name}="\${${name}-}"` : `export ${name}="\${${name}:-${def}}"`,
   ).join("; ");
   return `exec </dev/null; ${exports}; `;
+}
+
+export const PREFERRED_SHELL = `"$(command -v bash || echo sh)"`;
+
+export const LINK_DEV_FD_IF_MISSING = "; [ -e /dev/fd/0 ] || ln -sfn /proc/self/fd /dev/fd 2>/dev/null || true";
+
+export function inPreferredShell(command: string): string {
+  const id = randomUUID().replaceAll("-", "");
+  const file = `/tmp/.qm-cmd-${id}`;
+  return `(umask 077; cat > ${file} <<'QM_CMD_${id}'\n${command}\nQM_CMD_${id}\n) && ${PREFERRED_SHELL} ${file}; __qm_rc=$?; rm -f ${file}; (exit $__qm_rc)`;
+}
+
+export function commandScript(handle: Pick<SandboxHandle, "rootDir" | "env">, command: string): string {
+  const exports = Object.entries(handle.env ?? {})
+    .map(([k, v]) => `export ${k}=${shq(v)}`)
+    .join("; ");
+  return `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${inPreferredShell(command)}`;
 }
 
 export const DROPPED_PROXY_ENV = new Set([
@@ -46,6 +64,23 @@ export function forceThroughProxyEnv(
     GIT_HTTP_PROXY_AUTHMETHOD: "basic",
     NODE_USE_ENV_PROXY: "1",
   };
+}
+
+export function forcesEgress(
+  egressProxyUrl: string | undefined,
+  provOpts: Pick<ProvisionOptions, "egressToken"> | undefined,
+): boolean {
+  return !!egressProxyUrl && !!provOpts?.egressToken;
+}
+
+export function turnEnv(
+  egressProxyUrl: string | undefined,
+  provOpts: Pick<ProvisionOptions, "env" | "egressToken"> | undefined,
+): Record<string, string> {
+  const env = Object.fromEntries(Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)));
+  return forcesEgress(egressProxyUrl, provOpts)
+    ? forceThroughProxyEnv(egressProxyUrl!, provOpts!.egressToken!, env)
+    : env;
 }
 
 export function proxyExportPrefix(handle: SandboxHandle): string {

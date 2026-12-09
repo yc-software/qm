@@ -47,8 +47,8 @@ function tenantLinks(): UserLinkStore {
     async links() {
       return [...own().values()];
     },
-    async ensure() {
-      return randomUUID();
+    async ensure(aliases) {
+      return new Map(aliases.map((alias) => [alias, randomUUID()]));
     },
     async link(link) {
       const row = { ...link, userId: randomUUID() };
@@ -238,6 +238,7 @@ function mcpStore(servers: Record<string, McpServer[]>): McpServerStore & { list
     async put() {
       for (const listener of listeners) listener();
     },
+    async merge() {},
     async delete() {},
     onChange(listener) {
       listeners.add(listener);
@@ -438,9 +439,9 @@ test("Slack mention names stay with their tenant; the env bot identity is proces
     "hi <@UB>",
   );
   setDefaultBotIdentity({ username: "Bot" });
-  assert.deepEqual(botIdentityArgs(), { username: "Bot" });
+  assert.deepEqual(botIdentityArgs(undefined, undefined), { username: "Bot" });
   assert.deepEqual(
-    withTenant(B, () => botIdentityArgs()),
+    withTenant(B, () => botIdentityArgs(undefined, undefined)),
     { username: "Bot" },
   );
   setDefaultBotIdentity(undefined);

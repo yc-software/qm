@@ -64,14 +64,18 @@ export interface RoutingSandboxOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local"]);
+const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local", "aws"]);
 
-function requireTenantSeparation(name: SandboxBackendName): void {
-  if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return;
+export function tenantMayUse(name: SandboxBackendName): boolean {
+  if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return true;
   const tenant = boundTenant();
   const boot = bootTenant();
-  if (boot !== undefined && (tenant === undefined || tenant === boot)) return;
-  throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
+  return boot !== undefined && (tenant === undefined || tenant === boot);
+}
+
+export function requireTenantSeparation(name: SandboxBackendName): void {
+  if (!tenantMayUse(name))
+    throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
 }
 
 export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {

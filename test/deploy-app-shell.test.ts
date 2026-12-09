@@ -22,6 +22,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testConfigStore, testDatabaseUrl, testMap, testDeployBackings } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
 
 const auditLog = { record() {}, events: async () => [], tail: async () => [] };
@@ -111,7 +112,7 @@ async function widgetFixture(upstreamHandler?: Parameters<typeof createHttpServe
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   };
-  return { app, directory, acl, d, port, close, featureFlags };
+  return { app, directory, acl, d, port, close };
 }
 
 const HOST = "mysite.apps.example.com";
@@ -119,7 +120,7 @@ function mintPortalSession(sub: string, expiresInSeconds = 3600): string {
   const key = createHmac("sha256", "portal-session-secret").update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
-    JSON.stringify({ k: "session", sub, org: "acme", iat: now, exp: now + expiresInSeconds }),
+    JSON.stringify({ k: "session", sub, org: orgId(), iat: now, exp: now + expiresInSeconds }),
   ).toString("base64url");
   return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
 }
@@ -436,42 +437,6 @@ test("app shell: bare escape renders frame-denying apps at top level without for
   }
 });
 
-test("app shell: annotation assets are served to a flagged app owner", async () => {
-  const f = await widgetFixture();
-  await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "U1"), true, "admin");
-  try {
-    for (const kind of ["js", "css"]) {
-      const asset = await httpGet(f.port, `/__claw__/annotate.${kind}`, {
-        Host: HOST,
-        Cookie: `portal_session=${mintPortalSession("U1")}`,
-      });
-      assert.equal(asset.status, 200);
-      assert.ok(asset.body.length > 1000);
-      assert.doesNotMatch(asset.body, /__qmAppShell/);
-    }
-  } finally {
-    await f.close();
-  }
-});
-
-test("app shell: annotations default off and follow the signed-in manager flag", async () => {
-  const f = await widgetFixture();
-  try {
-    const headers = { Host: HOST, Cookie: `portal_session=${mintPortalSession("U1")}`, "sec-fetch-dest": "document" };
-    const disabled = await httpGet(f.port, "/", headers);
-    assert.doesNotMatch(disabled.body, /ann-toggle|qm:devbar/);
-    assert.equal((await httpGet(f.port, "/__claw__/annotate.js", headers)).status, 404);
-    await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "someone-else"), true, "admin");
-    assert.doesNotMatch((await httpGet(f.port, "/", headers)).body, /ann-toggle/);
-    await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "U1"), true, "admin");
-    assert.match((await httpGet(f.port, "/", headers)).body, /ann-toggle/);
-    await f.featureFlags.setEnabled("app_annotations", scopeId("personal", "U1"), false, "admin");
-    assert.equal((await httpGet(f.port, "/__claw__/annotate.css", headers)).status, 404);
-  } finally {
-    await f.close();
-  }
-});
-
 test("app shell: the version poll tells the top bar who can open the app", async () => {
   const f = await widgetFixture();
   try {
@@ -509,4 +474,11 @@ test("app shell: access summary wording", async () => {
   assert.equal(mixed.detail, "Shared with 1 channel and 1 person");
   const org = appAccess({ ...base, grantees: [{ scope: "org:acme" }], orgName: "Acme" });
   assert.deepEqual([org.label, org.detail], ["Acme", "Anyone signed in to Acme can open"]);
+  const orgOwned = appAccess({
+    ...base,
+    ownerScopeId: "org:acme",
+    grantees: [{ scope: personalScope("a") }],
+    orgName: "Acme",
+  });
+  assert.deepEqual([orgOwned.level, orgOwned.label], ["org", "Acme"]);
 });

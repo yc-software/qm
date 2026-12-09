@@ -1,26 +1,16 @@
-export interface SkillEditReview {
+export interface SkillDraft {
+  name: string;
   description: string;
   body: string;
-}
-
-export interface SkillCreateReview extends SkillEditReview {
-  name: string;
   scopeId: string;
 }
 
-export function reviewMatches(review: SkillEditReview | null, description: string, body: string): boolean {
-  return review?.description === description && review.body === body;
-}
-
-export function createReviewMatches(
-  review: SkillCreateReview | null,
-  name: string,
-  description: string,
-  body: string,
-  scopeId: string,
-): boolean {
+export function reviewMatches(review: SkillDraft | null, draft: SkillDraft): boolean {
   return (
-    review?.name === name && review.description === description && review.body === body && review.scopeId === scopeId
+    review?.name === draft.name &&
+    review.description === draft.description &&
+    review.body === draft.body &&
+    review.scopeId === draft.scopeId
   );
 }
 

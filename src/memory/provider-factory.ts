@@ -19,6 +19,7 @@ function operation(
   { auth, ...spec }: McpMemoryOperationConfig,
   timeoutMs: number,
   fetchFn: AddressFetch,
+  scopeRead?: true,
 ): McpMemoryOperation {
   return {
     client: createMcpClient({
@@ -26,6 +27,20 @@ function operation(
       auth: { mode: "client-credentials", ...auth },
       fetch: fetchFn,
       maxResponseBytes: MAX_RESPONSE_BYTES,
+      ...(scopeRead && {
+        checkServer(info) {
+          const parts = info?.version.split(".");
+          if (
+            info?.name !== "gbrain" ||
+            parts?.length !== 4 ||
+            !parts.every((p) => Number.isSafeInteger(Number(p)) && Number(p) >= 0 && String(Number(p)) === p) ||
+            info.version.localeCompare("0.60.704.0", "en", { numeric: true }) < 0
+          )
+            throw new Error(
+              `Scope recall requires gbrain 0.60.704.0 or later; server reported ${info ? JSON.stringify([info.name, info.version]) : "no identity"}`,
+            );
+        },
+      }),
     }),
     timeoutMs,
     ...spec,
@@ -56,13 +71,14 @@ export function createMemoryProviders(
       continue;
     }
     providers[provider.id] = createMcpMemoryProvider({
-      read: operation(provider.url, provider.read, provider.timeoutMs, fetchFn),
+      read: operation(provider.url, provider.read, provider.timeoutMs, fetchFn, provider.scopeRead),
       ...(provider.write ? { write: operation(provider.url, provider.write, MAX_PROVIDER_TIMEOUT_MS, fetchFn) } : {}),
       ...(provider.forget
         ? { forget: operation(provider.url, provider.forget, MAX_PROVIDER_TIMEOUT_MS, fetchFn) }
         : {}),
       label: provider.id,
-      attestActor: provider.attestActor,
+      scopeRead: provider.scopeRead,
+      ...(provider.attestActor ? { attestActor: true as const, url: provider.url } : { attestActor: false as const }),
     });
   }
   return providers;

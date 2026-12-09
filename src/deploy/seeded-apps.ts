@@ -17,6 +17,7 @@ interface SeedSpec {
 
 const SEEDS: Readonly<Record<string, SeedSpec>> = {
   calendar: { displayName: "Calendar", entrypoint: "node server.mjs", connectors: ["www.googleapis.com"] },
+  todos: { displayName: "To-dos", entrypoint: "node server.mjs", connectors: [] },
 };
 
 async function seedFiles(seed: string): Promise<DeployFile[]> {
@@ -32,7 +33,7 @@ async function seedFiles(seed: string): Promise<DeployFile[]> {
   );
 }
 
-function webUiOrigins(publicWebUrl: string | undefined): string[] {
+export function webUiOrigins(publicWebUrl: string | undefined): string[] {
   const url = publicWebUrl && URL.canParse(publicWebUrl) ? new URL(publicWebUrl) : null;
   return url?.protocol === "https:" ? [url.origin] : [];
 }
@@ -81,7 +82,7 @@ export async function ensureSeededApp(
             })
           ).id;
       if (current) await deps.deploy.setAppSeedHash(id, latest);
-      await deps.deploy.setAppDisplayName(id, spec.displayName);
+      if (!current?.displayName) await deps.deploy.setAppDisplayName(id, spec.displayName);
       const origins = webUiOrigins(deps.publicWebUrl);
       if (origins.length) await deps.deploy.setAppEmbedAncestors(id, origins);
       const app = await deps.deploy.setAppConnectors(id, spec.connectors, lend);

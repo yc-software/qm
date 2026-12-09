@@ -98,7 +98,7 @@ test("earlier pages bound entry reads, widen for dense turns, and match full-rea
     const canonical = built.sessions.getItems.bind(built.sessions);
     const calls: Array<{ limit?: number; beforeSeq?: number } | undefined> = [];
     built.sessions.getItems = async (id, opts) => {
-      calls.push(opts);
+      if (!opts?.targetSeqs) calls.push(opts);
       return canonical(id, opts);
     };
     for (const beforeSeq of [1, 50, 251, 499, 900]) {

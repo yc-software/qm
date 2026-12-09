@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { startWithFakeCore, type CoreHit } from "./fake-core.ts";
+import { verifyPortalIdentity } from "../../chassis/src/portal-identity.ts";
 
 let whoamiProbes = 0;
 let lastWhoamiActor: string | null = null;
 let lastWhoamiSigned = false;
 let lastConsentClicker: string | null = null;
 let lastImpersonateIdentity: string | null = null;
+const principalOf = (header: unknown) =>
+  typeof header === "string" ? verifyPortalIdentity(header, "router-test-core-secret", Date.now())?.p : undefined;
 let agentApiRequests = 0;
 let flakyLookups = 0;
 const VALID_AGENT_CAPABILITY = "valid.agent.capability";
@@ -63,7 +66,7 @@ const upstream = createServer((req: IncomingMessage, res) => {
     });
   }
   if (typeof req.url === "string" && req.url.startsWith("/v1/connectors/oauth/consent/redeem/")) {
-    lastConsentClicker = (req.headers["x-consent-clicker"] as string | undefined) ?? null;
+    lastConsentClicker = principalOf(req.headers["x-portal-identity"]) ?? null;
     res.writeHead(200, { "content-type": "application/json" });
     return void res.end(
       JSON.stringify({ status: "authorize", authorizeUrl: "https://accounts.google.test/o/oauth2?x=1" }),
@@ -479,7 +482,7 @@ test("new human path /connect/:provider/self-connect: session-gated; with sessio
   );
 });
 
-test("new human path /drop/:id: form GET reaches the core /v1 drop form with x-drop-owner; POST /drop/:id never redirects (no session → 401, cross-origin → 403)", async () => {
+test("new human path /drop/:id: form GET reaches the core /v1 drop form as the signed-in owner; POST /drop/:id never redirects (no session → 401, cross-origin → 403)", async () => {
   const noSession = await fetch(`${base}/drop/drop-1/form`, { redirect: "manual" });
   assert.equal(noSession.status, 302);
   assert.match(noSession.headers.get("location") ?? "", /^\/auth\/login/);
@@ -493,7 +496,7 @@ test("new human path /drop/:id: form GET reaches the core /v1 drop form with x-d
   assert.match(fb.url, /^\/v1\/keychain\/drops\/drop-1\/form/);
   assert.match(fb.url, /[?&]t=link-token-1/, "the link-bound token in the query string survives forwarding to core");
   assert.equal(
-    fb.headers["x-drop-owner"],
+    principalOf(fb.headers["x-portal-identity"]),
     "owner@acme",
     "the verified session sub is forwarded to core as the drop owner",
   );
@@ -522,7 +525,7 @@ test("new human path /drop/:id: form GET reaches the core /v1 drop form with x-d
   const ob = (await ok.json()) as { url: string; headers: Record<string, string> };
   assert.match(ob.url, /^\/v1\/keychain\/drops\/drop-1(\?|$)/);
   assert.match(ob.url, /[?&]t=link-token-1/, "the submit leg forwards the token too — the redeem check depends on it");
-  assert.equal(ob.headers["x-drop-owner"], "owner@acme");
+  assert.equal(principalOf(ob.headers["x-portal-identity"]), "owner@acme");
 });
 
 test("/d/ proxies to core for a signed-in session", async () => {

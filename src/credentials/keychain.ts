@@ -1,10 +1,10 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
-import { randomBytes } from "node:crypto";
-import { scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
+import { hkdfSync, randomBytes } from "node:crypto";
+import { actingScope, scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SurfaceUser } from "../surfaces/contract.ts";
-import type { SecretKey } from "../connectors/connector-client-store.ts";
+import { deriveConnectorKey, type SecretKey } from "../connectors/connector-client-store.ts";
 import { createEncryptedSecretStore, deleteReplacedSecrets, type SecretStoreFactory } from "./secret-store.ts";
 import { errMessage } from "../util/errors.ts";
 import { canonicalPerson, personIds, personKey, samePerson } from "../directory/person.ts";
@@ -453,10 +453,6 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   materializeStanding(scopeId: ScopeId): Promise<MaterializedEnvCred[]>;
 }
 
-function fingerprintOf(secret: string): string {
-  return hashId([secret]);
-}
-
 export function credentialHandle(credential: Pick<KeychainCredential, "id" | "service">): string {
   return `${encodeURIComponent(credential.service)}:${credential.id}`;
 }
@@ -480,7 +476,7 @@ function credentialFilesFingerprint(files: CredentialFile[]): string {
 }
 
 function fileCredentialFingerprint(files: CredentialFile[]): string {
-  return fingerprintOf(JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) }))));
+  return hashId([JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) })))]);
 }
 
 export function credentialFileHashes(files: CredentialFile[]): Record<string, string> {
@@ -503,6 +499,12 @@ function keychainService(service: string): string {
 
 function credId(ownerId: string, service: string, slot: string): string {
   return hashId([ownerId, service, slot]);
+}
+
+export function envCredentialId(ownerId: string, service: string, envKeys?: string[]): string {
+  const normalized = keychainService(service);
+  const keys = envKeys?.length ? [...envKeys].sort() : [defaultEnvKey(normalized)];
+  return credId(canonicalPerson(ownerId), normalized, `env:${keys.join(",")}`);
 }
 
 function defaultEnvKey(service: string): string {
@@ -595,6 +597,9 @@ export function createKeychain(deps: {
   const lock = deps.lock;
   const secrets = (deps.secrets ?? createEncryptedSecretStore)(deps.key);
   const secretName = (id: string, slot: "secret" | "refresh-token" | "id-token") => `keychain/${id}/${slot}`;
+  const fingerprintKey = deriveConnectorKey(deps.key.current, "keychain-credential-fingerprint").current;
+  const fingerprintOf = (secret: string) =>
+    Buffer.from(hkdfSync("sha256", secret, fingerprintKey, "", 8)).toString("hex");
 
   const secretRefs = (rec: KeychainCredential | null | undefined) =>
     rec ? [rec.secretEnc, rec.refresh?.refreshTokenEnc, rec.refresh?.idTokenEnc] : [];
@@ -977,6 +982,9 @@ export function createKeychain(deps: {
   async function credentialRecord(input: SaveCredentialInput) {
     const service = keychainService(input.service);
     if (!service) throw new KeychainError(400, "service required");
+    const acting = actingScope(input.ownerId);
+    if (acting && parseScopeId(acting).kind === "persona")
+      throw new KeychainError(403, "a persona can't own a credential; a person saves it and grants it to the persona");
     let files: CredentialFile[] | undefined;
     if (input.files?.length) {
       files = checkedFiles(input.files.map((f) => ({ ...f, path: keychainFilePath(f.path) })));
@@ -1011,15 +1019,11 @@ export function createKeychain(deps: {
     const fieldsMeta = fields?.map((f) => ({ envKey: f.envKey, secret: f.secret }));
     const targets = files?.map((f) => f.path);
     const t = now();
-    let slot = `env:${envKey}`;
-    if (kind === "file") slot = "file";
-    else if (fields)
-      slot = `env:${fields
-        .map((f) => f.envKey)
-        .sort()
-        .join(",")}`;
     const ownerId = canonicalPerson(input.ownerId);
-    const id = credId(ownerId, service, slot);
+    const id =
+      kind === "file"
+        ? credId(ownerId, service, "file")
+        : envCredentialId(ownerId, service, fields ? fields.map((f) => f.envKey) : [envKey!]);
     const secretEnc = await secrets.put(secretName(id, "secret"), secret);
     const buildRec = (prior?: KeychainCredential | null): KeychainCredential => {
       return {
@@ -1141,7 +1145,7 @@ export function createKeychain(deps: {
     if (
       !version ||
       (cred.managed === "connector" &&
-        (materialized.kind !== "env" || version.fingerprint !== fingerprintOf(materialized.env[0]!.value)))
+        (materialized.kind !== "env" || (await accessTokenOf(version)) !== materialized.env[0]!.value))
     )
       throw new KeychainError(409, "credential changed while preparing execution; request it again");
     return {
@@ -1841,6 +1845,11 @@ export function connectorLine(
   };
 }
 
+export function visibleAccountLabel(c: KeychainCredentialMeta): string | undefined {
+  if (c.kind === "broker" || c.managed === "connector" || isBackendCredential(c)) return undefined;
+  return c.accountLabel?.trim() || undefined;
+}
+
 function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
   if (c.managed === "connector") {
     const meta = connectorMeta(c, now);
@@ -1857,8 +1866,9 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
           .join(" + ")}`
       : "files in $HOME";
   const git = personalGitRemote(c);
+  const account = visibleAccountLabel(c);
   return {
-    label: `${c.service}${c.accountLabel ? ` (${c.accountLabel})` : ""}`,
+    label: `${c.service}${account ? ` (${account})` : ""}`,
     use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };

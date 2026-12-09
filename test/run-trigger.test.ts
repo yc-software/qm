@@ -286,4 +286,25 @@ describe("runTrigger: a turn abandoned while still queued leaves the fire retrya
     assert.equal(await d.idempotency.committed("cron:c8:manual:1"), false);
     assert.deepEqual(await d.deliveries.pending("slack"), []);
   });
+
+  it("marks an active claim inFlight and omits it once committed", async () => {
+    const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const d = deps(
+      async () => (entered.resolve(), await release.promise, { status: "ok", reply: "ok", sessionId: "s1" }),
+    );
+    const spec = {
+      owner: "U1",
+      ownerScopeId: scopeId("channel", "C1"),
+      input: "go",
+      fireKey: "cron:c9:1",
+      surface: "cron",
+      threadRef: "cron:c9:1",
+    };
+    const first = runTrigger(d, spec);
+    await entered.promise;
+    const mid = await runTrigger(d, spec);
+    release.resolve();
+    const after = (await first, await runTrigger(d, spec));
+    assert.deepEqual([mid.ran, mid.inFlight, after.ran, after.inFlight], [false, true, false, undefined]);
+  });
 });

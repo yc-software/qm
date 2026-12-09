@@ -28,5 +28,5 @@ async function setAppConnectors(ctx: ApiCtx): Promise<void> {
 }
 
 export const appSharingRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/apps/:id/connectors", auth: "either", handle: setAppConnectors },
+  { method: "POST", path: "/v1/apps/:id/connectors", auth: "either", internalAudience: true, handle: setAppConnectors },
 ];

@@ -171,6 +171,7 @@ test("the next turn's anthropic request replays the previous turn byte-for-byte:
     "where is the budget doc?",
     [],
     [() => anthropicSse(step1, "tool_use"), () => anthropicSse(step2, "end_turn")],
+    { turnWallClockMs: 900_000 },
   );
   assert.equal(first.result.reply, "It is in shared/q2.md.");
   assert.equal(first.bodies.length, 2);
@@ -188,6 +189,7 @@ test("the next turn's anthropic request replays the previous turn byte-for-byte:
   ]);
   const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
   const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
+  assert.match(JSON.stringify(before), /\[clock\] under 1 min elapsed this turn, 14 min left before it is stopped/);
   const finalAssistant = {
     role: "assistant",
     content: [
@@ -673,3 +675,31 @@ test(
     });
   },
 );
+
+test("steering adds its guardrails to the next tool result, records them, and the next turn replays them byte-for-byte", async () => {
+  const note = {
+    text: "[guardrails for this work]\nSC-X-1 (high) Check it\nDo: check\nNever: skip",
+    guides: ["guardrails chosen", "guardrail SC-X-1"],
+  };
+  const steer = async () => note;
+  const first = await runTurn(
+    "fix the export",
+    [],
+    [
+      () =>
+        anthropicSse([{ type: "tool_use", id: "toolu_1", name: "history", input: { query: "export" } }], "tool_use"),
+      () => anthropicSse([{ type: "text", text: "Done." }], "end_turn"),
+    ],
+    { steer },
+    undefined,
+    () => new Promise((resolve) => setTimeout(resolve, 20)),
+  );
+  assert.match(JSON.stringify(first.bodies[1]!.messages), /SC-X-1 \(high\) Check it\\nDo: check\\nNever: skip/);
+  assert.deepEqual(first.emitted.find((e) => e.kind === "ToolResult")?.body?.guides, note.guides);
+  const second = await runTurn("thanks", forModelContext(first.emitted), [
+    () => anthropicSse([{ type: "text", text: "Sure." }], "end_turn"),
+  ]);
+  const before = withoutCacheControl(first.bodies[1]!.messages) as unknown[];
+  const after = withoutCacheControl(second.bodies[0]!.messages) as unknown[];
+  assert.equal(JSON.stringify(after.slice(0, before.length)), JSON.stringify(before));
+});

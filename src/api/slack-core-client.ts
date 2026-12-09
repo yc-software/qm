@@ -25,7 +25,13 @@ import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
 import { scopeActor, scopeId } from "../types.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
-import type { CachedMessage, ReadMessagesOpts, SurfaceCache, IngestEvent } from "../surface-cache/surface-cache.ts";
+import type {
+  CachedMessage,
+  ReadMessagesOpts,
+  SurfaceCache,
+  IngestEvent,
+  SurfaceSource,
+} from "../surface-cache/surface-cache.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
 import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
@@ -33,7 +39,7 @@ import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import { createRunWaiter } from "../surfaces/run-wait.ts";
-import type { RunHooks } from "../surfaces/turn-flow.ts";
+import { turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { swallowAs } from "../util/errors.ts";
 import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
@@ -67,6 +73,7 @@ interface DirectoryPush {
   groupMembers?: Array<{ groupId: string; principalId: string }>;
   groupIds?: string[];
   groupRosterIds?: string[];
+  groupObservedIds?: string[];
   workspaceUrl?: string;
   appIconUrl?: string;
   membersSyncedAt?: number;
@@ -96,13 +103,18 @@ export interface SlackCoreClient {
   noteSurfaceHistoryGap?(container: string, note: string): Promise<void>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
+  holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
   submitTurn(body: Omit<TurnRequest, "surface"> & { surface?: string }): Promise<TurnResult>;
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
   pushDirectory(body: DirectoryPush): Promise<boolean>;
-  registerGroupRoster(groupId: string, principalIds: readonly string[]): Promise<void>;
+  registerGroupRoster(
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    observedAt: number,
+  ): Promise<boolean>;
   ackDelivery(
     id: string,
     body?: { recipientThreadRef?: string; slackApiMs?: number; messageTs?: string },
@@ -143,6 +155,7 @@ type AckPickInput = {
 export type { SurfaceContextRequest };
 
 export interface SlackCoreClientDeps {
+  shutdown?: () => AbortSignal;
   identity: IdentityService;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: DurableMap<TaskAckState>;
@@ -251,7 +264,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     async rememberSurfaceHistory(events) {
-      await deps.surfaceCache?.ingest(events);
+      await deps.surfaceCache?.ingest(events, { backfill: true });
     },
 
     async noteSurfaceHistoryGap(container, note) {
@@ -263,6 +276,10 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
 
     async readSurfaceMessages(container, opts) {
       return deps.app.readSurfaceMessages(container, { ...opts, noFallback: true });
+    },
+
+    async holdRoom(container, source, left) {
+      await deps.app.holdSurfaceRoom(container, source, left);
     },
 
     async ingestSurfaceEvents(events, self) {
@@ -283,10 +300,15 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body) {
-      return deps.app.turn({ ...body, surface: body.surface ?? "slack" });
+      return deps.app.turn({ ...body, surface: turnSurface(body) });
     },
 
-    waitRun: createRunWaiter({ runs: deps.runs, turnStream: deps.turnStream, getRun: (id) => deps.app.getRun(id) }),
+    waitRun: createRunWaiter({
+      runs: deps.runs,
+      turnStream: deps.turnStream,
+      getRun: (id) => deps.app.getRun(id),
+      shutdown: deps.shutdown,
+    }),
 
     async ackRunDelivery(runId) {
       await deps.app.ackDeliveryByKey(`run:${runId}`);
@@ -333,14 +355,19 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       }
       if (body.groupMembers) {
         applied =
-          (await deps.app.upsertGroups(body.groupMembers, body.groupsSyncedAt, body.groupIds, body.groupRosterIds)) &&
-          applied;
+          (await deps.app.upsertGroups(
+            body.groupMembers,
+            body.groupsSyncedAt,
+            body.groupIds,
+            body.groupRosterIds,
+            body.groupObservedIds,
+          )) && applied;
       }
       return applied;
     },
 
-    registerGroupRoster(groupId, principalIds) {
-      return deps.app.registerGroupRoster(groupId, principalIds);
+    registerGroupRoster(groupId, principalIds, observedAt) {
+      return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
     },
 
     serveDeliveries(tenant, lane) {

@@ -1,9 +1,11 @@
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
 import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
-import { createCanWriteScope, rosterAdmits } from "../../resolution/scope-membership.ts";
+import { personKey } from "../../directory/person.ts";
+import { createCanWriteScope, rosterAdmits, rosterAudience } from "../../resolution/scope-membership.ts";
 import { withAmbientWakes } from "../../resolution/ambient-wake.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
+import { isSharedChat, sharedChatRequest } from "../../sessions/shared-chat.ts";
 import { scopeId as toScopeId, type ScopeId, type Session, type TurnResult } from "../../types.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
@@ -25,13 +27,7 @@ export async function admitSubagentSession(
     : null;
   if (isSubagentThreadRef(conversation.threadRef)) {
     const canWrite = createCanWriteScope({
-      managedGroups: deps.managedGroups
-        ? {
-            recognizes: (ref) => deps.managedGroups!.recognizes(ref),
-            members: (ref) => deps.managedGroups!.members(ref),
-            membership: async (ref, id) => (await deps.managedGroups!.members(ref))?.includes(id),
-          }
-        : undefined,
+      managedGroups: deps.managedGroups,
       directory: deps.directory,
       identity: deps.identity,
     });
@@ -64,17 +60,19 @@ export function createManagedRoster(
       : undefined;
   const managedRosterIsCurrent = async (): Promise<boolean> => {
     if (!managedGroupRef) return true;
-    const expected = new Set(input.sessionParticipantIds ?? []);
-    const [current, version] = await Promise.all([
-      deps.managedGroups!.members(managedGroupRef).catch(swallowAs("managed group roster: members", undefined)),
-      deps.managedGroups!.version(managedGroupRef).catch(swallowAs("managed group roster: version", undefined)),
-    ]);
+    const expected = new Set((input.sessionParticipantIds ?? []).map(personKey));
+    const roster = await deps
+      .managedGroups!.roster(managedGroupRef)
+      .catch(swallowAs("managed group roster", undefined));
+    const current = roster?.members;
+    const currentKeys = current && new Set(current.map(personKey));
     return (
+      roster?.version === input.scopeVersion &&
       !!current &&
-      version === input.scopeVersion &&
+      !!currentKeys &&
       rosterAdmits(current, actor.id, toScopeId("group", managedGroupRef)) &&
-      current.length === expected.size &&
-      current.every((id) => expected.has(id))
+      currentKeys.size === expected.size &&
+      [...currentKeys].every((key) => expected.has(key))
     );
   };
   const withManagedRosterVersion = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -88,9 +86,29 @@ export function createManagedRoster(
 
 export const rosterChanged = (sessionId?: string): TurnResult => ({
   status: "refused",
+  refusalKind: "project_version_changed",
   ...(sessionId ? { sessionId } : {}),
-  reason: "project membership changed; retry from the current project",
+  reason: "membership changed while this was sending; send it again",
 });
+
+export function admitSharedChat(conversation: Conversation, session: Session | null): TurnResult | undefined {
+  return session && isSharedChat(session) && conversation.kind !== "group" ? rosterChanged(session.id) : undefined;
+}
+
+export async function sharedChatInput(
+  tenant: Tenant,
+  deps: OrchestratorDeps,
+  input: OrchestratorInput,
+  session: Session | null | undefined,
+): Promise<OrchestratorInput> {
+  if (input.conversation.kind !== "dm" || !session || !isSharedChat(session)) return input;
+  const ref = session.threadRef;
+  const roster = await deps.managedGroups?.roster(ref);
+  if (!roster) return input;
+  const rehomed = sharedChatRequest(ref, ref, roster, await rosterAudience(deps, roster.members, input.actor));
+  if (input.runId && input.runLeaseToken) await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
+  return { ...input, ...rehomed };
+}
 
 export async function admitAudienceAndBudget(
   tenant: Tenant,

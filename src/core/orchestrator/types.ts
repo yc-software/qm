@@ -1,3 +1,4 @@
+import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
@@ -25,7 +26,6 @@ import type { ResolutionService } from "../../resolution/resolution-service.ts";
 import type { ModelAccount, OrgBranding, ScopedConfigStore } from "../../resolution/config-store.ts";
 import type { UserModelCredentialStore } from "../../model/user-model-credential-store.ts";
 import type { IsCurrentSharedScopeMember, ManagedGroupDirectory } from "../../resolution/scope-membership.ts";
-import type { ProjectStore } from "../../projects/project-store.ts";
 import type { DirectoryStore } from "../../directory/directory-store.ts";
 import type { EnvironmentStore } from "../../environments/environment-store.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
@@ -75,7 +75,7 @@ import type { Tenant } from "../../tenants/context.ts";
 
 export interface OrchestratorInput extends Omit<
   TurnRequest,
-  "surface" | "actor" | "conversation" | "spawned" | "async"
+  "surface" | "actor" | "conversation" | "spawned" | "async" | "modelAccount"
 > {
   modelAccount?: ModelAccount;
   surface?: string;
@@ -122,6 +122,7 @@ export interface OrchestratorDeps {
   sessionSyscalls?: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -141,6 +142,7 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;
@@ -182,11 +184,10 @@ export interface OrchestratorDeps {
   serviceCreds?: ServiceCredentialStore;
   deliveries: DeliveryStore;
   directory: DirectoryStore;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
-  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt">;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "membership" | "roster" | "withVersion">;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
@@ -196,6 +197,7 @@ export interface OrchestratorDeps {
   channelPolicy?: ChannelPolicyStore;
   replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
   decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 
@@ -214,11 +216,10 @@ export interface Orchestrator {
     sessionId?: string;
     verifiedSwarm?: boolean;
   }): Promise<"allow" | "block" | "unscreened">;
-  regenerateTitle(sessionId: string, principalId: string, personal?: boolean): Promise<{ title: string | null } | null>;
-  suggestNextPrompt(sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
+  regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
+  suggestNextPrompt(tenant: Tenant, sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
 }
 
 interface NextPromptSuggestion {
-  enabled: boolean;
   suggestion: string | null;
 }

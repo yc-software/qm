@@ -3,8 +3,8 @@ import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
 import type { SessionOrigin } from "./sessions/session-store.ts";
-import type { ProjectIcon } from "./projects/project-store.ts";
-import { personUserId, userPerson } from "./directory/person-refs.ts";
+import type { Icon } from "./util/icon.ts";
+import { knownUserId, personUserId, userPerson } from "./directory/person-refs.ts";
 
 export type PrincipalType = "internal" | "guest";
 
@@ -37,7 +37,39 @@ export function scopeId(kind: ScopeKind, ref: string): ScopeId {
 export interface WornPersona {
   id: string;
   name: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
+  app?: string;
+}
+
+export function wornPersona(persona: WornPersona, app?: string): WornPersona {
+  return {
+    id: persona.id,
+    name: persona.name,
+    ...(persona.icon ? { icon: persona.icon } : {}),
+    ...(app ? { app } : {}),
+  };
+}
+
+export function appAccount(persona: WornPersona | undefined): SurfaceAccount | undefined {
+  return persona?.app ? { id: persona.app } : undefined;
+}
+
+export function viaApp<D extends Destination>(destination: D, account: SurfaceAccount | undefined): D {
+  return destination.account || !account ? destination : { ...destination, account };
+}
+
+export function wornOn<D extends Destination>(destination: D, persona: WornPersona, account?: SurfaceAccount): D {
+  return { ...viaApp(destination, account ?? appAccount(persona)), persona };
+}
+
+export const SLACK_DELIVERY_TYPES = ["slack", "group", "principal"];
+
+export function slackAppOf(destination: Pick<Destination, "type" | "account">): SurfaceAccount | undefined {
+  return SLACK_DELIVERY_TYPES.includes(destination.type) ? destination.account : undefined;
+}
+
+export function personaSlackAccount(personaId: string): string {
+  return `persona:${personaId}`;
 }
 
 export function personalScope(principalId: string): ScopeId {
@@ -56,6 +88,10 @@ export function isSystemActor(actorId: string | undefined): boolean {
   return !!actorId?.startsWith("system:");
 }
 
+export function actingScope(principalId: string): ScopeId | undefined {
+  return isSystemActor(principalId) ? (principalId.slice(scopeActor("" as ScopeId).length) as ScopeId) : undefined;
+}
+
 export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string } {
   const sep = id.indexOf(":");
   if (sep < 0) return { kind: null, ref: "" };
@@ -65,9 +101,21 @@ export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string
   return { kind: isScopeKind(raw) ? raw : null, ref };
 }
 
+export function scopeOwnerFilter(scope: ScopeId): { owner?: ScopeId; includes: (ownerScopeId?: ScopeId) => boolean } {
+  const owner = parseScopeId(scope).kind === "org" ? undefined : scope;
+  return { owner, includes: (ownerScopeId) => owner === undefined || ownerScopeId === owner };
+}
+
 export function canonicalScopeId(id: ScopeId): ScopeId {
   const { kind, ref } = parseScopeId(id);
   return kind === "personal" ? scopeId(kind, ref) : id;
+}
+
+export function knownScopeId(id: ScopeId): ScopeId {
+  const { kind, ref } = parseScopeId(id);
+  if (kind !== "personal") return id;
+  const known = knownUserId(ref);
+  return known ? `personal:${known}` : id;
 }
 
 export function scopeLabel(id: ScopeId): string {
@@ -128,8 +176,10 @@ export interface ChildIsolation {
 
 export interface SpawnMeta {
   surfaceOrigin?: TurnSurfaceOrigin;
+  personaId?: string;
   surfaceTools?: boolean;
   liveReplies?: boolean;
+  gatewayContext?: GatewayContext;
   deliveryCandidates?: TurnRequest["deliveryCandidates"];
   origin?: TurnOrigin;
   openFingerprint?: string;
@@ -162,9 +212,11 @@ export interface Session {
   title?: string | null;
   archived?: boolean;
   ephemeral?: true;
+  fireAndForget?: true;
   pinned?: boolean;
   color?: string;
   unread?: boolean;
+  mentions?: number;
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
@@ -175,6 +227,7 @@ export interface Session {
   surfaceBinding?: TurnSurfaceOrigin;
   runtime?: TurnRuntime;
   personaId?: string;
+  meetingId?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
@@ -187,12 +240,14 @@ export interface Session {
   goal?: { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> };
   subagents?: { running: number; waiting: number };
   workingSince?: number;
+  workingRun?: string;
   purpose?: string;
 }
 
 export interface Resolution {
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
+  personaScopeId?: ScopeId;
   systemPrompt: string;
   egress: EgressPolicy;
   commandPolicy: CommandPolicy;
@@ -235,7 +290,6 @@ export interface Destination {
   onBehalfOf?: string;
   relaySender?: string;
   persona?: WornPersona;
-  project?: { id: string; name: string };
   threadTs?: string;
   editRef?: string;
   unfurlLinks?: boolean;
@@ -255,6 +309,15 @@ export interface Destination {
 export interface CandidateDestination extends Destination {
   key: string;
   label: string;
+}
+
+export function candidateDestination(c: CandidateDestination): Destination {
+  return {
+    type: c.type,
+    target: c.target,
+    ...(c.account ? { account: c.account } : {}),
+    ...(c.audienceScopeId ? { audienceScopeId: c.audienceScopeId } : {}),
+  };
 }
 
 export type BackgroundWakeTrigger = "cron" | "webhook" | "monitor" | (string & {});
@@ -293,6 +356,7 @@ export interface Delivery {
 
 export interface EgressPolicy {
   allowedHosts: string[];
+  denyAll?: boolean;
   denyPrivateNetworks?: boolean;
   privateNetworkAllowedHosts?: string[];
   deniedHosts?: string[];
@@ -366,15 +430,15 @@ export interface OverheardMessage {
 }
 
 export type TurnOrigin =
-  | { kind: "human"; messageTs?: string; entryTs?: string }
-  | { kind: "ambient"; entryTs?: string; live?: boolean }
+  | { kind: "human"; id?: string; messageTs?: string; entryTs?: string }
+  | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
       screenData?: string;
       destination?: Destination;
       fire?: true;
     }
-  | { kind: "direct" };
+  | { kind: "direct"; id?: string };
 
 export interface ClientToolDeclaration {
   name: string;
@@ -391,7 +455,9 @@ export interface ClientToolResult {
 }
 
 export interface TurnRequest {
+  linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
+  desktopName?: string;
   clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -420,6 +486,7 @@ export interface TurnRequest {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
+  modelAccount?: "company";
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;
@@ -434,7 +501,9 @@ export interface TurnRequest {
   fastMode?: boolean;
   readOnly?: boolean;
   ephemeral?: boolean;
+  fireAndForget?: boolean;
   skipMemory?: boolean;
+  replyOptional?: boolean;
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
   addressed?: boolean;
@@ -443,7 +512,7 @@ export interface TurnRequest {
   displayText?: string;
   turnWallClockMs?: number;
   timezone?: string;
-  approval?: { requestId: string; approved: boolean; scope?: ApprovalScope };
+  approval?: { requestId: string; approved: boolean; scope?: ApprovalScope; also?: string[] };
   declinePendingApprovals?: boolean;
   proactiveOpener?: boolean;
   spawned?: boolean;
@@ -464,6 +533,7 @@ export interface ActorAssertion {
 
 export interface PendingApproval {
   requestId: string;
+  sessionId?: string;
   command: string;
   reason: string;
   matched?: string;
@@ -498,7 +568,7 @@ export interface PendingApprovalRecord {
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
-  homeChannel?: string;
+  people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;
   blocksInput?: boolean;
@@ -539,7 +609,13 @@ export interface TurnResult {
   reactions?: string[];
   reason?: string;
   refusalKind?:
-    "security_quarantine" | "model_budget" | "approval_denied" | "internal_only" | "linked_bot" | "persona_access";
+    | "security_quarantine"
+    | "model_budget"
+    | "approval_denied"
+    | "internal_only"
+    | "linked_bot"
+    | "persona_access"
+    | "project_version_changed";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

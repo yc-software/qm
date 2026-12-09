@@ -26,7 +26,7 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
     host.append(opener);
     opener.focus();
     const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
-    openFileViewer("export.csv", "/api/files/export/content", "csv");
+    openFileViewer([{ name: "export.csv", href: "/api/files/export/content" }]);
     await until(() => Boolean(document.querySelector(".file-viewer-table")));
     const dialog = document.querySelector("dialog")!;
     assert.match(dialog.textContent!, /limited to 1,000 rows and 100 columns/);
@@ -37,11 +37,29 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
     assert.match(dialog.textContent!, /quoted, comma/);
     assert.equal(dialog.querySelector("a")!.download, "export.csv");
     assert.doesNotMatch(dialog.textContent!, /Open raw|Source/);
-    [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Copy")!.click();
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Copy text"]')!.click();
     await until(() => copied === text);
-    dialog.querySelector<HTMLButtonElement>('[aria-label="Close preview"]')!.click();
-    assert.equal(document.querySelector("dialog"), null);
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    await until(() => !document.querySelector("dialog"));
     assert.equal(document.activeElement, opener);
+  } finally {
+    await close();
+  }
+});
+
+test("HTML files render in a sandboxed frame instead of showing their source", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    globalThis.fetch = async () => assert.fail("the frame loads the file itself");
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    openFileViewer([{ name: "report.html", href: "/api/files/report/content", mimetype: "text/html" }]);
+    const frame = document.querySelector<HTMLIFrameElement>("dialog iframe.file-viewer-frame")!;
+    assert.equal(frame.getAttribute("src"), "/api/files/report/content");
+    assert.doesNotMatch(frame.getAttribute("sandbox")!, /allow-same-origin/);
+    assert.equal(document.querySelector(".cm-editor"), null);
   } finally {
     await close();
   }

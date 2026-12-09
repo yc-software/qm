@@ -15,11 +15,18 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { mintDeployGitAccess, verifyDeployGitAccess } from "../src/deploy/access-token.ts";
-import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
+import {
+  mintCapabilityToken,
+  CAPABILITY_TTL_MS,
+  CONTROL_PLANE_AUD,
+  type CapabilityClaims,
+} from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createPostgresUserStore } from "../src/identity/user-store.ts";
+import { createSharedChats, sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
@@ -40,8 +47,9 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const backings = testDeployBackings({ git: { repoRoot: mkdtempSync(join(tmpdir(), "git-rw-repo-")) } });
   const deployStore = createDeployStore(backings);
   const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const single = singleProcessDeps();
   const deploy = createDeployService({
-    ...singleProcessDeps(),
+    ...single,
     deployStore,
     provider: {
       profile: { managedScaleToZero: false },
@@ -52,24 +60,48 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
     acl,
     deployDir: mkdtempSync(join(tmpdir(), "git-rw-deploy-")),
   });
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
+  const deactivations = testMap() as Parameters<typeof createIdentityService>[0];
+  const externalMembers = testMap() as Parameters<typeof createIdentityService>[1]["externalMembers"];
+  const identity = createIdentityService(deactivations, { externalMembers });
+  const peerIdentity = createIdentityService(deactivations, { externalMembers });
+  const directory = createPostgresDirectoryStore(testDatabaseUrl());
+  const users = createPostgresUserStore(backings.databaseUrl);
+  const sessions = createPostgresSessionStore(backings.databaseUrl);
+  const sharedChats = createSharedChats({
+    sessions,
+    acl,
+    advisoryLock: single.advisoryLock,
+    member: (id) => {
+      const classified = identity.classify(id);
+      return identity.isInternal(classified) ? classified : null;
+    },
+    files: { resolveByIds: async () => [] },
+    runs: { rehomeInFlight: async () => {} },
+    approvals: { selectEntries: async () => [], mutateMany: async () => [] },
+  });
+  const managedGroups = sharedChats.directory;
+  const personas = { role: async () => "read", list: async () => [], roles: async () => new Map([["P1", "read"]]) };
+  const shared = { identity, directory, users };
   const app = createApp({
     deploy,
     acl,
-    directory: createPostgresDirectoryStore(testDatabaseUrl()),
-    sessions: createPostgresSessionStore(backings.databaseUrl),
-    identity,
+    sharedChats,
+    managedGroups,
+    personas,
+    sessions,
+    ...shared,
   } as unknown as Parameters<typeof createApp>[0]);
   const server: Server = createServer(app, {
     ...testCore(),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     signingSecret: SECRET,
-    identity,
+    ...shared,
     ...urls,
   });
   server.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { app, deploy, acl, identity, base, close: () => new Promise<void>((r) => server.close(() => r())) };
+  const close = () => new Promise<void>((r) => server.close(() => r()));
+  return { app, deploy, acl, identity, peerIdentity, directory, sessions, managedGroups, users, base, close };
 }
 
 async function gitUrl(base: string, appId: string, permission: "read" | "write"): Promise<string> {
@@ -85,12 +117,16 @@ async function gitUrl(base: string, appId: string, permission: "read" | "write")
   return url.toString();
 }
 
-async function gitPost(url: string, service: string, body: Buffer): Promise<Response> {
+function gitReq(url: string, suffix: string) {
   const parsed = new URL(url);
   const authorization = `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString("base64")}`;
-  parsed.username = "";
-  parsed.password = "";
-  parsed.pathname += `/${service}`;
+  parsed.username = parsed.password = "";
+  parsed.pathname += suffix;
+  return { parsed, authorization };
+}
+
+async function gitPost(url: string, service: string, body: Buffer): Promise<Response> {
+  const { parsed, authorization } = gitReq(url, `/${service}`);
   return fetch(parsed, {
     method: "POST",
     headers: { authorization, "content-type": `application/x-${service}-request` },
@@ -98,19 +134,25 @@ async function gitPost(url: string, service: string, body: Buffer): Promise<Resp
   });
 }
 
-async function pushStatus(url: string): Promise<number> {
-  return (await gitPost(url, "git-receive-pack", Buffer.alloc(0))).status;
-}
+const pushStatus = async (url: string) => (await gitPost(url, "git-receive-pack", Buffer.alloc(0))).status;
 
-const capFor = (actorId: string, scope?: string) =>
+const refsStatus = async (url: string, service: "git-upload-pack" | "git-receive-pack" = "git-upload-pack") => {
+  const { parsed, authorization } = gitReq(url, "/info/refs");
+  parsed.searchParams.set("service", service);
+  return (await fetch(parsed, { headers: { authorization } })).status;
+};
+
+const capFor = (actorId: string, scope?: string, extra: Partial<CapabilityClaims> = {}) =>
   mintCapabilityToken(
     {
       actorId,
       scopeId: scope ?? scopeId("personal", actorId),
+      audienceScopeId: scope ?? scopeId("personal", actorId),
       aud: CONTROL_PLANE_AUD,
       internalAudience: true,
       personAuthority: true,
       exp: Date.now() + CAPABILITY_TTL_MS,
+      ...extra,
     },
     SECRET,
   );
@@ -179,8 +221,11 @@ test("a write token can push, and the push registers a new immutable version", a
     await mkdir(join(work, "sub"), { recursive: true });
     await writeFile(join(work, "server.js"), "console.log('v2')");
     await writeFile(join(work, "sub/new.txt"), "added");
-    await execFileP("git", ["add", "-A"], { cwd: work, env: GIT_ENV });
-    await execFileP("git", ["commit", "-q", "-m", "v2"], { cwd: work, env: GIT_ENV });
+    for (const args of [
+      ["add", "-A"],
+      ["commit", "-q", "-m", "v2"],
+    ])
+      await execFileP("git", args, { cwd: work, env: GIT_ENV });
     const { stdout: pushedSha } = await execFileP("git", ["rev-parse", "HEAD"], { cwd: work, env: GIT_ENV });
     await execFileP("git", ["push", "origin", "HEAD:current"], { cwd: work, env: GIT_ENV });
 
@@ -355,22 +400,199 @@ test("a garbage push body that git rejects early fails the request without crash
       entrypoint: "node server.js",
       files: [{ path: "server.js", data: "console.log('v1')" }],
     });
-    const parsed = new URL(await gitUrl(f.base, d.id, "write"));
-    const authorization = `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString("base64")}`;
-    parsed.username = "";
-    parsed.password = "";
-    parsed.pathname += "/git-receive-pack";
-    const res = await fetch(parsed, {
-      method: "POST",
-      headers: { authorization, "content-type": "application/x-git-receive-pack-request" },
-      body: Buffer.alloc(8_000_000, 0x5a),
-    });
+    const res = await gitPost(await gitUrl(f.base, d.id, "write"), "git-receive-pack", Buffer.alloc(8_000_000, 0x5a));
     assert.equal(res.status, 500);
     await res.arrayBuffer();
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.deepEqual(uncaught, []);
   } finally {
     process.off("uncaughtException", onUncaught);
+    await f.close();
+  }
+});
+
+test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVersion, private-channel app parity, and O(1) listApps", async () => {
+  const f = fixture();
+  try {
+    await f.app.upsertDirectory([
+      ...["U1", "U2", "U3"].map((principalId) => ({
+        principalId,
+        displayName: principalId,
+        type: "internal" as const,
+      })),
+      { principalId: "B1", displayName: "Bot", type: "internal", isBot: true },
+      { principalId: "G1", displayName: "Guest", type: "guest" },
+    ]);
+    const seed = (members: string[], opts: { isPrivate?: boolean; isExternal?: boolean; rosterKnown?: boolean } = {}) =>
+      f.directory.replaceChannels(
+        [{ channelId: "C1", name: "priv", isPrivate: opts.isPrivate ?? true, isExternal: opts.isExternal ?? false }],
+        members.map((principalId) => ({ channelId: "C1", principalId })),
+        undefined,
+        opts.rosterKnown === false ? [] : ["C1"],
+      );
+    await seed(["U1", "U2"]);
+    await f.users.record({ id: "B1", source: "turn", at: Date.now() });
+    await f.users.markApps(["B1"]);
+    const mk = (owner: string, data: string) =>
+      f.app.deploy({
+        ownerScopeId: owner,
+        createdBy: "U1",
+        entrypoint: "node server.js",
+        files: [{ path: "server.js", data }],
+      });
+    const [d1, orgApp, personaApp] = await Promise.all([
+      mk(scopeId("personal", "U1"), "v1"),
+      mk(scopeId("org", "default-org"), "org"),
+      mk(scopeId("persona", "P1"), "p1"),
+    ]);
+    const room = scopeId("channel", "C1");
+    const get = <T>(p: string, tok: string) =>
+      fetch(`${f.base}${p}`, { headers: { "x-agent-capability": tok } }).then(async (r) => ({
+        status: r.status,
+        body: (await r.json()) as T,
+      }));
+    const u1Tok = await capFor("U1", room);
+    const [uUrl, uGet, uList] = await Promise.all([
+      get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, u1Tok),
+      get<{ app: { gitUrl: string } }>(`/v1/apps/${d1.id}`, u1Tok),
+      get<{ apps: Array<{ id: string; gitUrl?: string }> }>("/v1/apps", u1Tok),
+    ]);
+    const roomUrls = [uUrl.body.url, uGet.body.app.gitUrl, uList.body.apps.find((a) => a.id === d1.id)!.gitUrl!];
+    for (const url of roomUrls) {
+      assert.equal((await verifyDeployGitAccess(SECRET, new URL(url).password))?.scopeId, room);
+      assert.deepEqual([await refsStatus(url), await refsStatus(url, "git-receive-pack")], [200, 200]);
+    }
+    let reads = 0;
+    const orig = f.directory.conversationMembers!.bind(f.directory);
+    f.directory.conversationMembers = (...a) => ((reads += 1), orig(...a));
+    const count = async () => ((reads = 0), assert.equal((await get("/v1/apps", u1Tok)).status, 200), reads);
+    const baseReads = await count();
+    await Promise.all([0, 1, 2].map((i) => mk(scopeId("personal", "U1"), `a${i}`)));
+    assert.equal(await count(), baseReads);
+    const sysUrl = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("system:channel:C1", room))
+    ).body.url;
+    assert.equal(await refsStatus(sysUrl), 200);
+    const cases: Array<[string, () => Promise<unknown>]> = [
+      ["guest-joined", () => seed(["U1", "U2", "G1"])],
+      ["unconfirmed", () => seed(["U1", "U2"], { rosterKnown: false })],
+      ["external", () => seed(["U1", "U2"], { isExternal: true })],
+      ["deleted", () => f.directory.replaceChannels([], [], undefined, [])],
+      ["actor-left", () => seed(["U2"])],
+    ];
+    for (const [label, mutate] of cases) {
+      await mutate();
+      for (const url of roomUrls) assert.deepEqual([await refsStatus(url), await pushStatus(url)], [403, 403], label);
+      if (label === "deleted") assert.equal(await refsStatus(sysUrl), 403, label);
+      await seed(["U1", "U2"]);
+    }
+    const botTok = await capFor("B1", room, { botActor: true, members: [{ id: "B1", type: "internal" }] });
+    const botUrl = (await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, botTok)).body.url;
+    assert.equal(await refsStatus(botUrl), 200);
+    await seed(["U1", "U2"], { isPrivate: false });
+    assert.equal(await refsStatus(botUrl), 200);
+    await seed(["U1", "U2", "G1"]);
+    assert.equal(await refsStatus(botUrl), 403);
+    await seed(["U1", "U2"]);
+    await f.directory.upsertGroup("GSLACK", ["U1", "U2"], "slack");
+    const grpUrl = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U1", scopeId("group", "GSLACK")))
+    ).body.url;
+    assert.equal(await refsStatus(grpUrl), 200);
+    await f.directory.upsertGroup("GSLACK", ["U1", "U2", "G1"], "slack");
+    assert.equal(await refsStatus(grpUrl), 403);
+    const unattested = {
+      actorId: "B1",
+      scopeId: room,
+      audienceScopeId: room,
+      internalAudience: true,
+      botActor: true,
+      exp: Date.now() + 60_000,
+    };
+    assert.equal(await f.app.appGitUrlFor(orgApp.id, unattested, { secret: SECRET, baseUrl: f.base }), null);
+    const chatRef = "web:U1:00000000-0000-4000-8000-000000000001";
+    const chatScope = sharedChatScope(chatRef);
+    const chat = await f.sessions.getOrCreateByThread(chatRef, "group", chatScope, undefined, "web");
+    await f.sessions.addParticipant(chat.id, "U1");
+    const v1 = (await f.managedGroups.version(chatRef))!;
+    const chatUrl = (
+      await get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U1", chatScope, { scopeVersion: v1 }))
+    ).body.url;
+    assert.equal((await verifyDeployGitAccess(SECRET, new URL(chatUrl).password))?.scopeVersion, v1);
+    const work = mkdtempSync(join(tmpdir(), "git-chat-push-"));
+    await execFileP("git", ["clone", "--quiet", chatUrl, work], { env: GIT_ENV });
+    await writeFile(join(work, "server.js"), "v2");
+    for (const args of [
+      ["add", "-A"],
+      ["commit", "-q", "-m", "v2"],
+      ["push", "origin", "HEAD:current"],
+    ])
+      await execFileP("git", args, { cwd: work, env: GIT_ENV });
+    await f.sessions.addParticipant(chat.id, "U2");
+    assert.deepEqual([await refsStatus(chatUrl), await pushStatus(chatUrl)], [403, 403]);
+    await f.sessions.addParticipant(chat.id, "U3");
+    await f.app.shareApp(d1.id, chatScope, "read", { createdBy: "U1" });
+    const v2 = (await f.managedGroups.version(chatRef))!;
+    const [u2ChatUrl, u3ChatUrl, u3GrantUrl] = (
+      await Promise.all([
+        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", chatScope, { scopeVersion: v2 })),
+        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U3", chatScope, { scopeVersion: v2 })),
+        get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U3")),
+      ])
+    ).map((r) => r.body.url) as [string, string, string];
+    const sysChatUrl = (await f.app.appGitUrlFor(
+      orgApp.id,
+      {
+        actorId: `system:${chatScope}`,
+        scopeId: chatScope,
+        audienceScopeId: chatScope,
+        internalAudience: true,
+        scopeVersion: v2,
+        exp: Date.now() + 60_000,
+      },
+      { secret: SECRET, baseUrl: f.base },
+    ))!;
+    assert.deepEqual(
+      [
+        await refsStatus(u2ChatUrl),
+        await refsStatus(u3ChatUrl),
+        await refsStatus(u3GrantUrl),
+        await refsStatus(sysChatUrl.url),
+      ],
+      [200, 200, 200, 200],
+    );
+    await f.sessions.unshareChat(tenant, [chat.id], "U3");
+    assert.deepEqual(
+      [await refsStatus(u2ChatUrl), await refsStatus(u3ChatUrl), await refsStatus(u3GrantUrl)],
+      [403, 403, 403],
+    );
+    const v3 = (await f.managedGroups.version(chatRef))!;
+    const u2PostRemove = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", chatScope, { scopeVersion: v3 }))
+    ).body.url;
+    assert.equal(await refsStatus(u2PostRemove), 200);
+    assert.equal(
+      await f.app.runAppGitPush(d1.id, "U1", async () => ({ result: "ok", ok: true }), {
+        scopeId: chatScope,
+        scopeVersion: v1,
+      }),
+      null,
+    );
+    const pUrl = (await get<{ url: string }>(`/v1/apps/${personaApp.id}/git-url`, await capFor("U1"))).body.url;
+    assert.equal(await refsStatus(pUrl), 200);
+    await f.peerIdentity.deactivate("U1");
+    assert.deepEqual([await refsStatus(u2PostRemove), await refsStatus(pUrl)], [403, 403]);
+    const renderTok = await mintDeployGitAccess(SECRET, {
+      deploymentId: orgApp.id,
+      permission: "read",
+      principalId: "render-deploy:orphan",
+      exp: Date.now() + 60_000,
+    });
+    const renderUrl = new URL(`/v1/apps/${orgApp.id}/git`, f.base);
+    renderUrl.username = "app";
+    renderUrl.password = renderTok;
+    assert.equal(await refsStatus(renderUrl.toString()), 403);
+  } finally {
     await f.close();
   }
 });

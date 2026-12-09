@@ -78,8 +78,7 @@ test("self spend: your personal scope plus the shared scopes you can see, nothin
     await bill(sessions, "ch:C1:t1", "channel", scopeId("channel", "C1"), { costUsd: 3 });
     await bill(sessions, "ch:P1:t1", "channel", scopeId("channel", "P1"), { costUsd: 4 });
     await bill(sessions, "ch:P2:t1", "channel", scopeId("channel", "P2"), { costUsd: 5 });
-    const project = (await s.built.app.createProject("alice", "Launch"))!;
-    await bill(sessions, "web:alice:launch", "group", project.scopeId, { costUsd: 6 });
+
     await s.built.app.upsertGroups([
       { groupId: "G1", principalId: "alice" },
       { groupId: "G1", principalId: "bob" },
@@ -106,13 +105,12 @@ test("self spend: your personal scope plus the shared scopes you can see, nothin
       body.scopes.map((e: any) => [e.scopeId, e.displayName, e.costUsd]),
       [
         ["group:G1", "", 7],
-        [project.scopeId, "Launch", 6],
         ["channel:P2", "alices-room", 5],
         ["channel:C1", "general", 3],
       ],
       "a group DM you posted in but have since left is not yours to see",
     );
-    assert.equal(body.org.costUsd, 23);
+    assert.equal(body.org.costUsd, 17);
     assert.deepEqual(
       body.series.flatMap((p: any) => p.people.map((x: any) => x.principalId)),
       ["alice", null],
@@ -249,6 +247,7 @@ test("self spend: capability token binds actor, defaults window, scopes shared r
             {
               actorId: "alice",
               exp: Date.now() + CAPABILITY_TTL_MS,
+              internalAudience: true,
               personAuthority: true,
               origin: "cron" as const,
               ...claims,

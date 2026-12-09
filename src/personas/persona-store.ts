@@ -4,16 +4,18 @@ import { createPgPool, withPgTransaction, type Rows } from "../persistence/pg-po
 import { foldPrincipalId } from "../directory/person.ts";
 import { ensureUserIn } from "../identity/user-store.ts";
 import type { ScopeId } from "../types.ts";
-import type { ProjectIcon } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { swallowAs } from "../util/errors.ts";
+import { PERSONA_ROLES } from "./persona-schema.ts";
 
 export interface Persona {
   id: string;
   name: string;
   description: string;
   instructions: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   version: number;
   createdBy: string;
   createdAt: number;
@@ -31,7 +33,7 @@ export interface PersonaVersion extends PersonaVersionMeta {
   name: string;
   description: string;
   instructions: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
 }
 
 export interface PersonaVersionPage {
@@ -65,12 +67,16 @@ export interface PersonaFields {
   name?: string;
   description?: string;
   instructions?: string;
-  icon?: ProjectIcon | null;
+  icon?: Icon | null;
 }
 
 export interface PersonaStore {
   claimTenants?(): Promise<ClaimedRow[]>;
-  create(input: PersonaFields & { name: string }, owner: ScopeId, by: string): Promise<Persona>;
+  create(
+    input: PersonaFields & { name: string },
+    access: ReadonlyArray<PersonaAccessEntry>,
+    by: string,
+  ): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
@@ -78,16 +84,20 @@ export interface PersonaStore {
   remove(id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
-  pinnedIn(channel: ScopeId): Promise<string | null>;
+  pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
+  neverIconed(tenant: Tenant): Promise<Persona[]>;
+  fillIcon(tenant: Tenant, id: string, icon: Icon): Promise<boolean>;
 }
 
-const BEST_ROLE = `(ARRAY['read','write','owner'])[MAX(array_position(ARRAY['read','write','owner'], role))]`;
+const USE_ROLE_LIST = PERSONA_ROLES.map((role) => `'${role}'`).join(", ");
+const USE_ROLES = `role IN (${USE_ROLE_LIST})`;
+const BEST_ROLE = `(ARRAY[${USE_ROLE_LIST}])[MAX(array_position(ARRAY[${USE_ROLE_LIST}], role))]`;
 
 const PERSONA_SELECT = `SELECT p.*, u.primary_alias AS created_by_alias,
     (SELECT MAX(v.version) FROM persona_versions v WHERE v.persona_id = p.id) AS version
@@ -102,6 +112,9 @@ const RECORD_VERSION = `INSERT INTO persona_versions
          p.name, p.description, p.instructions, p.icon, $2, $3, p.updated_at
     FROM personas p WHERE p.id = $1`;
 
+const NEVER_ICONED = `p.icon IS NULL
+  AND NOT EXISTS (SELECT 1 FROM persona_versions v WHERE v.persona_id = p.id AND v.icon IS NOT NULL)`;
+
 const ms = (value: unknown): number => new Date(value as string).getTime();
 
 function toPersona(r: Rows[number]): Persona {
@@ -110,7 +123,7 @@ function toPersona(r: Rows[number]): Persona {
     name: r.name as string,
     description: r.description as string,
     instructions: r.instructions as string,
-    ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.icon ? { icon: r.icon as Icon } : {}),
     version: Number(r.version),
     createdBy: r.created_by_alias as string,
     createdAt: ms(r.created_at),
@@ -133,7 +146,7 @@ function toVersion(r: Rows[number]): PersonaVersion {
     name: r.name as string,
     description: r.description as string,
     instructions: r.instructions as string,
-    ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.icon ? { icon: r.icon as Icon } : {}),
   };
 }
 
@@ -143,28 +156,77 @@ export class PersonaOwnerRequired extends Error {
   }
 }
 
+async function upsertAccessRows(
+  db: { query(sql: string, params?: unknown[]): Promise<unknown> },
+  personaId: string,
+  access: ReadonlyArray<PersonaAccessEntry>,
+  user: string,
+): Promise<void> {
+  if (!access.length) return;
+  await db.query(
+    `INSERT INTO persona_access (persona_id, grantee_scope_id, role, pinned, granted_by)
+     SELECT $1, s, r, p, $5
+     FROM UNNEST($2::text[], $3::text[], $4::boolean[]) AS t(s, r, p)
+     ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE
+       SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by, granted_at = now()
+       WHERE (persona_access.role, persona_access.pinned) IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.pinned)`,
+    [
+      personaId,
+      access.map((entry) => entry.scopeId),
+      access.map((entry) => entry.role),
+      access.map((entry) => entry.pinned === true),
+      user,
+    ],
+  );
+}
+
+async function withPinConflictLookup<T>(
+  q: (sql: string, params?: unknown[]) => Promise<Rows>,
+  personaId: string,
+  access: ReadonlyArray<PersonaAccessEntry>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (e: unknown) {
+    if ((e as { constraint?: string }).constraint !== "persona_access_one_pin") throw e;
+    const pinnedScopes = access.filter((entry) => entry.pinned === true).map((entry) => entry.scopeId);
+    if (pinnedScopes.length === 1) throw new PersonaChannelPinned(pinnedScopes[0]!, e);
+    const rows = pinnedScopes.length
+      ? await q(
+          "SELECT grantee_scope_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned AND persona_id <> $2 LIMIT 1",
+          [pinnedScopes, personaId],
+        ).catch(swallowAs("persona access: lookup pinned conflict", []))
+      : [];
+    throw new PersonaChannelPinned(
+      (rows[0]?.grantee_scope_id as ScopeId | undefined) ?? pinnedScopes[0] ?? access[0]!.scopeId,
+      e,
+    );
+  }
+}
+
 export function createPostgresPersonaStore(connectionString: string, opts: { id?: () => string } = {}): PersonaStore {
   const pg = createPgPool(connectionString);
   const { q, pool } = pg;
   const nextId = opts.id ?? randomUUID;
   return {
     claimTenants: () => claimRows({ q }, "claim_persona_tenants"),
-    async create(input, owner, by) {
+    async create(input, access, by) {
+      if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
       const id = nextId();
-      return withPgTransaction(await pool(), async (db) => {
-        const user = await ensureUserIn(db, foldPrincipalId(by));
-        await db.query(
-          `INSERT INTO personas (id, name, description, instructions, icon, created_by)
-           VALUES ($1, btrim($2), $3, $4, $5, $6)`,
-          [id, input.name, input.description ?? "", input.instructions ?? "", input.icon ?? null, user],
-        );
-        await db.query(
-          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by) VALUES ($1, $2, 'owner', $3)`,
-          [id, owner, user],
-        );
-        await db.query(RECORD_VERSION, [id, null, user]);
-        return toPersona((await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows[0]!);
-      });
+      return withPinConflictLookup(q, id, access, async () =>
+        withPgTransaction(await pool(), async (db) => {
+          const user = await ensureUserIn(db, foldPrincipalId(by));
+          await db.query(
+            `INSERT INTO personas (id, name, description, instructions, icon, created_by)
+             VALUES ($1, btrim($2), $3, $4, $5, $6)`,
+            [id, input.name, input.description ?? "", input.instructions ?? "", input.icon ?? null, user],
+          );
+          await upsertAccessRows(db, id, access, user);
+          await db.query(RECORD_VERSION, [id, null, user]);
+          return toPersona((await db.query(`${PERSONA_SELECT} WHERE p.id = $1`, [id])).rows[0]!);
+        }),
+      );
     },
     async get(id) {
       const rows = await q(`${PERSONA_SELECT} WHERE p.id = $1`, [id]);
@@ -235,38 +297,32 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async replaceAccess(id, access, by) {
       if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
-      await withPgTransaction(await pool(), async (db) => {
-        await db.query("SELECT 1 FROM personas WHERE id = $1 FOR UPDATE", [id]);
-        const user = await ensureUserIn(db, foldPrincipalId(by));
-        const kept = access.map((entry) => entry.scopeId);
-        await db.query("DELETE FROM persona_access WHERE persona_id = $1 AND NOT (grantee_scope_id = ANY($2))", [
-          id,
-          kept,
-        ]);
-        for (const entry of access)
-          await db
-            .query(
-              `INSERT INTO persona_access (persona_id, grantee_scope_id, role, pinned, granted_by) VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (tenant_id, persona_id, grantee_scope_id) DO UPDATE
-               SET role = EXCLUDED.role, pinned = EXCLUDED.pinned, granted_by = EXCLUDED.granted_by, granted_at = now()
-               WHERE (persona_access.role, persona_access.pinned) IS DISTINCT FROM (EXCLUDED.role, EXCLUDED.pinned)`,
-              [id, entry.scopeId, entry.role, entry.pinned === true, user],
-            )
-            .catch((e: unknown) => {
-              if ((e as { constraint?: string }).constraint === "persona_access_one_pin")
-                throw new PersonaChannelPinned(entry.scopeId, e);
-              throw e;
-            });
-      });
+      await withPinConflictLookup(q, id, access, async () =>
+        withPgTransaction(await pool(), async (db) => {
+          await db.query("SELECT 1 FROM personas WHERE id = $1 FOR UPDATE", [id]);
+          const user = await ensureUserIn(db, foldPrincipalId(by));
+          const kept = access.map((entry) => entry.scopeId);
+          await db.query("DELETE FROM persona_access WHERE persona_id = $1 AND NOT (grantee_scope_id = ANY($2))", [
+            id,
+            kept,
+          ]);
+          await upsertAccessRows(db, id, access, user);
+        }),
+      );
     },
-    async pinnedIn(channel) {
-      const rows = await q("SELECT persona_id FROM persona_access WHERE grantee_scope_id = $1 AND pinned", [channel]);
-      return (rows[0]?.persona_id as string | undefined) ?? null;
+    async pinnedIn(scopes) {
+      if (!scopes.length) return new Map();
+      const rows = await q(
+        `SELECT grantee_scope_id, persona_id FROM persona_access
+          WHERE grantee_scope_id = ANY($1) AND pinned AND ${USE_ROLES}`,
+        [[...new Set(scopes)]],
+      );
+      return new Map(rows.map((r) => [r.grantee_scope_id as ScopeId, r.persona_id as string]));
     },
     async sharedGrantees(tenant, id) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT DISTINCT grantee_scope_id FROM persona_access
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2)
+          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2) AND ${USE_ROLES}
             AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
         [tenant.id, id ?? null],
       );
@@ -275,7 +331,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async roles(grantees, id) {
       const rows = await q(
         `SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-          WHERE grantee_scope_id = ANY($1) AND ($2::text IS NULL OR persona_id = $2) GROUP BY persona_id`,
+          WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} AND ($2::text IS NULL OR persona_id = $2)
+          GROUP BY persona_id`,
         [[...new Set(grantees)], id ?? null],
       );
       return new Map(rows.map((r) => [r.persona_id as string, r.role as PersonaRole]));
@@ -284,7 +341,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       const rows = await q(
         `SELECT p.*, u.primary_alias AS created_by_alias, best.role
            FROM (SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-                  WHERE grantee_scope_id = ANY($1) GROUP BY persona_id) best
+                  WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} GROUP BY persona_id) best
            JOIN personas p ON p.id = best.persona_id
            JOIN users u ON u.id = p.created_by
           ORDER BY lower(p.name), p.id`,
@@ -295,7 +352,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async summariesFor(tenant, grantees) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT p.id, p.name, p.description
-           FROM (SELECT DISTINCT persona_id FROM persona_access WHERE tenant_id = $1 AND grantee_scope_id = ANY($2)) a
+           FROM (SELECT DISTINCT persona_id FROM persona_access
+                  WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND ${USE_ROLES}) a
            JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id ORDER BY lower(p.name), p.id`,
         [tenant.id, [...new Set(grantees)]],
       );
@@ -317,6 +375,22 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
              WHERE persona_access.role <> 'owner'`,
           [id, owner, user],
         );
+      });
+    },
+    async neverIconed(tenant) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`${PERSONA_SELECT} WHERE p.tenant_id = $1 AND ${NEVER_ICONED} ORDER BY p.created_at, p.id`, [tenant.id]);
+      return rows.map(toPersona);
+    },
+    async fillIcon(tenant, id, icon) {
+      return pg.forTenant(tenant).transaction(async (db) => {
+        const filled = await db.query(
+          `UPDATE personas p SET icon = $3::jsonb, updated_at = now() WHERE p.tenant_id = $1 AND p.id = $2 AND ${NEVER_ICONED} RETURNING created_by`,
+          [tenant.id, id, JSON.stringify(icon)],
+        );
+        if (filled.rows[0]) await db.query(RECORD_VERSION, [id, null, filled.rows[0].created_by]);
+        return filled.rows.length > 0;
       });
     },
   };

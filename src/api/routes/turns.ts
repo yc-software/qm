@@ -2,10 +2,11 @@ import { fromJSONSchema, z, ZodObject } from "zod";
 import type { ClientToolDeclaration, SurfaceBriefing, TurnRequest } from "../../types.ts";
 import { promptText } from "../../util/text.ts";
 import { samePerson } from "../../directory/person.ts";
+import { LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { isClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
+import { isClientSurface, SURFACE_BRIEFING_STATE_MAX } from "../../../plugins/chassis/src/client-surface.ts";
 import { type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
@@ -77,7 +78,7 @@ const surfaceBriefingSchema = z.object({
     .min(1)
     .max(200)
     .regex(/^[^\r\n]+$/),
-  state: z.string().max(20_000).optional(),
+  state: z.string().max(SURFACE_BRIEFING_STATE_MAX).optional(),
   instructions: z.string().max(8_000).optional(),
 });
 
@@ -109,6 +110,7 @@ export function zodMessage(field: string, error: z.ZodError): string {
 function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { error: string } {
   const {
     surfaceOrigin: _surfaceOrigin,
+    linkedWebContinuation: _linkedWebContinuation,
     spawned: _spawned,
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
@@ -147,7 +149,10 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   };
 }
 
-export async function postTurn(ctx: ApiCtx): Promise<void> {
+export async function postTurn(
+  ctx: ApiCtx,
+  linkedWebContinuation?: TurnRequest["linkedWebContinuation"],
+): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
     return sendJson(res, 400, { error: "bad_request", message: "expected a TurnRequest" });
@@ -155,7 +160,11 @@ export async function postTurn(ctx: ApiCtx): Promise<void> {
   const wantAsync = url.searchParams.get("async") === "1" || body.async === true;
   const sanitized = sanitizedTurnRequest(body);
   if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
-  const result = await app.turn({ ...sanitized.request, async: wantAsync });
+  const result = await app.turn({
+    ...sanitized.request,
+    ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
+    async: wantAsync,
+  });
   if (result.status === "queued") return sendJson(res, 202, result);
   const status = result.status === "refused" ? 403 : 200;
   return sendJson(res, status, result);
@@ -166,7 +175,10 @@ async function getApproval(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   if (!id || id.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const record = await app.getApproval(id, actor?.p);
-  return record ? sendJson(res, 200, record) : sendJson(res, 404, { error: "not_found" });
+  if (!record) return sendJson(res, 404, { error: "not_found" });
+  if (!record.request?.linkedWebContinuation) return sendJson(res, 200, record);
+  const { linkedWebContinuation: _linkedWebContinuation, ...request } = record.request;
+  return sendJson(res, 200, { ...record, request });
 }
 
 async function getPendingApproval(ctx: ApiCtx): Promise<void> {
@@ -234,6 +246,8 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
   );
   if (outcome.accepted) return sendJson(res, 200, outcome);
   if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
+  if (outcome.reason === LINKED_CHAT_QUEUE_ONLY.reason)
+    return sendJson(res, 400, { error: outcome.reason, message: outcome.why, ...outcome });
   if (outcome.reason === "text_required")
     return sendJson(res, 400, { error: "bad_request", message: "text required", ...outcome });
   if (outcome.reason === "conversation_mismatch")

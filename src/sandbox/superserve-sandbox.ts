@@ -1,12 +1,12 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, DROPPED_PROXY_ENV } from "./sandbox-env.ts";
+import { nonInteractiveShellPrefix, inPreferredShell, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -22,7 +22,7 @@ import {
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import {
@@ -565,9 +565,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
           const homeDir = configuredHome;
           const workspaceDir = workspaceDirOf(homeDir);
           const providerSandboxId = liveByName.get(name)?.session.id;
-          const env = Object.fromEntries(
-            Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-          );
+          const env = turnEnv(undefined, provOpts);
           const handle: SandboxHandle = {
             id: name,
             rootDir: workspaceDir,
@@ -582,7 +580,11 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
             assertCurrent(handle);
             if (!(await ownsGuest(name))) return handle;
             const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
-            const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, PREP_TIMEOUT_SEC);
+            const prep = await execRaw(
+              name,
+              `mkdir -p ${shq(workspaceDir)}${credLinks}${LINK_DEV_FD_IF_MISSING}`,
+              PREP_TIMEOUT_SEC,
+            );
             if (prep.code !== 0)
               throw new Error(`superserve provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
             if (installLayerTools)
@@ -612,23 +614,14 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
         const exports = Object.entries(handle.env ?? {})
           .map(([k, v]) => `export ${k}=${shq(v)}`)
           .join("; ");
-        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${command}`;
-        const signal = execOpts?.signal;
-        if (!signal) return execRaw(handle.id, script, timeoutSec);
-        const killUid = randomUUID();
-        const fireKill = () => {
-          execRaw(handle.id, killScript(killUid), 15).catch(
-            swallowAs("superserve-sandbox: kill in-flight exec", undefined),
-          );
-        };
-        signal.throwIfAborted();
-        const onAbort = () => fireKill();
-        signal.addEventListener("abort", onAbort, { once: true });
-        try {
-          return await execRaw(handle.id, killableScript(script, killUid), timeoutSec);
-        } finally {
-          signal.removeEventListener("abort", onAbort);
-        }
+        const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${inPreferredShell(command)}`;
+        return runAbortable(
+          execOpts?.signal,
+          script,
+          (s) => execRaw(handle.id, s, timeoutSec),
+          (s) => execRaw(handle.id, s, 15),
+          "superserve-sandbox",
+        );
       });
     },
 

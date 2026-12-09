@@ -751,7 +751,7 @@ test("turn-detection prompt treats plain-text assistant handle + sensitive quest
   const prompt = buildDetectionPrompt("Use :pray: for thanks.");
   assert.match(prompt, /plain-text assistant name\/handle/);
   assert.match(prompt, /"agent prod"/);
-  assert.match(prompt, /Do NOT choose NO just because the topic is legal/);
+  assert.match(prompt, /Don't choose NO just because the topic is legal/);
 });
 
 test("turn-detection prompt says conversational flow can imply the assistant should answer", () => {
@@ -929,7 +929,7 @@ test("renderDetectPrompt uses prior assistant replies, not assembled prior user 
   assert.match(prompt, /Your earlier replies in this thread/);
   assert.match(prompt, /I can send the chart if you share it again/);
   assert.doesNotMatch(prompt, /noisy rendered Slack block/);
-  assert.match(prompt, /NEWEST message:\nyes, send it/);
+  assert.match(prompt, /Newest message:\nyes, send it/);
 });
 
 test("resolveConfiguredModelId: known ids pass through, unknown ids fall back to the default", () => {

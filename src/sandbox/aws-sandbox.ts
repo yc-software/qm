@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { cleanupFailedProvision } from "./sandbox.ts";
 import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { orgId as configOrgId } from "../config.ts";
@@ -7,7 +8,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { commandScript, turnEnv } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createBackendBlobStaging,
@@ -44,6 +45,7 @@ import {
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
+import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 
 const HOME_DIR = "/root";
 const WORKSPACE_BASENAME = "workspace";
@@ -76,6 +78,7 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   executionRoleArn?: string;
   ingressConnectorArns?: string[];
   egressConnectorArns?: string[];
+  egressProxyUrl?: string;
   s3Bucket: string;
   s3Prefix?: string;
   agentPort?: number;
@@ -134,8 +137,9 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const credentialPaths = opts.credentialPaths ?? [];
 
   const endpointById = new Map<string, string>();
-  const scopeByMicrovm = new Map<string, string>();
-  const scratchByKey = new Map<string, BodyRef>();
+  const scopeByMicrovm = new TenantKeyedMap<string>();
+  const scratchByKey = new TenantKeyedMap<BodyRef>();
+  const scratchKeyById = new TenantKeyedMap<string>();
   const activeByMicrovm = new Map<string, number>();
 
   function reportError(category: string, code: string, message: string, scopeLabel?: string): void {
@@ -223,7 +227,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         suspendedDurationSeconds: opts.suspendedDurationSeconds ?? 3600,
       },
       maximumDurationInSeconds,
-      clientToken: `${scope ?? "scratch"}-${Date.now()}`,
+      clientToken: randomUUID(),
     });
     try {
       if (scope)
@@ -316,6 +320,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       }
       const body = await launchBody(undefined);
       scratchByKey.set(key, { microvmId: body.id, endpoint: body.endpoint });
+      scratchKeyById.set(body.id, key);
       return { id: body.id, endpoint: body.endpoint, coldStart: true };
     });
   }
@@ -325,7 +330,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     writablePersistence: "snapshot_to_workspace",
     processSessions: true,
     parksOnTeardown: true,
-    egressEnforcement: "none",
+    egressEnforcement: opts.egressProxyUrl ? "domain" : "none",
     spec: {
       os: "Amazon Linux 2023, glibc",
       runtimes: ["Node 24", "Python 3 (venv on PATH)"],
@@ -428,14 +433,14 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       endpointById.set(id, body.endpoint);
       const coldStart = body.coldStart;
 
-      const env = provOpts?.env && Object.keys(provOpts.env).length ? provOpts.env : undefined;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id,
         rootDir: WORKSPACE_DIR,
         homeDir: HOME_DIR,
         coldStart,
         ...(scratch ? { scratch: true } : {}),
-        ...(env ? { env } : {}),
+        ...(Object.keys(env).length ? { env } : {}),
       };
 
       activeByMicrovm.set(id, (activeByMicrovm.get(id) ?? 0) + 1);
@@ -461,10 +466,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       execOpts?.signal?.throwIfAborted();
       await ensureRunning(handle.id);
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
+      const script = commandScript(handle, command);
       return execRaw(handle.id, script, timeoutSec);
     },
 
@@ -493,7 +495,9 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       activeByMicrovm.delete(handle.id);
 
       if (handle.scratch) {
-        for (const [k, ref] of scratchByKey) if (ref.microvmId === handle.id) scratchByKey.delete(k);
+        const key = scratchKeyById.get(handle.id);
+        if (key !== undefined && scratchByKey.get(key)?.microvmId === handle.id) scratchByKey.delete(key);
+        scratchKeyById.delete(handle.id);
         if (tdOpts?.destroy) await api.terminate(handle.id);
         else await api.terminate(handle.id).catch(swallowAs("aws-sandbox: scratch terminate", undefined));
         client.evict(handle.id);

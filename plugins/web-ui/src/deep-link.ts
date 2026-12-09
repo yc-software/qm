@@ -11,6 +11,7 @@ export function deepLinkPath(
   sessionId: string | null,
   contextScope?: string | null,
   itemId?: string | null,
+  sub?: string | null,
 ): string {
   const b = base.replace(/\/$/, "");
   if (view === "contexts" && contextScope) {
@@ -19,7 +20,9 @@ export function deepLinkPath(
   }
   if (view !== "chats") {
     const segment = view === "personas" ? "bots" : view;
-    return `${b}/${encodeURIComponent(segment)}${itemId ? `/${encodeURIComponent(itemId)}` : ""}`;
+    const itemPart = itemId ? `/${encodeURIComponent(itemId)}` : "";
+    const subPart = itemId && sub ? `/${encodeURIComponent(sub)}` : "";
+    return `${b}/${encodeURIComponent(segment)}${itemPart}${subPart}`;
   }
   if (itemId) throw new Error("the chats view is addressed by session, not by item id");
   return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
@@ -34,41 +37,38 @@ function decodeSegment(seg: string): string | null {
   }
 }
 
+export function hashTarget(hash: string): string | null {
+  return decodeSegment(hash.slice(1));
+}
+
 export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null } {
+): { view: string | null; session: string | null; item: string | null; file?: string; sub?: string } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
   const segments = rel.replace(/^\/+/, "").split("/");
   const pathView = decodeSegment(segments[0] ?? "");
-  const projectKind = segments[1] === "channel" || segments[1] === "group" ? segments[1] : null;
-  let projectItem: string | null = null;
-  if (pathView === "projects") {
-    projectItem = projectKind ? decodeSegment(segments[2] ?? "") : decodeSegment(segments[1] ?? "");
-  }
   const sessionRoute = pathView === "s" || pathView === "c" || pathView === "sessions";
   const sessionSeg = sessionRoute ? decodeSegment(segments[1] ?? "") : null;
   const viewFor = (): string | null => {
-    if (pathView === "projects") return "contexts";
     if (pathView === "bots") return "personas";
     if (sessionRoute) return "chats";
     return pathView;
   };
-  const requestedView = params.get("view") ?? viewFor();
-  let view = requestedView;
+  let view = params.get("view") ?? viewFor();
   if (view === "connectors") view = "keychain";
-  const itemFor = (): string | null => {
-    if (sessionRoute) return null;
-    if (pathView === "projects" && projectKind && projectItem) return `${projectKind}:${projectItem}`;
-    return projectItem ?? decodeSegment(segments[1] ?? "");
-  };
+  const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
+  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
+  const file = pathView === "files" ? (decodeSegment(segments[1] ?? "") ?? params.get("file")) : null;
   return {
     view,
     session: sessionSeg ?? params.get("session"),
-    item: itemFor(),
+    item,
+    ...(sub ? { sub } : {}),
+    ...(file ? { file } : {}),
   };
 }
 
@@ -81,7 +81,7 @@ function inAppLink(
   href: string,
   origin: string,
   base: string,
-): { url: URL; view: string | null; session: string | null } | null {
+): { url: URL; view: string | null; session: string | null; file?: string } | null {
   let url: URL;
   try {
     url = new URL(href, origin);
@@ -105,7 +105,7 @@ export function sessionLinkTarget(
 
 export function fileLinkTarget(href: string, origin: string, base: string): string | null {
   const link = inAppLink(href, origin, base);
-  return link?.view === "files" ? link.url.searchParams.get("file") : null;
+  return link?.file ?? null;
 }
 
 export function isPlainLeftClick(e: MouseEvent): boolean {

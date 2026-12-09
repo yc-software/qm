@@ -7,7 +7,8 @@ import { externalMemberActive, validEmail } from "../../identity/external-member
 import { isObj, authorizeAdmin, orgScope, audit, activePrincipal } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { inTenant } from "../../tenants/claim.ts";
-import { withTenant } from "../../tenants/context.ts";
+import { isTenantId, withTenant } from "../../tenants/context.ts";
+import type { TenantKey } from "../../tenants/lookup.ts";
 import { tenantAllowsEmail } from "../../tenants/settings.ts";
 import { bootTenant } from "../../tenants/boot.ts";
 import { labelOfAppHost } from "../../tenants/app-handle.ts";
@@ -157,6 +158,15 @@ async function hostTenant(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, app ? { tenant: app, app: true } : { tenant: null });
 }
 
+const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link"];
+
+async function linkTenant(ctx: ApiCtx): Promise<void> {
+  const key = LINK_KEYS.find((k) => k === ctx.url.searchParams.get("kind"));
+  const id = (ctx.url.searchParams.get("id") ?? "").trim();
+  if (!key || !id) return sendJson(ctx.res, 400, { error: "bad_request", message: "kind and id required" });
+  return sendJson(ctx.res, 200, { tenant: (await ctx.app.tenantFor(key, id)) ?? null });
+}
+
 async function brokerSession(ctx: ApiCtx): Promise<void> {
   const { res, deps, body } = ctx;
   if (!deps.brokerSessions) return sendJson(res, 503, { error: "not_configured" });
@@ -233,7 +243,7 @@ interface TrustedAssertion extends Record<string, unknown> {
 
 function trustedAssertionSecret(ctx: ApiCtx): string | undefined {
   const secret = ctx.deps.portalIdentitySecret;
-  return secret && secret.length >= 32 && secret !== ctx.secret ? secret : undefined;
+  return secret && secret.length >= 32 && secret !== ctx.deps.signingSecret ? secret : undefined;
 }
 
 async function trustedAssertion(ctx: ApiCtx, purpose: string): Promise<TrustedAssertion | null> {
@@ -311,6 +321,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     !isObj(claims) ||
     claims.purpose !== "invite" ||
     claims.org !== orgScope(deps) ||
+    !isTenantId(claims.t) ||
     claims.aud !== trimTrailingSlashes(deps.portalUrl) ||
     typeof claims.email !== "string" ||
     typeof claims.iat !== "number" ||
@@ -325,29 +336,44 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
     !/^[a-f0-9-]{36}$/.test(claims.jti)
   )
     return sendJson(res, 400, { error: "invalid_invitation" });
-  await deps.identity.refresh(true);
-  const member = deps.identity.externalMember(claims.email);
-  if (
-    !member ||
-    !member.inviteId ||
-    member.inviteId !== claims.inviteId ||
-    !externalMemberActive(member) ||
-    deps.identity.classify(claims.email).type !== "internal"
-  )
-    return sendJson(res, 403, { error: "invitation_revoked" });
-  if (!(await deps.replayDedupe.claim(`invite:${claims.jti}`, claims.exp)))
-    return sendJson(res, 400, { error: "invitation_used" });
-  audit(ctx, {
-    principalId: claims.email,
-    action: "user.invite.redeem",
-    resource: claims.email,
-    scopeLabel: orgScope(deps),
+  const email = claims.email;
+  const inviteId = claims.inviteId;
+  const jti = claims.jti;
+  const exp = claims.exp;
+  return inTenant(claims.t, async (bound) => {
+    await deps.identity.refresh(true);
+    const member = deps.identity.externalMember(email);
+    if (
+      !member ||
+      !member.inviteId ||
+      member.inviteId !== inviteId ||
+      !externalMemberActive(member) ||
+      deps.identity.classify(email).type !== "internal"
+    )
+      return sendJson(res, 403, { error: "invitation_revoked" });
+    if (!(await deps.replayDedupe.claim(`invite:${jti}`, exp))) return sendJson(res, 400, { error: "invitation_used" });
+    audit(
+      { deps, tenant: bound, actor: ctx.actor },
+      {
+        principalId: email,
+        action: "user.invite.redeem",
+        resource: email,
+        scopeLabel: orgScope(deps),
+      },
+    );
+    return sendJson(res, 200, { email, tenant: bound.id });
   });
-  return sendJson(res, 200, { email: claims.email });
 }
 
 export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/auth/invitations/redeem", actor: "system", auth: "source", handle: redeemInvitation },
+  {
+    method: "POST",
+    path: "/v1/auth/invitations/redeem",
+    actor: "system",
+    auth: "source",
+    tenant: "none",
+    handle: redeemInvitation,
+  },
   {
     method: "POST",
     path: "/v1/auth/trusted/admin",
@@ -414,4 +440,5 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: principalTenants,
   },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
+  { method: "GET", path: "/v1/auth/broker/link-tenant", auth: "source", tenant: "none", handle: linkTenant },
 ];

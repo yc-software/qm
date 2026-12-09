@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres directory-store tests";
@@ -87,9 +88,10 @@ test("pg directory: slackId round-trips through replace → get/list/resolve; a 
   assert.equal((await store.get("eve@acme.com"))?.avatarUrl, "https://avatars.slack-edge.com/eve.png");
   assert.equal((await store.get("U5"))?.slackId, undefined);
   assert.equal((await store.list()).find((m) => m.principalId === "eve@acme.com")?.slackId, "U9");
-  assert.equal((await store.getBySlackId("U9"))?.principalId, "eve@acme.com");
-  assert.equal((await store.getBySlackId("U5"))?.principalId, "U5");
-  assert.equal(await store.getBySlackId("Eve"), null);
+  assert.deepEqual(
+    Object.fromEntries([...(await store.getBySlackIds(["U9", "U5", "Eve"]))].map(([id, m]) => [id, m.principalId])),
+    { U9: "eve@acme.com", U5: "U5" },
+  );
   const r = await store.resolve("Eve");
   assert.equal(r.kind === "one" && r.member.slackId, "U9");
 
@@ -186,6 +188,9 @@ test(
       ["U-carol"],
     );
 
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C-sec"), ["U-carol"]);
+    assert.deepEqual(await store.rosterPrincipalIds("channel", "C-other"), []);
+
     await store.replaceChannels([{ channelId: "C-sec", name: "secret", isPrivate: true }]);
     assert.equal(await store.channelMember("C-sec", "U-carol"), true);
 
@@ -245,6 +250,7 @@ test(
       ["U-alice", "U-carol", "U-sam"],
     );
     assert.deepEqual(await store.listGroupsFor("U-sam"), ["G-1"]);
+    assert.deepEqual((await store.rosterPrincipalIds("group", "G-1")).sort(), ["U-alice", "U-carol", "U-sam"]);
 
     const direct = (await freshPg(URL!)).query;
     const t0 = await direct("SELECT groups_hash FROM directory_sync WHERE org_id = $1", ["default-org"]);
@@ -362,7 +368,7 @@ test("pg directory: workspace URL and app icon survive roster swaps and read bac
 });
 
 test("pg directory: a swap stamped older than the stored snapshot is refused", { skip }, async () => {
-  const store = createPostgresDirectoryStore(URL!);
+  const store = createPostgresDirectoryStore(testDatabaseUrl());
 
   assert.equal(await store.replaceGroups([{ groupId: "G-fresh", principalId: "U-alice" }], 2000), true);
   assert.equal(await store.replaceGroups([], 1000), false, "a stale instance's swap must not clobber a fresh sync");
@@ -394,7 +400,7 @@ test("pg directory: a sync that only learns Slack's bot flag still rewrites the 
   assert.equal((await store.get("U-app"))?.isBot, true);
 });
 
-test("pg directory: a partial roster swap preserves channels whose roster is unknown", { skip }, async () => {
+test("pg directory: a membership refresh clears channels whose roster is unknown", { skip }, async () => {
   const store = createPostgresDirectoryStore(URL!);
   const channels = [
     { channelId: "C-one", name: "one", isPrivate: true },
@@ -406,13 +412,13 @@ test("pg directory: a partial roster swap preserves channels whose roster is unk
     { channelId: "C-two", principalId: "U-old-two" },
   ]);
   await store.replaceChannels(channels, [{ channelId: "C-two", principalId: "U-new-two" }], undefined, ["C-two"]);
-  assert.equal(await store.channelMembership("C-one", "U-old-one"), true);
+  assert.equal(await store.channelMembership("C-one", "U-old-one"), false);
   assert.equal(await store.channelMembership("C-two", "U-old-two"), false);
   assert.equal(await store.channelMembership("C-two", "U-new-two"), true);
-  assert.equal(await store.channelMembership("C-new", "U-new"), undefined);
+  assert.equal(await store.channelMembership("C-new", "U-new"), false);
 });
 
-test("pg directory: removals apply without clearing a failed channel refresh", { skip }, async () => {
+test("pg directory: removals leave a failed channel roster unknown", { skip }, async () => {
   const store = createPostgresDirectoryStore(URL!);
   await store.replaceChannels(
     [{ channelId: "C-one", name: "one", isPrivate: true }],
@@ -429,7 +435,7 @@ test("pg directory: removals apply without clearing a failed channel refresh", {
     [{ channelId: "C-one", principalId: "U-leaving" }],
   );
   assert.equal(await store.channelMembership("C-one", "U-leaving"), false);
-  assert.equal(await store.channelMembership("C-one", "U-keep"), true);
+  assert.equal(await store.channelMembership("C-one", "U-keep"), false);
 });
 
 test(
@@ -451,10 +457,19 @@ test(
       (await store.listChannelsFor("U-member")).map((c) => c.channelId),
       ["C-connect"],
     );
+    const room = { channelId: "C-connect", name: "connect", isPrivate: true };
+    for (const isExternal of [false, true]) {
+      await store.replaceChannels([{ ...room, isExternal }]);
+      assert.deepEqual(await store.channelMemberIds(room.channelId), []);
+      assert.deepEqual(await store.rosterPrincipalIds("channel", room.channelId), []);
+      await store.replaceChannels([{ ...room, isExternal }], [{ channelId: room.channelId, principalId: "U-member" }]);
+      assert.equal(await store.channelMember(room.channelId, "U-member"), true);
+      assert.equal(await store.rosterCoversAudience(room.channelId), !isExternal);
+    }
   },
 );
 
-test("pg directory: a partial group swap preserves unknown rosters", { skip }, async () => {
+test("pg directory: an unknown group roster clears the previous membership", { skip }, async () => {
   const store = createPostgresDirectoryStore(URL!);
   await store.replaceGroups(
     [
@@ -471,17 +486,54 @@ test("pg directory: a partial group swap preserves unknown rosters", { skip }, a
     ["G-one", "G-two", "G-new"],
     ["G-two"],
   );
-  assert.equal(await store.groupMembership("G-one", "U-old-one"), true);
+  assert.equal(await store.groupMembership("G-one", "U-old-one"), false);
+  assert.deepEqual(await store.rosterPrincipalIds("group", "G-one"), []);
+  assert.equal(await store.rosterCoversAudience("G-one", "group"), false);
+  assert.equal(await store.rosterCoversAudience("G-two", "group"), true);
+  assert.equal(await store.rosterCoversAudience("G-unlisted", "group"), undefined);
   assert.equal(await store.groupMembership("G-two", "U-old-two"), false);
   assert.equal(await store.groupMembership("G-two", "U-new-two"), true);
-  assert.equal(await store.groupMembership("G-new", "U-new"), undefined);
+  assert.equal(await store.groupMembership("G-new", "U-new"), false);
 });
+
+test("pg directory: group observations are ordered per room", { skip }, async () => {
+  const store = createPostgresDirectoryStore(testDatabaseUrl());
+  const group = "G-fresh";
+  await store.upsertGroup(group, ["U-one"], "slack", 100);
+  assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 50), true);
+  assert.equal(await store.upsertGroup(group, ["U-two"], "slack", 100), false);
+  assert.equal(await store.rosterCoversAudience(group, "group"), false);
+  await store.upsertGroup(group, undefined, "slack", 300);
+  assert.equal(await store.upsertGroup(group, undefined, "slack", 300), true);
+  assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 300), false);
+  await store.upsertGroup(group, ["U-one"], "slack", 200);
+  await store.replaceGroups([{ groupId: group, principalId: "U-one" }], 250);
+  assert.deepEqual(await store.rosterPrincipalIds("group", group), []);
+  assert.equal(await store.groupMembership(group, "U-one"), false);
+  await store.replaceGroups([], 400);
+  assert.equal(await store.upsertGroup("partner-chat:1:group:88", undefined, "partner-chat", 350), true);
+  await store.upsertGroup(group, ["U-one"], "slack", 350);
+  assert.equal(await store.groupMember(group, "U-one"), false);
+  await store.upsertGroup(group, ["U-two"], "slack", 450);
+  assert.equal(await store.groupMember(group, "U-two"), true);
+});
+
+for (const listing of ["protected", "unstamped"] as const) {
+  test(`pg directory: group omissions remain definitive for a ${listing} listing`, { skip }, async () => {
+    const store = createPostgresDirectoryStore(testDatabaseUrl());
+    await store.replaceGroups([{ groupId: "G-old", principalId: "U-one" }], 100);
+    if (listing === "protected") await store.upsertGroup("G-new", ["U-two"], "slack", 300);
+    await store.replaceGroups([], listing === "protected" ? 200 : undefined);
+    if (listing === "unstamped") await store.upsertGroup("G-old", ["U-one"], "slack", 150);
+    assert.equal(await store.groupMembership("G-old", "U-one"), false);
+  });
+}
 
 test(
   "pg directory: an identical push still advances the stamp, so ordering survives content-idempotent pushes",
   { skip },
   async () => {
-    const store = createPostgresDirectoryStore(URL!);
+    const store = createPostgresDirectoryStore(testDatabaseUrl());
     const roster = [{ groupId: "G-idem", principalId: "U-alice" }];
 
     assert.equal(await store.replaceGroups(roster, 12000), true);

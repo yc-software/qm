@@ -1,5 +1,6 @@
 import type { Webhook } from "../triggers/types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 import {
   assertNoEscalation,
   buildTriggerBase,
@@ -20,15 +21,23 @@ export interface CreateWebhookInput extends CreateTriggerInput {
   filters?: Webhook["filters"];
 }
 
+export function invalidWebhookFilters(filters: Webhook["filters"]): boolean {
+  return !!filters?.some(
+    (filter) => !filter.path.trim() || filter.in.length === 0 || filter.in.some((value) => !value.trim()),
+  );
+}
+
 export interface WebhookPatch {
   title?: string;
   action?: string;
+  filters?: NonNullable<Webhook["filters"]>;
 }
 
 export interface WebhookEvent {
   deliveryId: string;
   receivedAt: number;
   payload: string;
+  pending?: boolean;
 }
 
 export interface WebhookHistory {
@@ -37,7 +46,10 @@ export interface WebhookHistory {
 
 export interface WebhookStore {
   recordEvent(id: string, event: WebhookEvent): Promise<void>;
+  settleEvent(id: string, deliveryId: string): Promise<void>;
   listEvents(id: string): Promise<WebhookEvent[]>;
+  listPendingEvents(since: number, until: number): Promise<Array<{ webhookId: string; event: WebhookEvent }>>;
+  claimHistoryTenants(): Promise<ClaimedRow[]>;
   create(input: CreateWebhookInput): Promise<Webhook>;
   get(id: string): Promise<Webhook | null>;
   list(): Promise<Webhook[]>;
@@ -67,9 +79,33 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
         };
       });
     },
+    async settleEvent(id, deliveryId) {
+      await updateHistory(id, (value) => {
+        if (!value.events.some((e) => e.deliveryId === deliveryId && e.pending)) return value;
+        return {
+          events: value.events.map((e) =>
+            e.deliveryId === deliveryId
+              ? { deliveryId: e.deliveryId, receivedAt: e.receivedAt, payload: e.payload }
+              : e,
+          ),
+        };
+      });
+    },
     async listEvents(id) {
       return structuredClone((await history.get(id))?.events ?? []);
     },
+    async listPendingEvents(since, until) {
+      const out: Array<{ webhookId: string; event: WebhookEvent }> = [];
+      for (const [webhookId, { events }] of await history.entries()) {
+        for (const event of events) {
+          if (event.pending && event.receivedAt >= since && event.receivedAt <= until) {
+            out.push({ webhookId, event: { ...event } });
+          }
+        }
+      }
+      return out;
+    },
+    claimHistoryTenants: () => history.claimTenants(),
     async create(input) {
       assertNoEscalation(input);
       const verifier = getVerifier(input.verification.scheme);
@@ -81,11 +117,7 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
       } catch (e) {
         throw new Error(`${input.verification.scheme} cannot use this secret`, { cause: e });
       }
-      if (
-        input.filters?.some(
-          (filter) => !filter.path.trim() || filter.in.length === 0 || filter.in.some((value) => !value.trim()),
-        )
-      ) {
+      if (invalidWebhookFilters(input.filters)) {
         throw new Error("every webhook filter requires a path and at least one value");
       }
       const filters = input.filters?.length ? input.filters : undefined;
@@ -120,6 +152,7 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
       return backing.merge(id, {
         ...(patch.title !== undefined ? { title: normalizeTitle(patch.title) } : {}),
         ...(patch.action !== undefined ? { action: patch.action } : {}),
+        ...(patch.filters !== undefined ? { filters: patch.filters.length ? patch.filters : undefined } : {}),
       });
     },
     async recordFire(id, info) {

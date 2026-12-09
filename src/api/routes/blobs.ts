@@ -1,5 +1,6 @@
 import { finished, PassThrough } from "node:stream";
 import { verifyBlobTransferCapability } from "../../auth/capability-token.ts";
+import { verifySurfaceAccessOrReject } from "./context.ts";
 import { ByteSourceTooLargeError } from "../../files/durable-byte-store.ts";
 import type { ScopeId } from "../../types.ts";
 import {
@@ -24,8 +25,8 @@ type BlobDir = "read" | "write";
 type BlobAuthz = { via: "capability" | "source" } | null;
 
 async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null): Promise<BlobAuthz> {
-  const { req, res, secret, auth, url, pathname, method } = ctx;
-  const capSecret = ctx.deps.capabilitySecret ?? secret;
+  const { req, res, auth, url, pathname, method } = ctx;
+  const capSecret = ctx.capabilityKeys;
   const capToken = headerValue(req, CAPABILITY_HEADER);
   if (capSecret && capToken) {
     const claims = await verifyBlobTransferCapability(
@@ -33,7 +34,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
       capSecret,
       dir === "read" ? { dir, id: blobId ?? "" } : { dir },
     );
-    if (!claims) {
+    if (!claims || !ctx.tenant || claims.tenant !== ctx.tenant.id) {
       req.resume();
       sendJson(res, 403, { error: "forbidden", message: "blob-transfer capability token not valid for this transfer" });
       return null;
@@ -46,6 +47,22 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
       });
       return null;
     }
+    if (
+      dir === "read" &&
+      (claims.audienceScopeId !== undefined || claims.sourceChannelId !== undefined) &&
+      !(await verifySurfaceAccessOrReject(
+        ctx,
+        claims,
+        claims.audienceScopeId !== undefined,
+        claims.sourceChannelId,
+        claims.sourceChannelId,
+        "this download requires an all-internal conversation",
+        "blob-download: room audience directory lookup",
+      ))
+    ) {
+      req.resume();
+      return null;
+    }
     return { via: "capability" };
   }
   const tail = method === "POST" ? (headerValue(req, "x-content-sha256") ?? "") : "";
@@ -53,7 +70,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      ctx.signingKeys,
       auth,
       canonicalPayload(method, pathname + url.search, tail),
       false,
@@ -69,7 +86,7 @@ async function authorizeBlob(ctx: BaseCtx, dir: BlobDir, blobId: string | null):
 async function putBlob(ctx: BaseCtx): Promise<void> {
   const { req, res } = ctx;
   const declaredSha = headerValue(req, "x-content-sha256") ?? "";
-  if (ctx.secret && !headerValue(req, CAPABILITY_HEADER) && !SHA256_HEX.test(declaredSha)) {
+  if (ctx.deps.signingSecret && !headerValue(req, CAPABILITY_HEADER) && !SHA256_HEX.test(declaredSha)) {
     req.resume();
     return sendJson(res, 400, { error: "bad_request", message: "x-content-sha256 (hex sha-256) required" });
   }

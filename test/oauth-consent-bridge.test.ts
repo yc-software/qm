@@ -8,6 +8,7 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
 import { signRequest } from "../src/auth/source-auth.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -78,12 +79,14 @@ const consentTok = async (actorId: string, opts: { scopeId?: string } = {}) => {
 const coreRedeemPath = (connectPath: string): string =>
   connectPath.replace(/^\/connect\/redeem\//, "/v1/connectors/oauth/consent/redeem/");
 
-function redeem(base: string, path: string, clicker?: string): Promise<Response> {
+async function redeem(base: string, path: string, clicker?: string): Promise<Response> {
   const ts = Math.floor(Date.now() / 1000);
   const headers: Record<string, string> = {
     "x-timestamp": String(ts),
     "x-signature": signRequest(SECRET, ts, `GET\n${path}\n`),
-    ...(clicker ? { "x-consent-clicker": clicker } : {}),
+    ...(clicker
+      ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: clicker, exp: Date.now() + 60_000 }, SECRET) }
+      : {}),
   };
   return fetch(`${base}${path}`, { headers });
 }
@@ -134,7 +137,7 @@ test("mint → intended teammate redeems → callback connects them; the link is
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
     const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
     assert.equal(cbRes.status, 302);
-    assert.match(cbRes.headers.get("location") ?? "", /^\/connectors\?connector=google&status=connected/);
+    assert.match(cbRes.headers.get("location") ?? "", /^\/keychain\/google\?connector=google&status=connected/);
     assert.equal(exchanged, 1);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
 
@@ -340,7 +343,6 @@ test("removing a connection, a saved login or a persona needs a person's authori
   const srv = await start();
   try {
     await srv.built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U9", { accessToken: "kept" });
-    await srv.built.featureFlags.setEnabled("personas", personalScope("U1"), true, "test");
     const { value } = (await srv.built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } };
     const exp = Date.now() + CAPABILITY_TTL_MS;
     const run = { ...liveRunClaims("U1"), sessionId: "consent-session" };
@@ -348,7 +350,7 @@ test("removing a connection, a saved login or a persona needs a person's authori
       method === "DELETE" ? undefined : { provider: "google", principalId, access };
     const send = async (method: string, path: string, claims: object = {}, principalId?: string, signed = false) => {
       const cap = await mintCapabilityToken(
-        { ...run, actorId: "U1", scopeId: personalScope("U1"), exp, ...claims },
+        { ...run, actorId: "U1", scopeId: personalScope("U1"), audienceScopeId: personalScope("U1"), exp, ...claims },
         SECRET,
       );
       const approval = signed
@@ -380,6 +382,7 @@ test("removing a connection, a saved login or a persona needs a person's authori
     assert.equal(await send("POST", grant, { botActor: true }), "403 authority_required");
     assert.equal(await send("DELETE", persona, { personAuthority: false }), "403 authority_required");
     assert.equal(await send("PUT", `${persona}/access`, { personAuthority: false }), "403 authority_required");
+    assert.equal(await send("POST", "/v1/personas", { personAuthority: false }), "403 authority_required");
     assert.equal(JSON.stringify(await srv.built.app.personas!.detail("U1", value.id)).includes("org:acme"), false);
     assert.equal(await send("PUT", `${persona}/access`), "200 2");
     assert.equal(await send("DELETE", persona), "202 approval_required");

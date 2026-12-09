@@ -25,15 +25,13 @@ const QUERY: Record<string, string> = {
 const HANDLER_REFUSALS: Record<string, unknown> = {
   "/api/sessions/:id/swarm": { error: "session access denied" },
   ...Object.fromEntries(
-    ["/api/composio/callback", "/api/composio/slack", "/api/composio/toolkits", "/api/composio/connections"].map(
-      (path) => [
-        path,
-        {
-          error: "composio_unavailable",
-          message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
-        },
-      ],
-    ),
+    ["/api/composio/callback", "/api/composio/toolkits", "/api/composio/connections"].map((path) => [
+      path,
+      {
+        error: "composio_unavailable",
+        message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
+      },
+    ]),
   ),
 };
 
@@ -182,9 +180,6 @@ test("browser writes act as the signed-in person under their canonical id", asyn
       headers: { cookie, origin: browserSessionDeps.portalUrl, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const created = await write("POST", "/api/projects", { name: "Launch", principalId: spelled });
-  assert.equal(created.status, 201, sub);
-  assert.equal(((await created.json()) as { project: { ownerId: string } }).project.ownerId, sub);
   const saved = await write("PUT", "/api/ui-state", { principalId: spelled, key: "sidebar", value: 1 });
   assert.equal(saved.status, 200, sub);
   const read = await fetch(`${base}/api/ui-state?key=sidebar`, { headers: { cookie } });
@@ -247,9 +242,9 @@ test("the public front door hands every browser request to core in-process", asy
       headers: { cookie, origin: publicWebUrl, "content-type": "application/json" },
       body,
     });
-  const migratedWrite = await write("POST", "/api/projects");
+  const migratedWrite = await write("POST", "/api/personas");
   assert.equal(migratedWrite.status, 400);
-  assert.equal(((await migratedWrite.json()) as { message?: string }).message, "principalId and name required");
+  assert.equal(((await migratedWrite.json()) as { message?: string }).message, "name required");
   const webhook = await write("POST", "/api/webhooks", '{"verification":{}}');
   assert.equal(((await webhook.json()) as { message?: string }).message, "verification requires a scheme");
   assert.equal((await read(`http://127.0.0.1:${port}/api/sessions`)).status, 200);

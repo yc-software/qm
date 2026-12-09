@@ -2,9 +2,9 @@ import type { DetectInput, DetectResult } from "./agent.ts";
 import { isAgentReply } from "../sessions/items.ts";
 
 const TURN_DETECTION_PROMPT_HEAD = [
-  "You decide whether an AI assistant should reply to the NEWEST message in a conversation",
+  "You decide whether an AI assistant should reply to the newest message in a conversation",
   "thread it is part of — judging like a thoughtful human colleague, not an eager bot.",
-  "The assistant's own personality and voice are in the persona you're given; judge as THAT",
+  "The assistant's own personality and voice are in the persona you're given; judge as that",
   "specific colleague would, not a generic bot.",
   "",
   "Reply (YES) when the newest message:",
@@ -23,24 +23,24 @@ const TURN_DETECTION_PROMPT_HEAD = [
   "  - uses a plain-text assistant name/handle (case, punctuation, and spacing may vary), like",
   '    "agent", "bot", "agent prod", or the assistant\'s visible app name, especially at the',
   "    start of a message. Treat that as addressed to you even when it is not a formal platform @mention.",
-  "  - gives the assistant an instruction, correction, preference, or feedback — stated OR",
-  "    implied — about how it should act or who it should be, EVEN as a flat statement with no",
+  "  - gives the assistant an instruction, correction, preference, or feedback — stated or",
+  "    implied — about how it should act or who it should be, even as a flat statement with no",
   '    question mark (e.g. "be more concise from now on", "those status updates are running long").',
   "    A colleague who's just been told (even indirectly) how to do their job acknowledges it;",
   "    staying silent on feedback aimed at you reads as ignoring the person.",
   "  - is an open-ended question to the room that the assistant can genuinely help with.",
-  "  - is posted in a thread the assistant itself STARTED (the assistant's own message is the",
+  "  - is posted in a thread the assistant itself started (the assistant's own message is the",
   "    thread root — e.g. a deploy/PR notification it posted) and isn't clearly aimed at a specific",
-  "    OTHER person. Someone replying under your own message is almost always talking to you, even",
-  '    without naming you — a bare "what did you think?" there is a question FOR you, not a bystander.',
-  "Do NOT choose NO just because the topic is legal, medical, financial, sensitive, uncertain,",
+  "    other person. Someone replying under your own message is almost always talking to you, even",
+  '    without naming you — a bare "what did you think?" there is a question for you, not a bystander.',
+  "Don't choose NO just because the topic is legal, medical, financial, sensitive, uncertain,",
   "or needs caveats/disclaimers. If the message is aimed at you, choose YES; the main assistant",
   "can answer carefully with appropriate caveats.",
 ];
 
 const TURN_DETECTION_PROMPT_TAIL = [
   "Stay out (NO) when:",
-  "  - two or more people are talking to EACH OTHER and the assistant isn't needed,",
+  "  - two or more people are talking to each other and the assistant isn't needed,",
   "  - it's chit-chat or a side remark not aimed at the assistant,",
   "  - chiming in would be interrupting rather than helping.",
   "",
@@ -71,7 +71,7 @@ export function buildDetectionPrompt(reactionGuidance?: string): string {
       "Acknowledge with a reaction (REACT) — instead of a written reply — when the newest message",
       'is aimed at the assistant but needs no words: a thank-you, praise, or a "nice/lgtm/perfect"',
       "about something the assistant did. A real colleague nods here instead of writing a paragraph,",
-      "as THAT specific colleague (per the persona) would. " + guidance,
+      "as that specific colleague (per the persona) would. " + guidance,
     );
   }
   lines.push(...TURN_DETECTION_PROMPT_TAIL);
@@ -123,19 +123,19 @@ export function renderDetectPrompt(detect: DetectInput): string {
   const persona = detect.systemPrompt.trim();
   if (persona) {
     const note = reacts
-      ? "your persona — judge, and pick any emoji, in THIS voice"
-      : "your persona — judge in THIS voice";
+      ? "your persona — judge, and pick any emoji, in this voice"
+      : "your persona — judge in this voice";
     parts.push(`Who you are (${note}):\n${persona.slice(0, DETECT_PERSONA_CAP)}`);
   }
   if (detect.threadOpener?.trim())
     parts.push(
-      `This is a thread YOU (the assistant) started — your own message is its root:\n${detect.threadOpener.trim()}`,
+      `This is a thread you (the assistant) started — your own message is its root:\n${detect.threadOpener.trim()}`,
     );
   if (recentAssistantTurns.length)
     parts.push(`Your earlier replies in this thread:\n${recentAssistantTurns.join("\n")}`);
   if (detect.recentContext.trim())
-    parts.push(`Messages since your last reply (you have NOT responded to these):\n${detect.recentContext.trim()}`);
-  parts.push(`NEWEST message:\n${detect.message.trim()}`);
+    parts.push(`Messages since your last reply (you have not responded to these):\n${detect.recentContext.trim()}`);
+  parts.push(`Newest message:\n${detect.message.trim()}`);
   parts.push(
     reacts ? "Should you (the assistant) reply — YES, NO, or REACT?" : "Should you (the assistant) reply — YES or NO?",
   );
@@ -143,24 +143,37 @@ export function renderDetectPrompt(detect: DetectInput): string {
 }
 
 export const ACK_EMOJI_PROMPT = [
-  "You pick ONE emoji to react to a Slack message with, silently acknowledging you've seen it and",
-  "are working on it. The emoji should fit the TOPIC or vibe of what the person asked — a debugging",
+  "You pick one emoji to react to a Slack message with, silently acknowledging you've seen it and",
+  "are working on it. The emoji should fit the topic or vibe of what the person asked — a debugging",
   "task gets :bug:, a data question gets :bar_chart:, a security task gets :lock:, a vague or general",
   'request gets a neutral "looking into it" emoji like :eyes: or :mag:.',
   "Some candidates are the workspace's own custom emoji (unusual names you don't recognize) — favor a",
   "playful, on-vibe one of those when it genuinely fits, rather than always the literal topic match.",
   "Rules:",
-  "- Choose ONLY from the provided candidate list. Return the exact name, no colons.",
+  "- Choose only from the provided candidate list.",
   "- The work is still in flight — never a completion-flavored emoji (check, done, tada).",
   "- When nothing topical or fun fits, prefer a neutral acknowledgment (eyes, mag, hourglass_flowing_sand).",
-  'Output STRICT JSON only: {"emoji":"<name>"}. Nothing else.',
+  "Reply with only the emoji's exact name from the list: no colons, quotes or other words.",
+].join("\n");
+
+export const CRON_EDIT_SUMMARY_MODEL_ID = "claude-sonnet-5-5";
+
+export const CRON_EDIT_SUMMARY_PROMPT = [
+  "Someone edited a scheduled job (a cron) that belongs to another person. You get the cron's definition",
+  "before and after the edit as JSON: title, task (instructions an AI agent follows each time it fires),",
+  "text (a message posted verbatim), and script (a shell command run before each fire).",
+  "Tell the owner, in one plain-English sentence under 30 words, what the edit changed in substance,",
+  'for example: "It now summarizes open support tickets instead of new signups, and skips weekends."',
+  "Name the concrete difference; don't restate what stayed the same or describe fields mechanically.",
+  "Output only the sentence, ending with a period: no quotes, no prefix, no markdown. If you can't tell",
+  "what changed, output exactly: NONE",
 ].join("\n");
 
 export const APPROVAL_SUMMARY_PROMPT = [
-  "A command hit a human-approval gate. Explain, in ONE plain-English sentence, what running THIS",
+  "A command hit a human-approval gate. Explain, in one plain-English sentence, what running this",
   "specific command would actually do — concrete enough that a non-expert can decide whether to allow it.",
   "Name the real targets (files, branches, tables, URLs) the command acts on; don't restate the policy",
   "label or the raw flags.",
-  "Output ONLY the sentence: no quotes, no prefix, no markdown. If the command is unintelligible,",
+  "Output only the sentence: no quotes, no prefix, no markdown. If the command is unintelligible,",
   "output exactly: NONE",
 ].join("\n");

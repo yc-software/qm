@@ -1,8 +1,11 @@
 import { clip, inlineCode } from "./util.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
-import { isSystemActor, type Destination, type TurnRequest } from "../types.ts";
+import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
+import { personaWornBy } from "../personas/persona-service.ts";
+import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
+import { turnSurface } from "../surfaces/turn-flow.ts";
 import {
   APPROVAL_DECISION_LABEL,
   type ApprovalDecisionRecord,
@@ -56,8 +59,20 @@ export function slackApprovalCardRoute(request: TurnRequest): Destination | unde
     ...principalDestination(actorId, actorId),
     target: recipient,
     ...(threadTs ? { threadTs } : {}),
-    ...(origin ? { account: { id: origin.author.account, workspace: origin.workspace } } : {}),
+    ...(origin ? { account: accountOf(origin) } : {}),
   };
+}
+
+export async function slackApprovalCard(
+  deps: Parameters<typeof personaWornBy>[0],
+  request: TurnRequest,
+  session: Pick<Session, "id" | "scopeId"> | null,
+): Promise<Destination | undefined> {
+  const card = slackApprovalCardRoute(request);
+  if (!card || !session) return card;
+  const what = `an approval card for session ${session.id}`;
+  const persona = await personaWornBy(deps, request.personaId, request.actor.externalId, session.scopeId, what);
+  return persona ? wornOn(card, persona) : card;
 }
 
 export interface ApprovalCardDestination {
@@ -72,7 +87,6 @@ export function approvalCardDestination(threadOnly: boolean): ApprovalCardDestin
 }
 
 const ARG_VALUE_MAX = 500;
-const DECISION_SUBJECT_MAX = 150;
 const DECISION_DETAIL_MAX = 1_500;
 
 function argLines(args: Record<string, unknown>): string[] {
@@ -140,39 +154,27 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
   return { text, blocks };
 }
 
-function slackDate(at: number): string {
-  const seconds = Math.floor(at / 1000);
-  return `<!date^${seconds}^{date_short_pretty} at {time}|${new Date(at).toISOString()}>`;
+function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisionRecord): string {
+  const what = kind === "input" ? " · flagged message" : "";
+  const label = `${APPROVAL_DECISION_LABEL[record.decision]}${what}`;
+  if (record.state === "pending") return record.decision === "deny" ? `⏳ Denying${what}…` : `⏳ ${label} — running…`;
+  return record.decision === "deny" ? label : `✅ ${label}`;
 }
 
-function approvalDecisionLine(
-  p: { command: string; summary?: string; kind?: string },
-  record: ApprovalDecisionRecord,
-): string {
+function approvalDecisionSubject(p: { command: string; summary?: string; kind?: string }): string {
+  if (p.kind === "input") return "";
   const view = toolCallView(p);
-  let subject = view ? toolTitle(view) : inlineCode(clip(p.command, DECISION_SUBJECT_MAX));
-  if (p.kind === "input") subject = "flagged message";
-  const by = record.by ? ` by <@${record.by}>` : "";
-  if (record.state === "pending")
-    return record.decision === "deny"
-      ? `:hourglass_flowing_sand: Denying · ${subject}…`
-      : `:hourglass_flowing_sand: ${APPROVAL_DECISION_LABEL[record.decision]}${by} · ${subject} — running…`;
-  const icon = record.decision === "deny" ? "" : ":white_check_mark: ";
-  return `${icon}${APPROVAL_DECISION_LABEL[record.decision]}${by} · ${subject} · ${slackDate(record.at)}`;
+  if (!view) return clip(p.command.trim(), DECISION_DETAIL_MAX);
+  return view.tool ? `${view.label} · ${view.tool}` : view.label;
 }
 
 function approvalDecisionDetail(p: { command: string; summary?: string; kind?: string }): string | null {
-  if (p.kind === "input") return null;
-  const view = toolCallView(p);
-  if (view) {
-    const entries = Object.entries(view.args);
-    if (!entries.length) return null;
-    return clip(
-      entries.map(([key, value]) => `${escapeSlackText(key)}: ${escapeSlackText(argText(value))}`).join(" · "),
-      DECISION_DETAIL_MAX,
-    );
-  }
-  return p.command.length > DECISION_SUBJECT_MAX ? inlineCode(clip(p.command, DECISION_DETAIL_MAX)) : null;
+  const entries = Object.entries(toolCallView(p)?.args ?? {});
+  if (!entries.length) return null;
+  return clip(
+    entries.map(([key, value]) => `${escapeSlackText(key)}: ${escapeSlackText(argText(value))}`).join(" · "),
+    DECISION_DETAIL_MAX,
+  );
 }
 
 export function approvalDecisionMessage(
@@ -180,12 +182,21 @@ export function approvalDecisionMessage(
   record: ApprovalDecisionRecord,
   extra: string[] = [],
 ): SlackApprovalMessage {
-  const line = approvalDecisionLine(p, record);
+  const status = approvalDecisionStatus(p.kind, record);
+  const subject = approvalDecisionSubject(p);
   const detail = approvalDecisionDetail(p);
+  const quoted = subject ? subject.split("\n").map((line) => `> ${escapeSlackText(line)}`) : [];
   return {
-    text: [line, ...extra].join("\n"),
+    text: [status, ...quoted, ...extra].join("\n"),
     blocks: [
-      { type: "section", text: { type: "mrkdwn", text: clip([line, ...extra].join("\n"), 2900) } },
+      {
+        type: "rich_text",
+        elements: [
+          { type: "rich_text_section", elements: [{ type: "text", text: status }] },
+          ...(subject ? [{ type: "rich_text_quote", elements: [{ type: "text", text: subject }] }] : []),
+        ],
+      },
+      ...(extra.length ? [{ type: "section", text: { type: "mrkdwn", text: clip(extra.join("\n"), 2900) } }] : []),
       ...(detail ? [{ type: "context", elements: [{ type: "mrkdwn", text: detail }] }] : []),
     ],
   };
@@ -226,6 +237,7 @@ export function recoveredApprovalContext(
         actor?: { externalId?: unknown };
         conversation?: { kind?: unknown };
         deliveryTarget?: unknown;
+        surface?: string;
       })
     | undefined;
   if (!req || typeof req.actor?.externalId !== "string" || typeof req.text !== "string") return null;
@@ -233,7 +245,7 @@ export function recoveredApprovalContext(
   if (kind !== "dm" && kind !== "channel" && kind !== "group") return null;
   const turn = replayableTurn(req);
   const origin =
-    typeof req.deliveryTarget === "string" && req.deliveryTarget
+    typeof req.deliveryTarget === "string" && req.deliveryTarget && turnSurface(req) === "slack"
       ? parseDeliveryTarget(req.deliveryTarget)
       : { channel: click.channel, ...(click.threadTs ? { threadTs: click.threadTs } : {}) };
   return {

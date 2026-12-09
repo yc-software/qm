@@ -141,6 +141,7 @@ describe("unified slackInstallationStore provisioning", () => {
         if (url.endsWith("/apps.icon.set")) {
           const parsed = JSON.parse(bodyStr ?? "{}") as { url?: string };
           if (parsed.url?.includes("too-small")) return Response.json({ ok: false, error: "invalid_icon_size" });
+          if (parsed.url?.includes("private")) return Response.json({ ok: false, error: "icon_not_accessible" });
           return Response.json({ ok: true });
         }
         if (url.endsWith("/apps.manifest.delete")) {
@@ -177,30 +178,19 @@ describe("unified slackInstallationStore provisioning", () => {
         app_id: "A0APP2",
         url: "https://cdn.example.com/bosun.png",
       });
-      assert.deepEqual(
-        await store.setAppIcon({
-          personaId: "p-1",
-          iconUrl: "https://cdn.example.com/bosun-v2.png",
-          updatedBy: "owner-1",
-        }),
-        { ok: true },
-      );
-      assert.deepEqual(
-        await store.setAppIcon({
-          personaId: "p-1",
-          iconUrl: "https://cdn.example.com/too-small.png",
-          updatedBy: "owner-1",
-        }),
-        { ok: false, error: "apps.icon.set: invalid_icon_size" },
-      );
-      assert.equal(
-        await store.setAppIcon({
-          personaId: "missing",
-          iconUrl: "https://cdn.example.com/bosun.png",
-          updatedBy: "owner-1",
-        }),
-        null,
-      );
+      const setIcon = (name: string, personaId = "p-1") =>
+        store.setAppIcon({ personaId, iconUrl: `https://cdn.example.com/${name}.png`, updatedBy: "owner-1" });
+      assert.deepEqual(await setIcon("bosun-v2"), { ok: true });
+      assert.deepEqual(await setIcon("too-small"), {
+        ok: false,
+        error:
+          "Slack app icon not set (apps.icon.set: invalid_icon_size). Slack app icons must be a public image between 512x512 and 2000x2000 pixels, which rules out custom emoji. Set an image icon in that range.",
+      });
+      assert.deepEqual(await setIcon("private"), {
+        ok: false,
+        error: "Slack app icon not set (apps.icon.set: icon_not_accessible).",
+      });
+      assert.equal(await setIcon("bosun", "missing"), null);
       assert.equal(personaCreated.appId, "A0APP2");
       const personaState = new URL(personaCreated.oauthAuthorizeUrl).searchParams.get("state")!;
       const personaDone = await store.completeOAuth({ code: "code-p1", state: personaState });
@@ -258,5 +248,31 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(status.status, "connected");
       assert.equal(status.teamId, "T0BYO");
       assert.equal(status.appId, "A0BYO");
+    }));
+  it("aims the org config token at the app Slack reports for the persona's bot token, not one the caller names", () =>
+    withTenant("00000000-0000-0000-0000-000000000001", async () => {
+      const orgTokenCalls: string[] = [];
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const method = String(input).split("/").pop()!;
+        if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
+        if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
+        if (method === "tooling.tokens.rotate")
+          return Response.json({ ok: true, token: "xoxe.xoxp-a", refresh_token: "xoxe-1-b", exp: 9e9 });
+        orgTokenCalls.push(`${method} ${String(init?.body)}`);
+        return Response.json({ ok: true });
+      };
+      const store = createSlackInstallationStore("org-1", tenantMap<StoredSlackInstallation>(), "test-key", {
+        publicUrl: "https://qm.example.com",
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      await store.setConfigToken({ refreshToken: "xoxe-1-initial", updatedBy: "admin-1" });
+      const input = { personaId: "p-9", botToken: "xoxb-owner", signingSecret: "sec", updatedBy: "owner-9" };
+      assert.equal((await store.attachHttpApp({ ...input, appId: "A0MAINQM" } as typeof input)).appId, "A0BYO");
+      assert.deepEqual(await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/x.png" }), { ok: true });
+      await store.deleteApp({ ...input, deleteRemote: true });
+      assert.deepEqual(orgTokenCalls, [
+        'apps.icon.set {"app_id":"A0BYO","url":"https://cdn.example.com/x.png"}',
+        'apps.manifest.delete {"app_id":"A0BYO"}',
+      ]);
     }));
 });

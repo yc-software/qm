@@ -1,7 +1,7 @@
 import { openSessionShare } from "./session-share";
-import { onCustomEmojiLoaded, openProjectIconPicker, projectIconTpl } from "./project-icon";
+import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { live } from "lit/directives/live.js";
+import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -9,6 +9,7 @@ import {
   Ban,
   Binoculars,
   Bot,
+  Boxes,
   Target,
   ArchiveRestore,
   ChevronDown,
@@ -17,22 +18,20 @@ import {
   Cog,
   CornerLeftUp,
   EllipsisVertical,
-  Folder,
   Hash,
   Link,
   Lock,
-  Mail,
-  MailOpen,
+  MessageCircleQuestion,
   Palette,
   Pencil,
   Pin,
   PinOff,
   Plus,
-  RefreshCw,
-  Smile,
   SquareTerminal,
+  UserRound,
   Users,
   X,
+  Zap,
   type IconNode,
 } from "lucide";
 import {
@@ -52,8 +51,8 @@ import {
   type TranscriptPage,
   updateSession,
   type PendingApproval,
-  type CoreProject,
   type CoreSession,
+  userSendMessage,
 } from "./core-bridge";
 import { deepLinkPath, isPlainLeftClick, sessionLink, UI_BASE } from "./deep-link";
 import {
@@ -73,7 +72,6 @@ import {
   sidebarSessions,
   groupProjectSessions,
   sidebarProjectSeeds,
-  recencyGroup,
   mergeChildren,
   mergeFirstPage,
   rowIndicators,
@@ -84,30 +82,41 @@ import {
   splitPinned,
   upsertSessions,
   withPendingSession,
+  isLinkedRootConversation,
   withoutUnsentPending,
   type RecentItem,
   type ChatBrowseStatus,
 } from "./session-list";
 import { tip } from "./tooltip";
-import { chatWithPersonaId, personaEditable, personaGlyph, personaName, personaSeeds, viewPersona } from "./personas";
+import {
+  chatWithPersonaId,
+  personaById,
+  personaEditable,
+  personaGlyph,
+  personaName,
+  personaSeeds,
+  viewPersona,
+} from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
-import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
+import { brandName, copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
-import {
-  contextsState,
-  ensureContexts,
-  openProjectDetail,
-  personalScopeId,
-  renameProject,
-  setProjectIcon,
-  scopeChip,
-} from "./contexts";
+import { contextsState, ensureContexts, openContextDetail, personalScopeId, contextScope, scopeChip } from "./contexts";
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
-import { appState, closeSidebarOnNarrowView, renderSidebarTop, syncDocumentTitle, syncUrlFromState } from "./shell";
+import {
+  appState,
+  closeSidebarOnNarrowView,
+  renderSidebarTop,
+  switchView,
+  syncDocumentTitle,
+  syncUrlFromState,
+} from "./shell";
+import { newChatDraftKey, saveDraft } from "./drafts";
 import { beginNavigation, endNavigation } from "./url-history";
 import { allConversations, isLiveConversation, mainConversation } from "./conversations";
 import type { Conversation } from "./conv-types";
@@ -126,8 +135,14 @@ import {
   splitState,
 } from "./split";
 import { liveTurnOf } from "./working-dot";
+import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
+import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
+import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
+import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
+import "./sidebar-list.css";
 
 export const sessionsState = {
   list: [] as CoreSession[],
@@ -164,10 +179,6 @@ export function clearSessionSelection(): boolean {
   return true;
 }
 
-export function hasSessionSelection(): boolean {
-  return selection.ids.size > 0;
-}
-
 let selectColorOpen = false;
 
 function redrawSelection(): void {
@@ -184,7 +195,7 @@ function visibleRowOrder(): string[] {
     .filter(Boolean);
 }
 
-function storedFlag(key: string): boolean {
+export function storedFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) === "1";
   } catch {
@@ -192,7 +203,7 @@ function storedFlag(key: string): boolean {
   }
 }
 
-function storeFlag(key: string, value: boolean): void {
+export function storeFlag(key: string, value: boolean): void {
   try {
     localStorage.setItem(key, value ? "1" : "0");
   } catch {
@@ -240,7 +251,10 @@ export function resetSessionsState(): void {
   sessionPatchVersions.clear();
   for (const t of treeRefreshes.values()) if (t.timer) clearTimeout(t.timer);
   treeRefreshes.clear();
-  unseenThreadParents.clear();
+  unseenThreadRows.clear();
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = null;
+  listRefreshAt = 0;
   sessionsState.list = [];
   sessionsState.loaded = false;
   listCurrent = false;
@@ -285,7 +299,7 @@ function recentItemActivity(item: RecentItem): number {
   if (item.kind === "session") return activityOf(item.session);
   if (item.sessions[0]) return activityOf(item.sessions[0]);
   const context = contextsState.list.find((candidate) => candidate.scopeId === item.scopeId);
-  return context?.lastActivityAt ?? context?.project?.createdAt ?? context?.project?.updatedAt ?? 0;
+  return context?.lastActivityAt ?? 0;
 }
 
 function recentItemsFor(sessions: readonly CoreSession[]): RecentItem[] {
@@ -315,14 +329,6 @@ export function sessionSlackUrl(s: Pick<CoreSession, "threadRef">): string | nul
   return slackThreadUrl(appState.me?.slackWorkspaceUrl ?? null, s.threadRef);
 }
 
-function projectName(scopeId: string): string | null {
-  return projectOf(scopeId)?.name ?? null;
-}
-
-function projectOf(scopeId: string): CoreProject | null {
-  return contextsState.list.find((context) => context.scopeId === scopeId)?.project ?? null;
-}
-
 function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
@@ -330,8 +336,6 @@ function projectMenuKey(scopeId: string): string {
 export function defaultSessionTitle(s: CoreSession): string {
   const automation = automationRunLabel(s);
   if (automation) return automation;
-  const project = projectName(s.scopeId);
-  if (project) return project;
   const surface = surfaceOf(s);
   if (surface === "web") return "Web chat";
   if (s.type === "channel") return channelLabel(s) ?? "Channel";
@@ -345,7 +349,6 @@ function channelLabel(s: CoreSession): string | null {
 
 export function groupDmTitle(s: CoreSession): TemplateResult | string {
   if (s.title && s.title.trim()) return s.title;
-  if (projectName(s.scopeId)) return defaultSessionTitle(s);
   if (s.type !== "group") return defaultSessionTitle(s);
   const label = groupDmLabel(s.channelName);
   if (!label) return defaultSessionTitle(s);
@@ -368,37 +371,92 @@ export function renderList(): void {
   markOpenSessionsRead();
   syncDocumentTitle();
   if (chatsPageShowing()) drawChatsPage();
-  if (!appState.listEl) return;
+  const listEl = appState.listEl;
+  if (!listEl) return;
   const visible = visibleSessions();
-  const active = visible.filter((s) => !s.archived);
+  const live = liveThreads();
+  const open = visible.filter((s) => !s.archived && !meetingOf(s));
+  const now = liveFirst(open, live);
+  const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
   const archived = visible.filter((s) => s.archived);
-  const { pinned, rest } = splitPinned(active);
   const shownThreads = new Set(visible.map((session) => session.threadRef));
   const activeItems = recentItemsFor(rest);
   const archivedItems: RecentItem[] = archived.map((session) => ({
     kind: "session",
     session,
   }));
-  armMidnightRefresh();
+  if (meetingsPageShowing()) drawMeetingsPage();
+  const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
+  const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+  if (order === drawnOrder || !drawnOrder) draw();
+  else glide(listEl, draw);
+  drawnOrder = order;
+  hidePeekOfGoneRow();
+  syncLiveTimers();
+  const beforePrune = selection.ids.size;
+  selection = pruneSelection(selection, new Set(visibleRowOrder()));
+  if (selection.ids.size !== beforePrune) renderSidebarTop();
+  if (sessionsState.openMenuId) {
+    requestAnimationFrame(() => placeSessionMenu(listEl.querySelector(".session-menu-popover") ?? undefined));
+  }
+  notifyPanesChanged();
+}
+
+let drawnOrder = "";
+
+function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+  const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
+  const awaiting = open.filter((s) => marks.get(s)!.awaiting);
+  const working = open.filter((s) => marks.get(s)!.working && !marks.get(s)!.awaiting);
+  return [...awaiting, ...working];
+}
+
+function listOrder(sections: readonly (readonly CoreSession[])[], items: readonly RecentItem[]): string {
+  const rows = sections.map((rows) => rows.map((s) => s.threadRef).join(","));
+  const stream = items.map((item) => {
+    if (item.kind === "session") return item.session.threadRef;
+    const open = !sessionsState.collapsedProjectScopes.has(item.scopeId);
+    const all = sessionsState.expandedProjectScopes.has(item.scopeId);
+    return `${item.scopeId}:${open ? item.sessions.map((s) => s.threadRef).join(",") : ""}:${all}`;
+  });
+  return [...rows, ...stream].join("|");
+}
+
+function listLabel(label: string, glyph: TemplateResult): TemplateResult {
+  return html`<div class="list-label" data-glide=${`label:${label}`}>
+    <span class="list-label-glyph">${glyph}</span><span>${label}</span>
+  </div>`;
+}
+
+function listSection(
+  label: string,
+  glyph: TemplateResult,
+  rows: readonly CoreSession[],
+): TemplateResult | typeof nothing {
+  if (!rows.length) return nothing;
+  return html`${listLabel(label, glyph)}
+  ${repeat(
+    rows,
+    (session) => session.threadRef,
+    (session) => sessionRow(session),
+  )}`;
+}
+
+function drawList(list: {
+  now: readonly CoreSession[];
+  pinned: readonly CoreSession[];
+  activeItems: RecentItem[];
+  archived: readonly CoreSession[];
+  archivedItems: RecentItem[];
+  shownThreads: ReadonlySet<string>;
+  visible: readonly CoreSession[];
+}): void {
+  const { now, pinned, activeItems, archived, archivedItems, shownThreads, visible } = list;
+  if (!appState.listEl) return;
   render(
     html`
-      ${detachDropZone()}
-      ${
-        pinned.length
-          ? html`
-              <div class="recents-group pinned-head">
-                <span class="pinned-head-glyph">${icon(Pin, 11)}</span><span>Pinned</span>
-              </div>
-              <div class="pinned-children">
-                ${repeat(
-                  pinned,
-                  (session) => session.threadRef,
-                  (session) => sessionRow(session),
-                )}
-              </div>
-            `
-          : nothing
-      }
+      ${detachDropZone()} ${listSection("Now", icon(Zap, 12), now)} ${listSection("Pinned", icon(Pin, 12), pinned)}
+      ${(now.length || pinned.length) && activeItems[0]?.kind === "session" ? listLabel("Recent", icon(Clock3, 12)) : nothing}
       ${groupedRows(activeItems, shownThreads)}
       ${
         activeCursor
@@ -455,17 +513,9 @@ export function renderList(): void {
     `,
     appState.listEl,
   );
-  const beforePrune = selection.ids.size;
-  selection = pruneSelection(selection, new Set(visibleRowOrder()));
-  if (selection.ids.size !== beforePrune) renderSidebarTop();
-  if (sessionsState.openMenuId) {
-    requestAnimationFrame(() => placeSessionMenu(appState.listEl?.querySelector(".session-menu-popover") ?? undefined));
-  }
-  notifyPanesChanged();
 }
 
 const NEW_CHAT_TOOLTIP = "Start a new chat";
-const PROJECT_OPTIONS_TOOLTIP = "Project options";
 const CHAT_OPTIONS_TOOLTIP = "Chat options";
 
 function newChatHint(name: string): string {
@@ -475,87 +525,81 @@ function newChatHint(name: string): string {
 function groupAvatars(item: Extract<RecentItem, { kind: "project" }>): TemplateResult | typeof nothing {
   if (item.groupKind !== "group") return nothing;
   const context = contextsState.list.find((candidate) => candidate.scopeId === item.scopeId);
-  return groupAvatarStackTpl(context && !context.project ? (context.groupMembers ?? []) : []);
+  return groupAvatarStackTpl(context?.groupMembers ?? []);
 }
 
 function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): TemplateResult {
   if (item.kind === "session") return sessionRow(item.session);
   const collapsed = sessionsState.collapsedProjectScopes.has(item.scopeId);
-  let glyph: IconNode | null = Folder;
-  let glyphSize = 14;
-  if (item.groupKind === "personal") glyph = null;
-  else if (item.groupKind === "channel") glyph = Hash;
-  else if (item.groupKind === "group") {
-    glyph = Users;
-    glyphSize = 12;
-  }
+  let glyph: IconNode = UserRound;
+  const glyphSize = 13;
+  if (item.groupKind === "channel") glyph = Hash;
+  else if (item.groupKind === "group") glyph = Users;
   const personaId = item.groupKind === "persona" ? item.scopeId.slice("persona:".length) : null;
   if (personaId) glyph = Bot;
-  let fallbackName = personaId ? "Bot" : "Project";
+  let fallbackName = personaId ? "Bot" : "Personal";
   if (item.groupKind === "channel") fallbackName = "Channel";
   else if (item.groupKind === "group") fallbackName = "Group DM";
   const name = item.name ?? fallbackName;
-  let customGlyph = glyph === Folder ? projectIconTpl(projectOf(item.scopeId)?.icon, 14) : null;
-  if (personaId) customGlyph = personaGlyph(personaId, 14);
+  const customGlyph = personaId ? personaGlyph(personaId, 13) : null;
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
+  const drop = personaId
+    ? botDropHandlers(personaId)
+    : botDropHandlers(null, (s) => s.scopeId === item.scopeId && Boolean(personaById(s.personaId)));
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
-      aria-label=${`${name} ${personaId ? "bot" : "project"}`}
+      aria-label=${`${name} ${personaId ? "bot" : "context"}`}
+      @dragenter=${drop.dragenter}
+      @dragover=${drop.dragover}
+      @dragleave=${drop.dragleave}
+      @drop=${drop.drop}
     >
-      ${
-        sessionsState.renamingId === menuKey
-          ? projectRenameRow(item)
-          : html`<div class="recent-project-head">
-              <button
-                class="recent-project-toggle"
-                type="button"
-                aria-expanded=${collapsed ? "false" : "true"}
-                aria-controls=${childrenId}
-                @click=${() => toggleRecentProject(item.scopeId)}
-              >
-                <span class="recent-project-glyph">
-                  ${
-                    glyph && !collapsed
-                      ? html`<span class="glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>`
-                      : nothing
-                  }
-                  <span class="chev">${icon(collapsed ? ChevronRight : ChevronDown, 13)}</span>
-                </span>
-                <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
-              </button>
-              <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
-                ${groupAvatars(item)}
-                <button
-                  class="session-menu-btn"
-                  data-menu-id=${menuKey}
-                  type="button"
-                  aria-label=${`Options for ${name}`}
-                  aria-haspopup="menu"
-                  aria-expanded=${menuOpen ? "true" : "false"}
-                  ${tip(PROJECT_OPTIONS_TOOLTIP)}
-                  @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
-                >
-                  ${icon(EllipsisVertical, 15)}
-                </button>
-                ${menuOpen ? projectMenuPopover(item) : nothing}
-              </div>
-              <button
-                class="recent-project-new-chat"
-                type="button"
-                aria-label=${newChatHint(name)}
-                ${tip(NEW_CHAT_TOOLTIP)}
-                @click=${(event: Event) =>
-                  personaId
-                    ? startPersonaChatFromSidebar(event, personaId)
-                    : startProjectChat(event, item.scopeId, item.name)}
-              >
-                ${icon(Plus, 15)}
-              </button>
-            </div>`
-      }
+      <div class="recent-project-head" data-glide=${menuKey}>
+        <button
+          class="recent-project-toggle"
+          type="button"
+          aria-expanded=${collapsed ? "false" : "true"}
+          aria-controls=${childrenId}
+          @click=${() => toggleRecentProject(item.scopeId)}
+        >
+          <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
+          <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
+          <span class="recent-project-tail">
+            ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
+            ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
+          </span>
+        </button>
+        <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
+          <button
+            class="session-menu-btn"
+            data-menu-id=${menuKey}
+            type="button"
+            aria-label=${`Options for ${name}`}
+            aria-haspopup="menu"
+            aria-expanded=${menuOpen ? "true" : "false"}
+            ${tip(personaId ? "Bot options" : "Context options")}
+            @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
+          >
+            ${icon(EllipsisVertical, 15)}
+          </button>
+          ${menuOpen ? projectMenuPopover(item) : nothing}
+        </div>
+        <button
+          class="recent-project-new-chat"
+          type="button"
+          aria-label=${newChatHint(name)}
+          ${tip(NEW_CHAT_TOOLTIP)}
+          @click=${(event: Event) =>
+            personaId
+              ? startPersonaChatFromSidebar(event, personaId)
+              : startProjectChat(event, item.scopeId, item.name)}
+        >
+          ${icon(Plus, 15)}
+        </button>
+      </div>
       <div class="recent-project-children" id=${childrenId} ?hidden=${collapsed}>
         ${collapsed ? nothing : projectChildren(item, shownThreads)}
       </div>
@@ -577,11 +621,11 @@ function projectChildren(
   return html`${repeat(
     rows,
     (session) => session.threadRef,
-    (session) => sessionRow(session, true),
+    (session) => sessionRow(session, true, item.groupKind !== "channel" && item.groupKind !== "group"),
   )}${
     capped
       ? html`<button
-          class="archived-toggle recent-project-more"
+          class="archived-toggle"
           type="button"
           aria-expanded=${expanded ? "true" : "false"}
           @click=${() => toggleProjectExpanded(item.scopeId)}
@@ -620,6 +664,12 @@ export function startTemporaryChat(): Conversation {
   } finally {
     if (endNavigation(navigation)) syncUrlFromState(null, "replace");
   }
+}
+
+export function startChatWithDraft(draft: string, scopeId: string | null = null, name: string | null = null): void {
+  saveDraft(newChatDraftKey(appState.me?.user), draft);
+  switchView("chats");
+  startNewChat(scopeId, name);
 }
 
 export function startNewChat(
@@ -691,88 +741,71 @@ function personaMenuPopover(personaId: string): TemplateResult {
 
 function projectMenuPopover(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
   if (item.groupKind === "persona") return personaMenuPopover(item.scopeId.slice("persona:".length));
-  const owned = projectOf(item.scopeId)?.ownerId === appState.me?.user;
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
         class="session-menu-option"
         type="button"
         role="menuitem"
-        @click=${() => openProjectFromMenu(item.scopeId)}
+        @click=${() => openContextFromMenu(item.scopeId)}
       >
-        ${icon(Folder, 15)}<span>View project</span>
+        ${icon(Boxes, 15)}<span>View context</span>
       </button>
-      ${
-        owned
-          ? html`<button
-              class="session-menu-option"
-              type="button"
-              role="menuitem"
-              @click=${() => beginRename(projectMenuKey(item.scopeId), item.name ?? "")}
-            >
-              ${icon(Pencil, 15)}<span>Rename</span>
-            </button>`
-          : nothing
-      }
-      ${
-        projectOf(item.scopeId)
-          ? html`<button
-              class="session-menu-option"
-              type="button"
-              role="menuitem"
-              @click=${(event: Event) => changeProjectIcon(event, item.scopeId)}
-            >
-              ${icon(Smile, 15)}<span>${projectOf(item.scopeId)?.icon ? "Change icon" : "Add icon"}</span>
-            </button>`
-          : nothing
-      }
     </div>
   `;
 }
 
-function changeProjectIcon(event: Event, scopeId: string): void {
-  const head = (event.currentTarget as HTMLElement).closest(".recent-project-head");
-  sessionsState.openMenuId = null;
-  renderList();
-  const anchor = head?.querySelector<HTMLElement>(".recent-project-toggle");
-  const project = projectOf(scopeId);
-  if (!anchor || !project) return;
-  openProjectIconPicker({
-    anchor,
-    current: project.icon,
-    onPick: async (value) => {
-      const latest = projectOf(scopeId);
-      const error = latest ? await setProjectIcon(latest, value) : "This project is no longer available.";
-      renderList();
-      return error;
-    },
-  });
-}
-
 onCustomEmojiLoaded(() => renderList());
 
-function openProjectFromMenu(scopeId: string): void {
+function openContextFromMenu(scopeId: string): void {
   sessionsState.openMenuId = null;
-  openProjectDetail(scopeId);
+  openContextDetail(scopeId);
 }
 
-function projectRenameRow(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
-  const menuKey = projectMenuKey(item.scopeId);
-  return html`<div class="recent-project-head renaming">
-    ${renameInput(menuKey, "Rename project", () => commitProjectRename(item))}
-  </div>`;
+let meetingsPageHost: HTMLElement | null = null;
+let showMeetingsPage: () => void = () => {};
+
+export function setMeetingsPageOpener(open: () => void): void {
+  showMeetingsPage = open;
 }
 
-async function commitProjectRename(item: Extract<RecentItem, { kind: "project" }>): Promise<void> {
-  if (sessionsState.renamingId !== projectMenuKey(item.scopeId)) return;
-  const next = renameDraft.trim();
-  sessionsState.renamingId = null;
-  renameDraft = "";
-  renderList();
-  const project = projectOf(item.scopeId);
-  if (!project || !next || next === project.name) return;
-  await renameProject(project, next);
-  renderList();
+function meetingsPageShowing(): boolean {
+  return Boolean(meetingsPageHost && appState.mainEl && meetingsPageHost.parentElement === appState.mainEl);
+}
+
+export async function renderMeetingsPage(): Promise<void> {
+  if (appState.currentView !== "meetings") return;
+  await meetingsReady();
+  drawMeetingsPage();
+  await refreshSessions({ silent: true });
+}
+
+export function drawMeetingsPage(): void {
+  if (appState.currentView !== "meetings" || !appState.mainEl) return;
+  mainConversation().state.host = null;
+  if (!meetingsPageHost || meetingsPageHost.parentElement !== appState.mainEl) {
+    meetingsPageHost = document.createElement("div");
+    meetingsPageHost.className = "pane chats-page meetings-page";
+    appState.mainEl.replaceChildren(meetingsPageHost);
+  }
+  const parts = meetingsPageParts({ open: openMeetingSession, showPage: showMeetingsPage, redraw: drawMeetingsPage });
+  const rows = parts.enabled
+    ? visibleSessions()
+        .filter((s) => !s.archived && meetingOf(s))
+        .map((s) => chatPageRow(s))
+    : [];
+  render(
+    listPageTpl({
+      title: "Meetings",
+      ...(parts.controls ? { controls: parts.controls } : {}),
+      ...(parts.notices.length ? { filters: html`<div class="meetings-notices">${parts.notices}</div>` } : {}),
+      rows,
+      empty: parts.enabled
+        ? "No meetings yet. Record one from the QM desktop app."
+        : "Meetings aren't turned on for you.",
+    }),
+    meetingsPageHost,
+  );
 }
 
 export async function renderChatsPage(): Promise<void> {
@@ -923,7 +956,7 @@ export function drawChatsPage(): void {
   );
 }
 
-export const syncWorkingPulse = (el?: Element): void => {
+const syncWorkingPulse = (el?: Element): void => {
   if (!(el instanceof Element)) return;
   const running = (): Animation[] => el.getAnimations({ subtree: true });
   const pin = (): void => {
@@ -944,12 +977,6 @@ function liveThreads(): ReadonlySet<string> {
 
 export const workingMark = (): TemplateResult =>
   html`<span class="working-mark" ${ref(syncWorkingPulse)}>${workingWave()}</span>`;
-
-function statusMarks(ind: RowIndicators): TemplateResult {
-  return html`${ind.working ? workingMark() : nothing}${
-    ind.awaiting ? html`<span class="awaiting-dot" aria-label="Waiting for your reply"></span>` : nothing
-  }`;
-}
 
 export function backgroundIcons(background: NonNullable<RowIndicators["background"]>): TemplateResult {
   return html`${background.jobs > 0 ? icon(Cog, 11) : nothing}${background.watches > 0 ? icon(Binoculars, 11) : nothing}${
@@ -980,7 +1007,7 @@ function openBackgroundInspector(e: Event, s: CoreSession): void {
   void openSession(s);
 }
 
-function isActiveRow(s: CoreSession): boolean {
+export function isActiveRow(s: CoreSession): boolean {
   if (splitState.active) return Boolean(s.id) && sessionInCanvas(s.id);
   if (sessionsState.openingKey) return Boolean(s.id) && s.id === sessionsState.openingKey;
   const main = mainConversation().state;
@@ -1003,10 +1030,11 @@ function chatPageRow(s: CoreSession): TemplateResult {
         }}
       >
         <span class="list-row-title"
-          >${statusMarks(ind)}<span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
+          ><span class="row-lead">${rowLead(s, ind, false)}</span
+          ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${unreadDot(s)} ${scopeChip(s.scopeId, s.channelName ?? null)}
+          ${contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
@@ -1103,66 +1131,65 @@ export function bumpSessionActivity(threadRef: string): void {
 }
 
 function groupedRows(list: RecentItem[], shownThreads: ReadonlySet<string>): TemplateResult {
-  const now = Date.now();
-  const items: { key: string; tpl: TemplateResult }[] = [];
-  let group: string | null = null;
-  for (const item of list) {
-    const key = item.kind === "session" ? item.session.threadRef : projectMenuKey(item.scopeId);
-    if (
-      item.kind === "session"
-        ? !shownThreads.has(item.session.threadRef)
-        : item.sessions.length > 0 &&
-          sessionsState.openMenuId !== key &&
-          sessionsState.renamingId !== key &&
-          !item.sessions.some((session) => shownThreads.has(session.threadRef))
-    )
-      continue;
-    const dateless = item.kind === "project" && item.sessions.length === 0;
-    const g = recencyGroup(recentItemActivity(item), now);
-    if (!dateless && g !== group) {
-      group = g;
-      items.push({ key: `group:${g}`, tpl: html`<div class="recents-group">${g}</div>` });
-    }
-    items.push({ key, tpl: recentItem(item, shownThreads) });
-  }
-  return html`${repeat(
-    items,
-    (it) => it.key,
-    (it) => it.tpl,
-  )}`;
+  const itemKey = (item: RecentItem): string =>
+    item.kind === "session" ? item.session.threadRef : projectMenuKey(item.scopeId);
+  const shown = list.filter((item) => {
+    if (item.kind === "session") return shownThreads.has(item.session.threadRef);
+    const key = itemKey(item);
+    return (
+      item.sessions.length === 0 ||
+      sessionsState.openMenuId === key ||
+      sessionsState.renamingId === key ||
+      item.sessions.some((session) => shownThreads.has(session.threadRef))
+    );
+  });
+  return html`${repeat(shown, itemKey, (item) => recentItem(item, shownThreads))}`;
 }
 
-let midnightTimer: number | undefined;
-function armMidnightRefresh(): void {
-  if (midnightTimer !== undefined) window.clearTimeout(midnightTimer);
-  const d = new Date();
-  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-  midnightTimer = window.setTimeout(
-    () => {
-      midnightTimer = undefined;
-      renderList();
-    },
-    Math.max(1_000, next - Date.now()),
-  );
-}
-
-function surfaceGlyph(s: CoreSession): TemplateResult | typeof nothing {
-  if (surfaceOf(s) === "core") return html`<span class="surface-glyph">${icon(SquareTerminal, 12)}</span>`;
-  return chatSurfaceMark(s, 12, "surface-glyph");
-}
-
-function personaRowGlyph(s: CoreSession): TemplateResult | typeof nothing {
-  if (!sessionsState.groupByActivity || !s.personaId) return nothing;
-  return html`<span class="surface-glyph" ${tip(personaName(s.personaId))}>${personaGlyph(s.personaId, 12)}</span>`;
+export function rowLead(s: CoreSession, ind: RowIndicators, source = true): TemplateResult | typeof nothing {
+  if (ind.awaiting)
+    return html`<span
+      class="awaiting-mark"
+      role="img"
+      aria-label="Waiting for your reply"
+      ${tip("Waiting for your reply")}
+      >${icon(MessageCircleQuestion, 14)}</span
+    >`;
+  if (ind.working) return workingMark();
+  if (showsUnread(s) && s.mentions)
+    return html`<span
+      class="nav-badge mention-count"
+      role="img"
+      aria-label=${`${s.mentions} unread ${s.mentions === 1 ? "mention" : "mentions"}`}
+      >${s.mentions}</span
+    >`;
+  if (showsUnread(s)) return html`<span class="unread-dot" role="img" aria-label="Unread"></span>`;
+  if (s.fireAndForget) return fireAndForgetMark();
+  if (!source) return nothing;
+  if (sessionsState.groupByActivity && s.personaId)
+    return html`<span class="surface-glyph" ${tip(personaName(s.personaId))}>${personaGlyph(s.personaId, 13)}</span>`;
+  if (surfaceOf(s) === "core") return html`<span class="surface-glyph">${icon(SquareTerminal, 13)}</span>`;
+  return chatSurfaceMark(s, 13, "surface-glyph");
 }
 
 function rowContext(s: CoreSession): string | null {
-  let label = projectName(s.scopeId) ?? sharedContextLabel(s.scopeId, s.channelName ?? null);
+  const scope = contextScope(s);
+  let label = sharedContextLabel(scope, s.channelName ?? null);
   if (surfaceOf(s) === "chat") label = s.type === "group" ? groupDmText(s.channelName) : channelLabel(s);
   return label && label !== sessionTitle(s) ? label : null;
 }
 
-function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
+export function sessionPeek(s: CoreSession): PeekSubject {
+  return {
+    id: s.id,
+    title: sessionTitle(s),
+    meta: [rowContext(s), chatSurfaceOf(s)?.label ?? null, whenLabel(activityOf(s))],
+    slack: s.surface === "slack",
+    agent: s.personaId ? personaName(s.personaId) : brandName(),
+  };
+}
+
+function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
@@ -1193,13 +1220,14 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
     showsUnread(s) ? "unread" : null,
     s.pinned ? "pinned" : null,
     selection.ids.has(s.id) ? "selected" : null,
-    relTime(activityOf(s)),
+    whenLabel(activityOf(s)),
   ]
     .filter(Boolean)
     .join(", ");
   return html`
     <div
       data-session-id=${saved ? s.id : nothing}
+      data-glide=${s.threadRef}
       class="session-row ${active ? "active" : ""} ${saved && selection.ids.has(s.id) ? "selected" : ""} ${menuOpen ? "menu-open" : ""} ${readOnly ? "read-only" : ""} ${refreshingTitle ? "title-refreshing" : ""} ${working ? "working" : ""} ${s.awaitingInput ? "awaiting-input" : ""} ${showsUnread(s) ? "unread" : ""} ${projectChild ? "project-child" : ""} ${color ? "colored" : ""}"
       style=${color ? `--session-color:${color}` : nothing}
     >
@@ -1213,6 +1241,9 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
         draggable=${saved ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
+        @pointermove=${(e: PointerEvent) =>
+          peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+        @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
           if (saved && e.shiftKey) e.preventDefault();
         }}
@@ -1256,10 +1287,9 @@ function sessionRow(s: CoreSession, projectChild = false): TemplateResult {
           renderList();
         }}
       >
-        <div class="title" aria-live="polite">
-          ${statusMarks(ind)}${surfaceGlyph(s)}${personaRowGlyph(s)}<span class="tl" dir="auto">${titleContent}</span
-          >${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${unreadDot(s)}
-        </div>
+        <span class="row-lead">${rowLead(s, ind, source)}</span>
+        <span class="tl" dir="auto" aria-live="polite">${titleContent}</span>
+        ${backgroundChip(s, ind)}${context ? html`<span class="row-context" ${tip(context)}>${context}</span>` : nothing}${liveTimer(ind.working, s.workingSince ?? activityOf(s))}
       </a>
       ${
         saved
@@ -1321,15 +1351,19 @@ export function onSessionDragStart(e: DragEvent, s: CoreSession): void {
     e.preventDefault();
     return;
   }
-  e.dataTransfer?.setData("application/x-webui-session", s.id);
+  e.dataTransfer?.setData(SESSION_DRAG_TYPE, s.id);
   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   liftForDragSnapshot(e.currentTarget);
   draggingChildId = s.parentSessionId ? s.id : null;
   appState.listEl?.classList.toggle("detach-drop-target", Boolean(draggingChildId));
   if (!draggingChildId) beginSessionDrag(s);
+  const several = selection.ids.has(s.id) && selection.ids.size > 1;
+  if (draggingChildId) beginBotDrag([]);
+  else beginBotDrag(several ? sessionsState.list.filter((row) => selection.ids.has(row.id)) : [s]);
 }
 
 export function endSessionDrag(): void {
+  endBotDrag();
   draggingChildId = null;
   appState.listEl?.classList.remove("detach-drop-target");
   appState.listEl?.querySelector(".detach-drop-zone")?.classList.remove("over");
@@ -1390,41 +1424,29 @@ const placeSessionMenu = (el?: Element): void => {
 };
 
 function sessionMenuPopover(s: CoreSession): TemplateResult {
-  const archived = Boolean(s.archived);
-  const pinned = Boolean(s.pinned);
-  const refreshingTitle = refreshingTitleIds.has(s.id);
-  return html`
-    <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => void copySessionLink(s)}>
-        ${icon(Link, 15)}<span>Copy link</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => setUnread(s, !s.unread)}>
-        ${s.unread ? icon(MailOpen, 15) : icon(Mail, 15)}<span>${s.unread ? "Mark as read" : "Mark as unread"}</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => setPinned(s, !pinned)}>
-        ${pinned ? icon(PinOff, 15) : icon(Pin, 15)}<span>${pinned ? "Unpin" : "Pin"}</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => startRename(s)}>
-        ${icon(Pencil, 15)}<span>Rename</span>
-      </button>
-      <button
-        class="session-menu-option"
-        type="button"
-        role="menuitem"
-        ?disabled=${refreshingTitle}
-        @click=${() => void refreshSessionTitle(s)}
-      >
-        ${icon(RefreshCw, 15)}<span>${refreshingTitle ? "Refreshing title" : "Refresh title"}</span>
-      </button>
-      <button class="session-menu-option" type="button" role="menuitem" @click=${() => setArchived(s, !archived)}>
-        ${archived ? icon(ArchiveRestore, 15) : icon(Archive, 15)}<span>${archived ? "Unarchive" : "Archive"}</span>
-      </button>
-      ${sessionColorRow(s)}
-    </div>
-  `;
+  return sessionMenuTpl({
+    pinned: Boolean(s.pinned),
+    unread: Boolean(s.unread),
+    archived: Boolean(s.archived),
+    refreshingTitle: refreshingTitleIds.has(s.id),
+    color: displaySessionColor(s.color),
+    place: placeSessionMenu,
+    pin: () => setPinned(s, !s.pinned),
+    markUnread: () => setUnread(s, !s.unread),
+    share: () => {
+      sessionsState.openMenuId = null;
+      renderList();
+      void openSessionShare(s.id);
+    },
+    archive: () => setArchived(s, !s.archived),
+    copyLink: () => void copySessionLink(s),
+    rename: () => startRename(s),
+    refreshTitle: () => void refreshSessionTitle(s),
+    previewColor: (color) => previewColor(s, color),
+    setColor: (color) => setColor(s, color),
+  });
 }
 
-const SESSION_COLORS = ["#f43f5e", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899"] as const;
 const LEGACY_SESSION_COLORS = new Map([
   ["#ef4444", SESSION_COLORS[0]],
   ["#f59e0b", SESSION_COLORS[1]],
@@ -1440,50 +1462,6 @@ function displaySessionColor(color: string | null | undefined): string | null {
   return LEGACY_SESSION_COLORS.get(normalized) ?? normalized;
 }
 
-function sessionColorRow(s: CoreSession): TemplateResult {
-  const current = displaySessionColor(s.color);
-  const isPreset = SESSION_COLORS.includes(current as (typeof SESSION_COLORS)[number]);
-  return html`
-    <div class="session-menu-colors" role="group" aria-label="Row color">
-      ${SESSION_COLORS.map(
-        (c) => html`
-          <button
-            class="color-swatch ${current === c ? "selected" : ""}"
-            type="button"
-            style=${`--swatch:${c}`}
-            aria-label=${`Color row ${c}`}
-            aria-pressed=${current === c ? "true" : "false"}
-            @click=${() => setColor(s, current === c ? null : c)}
-          ></button>
-        `,
-      )}
-      <label class="color-swatch custom ${current && !isPreset ? "selected" : ""}" ${tip("Custom color (RGB picker)")}>
-        <input
-          type="color"
-          aria-label="Custom row color"
-          value=${current ?? SESSION_COLORS[3]}
-          @click=${(e: Event) => e.stopPropagation()}
-          @input=${(e: InputEvent) => previewColor(s, (e.currentTarget as HTMLInputElement).value)}
-          @change=${(e: Event) => setColor(s, (e.currentTarget as HTMLInputElement).value)}
-        />
-      </label>
-      ${
-        current
-          ? html`<button
-              class="color-swatch clear"
-              type="button"
-              ${tip("Clear color")}
-              aria-label="Clear row color"
-              @click=${() => setColor(s, null)}
-            >
-              ${icon(X, 12)}
-            </button>`
-          : nothing
-      }
-    </div>
-  `;
-}
-
 function renameRow(s: CoreSession): TemplateResult {
   return html`<div class="session-row renaming">
     ${renameInput(s.id, "Rename conversation", () => commitRename(s))}
@@ -1491,28 +1469,15 @@ function renameRow(s: CoreSession): TemplateResult {
 }
 
 function renameInput(menuKey: string, ariaLabel: string, commit: () => Promise<void>): TemplateResult {
-  return html`
-    <input
-      class="session-rename-input"
-      aria-label=${ariaLabel}
-      .value=${live(renameDraft)}
-      @input=${(e: InputEvent) => {
-        renameDraft = (e.currentTarget as HTMLInputElement).value;
-      }}
-      @keydown=${(e: KeyboardEvent) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void commit();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          cancelRename(menuKey);
-        }
-      }}
-      @blur=${() => void commit()}
-      @click=${(e: Event) => e.stopPropagation()}
-    />
-  `;
+  return renameField({
+    label: ariaLabel,
+    value: renameDraft,
+    input: (value) => {
+      renameDraft = value;
+    },
+    commit: () => void commit(),
+    cancel: () => cancelRename(menuKey),
+  });
 }
 
 function toggleShowArchived(): void {
@@ -1791,10 +1756,6 @@ function showsUnread(s: CoreSession): boolean {
   return Boolean(s.id && s.unread && (keptUnreadId === s.id || !openConversationIds().includes(s.id)));
 }
 
-function unreadDot(s: CoreSession): TemplateResult | typeof nothing {
-  return showsUnread(s) ? html`<span class="unread-dot" role="img" aria-label="Unread"></span>` : nothing;
-}
-
 function markOpenSessionsRead(): void {
   const open = new Set(openConversationIds());
   for (const s of sessionsState.list) {
@@ -1827,6 +1788,7 @@ function applyResolvedSession(updated: CoreSession): void {
           pinned: Boolean(updated.pinned),
           color: updated.color ?? null,
           unread: Boolean(updated.unread),
+          mentions: updated.mentions ?? 0,
         }
       : s,
   );
@@ -1872,6 +1834,10 @@ async function persistSessionPatch(id: string, patch: SessionPatch): Promise<voi
 }
 
 function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession> {
+  return queueSessionWrite(id, async () => (await updateSession(id, patch)).session, applyResolvedSession);
+}
+
+export function queueSessionWrite<T>(id: string, write: () => Promise<T>, settled: (result: T) => void): Promise<T> {
   sessionPatchEpoch++;
   const version = (sessionPatchVersions.get(id) ?? 0) + 1;
   const generation = sessionPatchGeneration;
@@ -1880,10 +1846,9 @@ function queueSessionPatch(id: string, patch: SessionPatch): Promise<CoreSession
   const request = prior
     .catch(() => undefined)
     .then(async () => {
-      const { session } = await updateSession(id, patch);
-      if (sessionPatchGeneration === generation && sessionPatchVersions.get(id) === version)
-        applyResolvedSession(session);
-      return session;
+      const result = await write();
+      if (sessionPatchGeneration === generation && sessionPatchVersions.get(id) === version) settled(result);
+      return result;
     });
   sessionPatchTails.set(
     id,
@@ -2042,6 +2007,53 @@ async function runSessionsRefresh(
   }
 }
 
+const LIST_REFRESH_MS = 2_000;
+let listRefreshAt = 0;
+let listRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const unseenThreadRows = new Map<string, Promise<CoreSession | null>>();
+
+export function scheduleSessionsRefresh(): void {
+  if (listRefreshTimer) return;
+  const run = (): void => {
+    listRefreshTimer = null;
+    listRefreshAt = Date.now();
+    void refreshSessions({ silent: true });
+  };
+  const wait = listRefreshAt + LIST_REFRESH_MS - Date.now();
+  if (wait <= 0) run();
+  else listRefreshTimer = setTimeout(run, wait);
+}
+
+export function refreshSessionsFor(threadRef: string): void {
+  if (sessionsState.list.some((row) => row.threadRef === threadRef)) return scheduleSessionsRefresh();
+  void unseenThreadRow(threadRef).then((row) => {
+    if (row && mayList(row)) scheduleSessionsRefresh();
+  });
+}
+
+function mayList(row: CoreSession): boolean {
+  if (row.parentSessionId || (row.surface && UNLISTED_SESSION_SURFACES.has(row.surface))) return false;
+  return !sessionsState.webOnly || row.surface === "web";
+}
+
+function unseenThreadRow(threadRef: string): Promise<CoreSession | null> {
+  const cached = unseenThreadRows.get(threadRef);
+  if (cached) return cached;
+  const lookup: Promise<CoreSession | null> = fetchSessionRow({ threadRef }).then(
+    (found) => {
+      if (!found) forgetUnseenThread(threadRef, lookup);
+      return found;
+    },
+    (e: unknown) => {
+      forgetUnseenThread(threadRef, lookup);
+      swallow("web-ui: look up unseen session", e);
+      return null;
+    },
+  );
+  unseenThreadRows.set(threadRef, lookup);
+  return lookup;
+}
+
 const TREE_REFRESH_MS = 2_000;
 const UNSEEN_THREAD_RETRY_MS = 30_000;
 type TreeRefresh = {
@@ -2053,34 +2065,17 @@ type TreeRefresh = {
   applied: number;
 };
 const treeRefreshes = new Map<string, TreeRefresh>();
-const unseenThreadParents = new Map<string, Promise<string | null>>();
 
 export function refreshTreesFor(threadRef: string): void {
   const row = sessionsState.list.find((s) => s.threadRef === threadRef);
   if (row) return refreshTreesFrom(row.id);
   if (!openConversationIds().length) return;
-  let parent = unseenThreadParents.get(threadRef);
-  if (!parent) {
-    const lookup = fetchSessionRow({ threadRef }).then(
-      (found) => {
-        if (!found) forgetUnseenThread(threadRef, lookup);
-        return found?.parentSessionId ?? null;
-      },
-      (e: unknown) => {
-        forgetUnseenThread(threadRef, lookup);
-        swallow("web-ui: look up subagent parent", e);
-        return null;
-      },
-    );
-    parent = lookup;
-    unseenThreadParents.set(threadRef, parent);
-  }
-  void parent.then((id) => id && refreshTreesFrom(id));
+  void unseenThreadRow(threadRef).then((found) => found?.parentSessionId && refreshTreesFrom(found.parentSessionId));
 }
 
-function forgetUnseenThread(threadRef: string, lookup: Promise<string | null>): void {
+function forgetUnseenThread(threadRef: string, lookup: Promise<CoreSession | null>): void {
   setTimeout(() => {
-    if (unseenThreadParents.get(threadRef) === lookup) unseenThreadParents.delete(threadRef);
+    if (unseenThreadRows.get(threadRef) === lookup) unseenThreadRows.delete(threadRef);
   }, UNSEEN_THREAD_RETRY_MS);
 }
 
@@ -2201,8 +2196,17 @@ async function showSession(
   mountRestoredCanvas();
   const pane = splitInterceptsOpen(s);
   closeSidebarOnNarrowView();
-  if (projectName(s.scopeId) && sessionsState.collapsedProjectScopes.delete(s.scopeId)) renderList();
+  const groupKey = s.personaId ? `persona:${s.personaId}` : s.scopeId;
+  if (sessionsState.collapsedProjectScopes.delete(groupKey)) renderList();
   await openSessionInto(pane ?? mainConversation(), s, transcriptPrefetch, approvalsPrefetch, true);
+}
+
+export function openMeetingSession(id: string): void {
+  void refreshSessions({ silent: true });
+  void (async () => {
+    const session = sessionsState.list.find((s) => s.id === id) ?? (await fetchSessionRow({ id }));
+    if (session) await openSession(session);
+  })().catch((error: unknown) => reportHandledError("web:meeting_open", error));
 }
 
 export async function openSessionInto(
@@ -2225,11 +2229,32 @@ export async function openSessionInto(
     conv.catchUp();
     return true;
   }
+  const meeting = s.meetingId && (await meetingsReady()) ? meetingOf(s) : null;
+  if (meeting) {
+    if (tracked) sessionsState.openingKey = null;
+    conv.mountMeeting(s, (host, inPane) =>
+      mountMeetingNote(
+        host,
+        sessionTitle(s),
+        s.id,
+        meeting,
+        inPane,
+        () => {
+          void refreshSessions({ silent: true });
+          showMeetingsPage();
+        },
+        (prompt) => void startNewChat()?.state.agent?.prompt(userSendMessage(prompt)),
+      ),
+    );
+    renderList();
+    return true;
+  }
   const started = Date.now();
 
   refreshSessionsOnOpen();
   void loadSessionNeighbors(s);
 
+  transcriptPrefetch ??= takePeekedPage(s.id);
   const cached = transcriptPrefetch ? undefined : cachedTranscript(s.id);
   if (cached) {
     if (!isLiveConversation(conv)) return false;
@@ -2328,7 +2353,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true) {
+  if (s.canContinue === true && !(isLinkedRootConversation(s) && appState.me?.impersonatedBy)) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,

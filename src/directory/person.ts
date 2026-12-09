@@ -1,4 +1,5 @@
 import { swallowAs } from "../util/errors.ts";
+import { uuidSchema } from "../util/ids.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
 
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
@@ -53,6 +54,7 @@ export type AttestAudience = "personal" | "any";
 export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
+  messageId?: string;
 }
 
 export function attestsInAudience(
@@ -91,6 +93,13 @@ export function ownsWebThread(threadRef: string, id: string): boolean {
   return personIds(id).some((owner) => threadRef.startsWith(`web:${owner}:`));
 }
 
+export function freshWebThread(threadRef: string, id: string): boolean {
+  return personIds(id).some(
+    (owner) =>
+      threadRef.startsWith(`web:${owner}:`) && uuidSchema.safeParse(threadRef.slice(`web:${owner}:`.length)).success,
+  );
+}
+
 export function rosterIds(id: string): string[] {
   const ids = [id.trim(), ...personIds(id)].filter(Boolean);
   return [...new Set(ids.flatMap((x) => [x, foldPrincipalId(x)]))];
@@ -107,9 +116,25 @@ export function samePerson(a: string | null | undefined, b: string | null | unde
   return key !== "" && key === personKey(b);
 }
 
+export function hasAllPeople(presentIds: readonly string[], requiredIds: readonly string[]): boolean {
+  if (!requiredIds.length) return false;
+  const present = new Set(presentIds.map(personKey).filter(Boolean));
+  return requiredIds.every((id) => {
+    const key = personKey(id);
+    return key !== "" && present.has(key);
+  });
+}
+
 export interface RosterPerson {
   principalId?: string;
   slackId?: string;
+}
+
+export function directorySlackId(member: RosterPerson | undefined): string | undefined {
+  if (member?.slackId) return member.slackId;
+  if (member?.principalId && !member.principalId.includes("@") && !member.principalId.includes(":"))
+    return member.principalId;
+  return undefined;
 }
 
 export function personKeys(member: RosterPerson | null | undefined, rawId: string): Set<string> {

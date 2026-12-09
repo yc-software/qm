@@ -2,7 +2,7 @@ import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import type { Session, SessionType, ScopeId } from "../types.ts";
+import { personalScope, type Session, type SessionType, type ScopeId } from "../types.ts";
 import type {
   NewSessionPin,
   SessionPin,
@@ -16,6 +16,7 @@ import type {
 import { claimRows } from "../tenants/claim.ts";
 import { ancestry } from "./session-schema.ts";
 import { createSessionSpend } from "./session-spend.ts";
+import { createSessionMeetings } from "./session-meetings.ts";
 import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
@@ -25,6 +26,7 @@ import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-r
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
+import { jsonbStringify } from "../util/text.ts";
 
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
@@ -59,6 +61,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   const db = createPgPool(connectionString);
   const { pool, q } = db;
+  const participants = createSessionParticipants(q, db.forTenant);
 
   return {
     tenantLookup: tenantLookup(db),
@@ -69,9 +72,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           await q("UPDATE sessions SET channel_name = $2 WHERE id = $1", [s.id, channelName]);
           s.channelName = channelName;
         }
-        if (surface && !s.surface) {
-          await q("UPDATE sessions SET surface = $2 WHERE id = $1", [s.id, surface]);
-          s.surface = surface;
+        const healSurface = !!surface && !s.surface;
+        const healFire = facts?.fireAndForget === true && !s.fireAndForget;
+        if (healSurface || healFire) {
+          const [healed] = await q(
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR ($3 AND type = 'dm') WHERE id = $1 RETURNING fire_and_forget",
+            [s.id, surface ?? null, healFire],
+          );
+          if (healSurface) s.surface = surface;
+          if (healed?.fire_and_forget === true) s.fireAndForget = true;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
@@ -102,8 +111,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         ...(channelName ? { channelName } : {}),
         ...(surface ? { surface } : {}),
       };
-      await q(
-        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10) ON CONFLICT (tenant_id, thread_ref) DO NOTHING",
+      const rows = await q(
+        "INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, channel_name, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget) VALUES ($1,$2,$3,$4,$5,$6,$7,$5,0,0,$8,$9,$10,$11) ON CONFLICT (tenant_id, thread_ref) DO UPDATE SET surface = COALESCE(sessions.surface, EXCLUDED.surface) RETURNING *",
         [
           session.id,
           session.type,
@@ -115,10 +124,69 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
           sessionOrigin(threadRef),
           cronIdOf(threadRef),
           facts?.ephemeral === true,
+          facts?.fireAndForget === true,
         ],
       );
-      const rows = await q("SELECT * FROM sessions WHERE thread_ref = $1", [threadRef]);
       return heal(rows[0]!);
+    },
+
+    async ensureWebHomes(homes): Promise<Map<string, string>> {
+      if (!homes.length) return new Map();
+      const unique = new Map<string, { threadRef: string; scopeId: ScopeId; principalId: string }>();
+      for (const home of homes) if (!unique.has(home.threadRef)) unique.set(home.threadRef, home);
+      const rows = [...unique.values()]
+        .sort((a, b) => {
+          if (a.threadRef < b.threadRef) return -1;
+          return a.threadRef > b.threadRef ? 1 : 0;
+        })
+        .map(({ threadRef, scopeId, principalId }) => ({
+          id: randomUUID(),
+          thread_ref: threadRef,
+          scope_id: scopeId,
+          principal_id: principalId,
+          origin: sessionOrigin(threadRef),
+          origin_id: cronIdOf(threadRef) ?? null,
+        }));
+      await q(
+        `WITH input AS (
+           SELECT id, thread_ref, scope_id, principal_id, origin, origin_id
+           FROM jsonb_to_recordset($1::jsonb) AS x(id text, thread_ref text, scope_id text, principal_id text, origin text, origin_id text)
+         ),
+         existing AS (
+           SELECT id, thread_ref, surface
+           FROM sessions
+           WHERE thread_ref IN (SELECT thread_ref FROM input)
+         ),
+         healed AS (
+           UPDATE sessions
+           SET surface = 'web'
+           WHERE id IN (SELECT id FROM existing WHERE surface IS NULL)
+         ),
+         inserted AS (
+           INSERT INTO sessions(id, type, scope_id, thread_ref, created_at, surface, last_activity, messages, turns, origin, origin_id, ephemeral, fire_and_forget)
+           SELECT i.id, 'dm', i.scope_id, i.thread_ref, $2, 'web', $2, 0, 0, i.origin, i.origin_id, false, false
+           FROM input i
+           WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.thread_ref = i.thread_ref)
+           ON CONFLICT (tenant_id, thread_ref) DO UPDATE
+             SET surface = COALESCE(sessions.surface, EXCLUDED.surface)
+           RETURNING id, thread_ref
+         ),
+         resolved AS (
+           SELECT id, thread_ref FROM existing
+           UNION ALL
+           SELECT id, thread_ref FROM inserted
+         ),
+         linked AS (
+           INSERT INTO participants(session_id, principal_id, title)
+           SELECT r.id, i.principal_id, NULL
+           FROM resolved r
+           JOIN input i ON i.thread_ref = r.thread_ref
+           ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING
+         )
+         SELECT thread_ref FROM resolved`,
+        [jsonbStringify(rows), now()],
+      );
+      return new Map(homes.map(({ principalId, threadRef }) => [principalId, threadRef]));
     },
 
     getMany,
@@ -143,8 +211,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const rows = await q(
         principalId === undefined
           ? `SELECT s.* FROM sessions s WHERE ${forks} AND ${asked} ORDER BY s.created_at`
-          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`),
-        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId],
+          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`, undefined, "$3"),
+        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId, personalScope(principalId)],
       );
       return rows.map(principalId === undefined ? rowToSession : rowToParticipantSession);
     },
@@ -163,11 +231,11 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows[0] ? rowToSession(rows[0]) : null;
     },
 
-    async expandSideChat(sessionId) {
-      await q(
-        "UPDATE sessions SET side_chat = jsonb_set(side_chat, '{expanded}', 'true') WHERE id = $1 AND side_chat IS NOT NULL",
-        [sessionId],
-      );
+    async updateSideChat(sessionId, patch) {
+      await q("UPDATE sessions SET side_chat = side_chat || $2::jsonb WHERE id = $1 AND side_chat IS NOT NULL", [
+        sessionId,
+        JSON.stringify(patch),
+      ]);
     },
 
     async updateForkProvenance(sessionId, provenance): Promise<void> {
@@ -202,13 +270,18 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       await q("UPDATE sessions SET persona_id = $2 WHERE id = $1", [sessionId, personaId]);
     },
 
-    async threadsWithPersona(personaId, threadRefs): Promise<Set<string>> {
-      if (!threadRefs.length) return new Set();
-      const rows = await q("SELECT thread_ref FROM sessions WHERE thread_ref = ANY($1::text[]) AND persona_id = $2", [
-        threadRefs,
-        personaId,
-      ]);
-      return new Set(rows.map((r) => r.thread_ref as string));
+    async personasOfThreads(threadRefs): Promise<Map<string, Set<string>>> {
+      const found = new Map<string, Set<string>>();
+      if (!threadRefs.length) return found;
+      const rows = await q(
+        "SELECT DISTINCT thread_ref, persona_id FROM sessions WHERE thread_ref = ANY($1::text[]) AND persona_id IS NOT NULL",
+        [threadRefs],
+      );
+      for (const r of rows) {
+        const ref = r.thread_ref as string;
+        found.set(ref, (found.get(ref) ?? new Set()).add(r.persona_id as string));
+      }
+      return found;
     },
 
     async endedInFailure(sessionIds): Promise<Set<string>> {
@@ -248,6 +321,37 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       );
       return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
     },
+
+    async shareChat(tenant, rosterFrom, sessionIds, memberIds, scopeId, spawnMeta) {
+      await db.forTenant(tenant).q(
+        `WITH moved AS (
+           UPDATE sessions s
+              SET type = 'group', fire_and_forget = false, scope_id = $4, spawn_meta = COALESCE(m.meta, s.spawn_meta)
+             FROM unnest($3::text[], $5::text[]) AS m(id, meta)
+            WHERE s.tenant_id = $1 AND s.id = m.id
+           RETURNING s.id
+         ), roster AS (
+           SELECT principal_id FROM participants WHERE tenant_id = $1 AND session_id = $2
+           UNION SELECT unnest($6::text[])
+         )
+         INSERT INTO participants(tenant_id, session_id, principal_id)
+         SELECT $1, moved.id, roster.principal_id FROM moved CROSS JOIN roster
+         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
+        [
+          tenant.id,
+          rosterFrom,
+          [...sessionIds],
+          scopeId,
+          sessionIds.map((id) => {
+            const meta = spawnMeta.get(id);
+            return meta ? JSON.stringify(meta) : null;
+          }),
+          [...memberIds],
+        ],
+      );
+    },
+
+    unshareChat: (tenant, sessionIds, memberId) => participants.removeParticipants(sessionIds, [memberId], tenant),
 
     async deleteSession(sessionId): Promise<void> {
       await withPgTransaction(await pool(), async (client) => {
@@ -302,8 +406,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
       if (!ids.length) return [];
       const rows = await q(
-        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS) + " ORDER BY s.created_at, s.id",
-        [rosterIds(principalId), ids],
+        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
+        [rosterIds(principalId), ids, personalScope(principalId)],
       );
       return rows.map(rowToParticipantSession);
     },
@@ -386,6 +490,16 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return Boolean(rows[0]?.present);
     },
 
+    async personHasSentWebMessage(tenant, principalIds): Promise<boolean> {
+      const rows = await db.forTenant(tenant).q(
+        `SELECT EXISTS(SELECT 1 FROM items i JOIN sessions s ON s.id = i.session_id AND s.surface = 'web'
+                        WHERE i.tenant_id = $1 AND i.author = ANY($2) AND ${authoredUserTurn("i")}
+                          AND i.hidden IS DISTINCT FROM true AND i.body->>'speakerId' = i.author) AS present`,
+        [tenant.id, principalIds],
+      );
+      return Boolean(rows[0]?.present);
+    },
+
     async sessionsByThreadRefs(threadRefs): Promise<SessionRef[]> {
       if (threadRefs.length === 0) return [];
       const rows = await q("SELECT id, thread_ref, scope_id, type, title FROM sessions WHERE thread_ref = ANY($1)", [
@@ -411,8 +525,9 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q),
+    ...participants,
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
+    ...createSessionMeetings(db),
   };
 }

@@ -8,6 +8,7 @@ import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
 import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
 import { samePerson } from "../directory/person.ts";
+import type { Icon } from "../util/icon.ts";
 import {
   createDeployGitStore,
   type DeployGitBlobRef,
@@ -89,12 +90,14 @@ export interface PublishedApp {
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
   displayName?: string;
+  icon?: Icon;
   currentVersion: number;
   status: AppStatus;
   endpoint: DeployEndpoint | null;
 
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
   seed?: string;
   seedHash?: string;
@@ -112,6 +115,10 @@ export function lentConnectors(
   d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "connectors" | "public">,
 ): string[] {
   return !d.public && inPublisherLibrary(d) ? (d.connectors ?? []) : [];
+}
+
+export interface AppThumbnail {
+  html: string;
 }
 
 export interface AppDraft {
@@ -166,8 +173,11 @@ export interface DeployStore {
   setName(id: string, name: string): Promise<void>;
   setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
+  setIcon(id: string, icon: Icon | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
+  setThumbnail(id: string, html: string, at: number): Promise<void>;
+  thumbnailOf(id: string): Promise<string | null>;
   setConnectors(id: string, connectors: string[] | undefined): Promise<void>;
   setPublic(id: string, isPublic: boolean): Promise<void>;
   setDefaultAudience(id: string, snapshot: DefaultAudienceSnapshot): Promise<void>;
@@ -193,6 +203,7 @@ export interface DeployStore {
 export interface DeployStoreBackings {
   deployments: DurableMap<PublishedApp>;
   drafts: DurableMap<AppDraft>;
+  thumbnails: DurableMap<AppThumbnail>;
   git?: DeployGitStoreOptions;
   pg: PgPool;
   touchDebounceMs?: number;
@@ -420,11 +431,21 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     async setDisplayName(id, displayName) {
       await backingMap.merge(id, { displayName: displayName || undefined });
     },
+    async setIcon(id, icon) {
+      await backingMap.merge(id, { icon });
+    },
     async setAlwaysOn(id, alwaysOn) {
       await backingMap.merge(id, { alwaysOn } as Partial<PublishedApp>);
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setThumbnail(id, html, at) {
+      await backing.thumbnails.put(id, { html });
+      await backingMap.merge(id, { thumbnailAt: at });
+    },
+    async thumbnailOf(id) {
+      return (await backing.thumbnails.get(id))?.html ?? null;
     },
     async setSeedHash(id, seedHash) {
       await backingMap.merge(id, { seedHash });

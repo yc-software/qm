@@ -149,7 +149,7 @@ export function installFakeMicrovm(): FakeMicrovm {
         .map((p) => p.slice("/root/workspace/".length));
       return { ...ok, stdout: files.join("\n") };
     }
-    const echo = cmd.match(/echo ([^\n;|&]+)\s*$/);
+    const echo = cmd.match(/echo ([^\n;|&]+)\s*(?:\nQM_CMD_\w+\n\).*)?$/);
     if (echo) return { ...ok, stdout: `${echo[1]!.trim()}\n` };
     return ok;
   }
@@ -165,7 +165,7 @@ export function installFakeMicrovm(): FakeMicrovm {
     if (!body || body.state !== "RUNNING") return json(502, { error: "not running" });
     if (u.pathname === "/health") return json(200, { ok: true, pid: 1 });
     const payload = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    if (u.pathname === "/exec") return json(200, exec(body, String(payload.cmd ?? "")));
+    if (u.pathname === "/exec") return json(200, exec(body, String(payload.cmd).split("; ").slice(1).join("; ")));
     if (u.pathname === "/write") {
       body.fs.set(String(payload.path), Buffer.from(String(payload.b64), "base64"));
       return json(200, { ok: true });

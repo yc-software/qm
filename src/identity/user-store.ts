@@ -1,14 +1,16 @@
 import type { PoolClient } from "pg";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { authoredUserTurn, msOf, TENANT } from "../sessions/items.ts";
+import { authoredUserTurn, msOf } from "../sessions/items.ts";
 import { foldPrincipalId } from "../directory/person.ts";
 import { orgId } from "../config.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { APP_IS_NOT_A_PERSON, PrincipalLinkError } from "./principal-links.ts";
 import { fold, ts } from "./user-tenancy.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { foundingUserId } from "../directory/person-refs.ts";
 import { movePersonalScope } from "./personal-scopes.ts";
 import { scopeId } from "../types.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
 import { holdBotLoopShips } from "../loops/loop-store.ts";
 
@@ -50,7 +52,7 @@ export interface UserActivity {
 
 export interface UserLinkStore {
   links(): Promise<UserLink[]>;
-  ensure(alias: string): Promise<string>;
+  ensure(aliases: readonly string[]): Promise<Map<string, string>>;
   link(link: Omit<UserLink, "userId">): Promise<UserLink>;
   unlink(aliasId: string): Promise<UserLink | null>;
 }
@@ -65,7 +67,7 @@ export interface UserStore extends UserLinkStore {
   list(): Promise<UserRecord[]>;
   get(idOrAlias: string): Promise<UserRecord | null>;
   resolve(aliases: readonly string[]): Promise<Map<string, UserRecord>>;
-  activity(): Promise<UserActivity[]>;
+  activity(tenant: Tenant, opts?: { days?: boolean }): Promise<UserActivity[]>;
   record(person: SeenPerson): Promise<boolean>;
   markOffboarded(id: string, by: string): Promise<UserRecord>;
   markReactivated(id: string): Promise<UserRecord | null>;
@@ -124,31 +126,38 @@ function toLink(r: Record<string, unknown>): UserLink {
   };
 }
 
-const ACTIVITY = `
-  WITH daily AS (
-    SELECT ${fold("e.author")} AS alias, (${msOf("e.created_at")} / 86400000)::bigint AS day, COUNT(*) AS turns,
-           ${msOf("MAX(e.created_at)")} AS last_at
+const withUser = (source: string, principal: string) =>
+  `SELECT s.*, l.user_id, coalesce(l.user_id::text, ${fold(`s.${principal}`)}) AS who
+     FROM ${source} s LEFT JOIN user_links l ON l.tenant_id = $1 AND l.alias_id = ${fold(`s.${principal}`)}`;
+
+const activitySql = (days: boolean) => `
+  WITH principals AS MATERIALIZED (
+    SELECT principal_id, user_id, who, dense_rank() OVER (ORDER BY who, user_id)::int AS grp
+      FROM (${withUser(`(SELECT DISTINCT principal_id FROM participants WHERE tenant_id = $1 AND coalesce(btrim(principal_id), '') <> '')`, "principal_id")}) x
+  ), member AS (
+    SELECT grp, COUNT(*) AS sessions
+      FROM (SELECT pr.grp, p.session_id FROM participants p JOIN principals pr ON pr.principal_id = p.principal_id
+             WHERE p.tenant_id = $1 GROUP BY 1, 2) d
+     GROUP BY grp
+  ), daily AS (
+    SELECT e.author, ${days ? "(e.created_at AT TIME ZONE 'UTC')::date" : "NULL::date"} AS day,
+           COUNT(*) AS turns, MAX(e.created_at) AS last_at
       FROM items e
-     WHERE e.tenant_id = ${TENANT} AND ${authoredUserTurn("e")}
-     GROUP BY 1, 2
-  ), turns AS (
-    SELECT coalesce(l.user_id::text, d.alias) AS who, d.day, SUM(d.turns) AS turns, MAX(d.last_at) AS last_at
-      FROM daily d LEFT JOIN user_links l ON l.alias_id = d.alias
+     WHERE e.tenant_id = $1 AND ${authoredUserTurn("e")}
      GROUP BY 1, 2
   ), per AS (
-    SELECT who, SUM(turns) AS turns, MAX(last_at) AS last_at, array_agg(day ORDER BY day) AS days
-      FROM turns GROUP BY who
-  ), member AS (
-    SELECT coalesce(l.user_id::text, ${fold("p.principal_id")}) AS who, l.user_id, COUNT(DISTINCT p.session_id) AS sessions
-      FROM participants p LEFT JOIN user_links l ON l.alias_id = ${fold("p.principal_id")}
-     WHERE coalesce(btrim(p.principal_id), '') <> ''
-     GROUP BY 1, 2
+    SELECT who, user_id, SUM(turns) AS turns, MAX(last_at) AS last_at,
+           array_agg(DISTINCT day - DATE '1970-01-01' ORDER BY day - DATE '1970-01-01')
+             FILTER (WHERE day IS NOT NULL) AS days
+      FROM (${withUser("daily", "author")}) d
+     GROUP BY who, user_id
   )
-  SELECT m.user_id, coalesce(u.primary_alias, m.who) AS principal_id, coalesce(u.kind, 'person') AS kind,
-         m.sessions, coalesce(per.turns, 0) AS turns, per.last_at, per.days
+  SELECT pe.user_id, coalesce(u.primary_alias, pe.who) AS principal_id, coalesce(u.kind, 'person') AS kind,
+         m.sessions, coalesce(per.turns, 0) AS turns, ${msOf("per.last_at")} AS last_at, per.days
     FROM member m
-    LEFT JOIN users u ON u.id = m.user_id
-    LEFT JOIN per ON per.who = m.who`;
+    JOIN (SELECT DISTINCT grp, who, user_id FROM principals) pe ON pe.grp = m.grp
+    LEFT JOIN users u ON u.tenant_id = $1 AND u.id = pe.user_id
+    LEFT JOIN per ON per.who = pe.who AND per.user_id IS NOT DISTINCT FROM pe.user_id`;
 
 function toActivity(r: Record<string, unknown>): UserActivity {
   return {
@@ -169,30 +178,49 @@ const onClient =
   async (text, params) =>
     (await client.query(text, params)).rows;
 
-async function findUser(q: Query, alias: string): Promise<string | undefined> {
-  return (await q(`SELECT user_id FROM user_links WHERE alias_id = $1`, [alias]))[0]?.user_id as string | undefined;
+async function linkedUsers(q: Query, aliases: readonly string[]): Promise<Map<string, string>> {
+  const rows = await q(`SELECT alias_id, user_id FROM user_links WHERE alias_id = ANY($1::text[])`, [aliases]);
+  return new Map(rows.map((row) => [row.alias_id as string, row.user_id as string]));
+}
+
+async function ensureUsersIn(client: PoolClient, aliases: readonly string[]): Promise<Map<string, string>> {
+  const q = onClient(client);
+  const users = await linkedUsers(q, aliases);
+  const missing = [...new Set(aliases)].filter((alias) => !users.has(alias)).sort();
+  if (!missing.length) return users;
+  await q(`LOCK TABLE user_links IN ROW EXCLUSIVE MODE`);
+  const insert = async (wanted: string[], id: (alias: string) => string | null) =>
+    (await q(
+      `INSERT INTO users(id, primary_alias)
+       SELECT coalesce(s.id, gen_random_uuid()), s.alias FROM unnest($1::text[], $2::uuid[]) AS s(alias, id)
+       ON CONFLICT DO NOTHING RETURNING id, primary_alias`,
+      [wanted, wanted.map(id)],
+    )) as { id: string; primary_alias: string }[];
+  const founded = await insert(missing, foundingUserId);
+  const foundedAliases = new Set(founded.map((row) => row.primary_alias));
+  const retry = missing.filter((alias) => !foundedAliases.has(alias));
+  const created = retry.length ? [...founded, ...(await insert(retry, () => null))] : founded;
+  if (created.length) {
+    const linkedRows = await q(
+      `INSERT INTO user_links(alias_id, user_id, evidence, created_at)
+       SELECT s.alias, s.id, 'primary', now() FROM unnest($1::text[], $2::uuid[]) AS s(alias, id)
+       ON CONFLICT (tenant_id, alias_id) DO NOTHING RETURNING alias_id`,
+      [created.map((row) => row.primary_alias), created.map((row) => row.id)],
+    );
+    const linked = new Set(linkedRows.map((row) => row.alias_id as string));
+    const lost = created.filter((row) => !linked.has(row.primary_alias));
+    if (lost.length) await q(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [lost.map((row) => row.id)]);
+    for (const row of created) if (linked.has(row.primary_alias)) users.set(row.primary_alias, row.id);
+  }
+  const unresolved = missing.filter((alias) => !users.has(alias));
+  if (unresolved.length) for (const [alias, user] of await linkedUsers(q, unresolved)) users.set(alias, user);
+  const absent = missing.find((alias) => !users.has(alias));
+  if (absent) throw new Error(`users: could not resolve or create a user for ${absent}`);
+  return users;
 }
 
 export async function ensureUserIn(client: PoolClient, alias: string): Promise<string> {
-  const q = onClient(client);
-  const found = await findUser(q, alias);
-  if (found) return found;
-  const insert = `INSERT INTO users(id, primary_alias) VALUES (coalesce($2::uuid, gen_random_uuid()), $1)
-                  ON CONFLICT DO NOTHING RETURNING id`;
-  const created = ((await q(insert, [alias, foundingUserId(alias)]))[0]?.id ??
-    (await q(insert, [alias, null]))[0]?.id) as string | undefined;
-  if (created) {
-    const linked = await q(
-      `INSERT INTO user_links(alias_id, user_id, evidence, created_at) VALUES ($1, $2, 'primary', now())
-       ON CONFLICT (tenant_id, alias_id) DO NOTHING RETURNING alias_id`,
-      [alias, created],
-    );
-    if (linked.length) return created;
-    await q(`DELETE FROM users WHERE id = $1`, [created]);
-  }
-  const winner = await findUser(q, alias);
-  if (!winner) throw new Error(`users: could not resolve or create a user for ${alias}`);
-  return winner;
+  return (await ensureUsersIn(client, [alias])).get(alias)!;
 }
 
 const MARKED = "string_to_array(current_setting('qm.marked_apps'), ',')::uuid[]";
@@ -279,8 +307,14 @@ export function createPostgresUserStore(connectionString: string): UserStore {
   const { q } = pg;
   const transaction = async <T>(fn: (client: PoolClient) => Promise<T>): Promise<T> =>
     withPgTransaction(await pg.pool(), fn);
-  const ensureUser = async (alias: string): Promise<string> =>
-    (await findUser(q, alias)) ?? transaction((client) => ensureUserIn(client, alias));
+  const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
+    const users = await linkedUsers(q, aliases);
+    const missing = aliases.filter((alias) => !users.has(alias));
+    if (!missing.length) return users;
+    for (const [alias, user] of await transaction((client) => ensureUsersIn(client, missing))) users.set(alias, user);
+    return users;
+  };
+  const ensureUser = async (alias: string): Promise<string> => (await ensureUsers([alias])).get(alias)!;
   return {
     async list() {
       const rows = await q(
@@ -299,23 +333,26 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     async resolve(aliases) {
       const wanted = [...new Set(aliases.filter((a) => foldPrincipalId(a)))];
       if (!wanted.length) return new Map();
+      const folded = wanted.map(foldPrincipalId);
+      const uuids = folded.map((id) => (isUuid(id) ? id : null));
       const rows = await q(
-        `SELECT s.alias AS requested, ${COLUMNS}
-           FROM unnest($1::text[], $2::text[]) AS s(alias, folded)
-           JOIN user_links l ON l.alias_id = s.folded
-           JOIN users u ON u.id = l.user_id`,
-        [wanted, wanted.map(foldPrincipalId)],
+        `SELECT DISTINCT ON (s.alias) s.alias AS requested, ${COLUMNS}
+           FROM unnest($1::text[], $2::text[], $3::uuid[]) AS s(alias, folded, uid)
+           LEFT JOIN user_links l ON l.alias_id = s.folded
+           JOIN users u ON u.id = coalesce(l.user_id, s.uid)
+          ORDER BY s.alias, (l.user_id IS NOT NULL) DESC`,
+        [wanted, folded, uuids],
       );
       return new Map(rows.map((r) => [r.requested as string, toRecord(r)]));
     },
-    async activity() {
-      return (await q(ACTIVITY)).map(toActivity);
+    async activity(tenant, opts) {
+      return (await pg.forTenant(tenant).q(activitySql(opts?.days ?? true), [tenant.id])).map(toActivity);
     },
     async record({ id, source, at }) {
       const alias = foldPrincipalId(id);
       const seen = `UPDATE users u SET first_seen_at = ${ts("$2")}, source = $3
                      WHERE u.id = $1 AND u.first_seen_at IS NULL RETURNING u.id`;
-      const known = await findUser(q, alias);
+      const known = (await linkedUsers(q, [alias])).get(alias);
       if (known) return (await q(seen, [known, at, source])).length > 0;
       return transaction(async (client) => {
         const user = await ensureUserIn(client, alias);
@@ -412,7 +449,7 @@ export function createPostgresUserStore(connectionString: string): UserStore {
       );
       return rows[0] ? toRecord(rows[0]) : null;
     },
-    ensure: ensureUser,
+    ensure: ensureUsers,
     async links() {
       return (await q(LINK_SELECT)).map(toLink);
     },

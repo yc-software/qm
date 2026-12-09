@@ -137,9 +137,9 @@ async function until(check: () => boolean, describe: () => unknown = () => ""): 
   assert.ok(check(), `condition never held ${String(describe())}`);
 }
 
-test("a long project shows five chats until Show more, and keeps the open chat visible", async () => {
-  const scopeId = "group:web-project-long";
-  const list = sessions(9).map((item): CoreSession => ({ ...item, scopeId, type: "group" }));
+test("a long shared context shows five chats until Show more, and keeps the open chat visible", async () => {
+  const scopeId = "channel:C-long";
+  const list = sessions(9).map((item): CoreSession => ({ ...item, scopeId, type: "channel" }));
   const opened = list[7]!;
   const h = await harness({
     path: `/s/${opened.id}`,
@@ -148,11 +148,10 @@ test("a long project shows five chats until Show more, and keeps the open chat v
     contexts: [
       {
         scopeId,
-        kind: "group",
-        name: "Launch",
+        kind: "channel",
+        name: "launch",
         sessionCount: 9,
         lastActivityAt: null,
-        project: { id: "launch", name: "Launch", ownerId: "tester", memberIds: ["tester"], scopeId, members: [] },
       },
     ],
   });

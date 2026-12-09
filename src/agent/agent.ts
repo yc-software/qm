@@ -70,6 +70,7 @@ export interface AgentTurnInput {
   session: Session;
   runId?: string;
   cancel?: AbortSignal;
+  runCancel?: AbortSignal | null;
   continueTurn?: boolean;
   resumeUserSeq?: number;
   shutdown?: AbortSignal;
@@ -78,6 +79,7 @@ export interface AgentTurnInput {
   triggerTs?: string;
   entryTs?: string;
   environment?: string;
+  turnLocalMemory?: string;
   timezone?: string;
   priorTurns?: ConversationTurn[];
   overheard?: OverheardEntryPayload[];
@@ -141,8 +143,9 @@ export interface AgentTurnInput {
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
+  steer?: import("../decisions/steer.ts").Steer;
   onInterimReply?(text: string): boolean | Promise<boolean>;
-  closingReply?(text: string): string;
+  surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
 }
@@ -167,8 +170,8 @@ export interface AgentTurnResult {
   prodded?: string[];
   silent?: boolean;
   stopped?: true;
+  interrupted?: true;
   stopScope?: StopScope;
-  stoppedByUser?: true;
   pendingApprovals?: Array<{
     command: string;
     reason: string;
@@ -216,7 +219,12 @@ export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
-  oneShot?(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined>;
+  oneShot?(
+    systemPrompt: string,
+    prompt: string,
+    purpose?: ModelRequestPurpose,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,
     prompt: string,
@@ -227,7 +235,8 @@ export interface ModelUtilities {
   pickAckEmoji?(text: string, candidates: readonly string[]): Promise<string | undefined>;
   generateTitle?(transcript: string): Promise<string | undefined>;
   summarizeApproval?(command: string, reason: string, purpose?: string): Promise<string | undefined>;
-  suggestNextPrompt?(transcript: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
+  suggestNextPrompt?(systemPrompt: string, input: string): Promise<string | undefined>;
 }
 
 export interface Agent extends ModelUtilities {

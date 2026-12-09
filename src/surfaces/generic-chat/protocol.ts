@@ -81,7 +81,7 @@ export function genericChatAction({ userIds, ...action }: SurfaceAction): Generi
 }
 
 export function genericChatUserIds(
-  author: Pick<SurfaceUser, "surface" | "account" | "id"> | undefined,
+  author: (Pick<SurfaceUser, "surface" | "account"> & { id?: string }) | undefined,
   account: string,
 ): string[] | undefined {
   return author?.surface === GENERIC_CHAT && author.account === account && author.id ? [author.id] : undefined;

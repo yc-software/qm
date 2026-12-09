@@ -15,6 +15,7 @@ const ADMIN_PAGES = [
   "GET /v1/admin/ambient-judgments",
   "GET /v1/admin/audit",
   "GET /v1/admin/crons",
+  "GET /v1/admin/crons/:id",
   "PUT /v1/admin/crons/:id/destination",
   "PUT /v1/admin/crons/:id/runtime",
   "GET /v1/admin/custom-providers",
@@ -100,6 +101,7 @@ const ADMIN_PAGES = [
   "PUT /v1/admin/users/:principalId/onboarding",
   "POST /v1/admin/users/:principalId/reactivate",
   "POST /v1/admin/users/:principalId/reset",
+  "POST /v1/admin/unlocks",
   "GET /v1/admin/whoami",
 ];
 

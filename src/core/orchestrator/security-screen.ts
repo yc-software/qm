@@ -34,7 +34,7 @@ import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hashId } from "../../util/crypto.ts";
-import { filterConnectorSkills, loadActiveBundles } from "./turn-helpers.ts";
+import { filterAvailableSkills, loadActiveBundles } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
 import { SECURITY_TOOL_RESULT_QUARANTINE } from "../../audit/audit-log.ts";
@@ -251,7 +251,7 @@ export interface InboundScreenTurn {
   input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
-  homeChannelName: string | undefined;
+  people: readonly string[];
   scopeId: ScopeId;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
   screenInbound: boolean;
@@ -280,7 +280,7 @@ export function screenedFields(
     surface?: string;
     conversation: { kind: string };
   },
-  homeChannel: string | undefined,
+  people: readonly string[],
 ) {
   const dm = request.conversation.kind === "dm";
   const destinations = (request.deliveryCandidates ?? []).map((c) => c.label);
@@ -290,7 +290,7 @@ export function screenedFields(
     place: {
       ...shownPlace(request.surface, request.gatewayContext, dm),
       ...(destinations.length ? { destinations } : {}),
-      ...(homeChannel ? { homeChannel } : {}),
+      ...(people.length ? { people } : {}),
     },
     overheard: request.overheard ?? [],
     attachments: request.attachments ?? [],
@@ -302,7 +302,7 @@ const contentKey = (bytes: Buffer) => createHash("sha256").update(bytes).digest(
 
 async function buildInboundScreen(turn: InboundScreenTurn) {
   const { deps, input, actor, conversation, scopeId, screenInbound, ambientTurn, sessionTurn, swarmBinding } = turn;
-  const screened = screenedFields(input, turn.homeChannelName);
+  const screened = screenedFields(input, turn.people);
   const blobTransfer = deps.blobTransfer;
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {
@@ -400,6 +400,7 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
   let flaggedScreenedInput:
     { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] } | undefined;
   let inputUnscreened = false;
+  let screenedClean = false;
   if (replaysHeldInput && enforceScreen) {
     const { screenPayloads, hasUnscreenableAttachment } = await buildInboundScreen({ ...turn, screenInbound: true });
     inputUnscreened = !screenPayloads || hasUnscreenableAttachment;
@@ -429,6 +430,7 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
           },
           { batch: 4 },
         );
+      screenedClean = cleanVerdict(verdict);
       let unscreenableCause: "unscreenable-attachment" | "no-screener" | undefined;
       if (hasUnscreenableAttachment) unscreenableCause = "unscreenable-attachment";
       else if (!deps.securityScreener && !deps.agent.screenSecurity) unscreenableCause = "no-screener";
@@ -471,7 +473,7 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
       break;
     }
   }
-  return { flaggedScreenedInput, inputUnscreened };
+  return { flaggedScreenedInput, inputUnscreened, screenedClean };
 }
 
 export const countSkills = (listed: { skills: readonly unknown[] }) => ({ "qm.skills": listed.skills.length });
@@ -482,8 +484,9 @@ export interface SkillScreenTurn {
   actor: OrchestratorInput["actor"];
   scopeId: ScopeId;
   context: Awaited<ReturnType<typeof resolveTurnContext>>;
-  configuredProviders: Parameters<typeof filterConnectorSkills>[1];
+  configuredProviders: Parameters<typeof filterAvailableSkills>[1];
   appConnections: boolean;
+  reviewGate: boolean;
   securityPolicy: InboundScreenTurn["resolution"]["securityPolicy"];
   enforceScreen: boolean;
   classifyAs: ClassifyAs;
@@ -500,6 +503,7 @@ export function createSkillScreen(turn: SkillScreenTurn) {
     context,
     configuredProviders,
     appConnections,
+    reviewGate,
     securityPolicy,
     enforceScreen,
     classifyAs,
@@ -509,7 +513,7 @@ export function createSkillScreen(turn: SkillScreenTurn) {
   const carriedSkillScreens = new Map<string, Promise<boolean>>();
   const visibleSkillsForTurn = async (sources?: readonly string[]): Promise<SkillResolution[]> => {
     const current = await tracePhase("turn.skills", () => context.listSkills(sources), { attributes: countSkills });
-    const resolved = filterConnectorSkills(current.skills, configuredProviders, appConnections);
+    const resolved = filterAvailableSkills(current.skills, configuredProviders, appConnections, reviewGate);
     const allowed: SkillResolution[] = [];
     for (const entry of resolved) {
       const skill = entry.skill;
@@ -598,6 +602,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     result,
     unscreenable,
     provenance,
+    turnLocal,
     sourceScopeId,
     source,
   }: ToolResultScreenInput): Promise<ToolResultScreen> => {
@@ -606,7 +611,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
     const sourceLabel = source ? `:${source.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
     const screenChunk = classifyAs(
       { sessionId: session.id, hook: "tool_response", request: input.text, surface: toolLabel },
-      recordScreenRequest,
+      turnLocal ? (rec) => recordScreenRequest({ ...rec, promptEnvelope: undefined }) : recordScreenRequest,
     );
     if (!enforceScreen) {
       if (!unscreenable)
@@ -647,10 +652,11 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
           reason: "screen_verdict",
           tool: toolLabel,
           ...(source ? { source } : {}),
-          ...(verdict.reason ? { verdict: verdict.reason } : {}),
+          ...(verdict.reason && !turnLocal ? { verdict: verdict.reason } : {}),
         }),
       });
       if (
+        !turnLocal &&
         input.botActor !== true &&
         !quarantineReleaseApprovals.some(
           (qa) =>
@@ -683,7 +689,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
       return {
         outcome: "quarantine",
         approvalRequested: true,
-        ...(verdict.reason ? { reason: verdict.reason } : {}),
+        ...(verdict.reason && !turnLocal ? { reason: verdict.reason } : {}),
       };
     }
     audit({

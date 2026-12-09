@@ -12,6 +12,8 @@ export interface LoadoutEntry {
 const ULTRAFAST_BASE_MODELS = new Map([
   ["gpt-6-astra-ultrafast", "gpt-6-astra"],
   ["gpt-6.1-sol-ultrafast", "gpt-6.1-sol"],
+  ["gpt-6.2-sol-ultrafast", "gpt-6.2-sol"],
+  ["gpt-6.2-astra-ultrafast", "gpt-6.2-astra"],
 ]);
 
 export function isUltrafastModel(modelId: string): boolean {
@@ -88,6 +90,20 @@ export function effortLevelsForModel(model?: Model<Api>): Array<{ value: EffortL
   return [EFFORT_LEVELS.find(({ value }) => value === "auto")!, ...levels];
 }
 
+const GRADED_EFFORTS = EFFORT_LEVELS.slice(EFFORT_LEVELS.findIndex(({ value }) => value === "low")).map(
+  ({ value }) => value,
+);
+
+export function offeredEffort(model: Model<Api> | undefined, effort: EffortLevel, fallback?: EffortLevel): EffortLevel {
+  const offered = effortLevelsForModel(model).map(({ value }) => value);
+  if (offered.includes(effort)) return effort;
+  const index = GRADED_EFFORTS.indexOf(effort);
+  const nearer = index < 0 ? [] : [...GRADED_EFFORTS.slice(index + 1), ...GRADED_EFFORTS.slice(0, index).reverse()];
+  return (
+    nearer.find((level) => offered.includes(level)) ?? (fallback && offered.includes(fallback) ? fallback : offered[0]!)
+  );
+}
+
 export function modelLoadoutOptions(options: readonly ModelOption[], entries: readonly LoadoutEntry[]): ModelOption[] {
   const saved = new Map(uniqueLoadout(entries).map((entry) => [presetModelId(entry.value), entry.value]));
   return [...new Set(options.map((option) => presetModelId(option.value)))].flatMap((modelId) => {
@@ -155,10 +171,9 @@ export function loadoutActions(
   const apply = (entry: LoadoutEntry) => {
     const option = options().find((candidate) => candidate.value === entry.value);
     if (!option) return;
-    const levels = effortLevelsForModel(option.model);
     choose(option, {
       value: option.value,
-      effort: levels.some((level) => level.value === entry.effort) ? entry.effort : levels[0]!.value,
+      effort: offeredEffort(option.model, entry.effort),
       fast: entry.fast && supportsFast(option.model.id),
     });
   };

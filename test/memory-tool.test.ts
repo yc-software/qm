@@ -3,7 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createToolContext, type ToolContextDeps } from "../src/tools/primitives.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
-import type { MemoryService } from "../src/memory/memory-service.ts";
+import { MEMORY_FILE, type MemoryService } from "../src/memory/memory-service.ts";
+import { factCandidate } from "../src/memory/facts.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { McpCallError, type McpClient } from "../src/mcp/mcp-client.ts";
 import { createMcpMemoryProvider } from "../src/memory/mcp-memory-provider.ts";
@@ -448,6 +449,7 @@ test("the memory tool forgets notebook ids and brain refs in one call; a brain r
         write: { ...op, tool: "memory_write" },
         forget: { ...op, tool: "forget_fact", idempotencyArg: "request_id" },
         attestActor: true,
+        url: "https://acme.example/mcp",
       }),
     },
     routes: [
@@ -508,4 +510,74 @@ test("the memory tool forgets notebook ids and brain refs in one call; a brain r
     /^Forgot acme:8\.\n\[memory_provider_failed\] QM's notebook failed to forget this delete's notebook ids, so they're still there\./,
   );
   assert.deepEqual(forgets(), [13, 14, 7, 8]);
+});
+
+test("memoryRead authorizes dynamic rooms via context while retaining write-only/orgWrite guards, and writes carry shownRoomSources", async () => {
+  const memory = createPostgresMemoryService(testDatabaseUrl());
+  const dm = personalScope("U1");
+  const org = scopeId("org", "acme");
+  await memory.capture(dm, ["Existing note"], at, undefined, { mode: "explicit", sensitivities: ["ordinary"] });
+  await memory.capture(dm, ["Inherited note"], at, undefined, {
+    mode: "explicit",
+    sensitivities: ["ordinary"],
+    sources: ["channel:old"],
+  });
+  await memory.capture(org, ["Org policy"], at, undefined, { mode: "explicit", sensitivities: ["ordinary"] });
+  const shownRoomSources = new Set<ScopeId>();
+  let allowRoom = true;
+  const context = {
+    memory,
+    shownRoomSources,
+    readFile: async () => null,
+    searchMemory: async () => ({ hits: [] }),
+    readMemory: async (scope: ScopeId) => {
+      if (scope === "channel:eng" && allowRoom) {
+        shownRoomSources.add("channel:eng");
+        shownRoomSources.add("channel:lineage");
+        return "#9 (2026-05-31) Room fact";
+      }
+      return null;
+    },
+  };
+  const ctx = ctxFor({
+    scope: dm,
+    memory,
+    deps: { context, memoryAccess: { write: dm, orgWrite: org, read: [dm] } },
+  });
+  const managed = createRoutedMemoryService({
+    providers: {
+      default: memory,
+      remote: {
+        recall: async () => [],
+        query: async () => [],
+        capture: async () => 0,
+        read: async () => "Remote notebook",
+      },
+    },
+    routes: [{ provider: "remote", scopes: ["personal"] }],
+  });
+  const opaque = ctxFor({ scope: dm, memory, deps: { context: { ...context, memory: managed } } });
+  assert.equal((await opaque.read(MEMORY_FILE)).content, "Remote notebook");
+  assert.match((await ctx.memoryRead("channel:eng")) ?? "", /Room fact/);
+  allowRoom = false;
+  assert.equal(await ctx.memoryRead("channel:eng"), null);
+  assert.match((await ctx.memoryRead(org)) ?? "", /Org policy/);
+  assert.equal(await ctx.memoryRead(dm), null);
+  const writeOnly = ctxFor({ scope: dm, memory, deps: { context, memoryAccess: { write: dm, read: [] } } });
+  assert.match((await writeOnly.memoryRead()) ?? "", /Existing note/);
+  const inherited = (await memory.facts!(dm)).find((f) => f.text === "Inherited note")!;
+  await ctx.memoryEdit([{ id: inherited.id, text: "Edited inherited" }]);
+  await ctx.read(MEMORY_FILE);
+  assert.equal((await ctx.memoryAdd(["Existing note", "Derived note"]))?.added, 1);
+  const facts = await memory.facts!(dm);
+  assert.deepEqual(facts.find((f) => f.text === "Edited inherited")?.sources, [
+    dm,
+    "channel:old",
+    "channel:eng",
+    "channel:lineage",
+  ]);
+  const expected = [dm, "channel:eng", "channel:lineage", "channel:old"];
+  assert.deepEqual(facts.find((f) => f.text === "Existing note")?.sources, expected);
+  assert.deepEqual(facts.find((f) => f.text === "Derived note")?.sources, expected);
+  assert.deepEqual(factCandidate(facts.find((f) => f.text === "Derived note")!).sources, expected);
 });

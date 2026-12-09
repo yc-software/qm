@@ -54,7 +54,7 @@ struct NativeConversationSection: Identifiable {
         sections.append(
           Self(
             id: "scope:\(scope)", title: title, icon: icon, conversations: [conversation],
-            members: kind == .group && context?.project == nil ? context?.groupMembers ?? [] : []))
+            members: kind == .group ? context?.groupMembers ?? [] : []))
       }
     }
     return sections
@@ -76,6 +76,7 @@ struct NativeConversationRow: View {
   }
 
   private var showsUnread: Bool { conversation.unread == true && !selected }
+  private var unreadMentions: Int { showsUnread ? conversation.mentions ?? 0 : 0 }
 
   var body: some View {
     HStack(spacing: 8) {
@@ -109,7 +110,13 @@ struct NativeConversationRow: View {
       if let emoji = conversation.status?.emoji, !emoji.isEmpty {
         Text(emoji)
       }
-      if showsUnread {
+      if unreadMentions > 0 {
+        Text("\(unreadMentions)")
+          .font(.caption2.weight(.semibold)).monospacedDigit()
+          .foregroundStyle(QMTheme.onMention)
+          .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+          .background(QMTheme.mention, in: Capsule())
+      } else if showsUnread {
         Circle().fill(QMTheme.unread).frame(width: 8, height: 8)
       }
     }
@@ -122,7 +129,9 @@ struct NativeConversationRow: View {
     .accessibilityLabel(
       [
         conversation.label, conversation.surface == "slack" ? "Slack" : nil, context,
-        showsUnread ? "Unread" : nil,
+        unreadMentions > 0
+          ? "\(unreadMentions) unread \(unreadMentions == 1 ? "mention" : "mentions")"
+          : showsUnread ? "Unread" : nil,
         conversation.awaitingInput == true ? "Needs attention" : nil,
         conversation.working == true ? "Working" : nil,
         conversation.status?.text, updating ? "Updating" : nil,
@@ -199,12 +208,12 @@ struct NativeConversationSections<Actions: View>: View {
       }
     } label: {
       HStack(spacing: 8) {
-        Image(systemName: expanded ? section.icon : "chevron.right")
+        Image(systemName: section.icon)
           .frame(width: 18)
         Text(section.title).lineLimit(1)
         Spacer(minLength: 0)
         if !section.members.isEmpty { NativeGroupAvatars(members: section.members) }
-        if expanded { Image(systemName: "chevron.down").font(.caption2) }
+        NativeDisclosureChevron(expanded: expanded)
       }
       .font(.subheadline)
       .foregroundStyle(.secondary)

@@ -121,6 +121,9 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       ["POST", "/v1/admin/users/bob/reset", {}],
       ["PUT", "/v1/admin/users/bob/onboarding", { state: "done" }],
       ["GET", "/v1/admin/slack-mirror?scope=org:default-org"],
+      ["PUT", "/v1/admin/slack-installation", { botToken: "xoxb-other-team", appToken: "xapp-1-other-team" }],
+      ["POST", "/v1/admin/slack-installation/start", { step: "install" }],
+      ["POST", "/v1/admin/slack-installation/create", { name: "Other workspace" }],
       ["GET", "/v1/admin/ambient-judgments?scope=org:default-org"],
       ["GET", "/v1/admin/ack-emoji-picks?scope=org:default-org"],
       ["GET", "/v1/admin/security/flags"],
@@ -376,7 +379,6 @@ test("owner offboards and reactivates members access-only while keeping org_admi
       schedule: { everyMs: 3_600_000 },
       action: "private prompt",
     });
-    await s.built.featureFlags.setEnabled("personas", ORG, true, "admin-alice");
     const bobPersona = await s.built.app.personas!.create("bob@example.com", { name: "Bob Persona" });
     assert.equal(bobPersona.status, "ok");
     const brokerSession = await s.built.brokerSessions!.create("bob@example.com", 3600, 7200);
@@ -453,7 +455,7 @@ test("owner offboards and reactivates members access-only while keeping org_admi
 });
 
 test("owner cannot offboard the last owner when no org_admin exists", async () => {
-  const s = await start({ adminGrants: "owner-pat:owner,owner-sam:owner" });
+  const s = await start({ adminGrants: "owner-pat:owner,owner-pat:developer,owner-sam:owner" });
   try {
     await s.built.identity.deactivate("owner-sam");
     assert.equal(
@@ -467,17 +469,16 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
         .status,
       200,
     );
-    assert.equal(
-      (
-        await req(
-          s.base,
-          "DELETE",
-          `/v1/admin/grants/owner-pat?scope=${encodeURIComponent(ORG)}&role=owner`,
-          "owner-pat@default-org",
-        )
-      ).status,
-      400,
-    );
+    const revokePat = (role: string) =>
+      req(
+        s.base,
+        "DELETE",
+        `/v1/admin/grants/owner-pat?scope=${encodeURIComponent(ORG)}&role=${role}`,
+        "owner-pat@default-org",
+      );
+    assert.equal((await revokePat("owner")).status, 400);
+    assert.equal((await revokePat("developer")).status, 200);
+    assert.equal((await revokePat("owner")).status, 400);
   } finally {
     await s.close();
   }

@@ -21,6 +21,7 @@ function unknownChannelDirectory() {
     listChannelsFor: async (): Promise<{ channelId: string; name: string }[]> => [],
     channelPrivacy: async (): Promise<boolean | undefined> => undefined,
     list: async () => [{ principalId: OWNER, displayName: "Pete" }],
+    rosterPrincipalIds: async (): Promise<string[]> => [],
     get: async () => null,
   };
 }
@@ -138,6 +139,7 @@ describe("runTrigger home-scope gate for group homes", () => {
     const dir = {
       ...unknownChannelDirectory(),
       groupMember: async (_g: string, pid: string) => pid === "kim@example.com",
+      rosterPrincipalIds: async () => ["kim@example.com"],
       list: async () => [
         { principalId: OWNER, displayName: "Pete" },
         { principalId: "kim@example.com", displayName: "Kim" },
@@ -149,6 +151,15 @@ describe("runTrigger home-scope gate for group homes", () => {
     const d = deps(dir, { sessions, onRun: () => (ranTurn = true) });
     const out = await runTrigger(d, groupSpec("kicked"));
     assert.equal(ranTurn, false, "an affirmative group roster wins over session history");
+    assert.match(out.note ?? "", /no longer a member/);
+  });
+
+  it("an invalidated group skips even when currentScopeMembers is wired and session history exists", async () => {
+    let ranTurn = false;
+    const dir = { ...unknownChannelDirectory(), groupMembership: async (): Promise<boolean | undefined> => false };
+    const sessions = { participantScopes: async (): Promise<readonly { scopeId: ScopeId }[]> => [{ scopeId: GSCOPE }] };
+    const out = await runTrigger(deps(dir, { sessions, onRun: () => (ranTurn = true) }), groupSpec("invalidated"));
+    assert.equal(ranTurn, false);
     assert.match(out.note ?? "", /no longer a member/);
   });
 

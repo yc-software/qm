@@ -24,7 +24,6 @@ const API_RESOURCES = new Set([
   "memory",
   "personas",
   "playgrounds",
-  "projects",
   "resources",
   "runs",
   "runtime-config",
@@ -193,7 +192,8 @@ export async function initializeBrowserErrors(me: Me): Promise<void> {
       tracePropagationTargets: [],
       initialScope: { tags: { service: "web-ui-browser", org: me.org }, user: { username: me.user } },
       beforeSend: (event, hint) => {
-        const error = hint.originalException;
+        const thrown = hint.originalException;
+        const error = thrown instanceof Error && thrown.name === "NetworkError" ? thrown.cause : thrown;
         return current !== generation ||
           (error instanceof Error &&
             (error.name === "AbortError" ||

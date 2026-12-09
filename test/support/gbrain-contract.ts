@@ -9,7 +9,7 @@ interface ContractTool {
 }
 
 export const contract = JSON.parse(
-  readFileSync(new URL("../fixtures/gbrain/qm-memory-provider-v3.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../docs/contracts/qm-memory-provider/v5.json", import.meta.url), "utf8"),
 ) as {
   tools: ContractTool[];
   personal_tools: { tools: ContractTool[] };
@@ -25,3 +25,10 @@ export const contract = JSON.parse(
 };
 
 export const contractTools = [...contract.tools, ...contract.personal_tools.tools];
+
+export const contractListing = contractTools.map(({ name, description, mutating, input_schema }) => ({
+  name,
+  description,
+  inputSchema: input_schema,
+  annotations: { readOnlyHint: !mutating },
+}));

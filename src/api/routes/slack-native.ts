@@ -1,8 +1,5 @@
-import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
-import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
-import { errMessage } from "../../util/errors.ts";
-import { ErrorCode, type WebAPIPlatformError, type AuthTestResponse } from "@slack/web-api";
-import { slackWebClient } from "../../slack/web-client.ts";
+import type { AuthTestResponse } from "@slack/web-api";
+import { slackApiCall, workspaceSlackBotToken } from "../../slack/web-client.ts";
 import { personIds, samePerson } from "../../directory/person.ts";
 import { ACCOUNT_TYPES } from "../../connectors/oauth.ts";
 import type { ApiCtx } from "./route.ts";
@@ -16,31 +13,24 @@ export async function nativeSlackConfigured(ctx: ApiCtx): Promise<boolean> {
   }
 }
 
-export async function nativeSlackConnection(ctx: ApiCtx) {
-  const principal = ctx.actor!.p;
+export async function nativeSlackConnection(ctx: ApiCtx, principal = ctx.actor!.p) {
   for (const id of personIds(principal)) {
     for (const accountType of ACCOUNT_TYPES) {
       const auth = await ctx.deps.connectorTokens.connectorDerivedAuth("slack.com", id, accountType);
       if (!auth) continue;
-      const call = async (method: string, payload?: Record<string, unknown>, token = auth.accessToken) => {
-        const client = slackWebClient(token, ctx.deps.slackWebClient);
-        try {
-          return (await client.apiCall(method, payload)) as AuthTestResponse & { ts?: string };
-        } catch (error) {
-          if (error instanceof Error && "code" in error && error.code === ErrorCode.PlatformError)
-            return (error as WebAPIPlatformError).data as AuthTestResponse & { ts?: string };
-          const sanitized = new Error(createExactSecretValueMasker([token])(redactSecrets(errMessage(error))));
-          throw sanitized;
-        }
-      };
+      const call = (method: string, payload?: Record<string, unknown>, token = auth.accessToken) =>
+        slackApiCall<AuthTestResponse & { ts?: string }>(token, method, payload, ctx.deps.slackWebClient);
       const identity = await call("auth.test");
       if (!identity.ok || identity.bot_id || !identity.user_id || !identity.team_id) continue;
-      const member = await ctx.deps.directory.getBySlackId(identity.user_id);
+      const member = (await ctx.deps.directory.getBySlackIds([identity.user_id])).get(identity.user_id);
       if (!member || member.type !== "internal" || !samePerson(member.principalId, principal)) continue;
       const installation = await ctx.deps.slackInstallation.get();
       let teamId = installation?.teamId;
-      if (!teamId && ctx.deps.slackEnvBotToken) {
-        const bot = await call("auth.test", undefined, ctx.deps.slackEnvBotToken);
+      const botToken = teamId
+        ? ""
+        : (installation?.botToken ?? (await workspaceSlackBotToken(ctx.deps, ctx.tenant?.id)));
+      if (!teamId && botToken) {
+        const bot = await call("auth.test", undefined, botToken);
         if (bot.ok) teamId = bot.team_id;
       }
       if (!teamId || teamId !== identity.team_id) continue;

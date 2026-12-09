@@ -14,6 +14,8 @@ import { connectorRawRoutes, connectorRoutes } from "./connectors.ts";
 import { appRawRoutes, appRoutes } from "./apps.ts";
 import { appSharingRoutes } from "./app-sharing.ts";
 import { seededAppRoutes } from "./seeded-apps.ts";
+import { appPinRoutes } from "./app-pins.ts";
+import { todoRoutes } from "./todos.ts";
 import { sharingRoutes } from "./sharing.ts";
 import { blobRoutes, browserUploadRoutes } from "./blobs.ts";
 import { webhookRawRoutes, webhookRoutes } from "./webhooks.ts";
@@ -22,7 +24,9 @@ import { turnRoutes } from "./turns.ts";
 import { webTurnRoutes } from "./web-turns.ts";
 import { webEventRoutes } from "./web-events.ts";
 import { webMeRoutes } from "./web-me.ts";
+import { pushDeviceRoutes } from "./push-devices.ts";
 import { voiceRoutes } from "./voice.ts";
+import { meetingRoutes } from "./meetings.ts";
 import { credentialRoutes } from "./credentials.ts";
 import { brokerGitHttp, GIT_HTTP_BROKER_PREFIX } from "../git-http-broker.ts";
 import { keychainRoutes } from "./keychain.ts";
@@ -46,7 +50,7 @@ import { desktopDownloadRoutes } from "./desktop-download.ts";
 import { surfaceCacheRoutes } from "./surface-cache.ts";
 import { environmentRoutes } from "./environments.ts";
 import { emojiRoutes } from "./emoji.ts";
-import { projectRoutes } from "./projects.ts";
+import { autoPilotRoutes } from "./auto-pilot.ts";
 import { contextPolicyRoutes } from "./context-policy.ts";
 import { deploymentLayerRoutes } from "./deployment-layer.ts";
 import { egressAuditRoutes } from "./egress-audit.ts";
@@ -133,7 +137,9 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...webTurnRoutes,
   ...webEventRoutes,
   ...webMeRoutes,
+  ...pushDeviceRoutes,
   ...voiceRoutes,
+  ...meetingRoutes,
   ...runEventRoutes,
   ...credentialRoutes,
   ...keychainRoutes,
@@ -150,7 +156,6 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...fileUploadRoutes,
   ...fileContentRoutes,
   ...surfaceRoutes,
-  ...projectRoutes,
   ...contextPolicyRoutes,
   ...reachRoutes,
   ...closedToNotebookOnly([...cronRoutes, ...loopItemRoutes, ...loopRoutes, ...webhookRoutes, ...loopIngressRoutes]),
@@ -163,10 +168,13 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...surfaceCacheRoutes,
   ...environmentRoutes,
   ...emojiRoutes,
+  ...autoPilotRoutes,
   ...inboxRoutes,
   ...appRoutes,
   ...appSharingRoutes,
   ...seededAppRoutes,
+  ...appPinRoutes,
+  ...todoRoutes,
   ...sharingRoutes,
   ...egressAuditRoutes,
   ...authBrokerRoutes,
