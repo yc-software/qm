@@ -16,6 +16,7 @@ import {
   type SpawnMeta,
 } from "../types.ts";
 import { hashId } from "../util/crypto.ts";
+import type { NewItem } from "./items.ts";
 import { attachmentIds } from "./session-share.ts";
 import { isWebThread, type SessionStore } from "./session-store.ts";
 
@@ -37,6 +38,16 @@ export function isSharedChat(session: Pick<Session, "type" | "scopeId" | "thread
 
 export { isSharedChatScope };
 
+type NamedPerson = { id: string; name: string };
+
+export function membersChangedItem(
+  action: "added" | "removed",
+  by: NamedPerson,
+  members: readonly NamedPerson[],
+): NewItem<"Wake"> {
+  return { kind: "Wake", wakeCause: "system", body: { kind: "members_changed", action, by, members: [...members] } };
+}
+
 function sharedConversation<C extends { isPrivate?: boolean; isMpim?: boolean; teamIds?: string[] }, A>(
   conversation: C,
   ref: string,
@@ -57,25 +68,6 @@ export function sharedChatRequest(
     conversation: { ...sharedConversation(conversation, ref, audience), threadRef },
     sessionParticipantIds: roster.members,
     scopeVersion: roster.version,
-  };
-}
-
-export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
-  const of = (ref: string) => directories.find((directory) => directory.recognizes(ref));
-  return {
-    recognizes: (ref) => of(ref) !== undefined,
-    membership: async (ref, principalId) => of(ref)?.membership(ref, principalId),
-    members: async (ref) => of(ref)?.members(ref),
-    version: async (ref) => of(ref)?.version(ref),
-    withVersion: async (ref, version, fn) => of(ref)?.withVersion(ref, version, fn),
-    slackChannel: async (ref) => of(ref)?.slackChannel?.(ref),
-    roster: async (ref) => of(ref)?.roster(ref),
-    async rostersMany(refs) {
-      const found = await Promise.all(
-        directories.map((directory) => directory.rostersMany(refs.filter((ref) => of(ref) === directory))),
-      );
-      return new Map(found.flatMap((rosters) => [...rosters]));
-    },
   };
 }
 

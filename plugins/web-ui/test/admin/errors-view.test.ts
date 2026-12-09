@@ -60,6 +60,29 @@ test("scoped errors hide the scope column and audit and egress render their rows
   f.close();
 });
 
+test("log data starts alongside scope labels and revisits fetch fresh data", async () => {
+  let release!: (value: object) => void;
+  const f = await mountPage("/settings/users", {
+    "/users": { users: [], grants: [], externalUsers: [] },
+    "/scopes": () => new Promise((resolve) => (release = resolve)),
+    "/errors": { errors: [{ code: "failure", message: "diagnostic", ts: 1 }] },
+  });
+  f.window.history.pushState(null, "", "/settings/errors");
+  const mounting = f.mount();
+  await f.settle();
+  assert.deepEqual(
+    f.requests.filter((r) => r.path === "/errors" || r.path === "/scopes").map((r) => r.path),
+    ["/errors", "/scopes"],
+  );
+  release({ scopes: [] });
+  await mounting;
+  await f.settle();
+  assert.match(f.host.textContent!, /diagnostic/);
+  await f.mount();
+  assert.equal(f.requests.filter((r) => r.path === "/errors").length, 2);
+  f.close();
+});
+
 test("egress holds skeleton rows under the real log columns until the records arrive", async () => {
   let arrive!: (value: object) => void;
   const f = await mountPage("/settings/audit", {

@@ -20,7 +20,6 @@ import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName } from "./ui";
 import { modKey } from "./composer-input";
-import { personasState } from "./shell-state";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
@@ -366,8 +365,7 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
-function botRoutingRow(): TemplateResult | typeof nothing {
-  if (!personasState.enabled) return nothing;
+function botRoutingRow(): TemplateResult {
   return choiceRow(
     "Suggest a bot as I type",
     `In a new chat, picks the bot your message is for and shows it next to Send. Click the bot to send to ${brandName()} instead.`,

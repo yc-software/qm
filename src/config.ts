@@ -118,7 +118,9 @@ export interface Config extends SandboxSettings, DeploySettings {
   skillSyncPollMs: number;
   monitorHeartbeatMs: number;
   signingSecret?: string;
+  signingSecretPrevious?: string;
   capabilitySecret?: string;
+  capabilitySecretPrevious?: string;
   capabilityTokenCompression?: boolean;
   portalIdentitySecret?: string;
   requireSignedPortalIdentity?: boolean;
@@ -459,6 +461,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         "AWS_ENDPOINT_URL_S3 must be an HTTP or HTTPS URL without credentials, query parameters, or a fragment",
       );
   }
+  if ((env.CORE_SIGNING_SECRET_PREVIOUS || env.CAPABILITY_SECRET_PREVIOUS) && !env.CAPABILITY_SECRET)
+    throw new Error("rotating with *_PREVIOUS secrets needs a separate CAPABILITY_SECRET");
   const token = env.SPEND_EXPORT_TOKEN;
   if (token) {
     const reused = Object.entries(env).some(([name, value]) => name !== "SPEND_EXPORT_TOKEN" && value === token);
@@ -690,6 +694,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     monitorHeartbeatMs:
       (numEnvStrict("MONITOR_HEARTBEAT_SEC", env.MONITOR_HEARTBEAT_SEC) ?? CONFIG_DEFAULTS.monitorHeartbeatSec) * 1000,
     ...(env.CORE_SIGNING_SECRET ? { signingSecret: env.CORE_SIGNING_SECRET } : {}),
+    ...(env.CORE_SIGNING_SECRET_PREVIOUS ? { signingSecretPrevious: env.CORE_SIGNING_SECRET_PREVIOUS } : {}),
+    ...(env.CAPABILITY_SECRET_PREVIOUS ? { capabilitySecretPrevious: env.CAPABILITY_SECRET_PREVIOUS } : {}),
     ...((env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET)
       ? { capabilitySecret: env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET }
       : {}),

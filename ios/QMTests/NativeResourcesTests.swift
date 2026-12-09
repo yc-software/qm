@@ -7,7 +7,6 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
   struct State {
     var requests: [URLRequest] = []
     var repeatCursor = false
-    var rejectMutation = false
     var publicLinksUnavailable = false
     var holdsAccessLoad = false
     var heldAccessLoad: NativeResourcesProtocol?
@@ -44,20 +43,18 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
     let url = request.url!
     let body: String
     var status = 200
-    let project =
-      #"{"id":"p1","name":"Launch","ownerId":"alice","memberIds":["alice"],"scopeId":"group:web-project-p1","members":[{"principalId":"alice","displayName":"Alice"}]}"#
     if url.path == "/api/contexts" {
       body =
-        "{\"contexts\":[{\"scopeId\":\"group:web-project-p1\",\"kind\":\"group\",\"name\":\"Launch\",\"sessionCount\":0,\"project\":\(project)}]}"
+        #"{"contexts":[{"scopeId":"group:launch","kind":"group","name":"Launch","sessionCount":0}]}"#
     } else if url.path == "/api/sessions" {
       body = #"{"sessions":[]}"#
     } else if url.path == "/api/connectors" {
       body = #"{"providers":{}}"#
     } else if url.path == "/api/keychain/overview" {
       let ask =
-        #"{"id":"a1","credentialId":"c1","requesterId":"bob","requesterScopeId":"group:web-project-p1","purpose":"Deploy","requestedMode":"once","expiresAt":1800000000000}"#
+        #"{"id":"a1","credentialId":"c1","requesterId":"bob","requesterScopeId":"group:launch","purpose":"Deploy","requestedMode":"once","expiresAt":1800000000000}"#
       body =
-        "{\"credentials\":[{\"id\":\"c1\",\"service\":\"vercel\"}],\"connectorCredentials\":[],\"grants\":[],\"asks\":[\(ask)],\"scopeNames\":{\"group:web-project-p1\":\"Launch\"}}"
+        "{\"credentials\":[{\"id\":\"c1\",\"service\":\"vercel\"}],\"connectorCredentials\":[],\"grants\":[],\"asks\":[\(ask)],\"scopeNames\":{\"group:launch\":\"Launch\"}}"
     } else if url.path == "/api/apps/d1/share" {
       let grantees = #"[{"scope":"personal:bob","permission":"read"}]"#
       if request.httpMethod == "GET" {
@@ -73,9 +70,6 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
       let verification = payload["verification"] as? [String: String] ?? [:]
       body =
         "{\"url\":\"https://native-resources.example/hooks/w1\",\"webhook\":{\"id\":\"w1\",\"action\":\"Triage\",\"verification\":{\"scheme\":\"\(verification["scheme"] ?? "")\",\"secret\":\"***\"},\"enabled\":true,\"createdAt\":1000}}"
-    } else if url.path.hasPrefix("/api/projects") {
-      status = snapshot.rejectMutation ? 403 : 201
-      body = "{\"project\":\(project)}"
     } else {
       let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems?.first {
         $0.name == "cursor"
@@ -153,19 +147,19 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(model.files.map(\.id), ["first", "second"])
   }
 
-  func testProjectRefreshIncludesAccountDraftsAndRemovesEmptyDrafts() async throws {
+  func testContextRefreshIncludesAccountDraftsAndRemovesEmptyDrafts() async throws {
     let client = client()
     let user = UUID().uuidString
     let account = client.baseURL.absoluteString + user
     defer { DraftStore.removeAccount(account) }
     let conversation = Conversation(
-      id: "draft", scopeId: "group:web-project-p1", threadRef: "web:draft", surface: "web",
+      id: "draft", scopeId: "group:launch", threadRef: "web:draft", surface: "web",
       localOnly: true)
     let drafts = DraftStore(account: account, thread: conversation.threadRef)
-    try drafts.write(.init(text: "Unsent project draft", conversation: conversation))
-    let model = ProjectsModel(client: client, user: user)
+    try drafts.write(.init(text: "Unsent draft", conversation: conversation))
+    let model = ContextsModel(client: client, user: user)
     await model.loadConversations(conversation.scopeId)
-    XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.label, "Unsent project draft")
+    XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.label, "Unsent draft")
     XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.localOnly, true)
     try drafts.write(.init())
     await model.loadConversations(conversation.scopeId)
@@ -211,25 +205,18 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(NativeResourcesProtocol.state.withLock { $0.requests.count }, 2)
   }
 
-  func testProjectUsesCanonicalScopeAndRejectedMutationDoesNotEraseCurrentData() async {
-    let model = ProjectsModel(client: client())
+  func testContextsLoadKeepsEachSharedScopeAndItsName() async {
+    let model = ContextsModel(client: client())
     await model.load()
-    XCTAssertEqual(model.contexts.first?.scopeId, "group:web-project-p1")
-    let created = await model.mutate("api/projects", body: ["name": "Launch"])
-    XCTAssertEqual(created?.scopeId, "group:web-project-p1")
-    XCTAssertEqual(model.contexts.count, 1)
-    NativeResourcesProtocol.state.withLock { $0.rejectMutation = true }
-    let denied = await model.mutate("api/projects/p1", body: ["name": "Changed"], method: "PATCH")
-    XCTAssertNil(denied)
+    XCTAssertEqual(model.contexts.map(\.scopeId), ["group:launch"])
     XCTAssertEqual(model.contexts.first?.title, "Launch")
-    XCTAssertNotNil(model.error)
-    XCTAssertFalse(model.busy)
+    XCTAssertNil(model.error)
   }
 
   func testAPIComponentsEncodeOnceAndCannotAddAPathOrQuery() {
     let client = client()
     let member = "alice+ops@example.com/team?admin=true#fragment"
-    let url = client.url("api/projects/p1/members/\(member.apiComponent)")
+    let url = client.url("api/sessions/\(member.apiComponent)")
     XCTAssertNil(url.query)
     XCTAssertNil(url.fragment)
     XCTAssertTrue(url.absoluteString.contains("%2Fteam%3Fadmin=true%23fragment"))
@@ -243,10 +230,10 @@ final class NativeResourcesTests: XCTestCase {
     await model.load()
     let ask = try XCTUnwrap(model.overview?.asks?.first)
     XCTAssertEqual(ask.credentialId, "c1")
-    XCTAssertEqual(ask.requesterScopeId, "group:web-project-p1")
+    XCTAssertEqual(ask.requesterScopeId, "group:launch")
     XCTAssertEqual(ask.requestedMode, "once")
     XCTAssertEqual(ask.purpose, "Deploy")
-    XCTAssertEqual(model.overview?.scopeNames?["group:web-project-p1"], "Launch")
+    XCTAssertEqual(model.overview?.scopeNames?["group:launch"], "Launch")
     XCTAssertNil(model.error)
   }
 

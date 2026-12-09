@@ -40,6 +40,7 @@ import {
   isOwnWork,
   isPersonAuthored,
   isSessionTurn,
+  personSpokeTurn,
   spokenByPerson,
   withMessageId,
 } from "../core/turn-origin.ts";
@@ -310,7 +311,7 @@ export function createTurnMethods(
         sessionParticipantIds = [actor.id];
       }
 
-      async function withCurrentProjectRoster<T>(fn: () => Promise<T>): Promise<T | null> {
+      async function withCurrentRoster<T>(fn: () => Promise<T>): Promise<T | null> {
         if (!roster) return fn();
         if (!conversationRef) return null;
         return (await deps.managedGroups.withVersion(conversationRef, roster.version, fn)) ?? null;
@@ -345,7 +346,7 @@ export function createTurnMethods(
           return null;
         const dedupeKey = `approval:${decision.requestId}:${record.createdAt ?? 0}:${decision.approved}:${live.id}`;
         let signalId: string | undefined;
-        const routedRunId = await withCurrentProjectRoster(async () => {
+        const routedRunId = await withCurrentRoster(async () => {
           signalId = await deps.signals!.send(live.id, {
             kind: "steer",
             text: APPROVAL_DECISION_SIGNAL_TEXT,
@@ -626,7 +627,7 @@ export function createTurnMethods(
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
         if (route.kind === "abort") {
-          const stopped = await withCurrentProjectRoster(async () => {
+          const stopped = await withCurrentRoster(async () => {
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
             for (const { run } of routes.filter((r) => r.route.kind === "abort"))
@@ -651,7 +652,7 @@ export function createTurnMethods(
             freshSteerTs();
           let signalId: string | undefined;
           const steerDedupeKey = redeliveryKey ?? dedupKey;
-          const routedRunId = await withCurrentProjectRoster(async () => {
+          const routedRunId = await withCurrentRoster(async () => {
             if (route.kind === "steer") {
               signalId = await deps.signals!.send(target.id, {
                 kind: "steer",
@@ -693,11 +694,11 @@ export function createTurnMethods(
           };
       }
 
-      const enqueued = await withCurrentProjectRoster(async () => {
+      const enqueued = await withCurrentRoster(async () => {
         const queued = await deps.runs.enqueue({
           sessionId: conversation.threadRef,
           request,
-          maxAttempts: deps.maxAttempts,
+          maxAttempts: request.cronScriptTrial ? 1 : deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
         });
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
@@ -820,6 +821,10 @@ export function createTurnMethods(
                 seq: run.turnUserSeq,
                 text: run.request.displayText ?? run.request.text ?? "",
                 createdAt: run.createdAt,
+                ...(personSpokeTurn(run.request, run.request.conversation.kind)
+                  ? { speakerId: run.request.actor.id }
+                  : {}),
+                ...(run.request.actor.displayName?.trim() ? { speaker: run.request.actor.displayName.trim() } : {}),
                 ...(run.request.attachments?.length
                   ? {
                       attachments: run.request.attachments.map(({ name, mimetype, sizeBytes }) => ({

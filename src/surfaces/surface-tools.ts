@@ -50,8 +50,9 @@ import { isoFromTs } from "../util/message-tag.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { adminSessionUrl } from "../util/admin-links.ts";
 import {
-  completedSurfaceEnqueues,
+  itemsForRun,
   stripAckPrefix,
+  surfaceEnqueues,
   turnPostKeys,
   type TurnPostKeys,
 } from "../core/orchestrator/turn-helpers.ts";
@@ -112,6 +113,8 @@ export interface SpineState {
   surfaceOutboundCount: number;
   crossConversationPosts: number;
   turnUserEntrySeq: number | undefined;
+  occupiedPostKeys?: Set<string>;
+  reusablePosts?: Delivery[];
 }
 
 export interface SurfaceToolsContext {
@@ -150,22 +153,154 @@ export function surfaceToolsActive(
   return !ctx.strictReadOnly && !!ctx.input.surfaceTools && !!ctx.defaultDestination;
 }
 
+function postActionKind(destination: Destination): "react" | "edit" | "delete" | "pin" | "post" {
+  if (destination.react) return "react";
+  if (destination.edit) return "edit";
+  if (destination.delete) return "delete";
+  if (destination.pin) return "pin";
+  return "post";
+}
+
+function sameAttachments(
+  a: readonly OutgoingAttachment[] | undefined,
+  b: readonly OutgoingAttachment[] | undefined,
+): boolean {
+  const xs = a ?? [];
+  const ys = b ?? [];
+  return (
+    xs.length === ys.length &&
+    xs.every(
+      (x, i) =>
+        Boolean(x.artifactId) &&
+        x.artifactId === ys[i]!.artifactId &&
+        x.name === ys[i]!.name &&
+        x.mimetype === ys[i]!.mimetype &&
+        x.sizeBytes === ys[i]!.sizeBytes,
+    )
+  );
+}
+
+function sameReusablePost(
+  d: Delivery,
+  destination: Destination,
+  attachments: readonly OutgoingAttachment[] | undefined,
+): boolean {
+  const a = d.destination;
+  return (
+    a.type === destination.type &&
+    a.target === destination.target &&
+    a.threadTs === destination.threadTs &&
+    postActionKind(a) === postActionKind(destination) &&
+    a.react?.messageTs === destination.react?.messageTs &&
+    a.react?.emoji === destination.react?.emoji &&
+    a.edit?.messageTs === destination.edit?.messageTs &&
+    a.delete?.messageTs === destination.delete?.messageTs &&
+    a.pin?.messageTs === destination.pin?.messageTs &&
+    a.pin?.remove === destination.pin?.remove &&
+    sameAttachments(d.attachments, destination.react || destination.delete ? undefined : attachments)
+  );
+}
+
+async function enqueueSkippingFailed(ctx: {
+  destination: Destination;
+  postKeys: TurnPostKeys;
+  occupied?: Set<string>;
+  firstKey?: string;
+  firstSeq?: number;
+  enqueueAt: (idempotencyKey: string) => Promise<Delivery>;
+}): Promise<Delivery> {
+  const nextKey = (seq?: number) => {
+    let key = ctx.postKeys.key(ctx.destination, seq ?? ctx.postKeys.take());
+    while (ctx.occupied?.has(key)) key = ctx.postKeys.key(ctx.destination, ctx.postKeys.take());
+    return key;
+  };
+  let key = ctx.firstKey ?? nextKey(ctx.firstSeq);
+  let delivery = await ctx.enqueueAt(key);
+  while (delivery.failedReason) {
+    ctx.occupied?.add(key);
+    key = nextKey();
+    delivery = await ctx.enqueueAt(key);
+  }
+  return delivery;
+}
+
 export async function enqueueDirectReply(ctx: {
   deliveries: DeliveryStore;
   destination: Destination;
   text: string;
-  key: string;
+  key: string | { postKeys: TurnPostKeys; occupied?: Set<string> };
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
   retracted?: readonly string[];
 }): Promise<void> {
   const editNote = replyEditNote(ctx.retracted);
-  await reachEnqueue({
-    deliveries: ctx.deliveries,
-    destination: editNote ? { ...ctx.destination, editNote } : ctx.destination,
-    text: ctx.text,
-    idempotencyKey: ctx.key,
-    provenance: ctx.postProvenance(ctx.key),
+  const destination = editNote ? { ...ctx.destination, editNote } : ctx.destination;
+  const enqueueAt = (idempotencyKey: string) =>
+    reachEnqueue({
+      deliveries: ctx.deliveries,
+      destination,
+      text: ctx.text,
+      idempotencyKey,
+      provenance: ctx.postProvenance(idempotencyKey),
+    });
+  if (typeof ctx.key === "string") {
+    await enqueueAt(ctx.key);
+    return;
+  }
+  await enqueueSkippingFailed({
+    destination: ctx.destination,
+    postKeys: ctx.key.postKeys,
+    ...(ctx.key.occupied ? { occupied: ctx.key.occupied } : {}),
+    enqueueAt,
   });
+}
+
+async function settlePostRows(
+  deliveries: DeliveryStore,
+  posts: readonly Delivery[],
+  fallbackProvenance: (deliveryKey: string) => DeliveryProvenance,
+): Promise<boolean> {
+  const expired = posts.filter((d) => !d.failedReason && d.deliveredAt === null && d.expiredAt !== undefined);
+  for (const d of expired)
+    await reachEnqueue({
+      deliveries,
+      destination: d.destination,
+      text: d.text,
+      ...(d.attachments?.length ? { attachments: d.attachments } : {}),
+      idempotencyKey: d.idempotencyKey,
+      provenance: d.provenance ?? fallbackProvenance(d.idempotencyKey),
+    });
+  return (
+    expired.length > 0 || posts.some((d) => !d.failedReason && (d.deliveredAt !== null || d.expiredAt === undefined))
+  );
+}
+
+export async function resolveRunPosts(ctx: {
+  deliveries: DeliveryStore;
+  runPosts: readonly Delivery[];
+  turnItems: readonly Item[];
+  sinceSeq: number;
+  surfaceName: string;
+  postProvenance: (deliveryKey: string) => DeliveryProvenance;
+}): Promise<{
+  posts: Delivery[];
+  enqueues: ReturnType<typeof surfaceEnqueues>;
+  settled: boolean;
+}> {
+  const { deliveries, runPosts, turnItems, sinceSeq, surfaceName, postProvenance } = ctx;
+  const recorded = surfaceEnqueues(turnItems, sinceSeq, surfaceName);
+  const knownIds = new Set(runPosts.map((d) => d.id));
+  const extraRows = (
+    await Promise.all(
+      [...new Set([...recorded.settledIds, ...recorded.interruptedIds])]
+        .filter((id) => !knownIds.has(id))
+        .map((id) => deliveries.get(id)),
+    )
+  ).filter((d): d is Delivery => d !== null);
+  const posts = [...runPosts, ...extraRows];
+  const settled = await settlePostRows(deliveries, posts, postProvenance);
+  const failedIds = new Set(posts.filter((d) => Boolean(d.failedReason)).map((d) => d.id));
+  const enqueues = failedIds.size ? surfaceEnqueues(turnItems, sinceSeq, surfaceName, failedIds) : recorded;
+  return { posts, enqueues, settled };
 }
 
 export async function replayRecordedSurfaceAnswer(ctx: {
@@ -176,21 +311,45 @@ export async function replayRecordedSurfaceAnswer(ctx: {
   surfaceName: string;
   turnItems: readonly Item[];
   userSeq: number;
+  pendingSince?: number;
   text: string;
   postProvenance: (deliveryKey: string) => DeliveryProvenance;
-}): Promise<void> {
+}): Promise<"settled" | "nudge"> {
   const { deps, input, defaultDestination } = ctx;
-  const posted = completedSurfaceEnqueues(ctx.turnItems, ctx.userSeq, ctx.surfaceName);
-  if (!input.addressed || posted > 0 || !defaultDestination || !input.runId) return;
+  if (!input.runId) return "settled";
   const keys = turnPostKeys(input.runId);
-  const directKey = keys.key(defaultDestination, posted);
-  const fallbackKey = keys.key(defaultDestination, posted + 1);
-  if ((await deps.deliveries.existingKeys([directKey, fallbackKey])).size) return;
-  const ack = (await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef)).find(
-    (d) => d.idempotencyKey === keys.ackKey,
-  )?.text;
+  const sessionDeliveries = await deps.deliveries.listBySourceSession(ctx.session.id, ctx.session.threadRef, {
+    idempotencyKey: { prefix: keys.postPrefix, exact: keys.ackKey },
+  });
+  const items = itemsForRun(ctx.turnItems, input.runId);
+  const { posts, enqueues, settled } = await resolveRunPosts({
+    deliveries: deps.deliveries,
+    runPosts: sessionDeliveries.filter((d) => keys.isFinalPostKey(d.idempotencyKey)),
+    turnItems: items,
+    sinceSeq: ctx.pendingSince ?? ctx.userSeq,
+    surfaceName: ctx.surfaceName,
+    postProvenance: ctx.postProvenance,
+  });
+  if (settled) return "settled";
+  if ((!input.addressed && ctx.pendingSince === undefined) || !defaultDestination) return "settled";
+  if (enqueues.succeeded > 0) return "settled";
+  const failedKeys = new Set(posts.filter((d) => d.failedReason).map((d) => d.idempotencyKey));
+  let nextSeq = enqueues.completed;
+  let directKey: string;
+  for (;;) {
+    while (failedKeys.has(keys.key(defaultDestination, nextSeq))) nextSeq += 1;
+    directKey = keys.key(defaultDestination, nextSeq);
+    const fallbackKey = keys.key(defaultDestination, nextSeq + 1);
+    const unchecked = [directKey, fallbackKey].filter((k) => !failedKeys.has(k));
+    const found = unchecked.length ? await deps.deliveries.listByKeys(unchecked) : [];
+    if (!found.length) break;
+    if (await settlePostRows(deps.deliveries, found, ctx.postProvenance)) return "settled";
+    for (const d of found) if (d.failedReason) failedKeys.add(d.idempotencyKey);
+  }
+  if (ctx.pendingSince !== undefined) return "nudge";
+  const ack = sessionDeliveries.find((d) => d.idempotencyKey === keys.ackKey)?.text;
   const text = stripAckPrefix(ctx.text, ack).trim();
-  if (!text) return;
+  if (!text) return "settled";
   await enqueueDirectReply({
     deliveries: deps.deliveries,
     destination: defaultDestination,
@@ -198,6 +357,7 @@ export async function replayRecordedSurfaceAnswer(ctx: {
     key: directKey,
     postProvenance: ctx.postProvenance,
   });
+  return "settled";
 }
 
 export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps | undefined {
@@ -323,14 +483,23 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     attachments?: OutgoingAttachment[],
   ): Promise<SurfacePostResult> => {
     try {
-      const idempotencyKey = postKeys.key(destination, seq);
-      const delivery = await reachEnqueue({
-        deliveries: deps.deliveries,
-        destination: await throughItsPoster(deps.deliveries, tenant, destination),
-        text: postText,
-        ...(attachments?.length ? { attachments } : {}),
-        idempotencyKey,
-        provenance: postProvenance(idempotencyKey),
+      const target = await throughItsPoster(deps.deliveries, tenant, destination);
+      const reusableIdx = spine.reusablePosts?.findIndex((d) => sameReusablePost(d, target, attachments)) ?? -1;
+      const reusable = reusableIdx >= 0 ? spine.reusablePosts!.splice(reusableIdx, 1)[0] : undefined;
+      const delivery = await enqueueSkippingFailed({
+        destination,
+        postKeys,
+        ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}),
+        ...(reusable ? { firstKey: reusable.idempotencyKey } : { firstSeq: seq }),
+        enqueueAt: (idempotencyKey) =>
+          reachEnqueue({
+            deliveries: deps.deliveries,
+            destination: target,
+            text: postText,
+            ...(attachments?.length ? { attachments } : {}),
+            idempotencyKey,
+            provenance: postProvenance(idempotencyKey),
+          }),
       });
       spine.surfaceOutboundCount += 1;
       if (input.runId) deps.turnStream.markSurfacePosted(input.runId);

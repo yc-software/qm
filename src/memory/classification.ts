@@ -79,6 +79,7 @@ export function classifiedMemory(base: MemoryService, agent: ModelUtilities): Me
     ...(base.withDisclosure
       ? { withDisclosure: (access) => classifiedMemory(base.withDisclosure!(access), agent) }
       : {}),
+    ...(base.snapshot ? { snapshot: async () => classifiedMemory(await base.snapshot!(), agent) } : {}),
     async capture(scope, facts, at, by, context) {
       const preclassified = context?.mode === "automatic" && context.sensitivities?.length === facts.length;
       const sensitivities = preclassified

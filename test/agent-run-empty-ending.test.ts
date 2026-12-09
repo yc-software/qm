@@ -15,7 +15,6 @@ function base(over: Partial<Opts> = {}): Opts {
   return {
     wallClock: "ok",
     userAborted: false,
-    cancelled: false,
     surfaceTools: false,
     replyOptional: false,
     ref: { modelCalls: 48 },
@@ -63,11 +62,10 @@ test("spine turns are excluded — the orchestrator's reply-or-decline nudge own
   assert.equal(emptyEndingNote(base({ surfaceTools: true })), null);
 });
 
-test("a capped, aborted, abandoned, or cancelled turn is not re-prompted", () => {
+test("a capped, aborted, or abandoned turn is not re-prompted", () => {
   assert.equal(emptyEndingNote(base({ wallClock: "aborted" })), null);
   assert.equal(emptyEndingNote(base({ wallClock: "abandoned" })), null);
   assert.equal(emptyEndingNote(base({ userAborted: true })), null);
-  assert.equal(emptyEndingNote(base({ cancelled: true })), null);
 });
 
 test("an error ending must throw upstream, not be nudged", () => {

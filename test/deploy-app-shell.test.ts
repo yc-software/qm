@@ -474,4 +474,11 @@ test("app shell: access summary wording", async () => {
   assert.equal(mixed.detail, "Shared with 1 channel and 1 person");
   const org = appAccess({ ...base, grantees: [{ scope: "org:acme" }], orgName: "Acme" });
   assert.deepEqual([org.label, org.detail], ["Acme", "Anyone signed in to Acme can open"]);
+  const orgOwned = appAccess({
+    ...base,
+    ownerScopeId: "org:acme",
+    grantees: [{ scope: personalScope("a") }],
+    orgName: "Acme",
+  });
+  assert.deepEqual([orgOwned.level, orgOwned.label], ["org", "Acme"]);
 });

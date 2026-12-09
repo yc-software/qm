@@ -13,9 +13,12 @@ import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
+import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 
 const SOURCE = "shared-source-auth-secret-for-tests-0001";
 const CAP = "core-only-capability-secret-for-tests-01";
+const SOURCE_PREVIOUS = "rotated-out-source-auth-secret-for-tests";
+const CAP_PREVIOUS = "rotated-out-capability-secret-for-tests1";
 
 describe("capability tokens verify under the core-only capability secret, not the shared source-auth secret", () => {
   let server: Server;
@@ -34,7 +37,9 @@ describe("capability tokens verify under the core-only capability secret, not th
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       signingSecret: SOURCE,
+      signingSecretPrevious: SOURCE_PREVIOUS,
       capabilitySecret: CAP,
+      capabilitySecretPrevious: CAP_PREVIOUS,
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -52,6 +57,21 @@ describe("capability tokens verify under the core-only capability secret, not th
 
   it("rejects a capability forged with only the shared source-auth secret (what a surface holds)", async () => {
     assert.equal((await apis(await cap(SOURCE))).status, 401);
+  });
+
+  it("accepts a capability signed with the previous capability secret during rotation, never the previous source secret", async () => {
+    assert.equal((await apis(await cap(CAP_PREVIOUS))).status, 200);
+    assert.equal((await apis(await cap(SOURCE_PREVIOUS))).status, 401);
+  });
+
+  it("accepts a source-signed request under the previous source secret during rotation", async () => {
+    const path = "/v1/auth/broker/host-tenant?host=example.com";
+    const signed = async (secret: string) =>
+      (await fetch(`${base}${path}`, { headers: signedRequestHeaders(secret, "GET", path) })).status;
+    assert.deepEqual(
+      [await signed(SOURCE), await signed(SOURCE_PREVIOUS), await signed(CAP_PREVIOUS)],
+      [200, 200, 401],
+    );
   });
 });
 

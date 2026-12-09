@@ -4,8 +4,12 @@ import { memoryRecallQuery, RECALL_LIMIT } from "../memory/semantic-recall.ts";
 import { samePerson } from "../directory/person.ts";
 import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
-import type { ProjectStore } from "../projects/project-store.ts";
-import { disclosedMemory, type MemoryDisclosure } from "../memory/disclosure.ts";
+import {
+  boundSourceEvidence,
+  disclosedMemory,
+  withBoundSourceEvidence,
+  type MemoryDisclosure,
+} from "../memory/disclosure.ts";
 import {
   notebookSearchLimit,
   readNotebook,
@@ -27,6 +31,7 @@ import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import {
   brainActsAsPerson,
+  changesNotebookOnly,
   turnAuthority,
   type BoundBrain,
   type MemoryRecallContext,
@@ -67,28 +72,30 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   currentScopeMembers?: CurrentScopeMembers;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
 };
 
 const BRAIN_ABOUT =
   "The person's brains here are read as them: check them before saying you don't know someone or something.";
+const ROOM_BRAIN_ABOUT =
+  "Read as this room, never as one person: check them before saying you don't know someone or something.";
 
 export function withBrainTools(
   connectors: McpToolDescriptor[] | undefined,
-  brains: readonly Pick<BoundBrain, "id" | "label" | "tools">[],
+  brains: readonly Pick<BoundBrain, "id" | "label" | "tools" | "scope" | "sourceId" | "endpoint">[],
 ): McpToolDescriptor[] | undefined {
   const listed = brains.filter((brain) => brain.tools.length > 0);
   if (!listed.length) return connectors;
   return uniqueTools([
     ...(connectors ?? []),
-    ...listed.flatMap((brain, index) =>
-      brain.tools.map((tool) => ({
+    ...listed.flatMap(({ id, label, tools, scope, sourceId, endpoint }, index) =>
+      tools.map((tool) => ({
         ...connectorTool(
-          { id: `brain.${brain.id}`, name: recallLabel(brain.label), readOnly: true },
-          index === 0 ? { about: BRAIN_ABOUT } : {},
+          { id: sourceId ? `brain.${id}.${sourceId}` : `brain.${id}`, name: recallLabel(label), readOnly: true },
+          index === 0 ? { about: sourceId ? ROOM_BRAIN_ABOUT : BRAIN_ABOUT } : {},
           tool,
         ),
-        brain: brain.id,
+        brain: id,
+        ...(sourceId ? { shared: { scope, sourceId, endpoint } } : {}),
       })),
     ),
   ]);
@@ -178,12 +185,18 @@ export async function resolveTurnContext(input: ContextInput) {
   };
   const brainAuthority = (personAuthority: boolean) => {
     const by = turnAuthority(input.actor.id, memoryAccess, personAuthority);
-    return read.includes(memoryScopeId) && brainActsAsPerson(by, memoryScopeId, input.audienceScopeId) ? by : undefined;
+    if (read.includes(memoryScopeId) && brainActsAsPerson(by, memoryScopeId, input.audienceScopeId))
+      return { by, scopes: [memoryScopeId] };
+    return by.personAuthority && !changesNotebookOnly(by) && disclosure.sharedRead && isSharedScope(input.targetScope)
+      ? { by, scopes: read }
+      : undefined;
   };
-  const listBrains = async () =>
-    (await memory.brains?.(memoryScopeId, reader).catch(swallowAs("turn context: brains", []))) ?? [];
+  const turnStartEvidence = boundSourceEvidence();
+  const atTurnStart = <T>(read: () => Promise<T>) => withBoundSourceEvidence(read, turnStartEvidence);
+  const listBrains = (scopes: readonly ScopeId[]) =>
+    atTurnStart(async () => (await memory.brains?.(scopes, reader).catch(swallowAs("turn context: brains", []))) ?? []);
   let listedBrains: Promise<BoundBrain[]> | undefined;
-  const boundBrains = () => (listedBrains ??= listBrains());
+  const boundBrains = (scopes: readonly ScopeId[]) => (listedBrains ??= listBrains(scopes));
   let heldPersonas: Promise<ScopeId[]> | undefined;
   const personaSkillScopes = () =>
     (heldPersonas ??=
@@ -194,7 +207,7 @@ export async function resolveTurnContext(input: ContextInput) {
             .then((held) => held.map((persona) => scopeId("persona", persona.id))));
   const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
   const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
-  const memoryLabels = await memoryRecallLabels(read, input.directory, input.projects);
+  const memoryLabels = await memoryRecallLabels(read, input.directory);
   return {
     sharingSources,
     memoryScopeId,
@@ -206,7 +219,8 @@ export async function resolveTurnContext(input: ContextInput) {
     shownRoomSources,
     remember,
     mcpTools: async (personAuthority: boolean, connectors: Promise<McpToolDescriptor[]> | undefined) => {
-      const [listed, bound] = await Promise.all([connectors, brainAuthority(personAuthority) ? boundBrains() : []]);
+      const access = brainAuthority(personAuthority);
+      const [listed, bound] = await Promise.all([connectors, access ? boundBrains(access.scopes) : []]);
       return withBrainTools(listed, bound);
     },
     memorySnapshot: async (sessionId?: string) => {
@@ -260,15 +274,17 @@ export async function resolveTurnContext(input: ContextInput) {
             heldMessages,
             limit: RECALL_LIMIT,
           });
-          return recallAcrossScopes(
-            turnMemory,
-            read,
-            context,
-            memoryLabels,
-            roomRows.then((rows) => {
-              for (const { scope } of rows) memoryLabels.set(scope, rooms.get(scope)!.label);
-              return rows;
-            }),
+          return atTurnStart(() =>
+            recallAcrossScopes(
+              turnMemory,
+              read,
+              context,
+              memoryLabels,
+              roomRows.then((rows) => {
+                for (const { scope } of rows) memoryLabels.set(scope, rooms.get(scope)!.label);
+                return rows;
+              }),
+            ),
           );
         },
         { attributes: (recalled) => ({ "qm.recalled": recalled.length }) },
@@ -279,18 +295,20 @@ export async function resolveTurnContext(input: ContextInput) {
       history: readonly Item[],
       startedAt: number,
     ) => {
-      const by = brainAuthority(personAuthority);
-      if (!by || !text || memoryPolicy.card === "off") return [];
-      return brainCards({
-        memory,
-        brains: await boundBrains(),
-        scopeId: memoryScopeId,
-        message: text,
-        delivered: deliveredCards(history),
-        directory: input.directory,
-        by,
-        context: { ...(input.audienceScopeId ? { audienceScopeId: input.audienceScopeId } : {}), startedAt },
-      });
+      const access = brainAuthority(personAuthority);
+      if (!access || !text || memoryPolicy.card === "off") return [];
+      const brains = await boundBrains(access.scopes);
+      return atTurnStart(() =>
+        brainCards({
+          memory,
+          brains,
+          message: text,
+          delivered: deliveredCards(history),
+          directory: input.directory,
+          by: access.by,
+          context: { ...(input.audienceScopeId ? { audienceScopeId: input.audienceScopeId } : {}), startedAt },
+        }),
+      );
     },
     searchMemory: async (
       query: string,

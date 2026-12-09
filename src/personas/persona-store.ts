@@ -4,17 +4,18 @@ import { createPgPool, withPgTransaction, type Rows } from "../persistence/pg-po
 import { foldPrincipalId } from "../directory/person.ts";
 import { ensureUserIn } from "../identity/user-store.ts";
 import type { ScopeId } from "../types.ts";
-import type { ProjectIcon } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import type { PersonaRole } from "./persona-schema.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { swallowAs } from "../util/errors.ts";
+import { PERSONA_ROLES } from "./persona-schema.ts";
 
 export interface Persona {
   id: string;
   name: string;
   description: string;
   instructions: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   version: number;
   createdBy: string;
   createdAt: number;
@@ -32,7 +33,7 @@ export interface PersonaVersion extends PersonaVersionMeta {
   name: string;
   description: string;
   instructions: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
 }
 
 export interface PersonaVersionPage {
@@ -66,7 +67,7 @@ export interface PersonaFields {
   name?: string;
   description?: string;
   instructions?: string;
-  icon?: ProjectIcon | null;
+  icon?: Icon | null;
 }
 
 export interface PersonaStore {
@@ -91,10 +92,12 @@ export interface PersonaStore {
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
-  fillIcon(tenant: Tenant, id: string, icon: ProjectIcon): Promise<boolean>;
+  fillIcon(tenant: Tenant, id: string, icon: Icon): Promise<boolean>;
 }
 
-const BEST_ROLE = `(ARRAY['read','write','owner'])[MAX(array_position(ARRAY['read','write','owner'], role))]`;
+const USE_ROLE_LIST = PERSONA_ROLES.map((role) => `'${role}'`).join(", ");
+const USE_ROLES = `role IN (${USE_ROLE_LIST})`;
+const BEST_ROLE = `(ARRAY[${USE_ROLE_LIST}])[MAX(array_position(ARRAY[${USE_ROLE_LIST}], role))]`;
 
 const PERSONA_SELECT = `SELECT p.*, u.primary_alias AS created_by_alias,
     (SELECT MAX(v.version) FROM persona_versions v WHERE v.persona_id = p.id) AS version
@@ -120,7 +123,7 @@ function toPersona(r: Rows[number]): Persona {
     name: r.name as string,
     description: r.description as string,
     instructions: r.instructions as string,
-    ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.icon ? { icon: r.icon as Icon } : {}),
     version: Number(r.version),
     createdBy: r.created_by_alias as string,
     createdAt: ms(r.created_at),
@@ -143,7 +146,7 @@ function toVersion(r: Rows[number]): PersonaVersion {
     name: r.name as string,
     description: r.description as string,
     instructions: r.instructions as string,
-    ...(r.icon ? { icon: r.icon as ProjectIcon } : {}),
+    ...(r.icon ? { icon: r.icon as Icon } : {}),
   };
 }
 
@@ -310,7 +313,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async pinnedIn(scopes) {
       if (!scopes.length) return new Map();
       const rows = await q(
-        "SELECT grantee_scope_id, persona_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned",
+        `SELECT grantee_scope_id, persona_id FROM persona_access
+          WHERE grantee_scope_id = ANY($1) AND pinned AND ${USE_ROLES}`,
         [[...new Set(scopes)]],
       );
       return new Map(rows.map((r) => [r.grantee_scope_id as ScopeId, r.persona_id as string]));
@@ -318,7 +322,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async sharedGrantees(tenant, id) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT DISTINCT grantee_scope_id FROM persona_access
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2)
+          WHERE tenant_id = $1 AND ($2::text IS NULL OR persona_id = $2) AND ${USE_ROLES}
             AND (starts_with(grantee_scope_id, 'channel:') OR starts_with(grantee_scope_id, 'group:'))`,
         [tenant.id, id ?? null],
       );
@@ -327,7 +331,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async roles(grantees, id) {
       const rows = await q(
         `SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-          WHERE grantee_scope_id = ANY($1) AND ($2::text IS NULL OR persona_id = $2) GROUP BY persona_id`,
+          WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} AND ($2::text IS NULL OR persona_id = $2)
+          GROUP BY persona_id`,
         [[...new Set(grantees)], id ?? null],
       );
       return new Map(rows.map((r) => [r.persona_id as string, r.role as PersonaRole]));
@@ -336,7 +341,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       const rows = await q(
         `SELECT p.*, u.primary_alias AS created_by_alias, best.role
            FROM (SELECT persona_id, ${BEST_ROLE} AS role FROM persona_access
-                  WHERE grantee_scope_id = ANY($1) GROUP BY persona_id) best
+                  WHERE grantee_scope_id = ANY($1) AND ${USE_ROLES} GROUP BY persona_id) best
            JOIN personas p ON p.id = best.persona_id
            JOIN users u ON u.id = p.created_by
           ORDER BY lower(p.name), p.id`,
@@ -347,7 +352,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async summariesFor(tenant, grantees) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT p.id, p.name, p.description
-           FROM (SELECT DISTINCT persona_id FROM persona_access WHERE tenant_id = $1 AND grantee_scope_id = ANY($2)) a
+           FROM (SELECT DISTINCT persona_id FROM persona_access
+                  WHERE tenant_id = $1 AND grantee_scope_id = ANY($2) AND ${USE_ROLES}) a
            JOIN personas p ON p.tenant_id = $1 AND p.id = a.persona_id ORDER BY lower(p.name), p.id`,
         [tenant.id, [...new Set(grantees)]],
       );

@@ -73,7 +73,7 @@ export async function processRun(
         "qm.tenant": run.tenantId,
       },
       () => attemptRun(tenant, deps, { ...run, request }, opts),
-      (result) => opts?.shutdown?.aborted === true || result.stopped === true || result.status === "queued",
+      (result) => opts?.shutdown?.reason === CRASHED || result.stopped === true || result.status === "queued",
     ),
   );
 }
@@ -103,6 +103,8 @@ async function attemptRun(
   if (opts?.shutdown?.aborted) onShutdown();
   else opts?.shutdown?.addEventListener("abort", onShutdown, { once: true });
   let started = false;
+  let completed = false;
+  let outcome: TurnResult | undefined;
   let consecutiveLost = 0;
   let leaseLost = false;
   const beat = setInterval(() => {
@@ -152,14 +154,16 @@ async function attemptRun(
       ...(run.startedAt !== null ? { runStartedAt: run.startedAt } : {}),
     });
     const result = await Promise.race([turn, strand.promise]);
+    outcome = result;
     clearTimeout(strandTimer);
     shutdown?.removeEventListener("abort", onShutdown);
     if (stranded) turn.catch((e: unknown) => swallow(`worker: stranded run=${run.id} failed after hand-back`, e));
     stopBeat();
-    if (opts?.shutdown?.aborted) return result;
+    if (shutdown?.aborted && (shutdown.reason === CRASHED || result.status === "queued")) return result;
     if (!(await deps.runs.complete(run.id, token, result))) {
       throw new Error(`run ${run.id} lost its lease before completion`);
     }
+    completed = true;
     return result;
   } catch (err) {
     stopBeat();
@@ -192,12 +196,20 @@ async function attemptRun(
     stopBeat();
     clearTimeout(strandTimer);
     opts?.shutdown?.removeEventListener("abort", onShutdown);
-    if (shutdown?.reason === CRASHED)
-      console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
-    else if (shutdown?.aborted)
-      await handBack(deps, run, token, started ? handbackStop(shutdown) : undefined, stranded).catch((e) =>
-        swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e),
-      );
+    if (!completed) {
+      if (shutdown?.reason === CRASHED)
+        console.warn(`[worker] run ${run.id} held by a crashing process; leaving its lease to expire`);
+      else if (shutdown?.aborted)
+        await handBack(
+          deps,
+          run,
+          token,
+          started && (stranded || outcome?.status !== "queued" || outcome.stopped === true)
+            ? handbackStop(shutdown)
+            : undefined,
+          stranded,
+        ).catch((e) => swallow(`worker: shutdown handback failed run=${run.id}; lease will expire after exit`, e));
+    }
   }
 }
 

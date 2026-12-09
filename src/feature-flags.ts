@@ -3,10 +3,6 @@ import { orgId as configOrgId } from "./config.ts";
 import { parseScopeId, scopeId, type ScopeId } from "./types.ts";
 
 export const FEATURES = {
-  personas: {
-    label: "Bots",
-    hint: "Lets the selected people create, share and chat with bots: reusable agents with their own instructions, skills and credentials.",
-  },
   inbox_loops: { label: "Inbox Loops" },
   meeting_recorder: {
     label: "Meeting recorder",

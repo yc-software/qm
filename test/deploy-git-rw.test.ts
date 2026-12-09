@@ -26,7 +26,7 @@ import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
-import { createProjectStore, projectGroupRef, type Project } from "../src/projects/project-store.ts";
+import { createSharedChats, sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
@@ -66,19 +66,27 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   const peerIdentity = createIdentityService(deactivations, { externalMembers });
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
   const users = createPostgresUserStore(backings.databaseUrl);
-  const projects = createProjectStore(testMap<Project>(), {
-    advisoryLock: single.advisoryLock,
-    isActiveMember: (id) => identity.isInternal(identity.classify(id)),
-    now: () => 1_000,
-  });
   const sessions = createPostgresSessionStore(backings.databaseUrl);
+  const sharedChats = createSharedChats({
+    sessions,
+    acl,
+    advisoryLock: single.advisoryLock,
+    member: (id) => {
+      const classified = identity.classify(id);
+      return identity.isInternal(classified) ? classified : null;
+    },
+    files: { resolveByIds: async () => [] },
+    runs: { rehomeInFlight: async () => {} },
+    approvals: { selectEntries: async () => [], mutateMany: async () => [] },
+  });
+  const managedGroups = sharedChats.directory;
   const personas = { role: async () => "read", list: async () => [], roles: async () => new Map([["P1", "read"]]) };
   const shared = { identity, directory, users };
   const app = createApp({
     deploy,
     acl,
-    projects,
-    managedGroups: projects,
+    sharedChats,
+    managedGroups,
     personas,
     sessions,
     ...shared,
@@ -93,7 +101,7 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   server.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = () => new Promise<void>((r) => server.close(() => r()));
-  return { app, deploy, acl, identity, peerIdentity, directory, projects, users, base, close };
+  return { app, deploy, acl, identity, peerIdentity, directory, sessions, managedGroups, users, base, close };
 }
 
 async function gitUrl(base: string, appId: string, permission: "read" | "write"): Promise<string> {
@@ -403,7 +411,7 @@ test("a garbage push body that git rejects early fails the request without crash
   }
 });
 
-test("room/project Git URLs enforce live roomAudience, project scopeVersion, private-channel app parity, and O(1) listApps", async () => {
+test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVersion, private-channel app parity, and O(1) listApps", async () => {
   const f = fixture();
   try {
     await f.app.upsertDirectory([
@@ -502,16 +510,17 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
       exp: Date.now() + 60_000,
     };
     assert.equal(await f.app.appGitUrlFor(orgApp.id, unattested, { secret: SECRET, baseUrl: f.base }), null);
-    const project = await f.projects.create({ name: "P1", ownerId: "U1" });
-    const projRef = projectGroupRef(project.id);
-    const projScope = scopeId("group", projRef);
-    const v1 = (await f.projects.version(projRef))!;
-    const projUrl = (
-      await get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U1", projScope, { scopeVersion: v1 }))
+    const chatRef = "web:U1:00000000-0000-4000-8000-000000000001";
+    const chatScope = sharedChatScope(chatRef);
+    const chat = await f.sessions.getOrCreateByThread(chatRef, "group", chatScope, undefined, "web");
+    await f.sessions.addParticipant(chat.id, "U1");
+    const v1 = (await f.managedGroups.version(chatRef))!;
+    const chatUrl = (
+      await get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U1", chatScope, { scopeVersion: v1 }))
     ).body.url;
-    assert.equal((await verifyDeployGitAccess(SECRET, new URL(projUrl).password))?.scopeVersion, v1);
-    const work = mkdtempSync(join(tmpdir(), "git-proj-push-"));
-    await execFileP("git", ["clone", "--quiet", projUrl, work], { env: GIT_ENV });
+    assert.equal((await verifyDeployGitAccess(SECRET, new URL(chatUrl).password))?.scopeVersion, v1);
+    const work = mkdtempSync(join(tmpdir(), "git-chat-push-"));
+    await execFileP("git", ["clone", "--quiet", chatUrl, work], { env: GIT_ENV });
     await writeFile(join(work, "server.js"), "v2");
     for (const args of [
       ["add", "-A"],
@@ -519,65 +528,52 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
       ["push", "origin", "HEAD:current"],
     ])
       await execFileP("git", args, { cwd: work, env: GIT_ENV });
-    await f.projects.addMember(project.id, "U1", "U2");
-    assert.deepEqual([await refsStatus(projUrl), await pushStatus(projUrl)], [403, 403]);
-    await seed(["U1", "U2", "U3"]);
-    await f.projects.setSlackChannel(project.id, "U1", { channelId: "C1", channelName: "priv" });
-    await f.projects.syncChannelMembers(project.id, ["U1", "U2", "U3"]);
-    await f.app.shareApp(d1.id, projScope, "read", { createdBy: "U1" });
-    const v2 = (await f.projects.version(projRef))!;
-    const [u2ProjUrl, u3ProjUrl, u3GrantUrl] = (
+    await f.sessions.addParticipant(chat.id, "U2");
+    assert.deepEqual([await refsStatus(chatUrl), await pushStatus(chatUrl)], [403, 403]);
+    await f.sessions.addParticipant(chat.id, "U3");
+    await f.app.shareApp(d1.id, chatScope, "read", { createdBy: "U1" });
+    const v2 = (await f.managedGroups.version(chatRef))!;
+    const [u2ChatUrl, u3ChatUrl, u3GrantUrl] = (
       await Promise.all([
-        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", projScope, { scopeVersion: v2 })),
-        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U3", projScope, { scopeVersion: v2 })),
+        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", chatScope, { scopeVersion: v2 })),
+        get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U3", chatScope, { scopeVersion: v2 })),
         get<{ url: string }>(`/v1/apps/${d1.id}/git-url`, await capFor("U3")),
       ])
     ).map((r) => r.body.url) as [string, string, string];
-    const sysProjUrl = (await f.app.appGitUrlFor(
+    const sysChatUrl = (await f.app.appGitUrlFor(
       orgApp.id,
       {
-        actorId: `system:${projScope}`,
-        scopeId: projScope,
-        audienceScopeId: projScope,
+        actorId: `system:${chatScope}`,
+        scopeId: chatScope,
+        audienceScopeId: chatScope,
         internalAudience: true,
         scopeVersion: v2,
         exp: Date.now() + 60_000,
       },
       { secret: SECRET, baseUrl: f.base },
     ))!;
-    await f.projects.syncChannelMembers(project.id, [], undefined, undefined, "C-STALE");
     assert.deepEqual(
       [
-        await refsStatus(u2ProjUrl),
-        await refsStatus(u3ProjUrl),
+        await refsStatus(u2ChatUrl),
+        await refsStatus(u3ChatUrl),
         await refsStatus(u3GrantUrl),
-        await refsStatus(sysProjUrl.url),
+        await refsStatus(sysChatUrl.url),
       ],
       [200, 200, 200, 200],
     );
-    await seed(["U1", "U2", "G1"]);
-    assert.equal(await refsStatus(u2ProjUrl), 403);
-    await seed(["U1", "U2"]);
-    assert.deepEqual([await refsStatus(u2ProjUrl), await refsStatus(u3ProjUrl)], [200, 403]);
-    await f.app.upsertChannels([], []);
-    assert.equal(await refsStatus(u3GrantUrl), 403);
-    await seed(["U1", "U2", "U3"]);
-    await f.projects.syncChannelMembers(project.id, ["U1", "U2", "U3"]);
-    const v3 = (await f.projects.version(projRef))!;
-    const u1PreUnlink = (
-      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U1", projScope, { scopeVersion: v3 }))
+    await f.sessions.unshareChat(tenant, [chat.id], "U3");
+    assert.deepEqual(
+      [await refsStatus(u2ChatUrl), await refsStatus(u3ChatUrl), await refsStatus(u3GrantUrl)],
+      [403, 403, 403],
+    );
+    const v3 = (await f.managedGroups.version(chatRef))!;
+    const u2PostRemove = (
+      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", chatScope, { scopeVersion: v3 }))
     ).body.url;
-    assert.equal(await refsStatus(u1PreUnlink), 200);
-    await f.projects.setSlackChannel(project.id, "U1", null);
-    assert.equal(await refsStatus(u1PreUnlink), 403);
-    const v4 = (await f.projects.version(projRef))!;
-    const u2PostUnlink = (
-      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U2", projScope, { scopeVersion: v4 }))
-    ).body.url;
-    assert.equal(await refsStatus(u2PostUnlink), 200);
+    assert.equal(await refsStatus(u2PostRemove), 200);
     assert.equal(
       await f.app.runAppGitPush(d1.id, "U1", async () => ({ result: "ok", ok: true }), {
-        scopeId: projScope,
+        scopeId: chatScope,
         scopeVersion: v1,
       }),
       null,
@@ -585,7 +581,7 @@ test("room/project Git URLs enforce live roomAudience, project scopeVersion, pri
     const pUrl = (await get<{ url: string }>(`/v1/apps/${personaApp.id}/git-url`, await capFor("U1"))).body.url;
     assert.equal(await refsStatus(pUrl), 200);
     await f.peerIdentity.deactivate("U1");
-    assert.deepEqual([await refsStatus(u2PostUnlink), await refsStatus(pUrl)], [403, 403]);
+    assert.deepEqual([await refsStatus(u2PostRemove), await refsStatus(pUrl)], [403, 403]);
     const renderTok = await mintDeployGitAccess(SECRET, {
       deploymentId: orgApp.id,
       permission: "read",

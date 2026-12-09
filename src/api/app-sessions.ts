@@ -30,7 +30,7 @@ import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
 import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
-import { personKey, samePerson } from "../directory/person.ts";
+import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
 import { waitForNoRunningRun, type Run } from "../runs/run-store.ts";
@@ -38,7 +38,6 @@ import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
 import { MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../core/attachments.ts";
-import { projectIdFromGroupRef, projectScopeId } from "../projects/project-store.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import {
@@ -107,13 +106,6 @@ export function createSessionMethods(
   | "sessionBackground"
   | "readSessionBackgroundOutput"
   | "listContexts"
-  | "listProjects"
-  | "createProject"
-  | "addProjectMember"
-  | "removeProjectMember"
-  | "renameProject"
-  | "setProjectIcon"
-  | "setProjectSlackChannel"
   | "listScopeResources"
   | "managesScope"
   | "isOpenScopeMember"
@@ -171,10 +163,6 @@ export function createSessionMethods(
     canUseContext,
     currentResourceScopesForViewer,
     contextsFor,
-    projectsForViewer,
-    projectView,
-    reconcileProjectMembers,
-    syncProjectChannelRoster,
     currentApprovals,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
@@ -236,7 +224,6 @@ export function createSessionMethods(
     if (actsAsScope(actorId, scope)) return true;
     const { kind } = parseScopeId(scope);
     if (kind === "org") return scope === scopeId("org", orgIdOf()) && (await deps.isOrgAdmin?.(actorId)) === true;
-    if (kind === "persona" && (!deps.personas || !(await deps.personas.enabledFor(actorId)))) return false;
     return principalCanWriteScope(actorId, scope);
   };
   const pinnedSessionsForViewer = async (
@@ -551,12 +538,9 @@ export function createSessionMethods(
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
-        .flatMap((s) => {
-          if (isSharedChatScope(s.scopeId))
-            return [isSubagentThreadRef(s.threadRef) ? `subagent ${s.scopeId}` : s.scopeId];
-          const { kind, ref } = parseScopeId(s.scopeId);
-          return kind === "group" && projectIdFromGroupRef(ref) ? [s.scopeId] : [];
-        })
+        .flatMap((s) =>
+          isSharedChatScope(s.scopeId) ? [isSubagentThreadRef(s.threadRef) ? `subagent ${s.scopeId}` : s.scopeId] : [],
+        )
         .map((key) => [key, Promise.resolve(true)]),
     );
     const sessions = await Promise.all(
@@ -1138,178 +1122,6 @@ export function createSessionMethods(
       return contextsFor(principalId);
     },
 
-    async listProjects(principalId) {
-      return projectsForViewer(principalId);
-    },
-
-    async createProject(principalId, name) {
-      const principal = deps.identity.classify(principalId);
-      if (!deps.projects || !deps.identity.isInternal(principal) || !name.trim()) return null;
-      const project = await deps.projects.create({ name, ownerId: principalId });
-      h.recordAudit({
-        at: Date.now(),
-        principalId,
-        action: "project.create",
-        resource: project.id,
-        scopeLabel: projectScopeId(project.id),
-      });
-      return projectView(project);
-    },
-
-    async addProjectMember(id, principalId, memberId) {
-      if (!deps.projects) return { status: "not_found" };
-      if (!deps.identity.isInternal(deps.identity.classify(principalId))) return { status: "forbidden" };
-      const existing = await deps.projects.get(id);
-      if (!existing || existing.orgId !== orgIdOf()) return { status: "not_found" };
-      const directoryMember = await h.directoryMember(memberId);
-      const principal = deps.identity.classify(memberId);
-      if (!directoryMember || directoryMember.type !== "internal" || !deps.identity.isInternal(principal))
-        return { status: "invalid_member" };
-      const result = await deps.projects.addMember(id, principalId, memberId, async ({ project, changed }) => {
-        if (changed)
-          h.recordAudit({
-            at: Date.now(),
-            principalId,
-            action: "project.member.add",
-            resource: memberId,
-            scopeLabel: projectScopeId(project.id),
-          });
-        const member = changed
-          ? memberId
-          : [project.ownerId, ...project.memberIds, ...(project.channelMemberIds ?? [])].find((m) =>
-              samePerson(m, memberId),
-            );
-        if (member) await reconcileProjectMembers(project, { added: [member] });
-      });
-      if (result.status === "ok") {
-        return { ...result, project: await projectView(result.project) };
-      }
-      return result;
-    },
-
-    async removeProjectMember(id, principalId, memberId) {
-      if (!deps.projects) return { status: "not_found" };
-      if (!deps.identity.isInternal(deps.identity.classify(principalId))) return { status: "forbidden" };
-      const existing = await deps.projects.get(id);
-      if (!existing || existing.orgId !== orgIdOf()) return { status: "not_found" };
-      const result = await deps.projects.removeMember(id, principalId, memberId, async ({ project, changed }) => {
-        if (changed)
-          h.recordAudit({
-            at: Date.now(),
-            principalId,
-            action: "project.member.remove",
-            resource: memberId,
-            scopeLabel: projectScopeId(project.id),
-          });
-        if (!project.channelMemberIds?.some((m) => samePerson(m, memberId)))
-          await reconcileProjectMembers(project, { removed: [memberId] });
-      });
-      if (result.status === "ok") {
-        return { ...result, project: await projectView(result.project) };
-      }
-      return result;
-    },
-
-    async setProjectSlackChannel(id, principalId, channel) {
-      if (!deps.projects) return { status: "not_found" };
-      if (!deps.identity.isInternal(deps.identity.classify(principalId))) return { status: "forbidden" };
-      const existing = await deps.projects.get(id);
-      if (!existing || existing.orgId !== orgIdOf()) return { status: "not_found" };
-      let link: { channelId: string; channelName: string } | null = null;
-      if (channel !== null) {
-        const wanted = channel.trim().replace(/^#/, "");
-        if (!wanted) return { status: "invalid_channel" };
-        const findChannel = async () => {
-          const reachable = await deps.directory.listChannelsFor(principalId).catch(() => []);
-          return (
-            reachable.find((c) => c.channelId === wanted) ??
-            reachable.find((c) => c.name.toLowerCase() === wanted.toLowerCase())
-          );
-        };
-        let match = await findChannel();
-        if (!match) {
-          await h.refreshSurfaceDirectory().catch(() => undefined);
-          match = await findChannel();
-        }
-        if (!match) return { status: "invalid_channel" };
-        const channelScope = scopeId("channel", match.channelId);
-        if (await deps.sessions.scopeHasSessions(channelScope)) return { status: "channel_in_use" };
-        link = { channelId: match.channelId, channelName: match.name };
-      }
-      const result = await deps.projects.setSlackChannel(
-        id,
-        principalId,
-        link,
-        async ({ project, changed }, previous) => {
-          if (changed)
-            h.recordAudit({
-              at: Date.now(),
-              principalId,
-              action: link ? "project.slack_channel.link" : "project.slack_channel.unlink",
-              resource: link?.channelId ?? previous?.slackChannel?.channelId ?? existing.slackChannel?.channelId ?? "",
-              scopeLabel: projectScopeId(project.id),
-            });
-          const droppedChannel =
-            !link || (previous?.slackChannel !== undefined && previous.slackChannel.channelId !== link.channelId);
-          if (changed && droppedChannel) {
-            const manualKeys = h.manualMemberKeys(project);
-            const removed = (previous?.channelMemberIds ?? []).filter((m) => !manualKeys.has(personKey(m)));
-            await reconcileProjectMembers(project, { removed }, principalId);
-          }
-        },
-      );
-      if (result.status !== "ok") return result;
-      if (link) await syncProjectChannelRoster(result.project, principalId);
-      const fresh = (await deps.projects.get(id)) ?? result.project;
-      return { ...result, project: await projectView(fresh) };
-    },
-
-    async renameProject(id, principalId, name) {
-      if (!deps.projects) return { status: "not_found" };
-      if (!deps.identity.isInternal(deps.identity.classify(principalId))) return { status: "forbidden" };
-      const existing = await deps.projects.get(id);
-      if (!existing || existing.orgId !== orgIdOf()) return { status: "not_found" };
-      const result = await deps.projects.rename(id, principalId, name, async ({ project, changed }) => {
-        if (changed)
-          h.recordAudit({
-            at: Date.now(),
-            principalId,
-            action: "project.rename",
-            resource: project.id,
-            scopeLabel: projectScopeId(project.id),
-          });
-      });
-      if (result.status === "ok") {
-        return { ...result, project: await projectView(result.project) };
-      }
-      return result;
-    },
-
-    async setProjectIcon(id, principalId, icon) {
-      if (!deps.projects) return { status: "not_found" };
-      if (!deps.identity.isInternal(deps.identity.classify(principalId))) return { status: "forbidden" };
-      const existing = await deps.projects.get(id);
-      if (!existing || existing.orgId !== orgIdOf()) return { status: "not_found" };
-      if (icon?.kind === "custom") {
-        const catalog = await deps.config.getSlackEmojiCatalogDurable(scopeId("org", orgIdOf()));
-        if (!catalog?.emoji[icon.name]) return { status: "invalid_icon" };
-      }
-      const result = await deps.projects.setIcon(id, principalId, icon, async ({ project, changed }) => {
-        if (changed)
-          h.recordAudit({
-            at: Date.now(),
-            principalId,
-            action: "project.icon",
-            resource: project.id,
-            scopeLabel: projectScopeId(project.id),
-          });
-      });
-      if (result.status === "ok") {
-        return { ...result, project: await projectView(result.project) };
-      }
-      return result;
-    },
-
     async listScopeResources(tenant, principalId, scope) {
       if (!(await principalCanAccessCurrentScope(principalId, scope))) return null;
       const [page, allCrons, allWebhooks, allApps, allSkills] = await Promise.all([
@@ -1495,12 +1307,7 @@ export function createSessionMethods(
     async regenerateTitle(sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session) return null;
-      const parsed = parseScopeId(session.scopeId);
-      return deps.orchestrator.regenerateTitle(
-        sessionId,
-        principalId,
-        parsed.kind === "group" && projectIdFromGroupRef(parsed.ref) !== null,
-      );
+      return deps.orchestrator.regenerateTitle(sessionId, principalId);
     },
 
     async suggestNextPrompt(tenant, sessionId, principalId) {
@@ -1512,102 +1319,71 @@ export function createSessionMethods(
       if (!(await sessionForViewer(sessionId, principalId))) return null;
       const source = await deps.sessions.get(sessionId);
       if (!source || source.ephemeral) return null;
-      const parsed = parseScopeId(source.scopeId);
-      const fork = async (projectMembers?: readonly string[]) => {
-        const visible = (await transcripts.forViewer(sessionId, principalId)).items;
-        const upToSeq = opts?.upToSeq;
-        const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
-        if (
-          opts?.sideChat &&
-          (!isSideChatAnchor(opts.sideChat) || !copied.some((item) => item.seq === opts.sideChat!.entrySeq))
-        )
-          throw new SideChatAnchorError();
-        const threadRef = `web:${principalId}:${randomUUID()}`;
-        const own = isSharedChatScope(source.scopeId);
-        const forked = await deps.sessions.getOrCreateByThread(
-          threadRef,
-          own ? "dm" : source.type,
-          own ? scopeId("personal", principalId) : source.scopeId,
-          source.channelName,
-          "web",
-        );
-        const copiedItems = await deps.sessions.appendCopies({ sessionId: forked.id }, copied);
-        const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
-        if (forkBoundarySeq !== null) {
-          await deps.sessions.updateForkProvenance(forked.id, {
-            forkedFrom: { sessionId, title: source.title ?? null },
-            forkBoundarySeq,
-            ...(opts?.sideChat ? { sideChat: { ...opts.sideChat, expanded: false } } : {}),
-          });
-        }
-        await Promise.all(
-          (projectMembers ?? [principalId]).map((memberId) => deps.sessions.addParticipant(forked.id, memberId)),
-        );
-        const sourceTitle = source.title?.trim();
-        if (sourceTitle && projectMembers === undefined)
-          await deps.sessions.updateTitle(forked.id, `${sourceTitle} (fork)`);
-        h.recordAudit({
-          at: Date.now(),
-          principalId,
-          action: "session.fork",
-          resource: sessionId,
-          scopeLabel: source.scopeId,
+      const visible = (await transcripts.forViewer(sessionId, principalId)).items;
+      const upToSeq = opts?.upToSeq;
+      const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
+      if (
+        opts?.sideChat &&
+        (!isSideChatAnchor(opts.sideChat) || !copied.some((item) => item.seq === opts.sideChat!.entrySeq))
+      )
+        throw new SideChatAnchorError();
+      const threadRef = `web:${principalId}:${randomUUID()}`;
+      const own = isSharedChatScope(source.scopeId);
+      const forked = await deps.sessions.getOrCreateByThread(
+        threadRef,
+        own ? "dm" : source.type,
+        own ? scopeId("personal", principalId) : source.scopeId,
+        source.channelName,
+        "web",
+      );
+      const copiedItems = await deps.sessions.appendCopies({ sessionId: forked.id }, copied);
+      const forkBoundarySeq = copiedItems.at(-1)?.seq ?? null;
+      if (forkBoundarySeq !== null) {
+        await deps.sessions.updateForkProvenance(forked.id, {
+          forkedFrom: { sessionId, title: source.title ?? null },
+          forkBoundarySeq,
+          ...(opts?.sideChat ? { sideChat: { ...opts.sideChat, expanded: false } } : {}),
         });
-        const stored = (await deps.sessions.get(forked.id)) ?? forked;
-        const session = { ...stored, canContinue: await canContinueOnWeb(principalId, stored) };
-        return { session, items: (await transcripts.forRender(forked.id)).items };
-      };
-      const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
-      if (!projectId) return fork();
-      const projects = deps.projects;
-      if (!projects) return null;
-      return projects.withRosterLock(projectId, async (project) => {
-        if (project.orgId !== orgIdOf()) return null;
-        const members = await projects.members(parsed.ref);
-        if (!members?.some((id) => samePerson(id, principalId))) return null;
-        return fork(members);
+      }
+      await deps.sessions.addParticipant(forked.id, principalId);
+      const sourceTitle = source.title?.trim();
+      if (sourceTitle) await deps.sessions.updateTitle(forked.id, `${sourceTitle} (fork)`);
+      h.recordAudit({
+        at: Date.now(),
+        principalId,
+        action: "session.fork",
+        resource: sessionId,
+        scopeLabel: source.scopeId,
       });
+      const stored = (await deps.sessions.get(forked.id)) ?? forked;
+      const session = { ...stored, canContinue: await canContinueOnWeb(principalId, stored) };
+      return { session, items: (await transcripts.forRender(forked.id)).items };
     },
 
     async spawnSession(principalId, opts) {
       const scope = isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
       const parsed = parseScopeId(scope);
-      const create = async (projectMembers?: readonly string[], channelName?: string) => {
-        const threadRef = opts.threadRef ?? `web:${principalId}:${randomUUID()}`;
-        let kind: "group" | "channel" | "dm" = "dm";
-        if (parsed.kind === "group") kind = "group";
-        else if (parsed.kind === "channel") kind = "channel";
-        const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, channelName, "web");
-        await Promise.all(
-          (projectMembers ?? [principalId]).map((memberId) => deps.sessions.addParticipant(session.id, memberId)),
-        );
-        if (opts.title?.trim()) await deps.sessions.updateTitle(session.id, opts.title.trim());
-        h.recordAudit({
-          at: Date.now(),
-          principalId,
-          action: "session.spawn",
-          resource: session.id,
-          scopeLabel: scope,
-        });
-        const stored = (await deps.sessions.get(session.id)) ?? session;
-        return { session: { ...stored, canContinue: await canContinueOnWeb(principalId, stored) } };
-      };
       if (parsed.kind === "personal") {
-        return samePerson(parsed.ref, principalId) ? create() : null;
+        if (!samePerson(parsed.ref, principalId)) return null;
+      } else if (!(await principalCanAccessCurrentScope(principalId, scope))) {
+        return null;
       }
-      const projectId = parsed.kind === "group" ? projectIdFromGroupRef(parsed.ref) : null;
-      if (projectId) {
-        const projects = deps.projects;
-        if (!projects) return null;
-        return projects.withRosterLock(projectId, async (project) => {
-          if (project.orgId !== orgIdOf()) return null;
-          const members = await projects.members(parsed.ref);
-          if (!members?.some((id) => samePerson(id, principalId))) return null;
-          return create(members, project.name);
-        });
-      }
-      if (!(await principalCanAccessCurrentScope(principalId, scope))) return null;
-      return create();
+      const threadRef = opts.threadRef ?? `web:${principalId}:${randomUUID()}`;
+      let kind: "group" | "channel" | "dm" = "dm";
+      if (parsed.kind === "group") kind = "group";
+      else if (parsed.kind === "channel") kind = "channel";
+      const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, undefined, "web");
+      await deps.sessions.addParticipant(session.id, principalId);
+      if (opts.title?.trim()) await deps.sessions.updateTitle(session.id, opts.title.trim());
+      h.recordAudit({
+        at: Date.now(),
+        principalId,
+        action: "session.spawn",
+        resource: session.id,
+        scopeLabel: scope,
+      });
+      const stored = (await deps.sessions.get(session.id)) ?? session;
+      return { session: { ...stored, canContinue: await canContinueOnWeb(principalId, stored) } };
     },
 
     async deleteEphemeralSession(tenant, threadRef, principalId) {

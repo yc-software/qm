@@ -1313,7 +1313,7 @@ test("pg null-byte payloads: stripped on write and counted alongside raw items",
   } finally {
     await raw.end();
   }
-  const activity = (await createPostgresUserStore(URL!).activity()).find((r) => r.principalId === "NUL1");
+  const activity = (await createPostgresUserStore(URL!).activity(testTenant)).find((r) => r.principalId === "NUL1");
   assert.equal(activity?.turns, 2, "both user turns counted");
   const lease2 = { sessionId: a.id };
   await s.append(lease2, { kind: "UserMessage", text: "z" });

@@ -288,7 +288,7 @@ Landing pages and portfolios are **visual products**. Text-only pages with fake-
 
 **Priority order for visual assets:**
 
-1. **Image-generation tool first.** If ANY image-gen tool is available in the environment (`generate_image`, MCP image tool, IDE-integrated gen, OpenAI image tools, etc.) you MUST use it to create section-specific assets: hero photography, product shots, texture backgrounds, mood images. Generate at the right aspect ratio for the section. Do not skip this step because hand-rolled CSS feels faster.
+1. **Image-generation tool first.** When an image-generation tool is available (`generate_image`, an MCP image tool, IDE-integrated generation, OpenAI image tools), use it for the section-specific assets the page needs: hero photography, product shots, texture backgrounds, mood images, each at the section's aspect ratio. Hand-rolled CSS stand-ins are what make a page look templated.
 2. **Real web images second.** When no gen tool is available, use real photography sources. Acceptable defaults:
    - `https://picsum.photos/seed/{descriptive-seed}/{w}/{h}` for placeholder photography (seed should describe the section, e.g. `marrow-cookware-kitchen`)
    - Actual stock or brand URLs when the brief provides them

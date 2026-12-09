@@ -10,7 +10,7 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
-import { createSteering } from "./decisions/steer.ts";
+import { builtInSteerRule, createSteering, STEER_GATEWAY_PROVIDER } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
@@ -72,6 +72,7 @@ import {
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
 import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
 import { createDirectFileUploads, type DirectFileUploads } from "./files/direct-file-upload.ts";
@@ -365,7 +366,7 @@ import { createReaper, REAPER_LEASE_KEY, type Reaper } from "./runs/reaper.ts";
 import { createSweeper as createUntrackedSweeper } from "./util/sweeper.ts";
 import { createPostgresProcessRegistry, type ProcessRegistry } from "./processes/process-registry.ts";
 import { createSessionWork } from "./sessions/session-work.ts";
-import { createSharedChats, managedGroupsOf } from "./sessions/shared-chat.ts";
+import { createSharedChats } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
 import { claimBarredBotJobs, createJobComputerSweep } from "./processes/job-computers.ts";
 import { createMonitorStore } from "./monitors/monitor-store.ts";
@@ -413,7 +414,6 @@ import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
 import { createAdminGrantStore } from "./admin/admin-grant-store.ts";
 import { createPostgresAdminGrantStore } from "./admin/postgres-admin-grant-store.ts";
-import { createProjectStore, type Project } from "./projects/project-store.ts";
 import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
@@ -567,7 +567,9 @@ function coreSettings(config: Config, sandbox: Sandbox, drain: DrainController) 
     allowUnauthenticatedCore: config.allowUnauthenticatedCore,
     spendExportToken: config.spendExportToken,
     signingSecret: config.signingSecret,
+    signingSecretPrevious: config.signingSecretPrevious,
     capabilitySecret: config.capabilitySecret,
+    capabilitySecretPrevious: config.capabilitySecretPrevious,
     capabilityTokenCompression: config.capabilityTokenCompression,
     portalIdentitySecret: config.portalIdentitySecret,
     trustedOidcIssuer: config.trustedOidcAdminIssuer,
@@ -632,6 +634,8 @@ export function buildApp(
     ["CORE_SIGNING_SECRET", config.signingSecret],
     ["CAPABILITY_SECRET", config.capabilitySecret],
     ["PORTAL_IDENTITY_SECRET", config.portalIdentitySecret],
+    ["CORE_SIGNING_SECRET_PREVIOUS", config.signingSecretPrevious],
+    ["CAPABILITY_SECRET_PREVIOUS", config.capabilitySecretPrevious],
   ].find(([, value]) => config.connectorSecretKey && config.connectorSecretKey === value)?.[0];
   if (reusedConnectorKey) {
     throw new Error(`CONNECTOR_SECRET_KEY must differ from ${reusedConnectorKey}`);
@@ -1136,6 +1140,10 @@ export function buildApp(
   };
   const buildAws = (): Sandbox => {
     if (!config.awsSandbox.s3Bucket) throw new Error("SANDBOX_BACKEND=aws requires AWS_SANDBOX_S3_BUCKET");
+    if (config.awsSandbox.egressProxyUrl && !config.awsSandbox.egressConnectorArns?.length)
+      throw new Error(
+        "EGRESS_PROXY_URL applies to the aws sandbox backend but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs would get open internet egress that bypasses the proxy. Set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy, or list aws in EGRESS_PROXY_EXEMPT_BACKENDS.",
+      );
     return createAwsSandbox({
       imageFor: sandboxImageFor,
       ...config.awsSandbox,
@@ -1562,6 +1570,7 @@ export function buildApp(
     overrides.decisionBackend ??
     createDecisionBackend({
       providers: (tenant, ids) => decisions.providers(tenant, ids),
+      builtIn: [STEER_GATEWAY_PROVIDER],
       ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
       credential: async (slug) => {
         const rec = keychain
@@ -1901,10 +1910,6 @@ export function buildApp(
     );
   };
   const isActiveMember = (principalId: string) => identity.isInternal(identity.classify(principalId));
-  const projects = createProjectStore(artifactMap<Project>("projects"), {
-    isActiveMember,
-    advisoryLock,
-  });
   const sharedChats = createSharedChats({
     sessions,
     files,
@@ -1919,11 +1924,10 @@ export function buildApp(
       return identity.isInternal(principal) ? principal : null;
     },
   });
-  const managedGroups = managedGroupsOf(projects, sharedChats.directory);
+  const managedGroups = sharedChats.directory;
   const personaStore = createPostgresPersonaStore(databaseUrl);
   const personas = createPersonaService({
     store: personaStore,
-    flags: featureFlags,
     orgScope: scopeId("org", config.orgId),
     teams,
     sessions,
@@ -2143,7 +2147,7 @@ export function buildApp(
         scope,
       )
     )
-      throw new Error("session owner is no longer a member of this project");
+      throw new Error("session owner is no longer a member of this shared chat");
     return {
       ...request,
       scopeVersion: version,
@@ -2338,14 +2342,16 @@ export function buildApp(
     isCurrentSharedScopeMember,
     currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
     managedGroups,
-    projects,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
     ...(decisions
       ? {
           replyCheck: createReplyCheck(decisions, decide),
           decide,
-          steer: createSteering(decisions, decisionBackend, auditLog),
+          steer: createSteering(decisions, decisionBackend, auditLog, () => {
+            const model = modelRoutes.gateway?.models[modelRoutes.utilityModelId()];
+            return model ? builtInSteerRule(model) : undefined;
+          }),
         }
       : {}),
     environments,
@@ -2448,7 +2454,11 @@ export function buildApp(
       createdAt: Date.now(),
     }));
   };
-  const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, { liveFallback });
+  const passiveMemoryEnabled = config.memoryCapture !== "off" && config.memoryStrategy !== "agent-only";
+  const surfaceCache: SurfaceCache = createPostgresSurfaceCache(databaseUrl, {
+    liveFallback,
+    claimMemoryOnIngest: !passiveMemoryEnabled,
+  });
   const channelPolicy: ChannelPolicyStore = createPostgresChannelPolicyStore(databaseUrl);
   const ambientJudgments: AmbientJudgmentStore = createPostgresAmbientJudgmentStore(databaseUrl);
   const ackEmojiPicks: AckEmojiPickStore = createPostgresAckEmojiPickStore(databaseUrl);
@@ -2512,7 +2522,6 @@ export function buildApp(
     deliveries,
     directory,
     ...(emailAuthMembers?.length ? { emailAuthMembers } : {}),
-    projects,
     managedGroups,
     sharedChats,
     personas,
@@ -2800,6 +2809,7 @@ export function buildApp(
     run: runTriggered,
     directory,
     currentScopeMembers,
+    personas,
     sessions,
     resolveRecipient,
   };
@@ -2817,10 +2827,7 @@ export function buildApp(
           grant,
         )
     : undefined;
-  const dropResolution = keychain
-    ? (drop: DropResolution) =>
-        fireDropResolution({ deliveries, idempotency, identity, run: runTriggered, directory, resolveRecipient }, drop)
-    : undefined;
+  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(triggerDeps, drop) : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({
@@ -2970,13 +2977,7 @@ export function buildApp(
   const connectionWake = createConnectionWake(triggerDeps);
   const webhookReceiver = createWebhookReceiver({
     webhooks,
-    deliveries,
-    idempotency,
-    identity,
-    run: runTriggered,
-    directory,
-    currentScopeMembers,
-    resolveRecipient,
+    ...triggerDeps,
     advisoryLock,
     admittedWork,
   });
@@ -3128,6 +3129,36 @@ export function buildApp(
   const DEPLOY_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
   const deployMaintenanceSweeper = createSweeper(() => app.maintainApps(), DEPLOY_MAINTENANCE_INTERVAL_MS);
   const liveEditPublishSweeper = createSweeper(() => app.publishDueLiveEdits(), 10_000);
+  const PASSIVE_CAPTURE_SWEEP_MS = 30_000;
+  const passiveChannelCapture = passiveMemoryEnabled
+    ? createPassiveChannelCapture({
+        agent,
+        memory,
+        surfaceCache,
+        directory,
+        leaderLease,
+        quietMs: config.memoryCaptureQuietMs,
+        onError: (e, scope) =>
+          recordAmbientError(
+            {
+              category: "memory",
+              code: "passive_capture_failed",
+              message: errMessage(e),
+              scopeLabel: scope ?? orgScope,
+            },
+            e,
+          ),
+      })
+    : null;
+  const passiveChannelCaptureIntervalMs =
+    config.memoryCaptureQuietMs > 0
+      ? Math.max(1_000, Math.min(PASSIVE_CAPTURE_SWEEP_MS, config.memoryCaptureQuietMs))
+      : PASSIVE_CAPTURE_SWEEP_MS;
+  const passiveChannelCaptureSweeper = passiveChannelCapture
+    ? createSweeper(() => passiveChannelCapture.tick(), passiveChannelCaptureIntervalMs, {
+        label: "passive-channel-memory",
+      })
+    : null;
   const deepIdleMachineMs = config.deepIdleMachineMs;
   const devIdleMachineMs = config.devIdleMachineMs;
   const SANDBOX_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
@@ -3169,6 +3200,7 @@ export function buildApp(
       ephemeralSessionSweeper.start();
       llmCaptureSweeper?.start();
       semanticMemory.start();
+      passiveChannelCaptureSweeper?.start();
       if (config.skillSyncPollMs > 0) skillSyncEngine.start(config.skillSyncPollMs);
       blobSweeper.start();
       composioReturnSweeper.start();
@@ -3209,6 +3241,8 @@ export function buildApp(
       ephemeralSessionSweeper.stop(),
       llmCaptureSweeper?.stop(),
       semanticMemory.stop(),
+      passiveChannelCapture?.stop(),
+      passiveChannelCaptureSweeper?.stop(),
       skillSyncEngine.stop(),
       idleSweeper?.stop(),
       deployMaintenanceSweeper.stop(),
