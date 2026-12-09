@@ -61,7 +61,7 @@ on (`src/memory/page-recall.ts`):
 - The system prompt ends with a **Memory pages** block: one line about using memory pages,
   then `profile` pages in full (each clipped to 3,000 characters), then every other page as one
   line of title, ID and summary, ordered by notebook then page ID. The block holds at most 200
-  page lines and 25 KB; pages that do not fit are counted in one closing line. Profile pages come from every notebook the turn reads: in a DM the person's own, in a shared conversation that conversation's, plus a worn bot's and the org and team notebooks. The page routes write only personal and bot notebooks, so today only those can hold profile pages. The 25 KB budget bounds them all together.
+  page lines and 25 KB; pages that do not fit are counted in one closing line. Profile pages come from every notebook the turn reads: the conversation's own notebook (the person's in a DM, the conversation's in a shared conversation, or a worn bot's instead), plus the org and team notebooks. The page routes write only personal and bot notebooks, so today only those can hold profile pages. The 25 KB budget bounds them all together.
 - For a person's message of more than one word, a selector model (`PI_PAGE_SELECTOR_MODEL`,
   default `claude-sonnet-5-5`) starts beside the turn and picks up to five listed pages not
   yet attached, or read with the `memory` tool, in the conversation. If the provider refuses
