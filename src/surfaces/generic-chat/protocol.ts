@@ -45,6 +45,7 @@ const eventSchema = z.object({
     user,
     body: z.string(),
     mentions_agent: z.boolean().default(false),
+    scoped_connector: z.string().min(1).optional(),
     app_post: z.boolean().default(false),
     files: z.array(file).default([]),
     created_at: z.iso.datetime({ offset: true }),

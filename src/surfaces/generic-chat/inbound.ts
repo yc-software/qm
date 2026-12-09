@@ -7,6 +7,7 @@ import { inTenant } from "../../tenants/claim.ts";
 import { errMessage, reportFailureAs, swallow } from "../../util/errors.ts";
 import type { AddressFetch } from "../../util/network.ts";
 import { buildContextWindow, detectInputs } from "../context-window.ts";
+import type { ConnectorSource } from "../contract.ts";
 import { buildReactionTurnText, shouldSurfaceReaction } from "../reactions.ts";
 import { genericChatPrincipal } from "./adapter.ts";
 import type { GenericChatActionClick } from "./approvals.ts";
@@ -204,6 +205,7 @@ export function createGenericChatInbound(deps: {
     humans: ActorAssertion[],
     replyThread: string | undefined,
     guests = false,
+    connectorSource?: ConnectorSource,
   ) {
     const { chat } = event;
     const container = eventContainer(event);
@@ -226,6 +228,7 @@ export function createGenericChatInbound(deps: {
               audience: "external" as const,
               access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
               guests: true as const,
+              ...(connectorSource ? { connectorSource } : {}),
             }
           : { audience: "internal" as const }),
       },
@@ -381,7 +384,17 @@ export function createGenericChatInbound(deps: {
       return { status: 200, body: { ok: true } };
     }
     const replyThread = thread ?? (chat.kind === "group" ? message.id : undefined);
-    const frame = turnFrame(event, author, message.user.id, humans, replyThread, guests);
+    const frame = turnFrame(
+      event,
+      author,
+      message.user.id,
+      humans,
+      replyThread,
+      guests,
+      message.scoped_connector && !event.origin
+        ? { connector: message.scoped_connector, chatId: chat.id, messageId: message.id }
+        : undefined,
+    );
     const replyTarget = frame.deliveryTarget;
     if (author.isExternalGuest) {
       await deps.guestReply(

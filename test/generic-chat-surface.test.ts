@@ -37,6 +37,8 @@ import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
+import { configurePublicFetch } from "../src/util/network.ts";
+import { startMcpTestServer } from "./support/mcp-test-server.ts";
 
 const SECRET = "generic-chat-test-secret-0123456789abcdef";
 const ISSUER = "https://idp.example";
@@ -312,6 +314,34 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
     };
     assert.equal((await deliver(click)).body.ignored, "guest");
   } finally {
+    await genericChat.close();
+  }
+});
+
+test("a guest chat message the host scopes to a connector gets only that connector, with its source on each call", async (t) => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  const remote = await startMcpTestServer(t, { stateless: true, json: true });
+  configurePublicFetch(new Set([new URL(remote.url).origin]), () => false);
+  try {
+    const server = { url: remote.url, auth: "organization", attestAudience: "any", updatedBy: "admin" } as const;
+    const flags = { catalog: true, attestActor: true, readOnly: true, enabled: true, updatedAt: Date.now() };
+    for (const id of ["records", "other"]) await built.mcpServers.put({ ...server, ...flags, id, name: id });
+    const ask = event({ protocol: 2, body: "!hold scoped", mentions: true, messageId: "1401" });
+    ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
+    await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
+    await settle(async () => mockHeldTurns.get("scoped") !== undefined);
+    const { tools } = mockHeldTurns.get("scoped")!;
+    assert.deepEqual(
+      (await tools.mcpTools())?.map((tool) => tool.name),
+      ["records"],
+    );
+    await assert.rejects(tools.callMcpTool("other", { operation: "invoke", tool: "query" }));
+    assert.equal(await tools.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
+    const call = remote.requests.find((r) => r.rpc === "tools/call");
+    assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "88/1401"]);
+  } finally {
+    configurePublicFetch(new Set());
+    mockHeldTurns.release("scoped");
     await genericChat.close();
   }
 });

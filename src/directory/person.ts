@@ -1,6 +1,7 @@
 import { swallowAs } from "../util/errors.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
 
@@ -55,6 +56,7 @@ export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
   messageId?: string;
+  source?: ConnectorSource;
 }
 
 export function attestsInAudience(
