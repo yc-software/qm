@@ -284,7 +284,6 @@ export function screenedFields(
     surface?: string;
     conversation: { kind: string };
   },
-  people: readonly string[],
 ) {
   const dm = request.conversation.kind === "dm";
   const destinations = (request.deliveryCandidates ?? []).map((c) => c.label);
@@ -294,7 +293,6 @@ export function screenedFields(
     place: {
       ...shownPlace(request.surface, request.gatewayContext, dm),
       ...(destinations.length ? { destinations } : {}),
-      ...(people.length ? { people } : {}),
     },
     overheard: request.overheard ?? [],
     attachments: request.attachments ?? [],
@@ -306,7 +304,7 @@ const contentKey = (bytes: Buffer) => createHash("sha256").update(bytes).digest(
 
 async function buildInboundScreen(turn: InboundScreenTurn) {
   const { deps, input, actor, conversation, scopeId, screenInbound, ambientTurn, sessionTurn, swarmBinding } = turn;
-  const screened = screenedFields(input, []);
+  const screened = screenedFields(input);
   const blobTransfer = deps.blobTransfer;
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {

@@ -1297,6 +1297,22 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
       });
       const held = await runRouted("dm:routed:enforce:bad");
       assert.equal(held.status, "pending_approval");
+      const dualTurn = (approval?: TurnRequest["approval"]) =>
+        routedApp.app.turn({
+          surface: "slack",
+          actor: audience[1]!,
+          conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual", audience: [audience[1]!] },
+          conversationHeader: "bad_routed header",
+          text: "!sysprompt",
+          approval,
+        });
+      const hold1 = await dualTurn();
+      assert.equal(hold1.status, "pending_approval");
+      const hold2 = await dualTurn({ requestId: hold1.pendingApprovals![0]!.requestId, approved: true });
+      assert.equal(hold2.status, "pending_approval");
+      assert.notEqual(hold2.pendingApprovals![0]!.requestId, hold1.pendingApprovals![0]!.requestId);
+      const released = await dualTurn({ requestId: hold2.pendingApprovals![0]!.requestId, approved: true });
+      assert.equal(released.status, "ok");
     }
   }
 });

@@ -816,7 +816,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const heldPeople = new Set(approvalRecord?.people);
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
-        canonicalJson(screenedFields(approvalRecord.request, [])) === canonicalJson(screenedFields(input, []));
+        canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
       const approvalReplaysOwnRequest =
         !!approvalSession && approvalRecord?.sessionId === approvalSession.id && approvalReplaysFlaggedRequest;
       const heldInputAllowedBy =
@@ -902,16 +902,28 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             if (noApprover)
               return unavailableApprovalRefusal(audit, session.id, "security-screen", heldReason, botRequester);
             const held = replayableRequest(input);
-            const heldId = inputApprovalId(session.id, { ...held, origin: { ...held.origin, id: undefined } });
+            const mergedPeople = [...new Set([...heldPeople, ...heldNames])].sort();
+            const heldId = inputApprovalId(session.id, {
+              ...held,
+              origin: { ...held.origin, id: undefined },
+              ...(mergedPeople.length ? { people: mergedPeople } : {}),
+            });
+            if (
+              approvalReplaysOwnRequest &&
+              approvalRecord?.kind === "input" &&
+              input.approval &&
+              input.approval.requestId !== heldId
+            )
+              await pending.take(input.approval.requestId);
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
               summary: "Let through a message held by the security screen",
               reason: heldReason,
-              ...(heldNames.length ? { people: [...heldNames] } : {}),
+              ...(mergedPeople.length ? { people: mergedPeople } : {}),
               blocksInput: true,
               kind: "input",
-              classifiedAttachments: flagged.classifiedAttachments,
+              classifiedAttachments: flagged.classifiedAttachments ?? releasedAttachments,
               approvalKey: `security-screen:${input.surface ?? "unknown"}`,
               ...(flagged.onceOnly ? { grantModes: { session: false, always: false } } : {}),
             });
@@ -2414,7 +2426,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
         const askNotice =
           preScreenedAskNotice ??
-          (await resolveAskNotice(deps, keychainView, grants, lastUserAt ?? session.createdAt, nameOf));
+          (enforceScreen
+            ? { text: "", owners: [], credentials: [] }
+            : await resolveAskNotice(deps, keychainView, grants, lastUserAt ?? session.createdAt, nameOf));
         const initialAskEvents = askNotice.text;
         const buildTurnEnvironmentContents = (
           promptSnapshot: PromptSnapshot,
