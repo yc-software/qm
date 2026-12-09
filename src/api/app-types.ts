@@ -92,7 +92,7 @@ import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
 import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
-import { lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
+import { isPublicApp, lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
 import type { DeploymentLayerRuntime } from "../deployment/load-layer.ts";
 import { type ArtifactHome, type ArtifactType, type ShareAccess, type SkillEditor } from "./artifact-share.ts";
 import type {
@@ -173,7 +173,7 @@ export function appView(d: PublishedApp): AppView {
     ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
     ...(d.thumbnailAt !== undefined ? { thumbnailAt: d.thumbnailAt } : {}),
     ...(connectors.length ? { connectors } : {}),
-    public: d.public === true,
+    public: isPublicApp(d),
     ...(d.lastAccessAt !== undefined ? { lastAccessAt: d.lastAccessAt } : {}),
     ...(versions[0] ? { createdAt: versions[0].createdAt } : {}),
     ...(versions.at(-1) ? { updatedAt: versions.at(-1)!.createdAt } : {}),
