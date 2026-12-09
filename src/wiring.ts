@@ -10,7 +10,7 @@ import { createPostgresTeamStore } from "./teams/teams.ts";
 import type { DecisionBackend } from "./decisions/decisions.ts";
 import { createDecisionHooks, createReplyCheck, routeTurnRuntime } from "./decisions/hooks.ts";
 import { createDecisionBackend } from "./decisions/providers.ts";
-import { createSteering } from "./decisions/steer.ts";
+import { builtInSteerRule, createSteering, STEER_GATEWAY_PROVIDER } from "./decisions/steer.ts";
 import { createPostgresDecisionStore, type DecisionStore } from "./decisions/store.ts";
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
@@ -1140,6 +1140,10 @@ export function buildApp(
   };
   const buildAws = (): Sandbox => {
     if (!config.awsSandbox.s3Bucket) throw new Error("SANDBOX_BACKEND=aws requires AWS_SANDBOX_S3_BUCKET");
+    if (config.awsSandbox.egressProxyUrl && !config.awsSandbox.egressConnectorArns?.length)
+      throw new Error(
+        "EGRESS_PROXY_URL applies to the aws sandbox backend but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs would get open internet egress that bypasses the proxy. Set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy, or list aws in EGRESS_PROXY_EXEMPT_BACKENDS.",
+      );
     return createAwsSandbox({
       imageFor: sandboxImageFor,
       ...config.awsSandbox,
@@ -1566,6 +1570,7 @@ export function buildApp(
     overrides.decisionBackend ??
     createDecisionBackend({
       providers: (tenant, ids) => decisions.providers(tenant, ids),
+      builtIn: [STEER_GATEWAY_PROVIDER],
       ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
       credential: async (slug) => {
         const rec = keychain
@@ -2343,7 +2348,10 @@ export function buildApp(
       ? {
           replyCheck: createReplyCheck(decisions, decide),
           decide,
-          steer: createSteering(decisions, decisionBackend, auditLog),
+          steer: createSteering(decisions, decisionBackend, auditLog, () => {
+            const model = modelRoutes.gateway?.models[modelRoutes.utilityModelId()];
+            return model ? builtInSteerRule(model) : undefined;
+          }),
         }
       : {}),
     environments,

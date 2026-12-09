@@ -23,7 +23,7 @@ function isWebhookVerification(value: Record<string, unknown>): boolean {
   );
 }
 
-function isWebhookFilters(value: unknown): value is Webhook["filters"] {
+function isWebhookFilters(value: unknown): value is NonNullable<Webhook["filters"]> {
   return (
     Array.isArray(value) &&
     value.every(
@@ -218,6 +218,11 @@ async function updateWebhook(ctx: ApiCtx): Promise<void> {
     if (value !== undefined && typeof value !== "string")
       return sendJson(res, 400, { error: "bad_request", message: `${field} must be a string` });
     if (typeof value === "string") patch[field] = value;
+  }
+  const filters = isObj(body) ? body.filters : undefined;
+  if (filters !== undefined) {
+    if (!isWebhookFilters(filters)) return sendJson(res, 400, { error: "bad_request", message: FILTERS_MESSAGE });
+    patch.filters = filters;
   }
   const principalId = actor?.p ?? url.searchParams.get("principalId");
   if (!capability && !principalId) return sendJson(res, 404, { error: "not_found" });

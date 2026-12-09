@@ -58,8 +58,8 @@ const [FUT, PAST, SPK, EXT, MATE, EXPM] = [
   "expm-ext@acme.test",
 ];
 const ISO = new Date(PAST).toISOString();
-const MIGRATION_0035 = readFileSync(
-  new URL("../db/migrations/0035-migrate-projects-to-bots.sql", import.meta.url),
+const MIGRATION_0036 = readFileSync(
+  new URL("../db/migrations/0036-migrate-projects-to-bots.sql", import.meta.url),
   "utf8",
 );
 const CONN_KEY = deriveConnectorKey("synthetic-migration-connector-key");
@@ -150,12 +150,12 @@ async function mkEnv(opts: { bare?: boolean; vector?: boolean; tenants?: number 
   ];
   const app = createPgPool(appDb);
   await owner.q(
-    "DROP TRIGGER projects_read_only ON public.projects; DROP FUNCTION public.qm_refuse_project_write(); DROP TABLE public.project_bot_map; DELETE FROM public.qm_schema_migrations WHERE id = 'migrations/0035-migrate-projects-to-bots'",
+    "DROP TRIGGER projects_read_only ON public.projects; DROP FUNCTION public.qm_refuse_project_write(); DROP TABLE public.project_bot_map; DELETE FROM public.qm_schema_migrations WHERE id = 'migrations/0036-migrate-projects-to-bots'",
   );
   for (const tid of tenants) await owner.q("INSERT INTO tenants(id) VALUES ($1)", [tid]);
   const q = (sql: string, p: unknown[] = []) => owner.q(sql, p);
   const migrate = async () => {
-    await withPgTransaction(await owner.pool(), (c) => c.query(MIGRATION_0035));
+    await withPgTransaction(await owner.pool(), (c) => c.query(MIGRATION_0036));
   };
   const t = (tid: string) => {
     const tq = (sql: string, p: unknown[] = []) => q(sql, [tid, ...p]);
@@ -260,7 +260,7 @@ async function assertClean(
   assert.deepEqual(bad, []);
 }
 
-describe("0035-migrate-projects-to-bots", () => {
+describe("0036-migrate-projects-to-bots", () => {
   it("preserves project assets, conversation policies, participants and immutable records", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);

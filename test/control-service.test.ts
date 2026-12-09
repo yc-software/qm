@@ -1080,6 +1080,20 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
     chanClaims("U1", { personAuthority: true }),
   );
   assert.ok(own.ok, JSON.stringify(own));
+  const owner = chanClaims("U1", { personAuthority: true });
+  const filtered = await control.updateWebhook(
+    hook.webhook.id,
+    { filters: [{ path: "action", in: ["opened"] }] },
+    owner,
+  );
+  assert.ok(filtered.ok, JSON.stringify(filtered));
+  assert.deepEqual((await built.app.getWebhook(hook.webhook.id))?.filters, [{ path: "action", in: ["opened"] }]);
+  const blank = await control.updateWebhook(hook.webhook.id, { filters: [{ path: " ", in: ["x"] }] }, owner);
+  assert.equal(blank.ok ? "" : blank.code, "bad_request");
+  assert.ok((await control.updateWebhook(hook.webhook.id, { filters: [] }, owner)).ok);
+  const cleared = await built.app.getWebhook(hook.webhook.id);
+  assert.equal(cleared?.filters, undefined, "an empty list removes the filters");
+  assert.equal(cleared?.action, "triage the event");
   assert.ok((await control.disableWebhook(hook.webhook.id, chanClaims("U2"))).ok);
 });
 

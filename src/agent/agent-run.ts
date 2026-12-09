@@ -1256,10 +1256,10 @@ export function createAgent(opts?: AgentOptions): Agent {
         { maxTokens: 64, signal: AbortSignal.timeout(2_000) },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
-      const raw = reply.content.find((block) => block.type === "text")?.text;
-      if (!raw) return undefined;
-      const emoji = (JSON.parse(raw.replace(/```json|```/g, "").trim()) as { emoji?: unknown }).emoji;
-      return typeof emoji === "string" && candidates.includes(emoji) ? emoji : undefined;
+      const emoji = reply.content.find((block) => block.type === "text")?.text.trim();
+      if (!emoji) return undefined;
+      if (!candidates.includes(emoji)) throw new Error(`ack emoji reply is not a candidate: ${JSON.stringify(emoji)}`);
+      return emoji;
     },
 
     async generateTitle(transcript: string): Promise<string | undefined> {

@@ -26,8 +26,7 @@ bash scripts/dev-instance.sh logs [child] [-f]
 ```
 
 `npm run dev-instance`, `npm run dev-instance:status`, `npm run dev-instance:down`, and
-`npm run dev-instance:doctor` are equivalent. The Codex-visible skill copy lives at
-`.codex/skills/dev-instance/SKILL.md`; keep the two skill descriptions equivalent.
+`npm run dev-instance:doctor` are equivalent.
 
 New instances default to web only. `npm run dev-instance:web`,
 `npm run dev-instance:slack`, and `npm run dev-instance:both` select a surface explicitly.
@@ -194,13 +193,12 @@ without a PR, tear down when QA is finished unless the user requested a running 
 
 ## Troubleshooting
 
-**Start with `dev doctor` (or `doctor --json`).** It runs the checks that used to take a
-debugging session by hand — socket exclusivity (`num_connections`), a live canary
-round trip, env/git drift since boot, per-child health and restart counts, stale leases,
-port squatters, machine-wide token orphans, Docker daemon — and prints a ranked diagnosis
-with a remedy per finding. `doctor --fix` applies the safe ones (child restarts).
+**Start with `dev doctor` (or `doctor --json`).** It checks socket exclusivity
+(`num_connections`), a live canary round trip, env/git drift since boot, per-child health
+and restart counts, stale leases, port squatters, machine-wide token orphans and the
+Docker daemon, and prints a ranked diagnosis with a remedy per finding. `doctor --fix` applies the safe ones (child restarts).
 
-**Bot never replies to a DM (silent bot).** The new `up` catches the two big causes at
+**Bot never replies to a DM (silent bot).** `up` catches the two big causes at
 boot: multiple reported connections to the same app (flags the slot and auto-rotates)
 and a Slack app whose events never arrive (canary fails → flags the slot and rotates).
 Check local processes and other deployments before attributing a connection count to

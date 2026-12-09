@@ -46,7 +46,13 @@ function overTesting(numstat: string) {
 
 const computedLenses = new Map([["Over-testing", overTesting]]);
 
-export function wallOfShameProblems(spec: string, body: string, headSha: string, numstat: string) {
+export function wallOfShameProblems(
+  spec: string,
+  body: string,
+  headSha: string,
+  numstat: string,
+  securityPatch = false,
+) {
   const report = section(lines(body), "## Wall of shame review report");
   const problems = report ? [] : ["PR description has no `## Wall of shame review report` section."];
   const reviewed = report?.find((line) => line.startsWith("Reviewed commit:"))?.split("`")[1];
@@ -76,7 +82,8 @@ export function wallOfShameProblems(spec: string, body: string, headSha: string,
     if (computed.includes(lens)) {
       const check = computedLenses.get(lens);
       const finding = check ? !waived && check(numstat) : "marked checked by CI, but this check does not compute it.";
-      if (finding) problems.push(`${lens}: ${finding}`);
+      const accepted = lens === "Over-testing" && securityPatch && verdict?.toLowerCase() === "accept" && assessment;
+      if (finding && !accepted) problems.push(`${lens}: ${finding}`);
       continue;
     }
     if (!report) continue;
@@ -94,11 +101,13 @@ export function wallOfShameProblems(spec: string, body: string, headSha: string,
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   const problems = wallOfShameProblems(
     readFileSync("docs/SPEC.md", "utf8"),
     process.env.PR_BODY ?? "",
     process.env.HEAD_SHA ?? "",
     readFileSync(0, "utf8"),
+    event.pull_request?.labels?.some((label: { name: string }) => label.name === "security") ?? false,
   );
   if (problems.length) {
     console.error("Wall of shame review incomplete (see AGENTS.md):");

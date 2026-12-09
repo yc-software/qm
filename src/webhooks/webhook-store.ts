@@ -21,9 +21,16 @@ export interface CreateWebhookInput extends CreateTriggerInput {
   filters?: Webhook["filters"];
 }
 
+export function invalidWebhookFilters(filters: Webhook["filters"]): boolean {
+  return !!filters?.some(
+    (filter) => !filter.path.trim() || filter.in.length === 0 || filter.in.some((value) => !value.trim()),
+  );
+}
+
 export interface WebhookPatch {
   title?: string;
   action?: string;
+  filters?: NonNullable<Webhook["filters"]>;
 }
 
 export interface WebhookEvent {
@@ -110,11 +117,7 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
       } catch (e) {
         throw new Error(`${input.verification.scheme} cannot use this secret`, { cause: e });
       }
-      if (
-        input.filters?.some(
-          (filter) => !filter.path.trim() || filter.in.length === 0 || filter.in.some((value) => !value.trim()),
-        )
-      ) {
+      if (invalidWebhookFilters(input.filters)) {
         throw new Error("every webhook filter requires a path and at least one value");
       }
       const filters = input.filters?.length ? input.filters : undefined;
@@ -149,6 +152,7 @@ export function createWebhookStore(backing: DurableMap<Webhook>, history: Durabl
       return backing.merge(id, {
         ...(patch.title !== undefined ? { title: normalizeTitle(patch.title) } : {}),
         ...(patch.action !== undefined ? { action: patch.action } : {}),
+        ...(patch.filters !== undefined ? { filters: patch.filters.length ? patch.filters : undefined } : {}),
       });
     },
     async recordFire(id, info) {

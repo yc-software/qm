@@ -175,6 +175,7 @@ test("EGRESS_PROXY_URL forces every proxy-capable provider through the proxy unl
     proxied.agent37Sandbox,
     proxied.renderSandbox,
     proxied.managedAgentsSandbox,
+    proxied.awsSandbox,
   ])
     assert.equal(provider.egressProxyUrl, "https://egress.test");
   const exempted = loadConfig({
