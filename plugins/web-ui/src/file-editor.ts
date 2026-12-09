@@ -4,12 +4,14 @@ import { HighlightStyle, foldGutter, LanguageDescription, syntaxHighlighting } f
 import { tags } from "@lezer/highlight";
 import { languages } from "@codemirror/language-data";
 import { search, searchKeymap } from "@codemirror/search";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 
 export async function mountFileEditor(
   parent: HTMLElement,
   text: string,
   name: string,
   mime: string,
+  onEdit?: (text: string) => void,
 ): Promise<() => void> {
   const language =
     LanguageDescription.matchFilename(languages, name) ??
@@ -21,8 +23,18 @@ export async function mountFileEditor(
     state: EditorState.create({
       doc: text,
       extensions: [
-        EditorState.readOnly.of(true),
-        EditorView.editable.of(false),
+        EditorState.lineSeparator.of(
+          text.includes("\r\n") && !text.replaceAll("\r\n", "").includes("\n") ? "\r\n" : "\n",
+        ),
+        ...(onEdit
+          ? [
+              history(),
+              keymap.of([...defaultKeymap, ...historyKeymap]),
+              EditorView.updateListener.of((update) => {
+                if (update.docChanged) onEdit(update.state.sliceDoc());
+              }),
+            ]
+          : [EditorState.readOnly.of(true), EditorView.editable.of(false)]),
         EditorView.contentAttributes.of({ "aria-label": `${name} contents`, tabindex: "0" }),
         lineNumbers(),
         highlightSpecialChars(),
@@ -41,6 +53,7 @@ export async function mountFileEditor(
         EditorView.theme({
           "&": { height: "100%", color: "var(--foreground)", backgroundColor: "var(--background)" },
           ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono)", fontSize: "var(--font-13)" },
+          ".cm-content": { caretColor: "var(--foreground)" },
           ".cm-gutters": {
             backgroundColor: "var(--muted)",
             color: "var(--muted-foreground)",
@@ -52,5 +65,6 @@ export async function mountFileEditor(
       ],
     }),
   });
+  if (onEdit) view.focus();
   return () => view.destroy();
 }

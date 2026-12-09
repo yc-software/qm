@@ -729,9 +729,18 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       isOwned: (ownerScopeId: ScopeId) => boolean,
     ): Promise<FileListPage> => {
       const page = await deps.files.listDocuments(scopes, refs, listOptions);
+      const manages = new Map<string, Promise<boolean>>();
+      const files = await Promise.all(
+        page.files.map(async (f) => {
+          const home = JSON.stringify([f.ownerScopeId, f.createdBy]);
+          if (!capability && !manages.has(home))
+            manages.set(home, principalManagesArtifactHome(f.ownerScopeId, f.createdBy, principalId));
+          return { ...toFileItem(f), ...((await manages.get(home)) ? { editable: true as const } : {}) };
+        }),
+      );
       return {
-        owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
-        shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
+        owned: files.filter((f) => isOwned(f.ownerScopeId)),
+        shared: files.filter((f) => !isOwned(f.ownerScopeId)),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       };
     };

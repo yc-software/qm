@@ -47,6 +47,49 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
   }
 });
 
+test("an editable text file saves its edit with the byte order mark and line endings it had", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    const bodies: Record<string, BodyInit> = { plan: "\ufeffa,1\r\n", latin: new Uint8Array([0x63, 0xe9]) };
+    globalThis.fetch = async (input) =>
+      new Response(bodies[String(input).split("/").at(-2)!] ?? "a,1", { headers: { etag: '"v1"' } });
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    Object.assign(globalThis, { MutationObserver: dom.window.MutationObserver });
+    Object.assign(dom.window, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => undefined });
+    const saved: string[][] = [];
+    const save = async (text: string, etag: string) => `"v${saved.push([text, etag]) + 1}"`;
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    const { EditorView } = await vite.ssrLoadModule("@codemirror/view");
+    openFileViewer([
+      { name: "plan.csv", href: "/api/files/plan/content", save },
+      { name: "latin.csv", href: "/api/files/latin/content", save },
+      { name: "fixed.csv", href: "/api/files/fixed/content" },
+    ]);
+    const dialog = document.querySelector("dialog")!;
+    const button = (label: string) =>
+      [...dialog.querySelectorAll("button")].find((b) => b.ariaLabel === label || b.textContent!.trim() === label);
+    await until(() => Boolean(button("Edit")));
+    button("Edit")!.click();
+    await until(() => Boolean(dialog.querySelector(".cm-editor")));
+    assert.equal(button("Save")!.disabled, true);
+    const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
+    editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
+    await until(() => !button("Save")!.disabled);
+    button("Save")!.click();
+    await until(() => dialog.querySelectorAll("tr").length === 2);
+    assert.deepEqual(saved, [["\ufeffa,1\r\nb,2\r\n", '"v1"']]);
+    for (const name of ["latin.csv", "fixed.csv"]) {
+      button("Next")!.click();
+      await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
+      assert.equal(button("Edit"), undefined);
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("HTML files render in a sandboxed frame instead of showing their source", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {

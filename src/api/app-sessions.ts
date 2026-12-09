@@ -20,7 +20,7 @@ import { accountOf } from "../surfaces/contract.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
+import { fileArtifactId, artifactPath, fileEtag, type FileArtifact } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
@@ -93,6 +93,7 @@ export function createSessionMethods(
   | "unpinConversationItem"
   | "listFilesForViewer"
   | "uploadFileForViewer"
+  | "editFileForViewer"
   | "fileForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
@@ -376,6 +377,7 @@ export function createSessionMethods(
     return {
       name: art.name,
       mimetype: art.mimetype,
+      etag: fileEtag(art),
       sizeBytes: opened.sizeBytes,
       stream: opened.stream,
       ...(range ? { range } : {}),
@@ -841,6 +843,25 @@ export function createSessionMethods(
         scopeLabel: createdInScope,
       });
       return toFileItem(artifact);
+    },
+
+    async editFileForViewer(tenant, id, principalId, input) {
+      const art = await fileArtifactForViewer(tenant, id, principalId, false);
+      if (!art) return "not_found";
+      if (!(await principalManagesArtifactHome(art.ownerScopeId, art.createdBy, principalId))) return "forbidden";
+      const edited =
+        fileEtag(art) === input.ifMatch
+          ? await deps.files.replaceContent(tenant, art, input.data, MAX_ATTACHMENT_BYTES)
+          : null;
+      if (!edited) return "stale";
+      deps.auditLog?.record(tenant, {
+        at: Date.now(),
+        principalId,
+        action: "file.edit",
+        resource: edited.path,
+        scopeLabel: edited.createdInScope ?? edited.ownerScopeId,
+      });
+      return { file: { ...toFileItem(edited), editable: true }, etag: fileEtag(edited) };
     },
 
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {

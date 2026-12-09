@@ -81,6 +81,32 @@ dialog.file-viewer[open] {
 .file-viewer-notice[role="alert"] {
   color: var(--destructive);
 }
+.file-viewer-action {
+  height: 32px;
+  margin: 2px 0 2px 6px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: rgb(255 255 255 / 0.82);
+  font: inherit;
+  font-size: var(--font-13);
+  font-weight: 500;
+  cursor: pointer;
+}
+.file-viewer-action:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+.file-viewer-action.primary,
+.file-viewer-action.primary:hover:not(:disabled) {
+  background: #fff;
+  color: #111;
+}
+.file-viewer-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .file-viewer-wait {
   margin: 0;
   padding: 44px 32px;

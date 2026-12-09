@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
@@ -70,6 +71,7 @@ const app = {
       ? {
           name: "cut.pdf",
           mimetype: "application/pdf",
+          etag: '"cut"',
           sizeBytes: 1_000_000,
           stream: Readable.from(
             (async function* () {
@@ -181,6 +183,27 @@ test("file content is served only to a signed-in viewer who can see the file", a
   const missing = await fetch(`${base}/api/files/missing/content`, asAlice);
   assert.equal(missing.status, 404);
   assert.equal(((await missing.json()) as { error?: string }).error, "not_found");
+});
+
+test("a text file is saved in place only from the version that was opened", async (t) => {
+  const base = await frontDoor(t);
+  await put("notes", "alice", "notes.csv", "text/csv", "old");
+  const url = `${base}/api/files/${ids.notes}/content`;
+  const save = (who: string, text: string, etag: string) =>
+    fetch(`${url}?sha=${createHash("sha256").update(text).digest("hex")}`, {
+      method: "PUT",
+      headers: { cookie: browserSessionCookie(who), origin: browserSessionDeps.portalUrl, "if-match": etag },
+      body: text,
+    });
+  const opened = (await fetch(url, asAlice)).headers.get("etag")!;
+  assert.equal((await save("bob", "bob's", opened)).status, 404);
+  const saved = await save("alice", "\ufeffa,b\r\n", opened);
+  assert.equal(saved.status, 200);
+  assert.equal(((await saved.json()) as { file: { sizeBytes: number } }).file.sizeBytes, 8);
+  assert.equal((await save("alice", "late", opened)).status, 412);
+  const now = await fetch(url, asAlice);
+  assert.equal(now.headers.get("etag"), saved.headers.get("etag"));
+  assert.deepEqual([...Buffer.from(await now.arrayBuffer())], [...Buffer.from("\ufeffa,b\r\n")]);
 });
 
 test("playground content is same-origin frameable but isolated from network and parent origin", async (t) => {
