@@ -333,7 +333,7 @@ import { EPHEMERAL_SESSION_TTL_MS, LLM_CAPTURE_RETENTION_MS, type SessionStore }
 import { keychainCompanyChatGPTAuth, type CompanyChatGPTAuth } from "./model/company-chatgpt-auth.ts";
 import { keychainEnvCredential } from "./credentials/keychain-env-credential.ts";
 import { createAgent, agentConfigOptions, oneShot } from "./agent/agent-run.ts";
-import { withResolvedRuntime, resolveRuntimeChoice } from "./agent/runtime-choice.ts";
+import { withResolvedRuntime, resolveRuntimeChoice, readChatRuntimeSettings } from "./agent/runtime-choice.ts";
 import { selectableModelCatalog } from "./model/model-catalog.ts";
 import type { Agent, RuntimeChoice, SessionRoute } from "./agent/agent.ts";
 import { createSecurityScreenProxy, type SecurityScreener } from "./security/security-screener.ts";
@@ -1936,8 +1936,7 @@ export function buildApp(
       currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,
     settingModelId: async (scope) =>
-      (await resolveRuntimeChoice(configStore, runtimeOrgScope, scope, fallback, undefined, hydrateModelCatalog))
-        .modelId,
+      (await readChatRuntimeSettings(configStore, runtimeOrgScope, scope, fallback)).settingModelId,
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot
       ? {

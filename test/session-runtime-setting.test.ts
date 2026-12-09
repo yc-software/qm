@@ -24,3 +24,28 @@ test("a conversation keeps its own model until the setting it ran under changes"
   assert.equal(await turn(), "claude-opus-4-8");
   assert.equal(await turn(), "claude-opus-4-8");
 });
+
+test("a new persona conversation can use its model when the scope model is unavailable", async () => {
+  const built = buildApp(testConfig({}));
+  const personas = built.app.personas!;
+  const persona = await personas.create("alice", { name: "Ada", icon: { kind: "emoji", value: "📎" } });
+  assert.equal(persona.status, "ok");
+  const channel = "channel:C_ADA";
+  const setting = "gateway/unavailable/qa-model";
+  const access = await personas.setAccess("alice", persona.value.id, [
+    { scopeId: personalScope("alice"), role: "owner" },
+    { scopeId: channel, role: "read", pinned: true },
+  ]);
+  assert.equal(access.status, "ok");
+  await built.config.setRuntimeSelection(channel, { modelId: setting });
+  await built.config.setRuntimeSelection(`persona:${persona.value.id}`, { modelId: "claude-sonnet-4-6" });
+  const result = await built.app.turn({
+    surface: "test",
+    actor: { externalId: "alice" },
+    conversation: { kind: "channel", channelRef: "C_ADA", threadRef: "channel:C_ADA:t1" },
+    text: "hi",
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(result.runtime?.modelId, "claude-sonnet-4-6");
+  assert.equal(result.runtime?.settingModelId, setting);
+});

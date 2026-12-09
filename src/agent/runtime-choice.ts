@@ -67,6 +67,23 @@ function storedChoice(stored: RuntimeChoice): RuntimeChoice {
 
 type ResolvedRuntime = RuntimeChoice & { settingModelId?: string };
 
+export async function readChatRuntimeSettings(
+  config: ScopedConfigStore,
+  orgScopeId: ScopeId,
+  scope: ScopeId,
+  fallback: RuntimeChoice,
+) {
+  const [orgStored, scopedStored, orgLegacy, scopedLegacy] = await Promise.all([
+    config.getRuntimeSelectionDurable(orgScopeId),
+    scope === orgScopeId ? null : config.getRuntimeSelectionDurable(scope),
+    config.getBaseModelOwnDurable(orgScopeId),
+    scope === orgScopeId ? null : config.getBaseModelOwnDurable(scope),
+  ]);
+  const org = orgStored ? storedChoice(orgStored) : { modelId: orgLegacy ?? fallback.modelId };
+  const scoped = scopedStored ? storedChoice(scopedStored) : scopedLegacy ? { modelId: scopedLegacy } : undefined;
+  return { org, scoped, settingModelId: (scoped ?? org).modelId };
+}
+
 export async function resolveRuntimeChoice(
   config: ScopedConfigStore,
   orgScopeId: ScopeId,
@@ -79,11 +96,8 @@ export async function resolveRuntimeChoice(
 ): Promise<ResolvedRuntime> {
   const sessionRuntime = purpose ? undefined : conversation?.runtime;
   if (purpose === "infrequentCron") scope = orgScopeId;
-  const [orgStored, scopedStored, orgLegacy, scopedLegacy, purposeRuntime] = await Promise.all([
-    config.getRuntimeSelectionDurable(orgScopeId),
-    scope === orgScopeId ? null : config.getRuntimeSelectionDurable(scope),
-    config.getBaseModelOwnDurable(orgScopeId),
-    scope === orgScopeId ? null : config.getBaseModelOwnDurable(scope),
+  const [{ org: configuredOrg, scoped, settingModelId }, purposeRuntime] = await Promise.all([
+    readChatRuntimeSettings(config, orgScopeId, scope, fallback),
     purpose ? config.getPurposeRuntimeDurable(purpose) : undefined,
   ]);
   if (hydrateModelCatalog) {
@@ -91,8 +105,8 @@ export async function resolveRuntimeChoice(
       requested?.modelId,
       purposeRuntime?.modelId,
       sessionRuntime?.modelId,
-      scopedStored?.modelId,
-      orgStored?.modelId,
+      scoped?.modelId,
+      configuredOrg.modelId,
     ];
     if (candidates.some((modelId) => modelId && !resolveModel(modelId))) await hydrateModelCatalog();
   }
@@ -114,13 +128,9 @@ export async function resolveRuntimeChoice(
   }
   if (purpose === "cron")
     requested = { effortLevel: NON_INTERACTIVE_THINKING_LEVEL, fastMode: NON_INTERACTIVE_FAST_MODE, ...requested };
-  const configuredOrg: RuntimeChoice = orgStored ? storedChoice(orgStored) : { modelId: orgLegacy ?? fallback.modelId };
   const safeFallback = modelSupported(fallback.modelId) ? fallback : { modelId: defaultModel(fallback.modelId) };
   const org = modelSupported(configuredOrg.modelId) ? configuredOrg : safeFallback;
-  let setting: RuntimeChoice = org;
-  if (scopedStored) setting = storedChoice(scopedStored);
-  else if (scopedLegacy) setting = { modelId: scopedLegacy };
-  const settingModelId = modelSupported(setting.modelId) ? setting.modelId : org.modelId;
+  const setting = scoped ?? org;
   const settingSnapshot = !purpose && conversation ? { settingModelId } : {};
   const sessionModelId = sessionRuntime?.modelId;
   const sessionStored =
@@ -130,8 +140,7 @@ export async function resolveRuntimeChoice(
     !modelUnavailableReason(sessionModelId)
       ? { modelId: sessionModelId }
       : undefined;
-  const configuredId =
-    requested?.modelId ?? sessionStored?.modelId ?? scopedStored?.modelId ?? scopedLegacy ?? configuredOrg.modelId;
+  const configuredId = requested?.modelId ?? sessionStored?.modelId ?? settingModelId;
   const unavailableReason = modelUnavailableReason(configuredId);
   if (unavailableReason) throw new NonRetryableTurnError(`${configuredId}: ${unavailableReason}`);
   const inherited = sessionStored && requested?.modelId === undefined ? sessionStored : setting;
