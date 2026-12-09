@@ -2276,14 +2276,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           documentRoom.maxTokens -= loaded.tokens;
           return { ...loaded, unscreened };
         };
+        const linkedApproval =
+          typeof input.linkedWebContinuation === "object" ? input.linkedWebContinuation : undefined;
         const pausedTurnUserEntry =
-          input.approval && approvalRecord?.kind !== "input"
-            ? visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))
+          input.approval && (linkedApproval || approvalRecord?.kind !== "input")
+            ? visibleHistory.findLast(
+                (e) => isUserItem(e) && !isOverheard(e) && (!linkedApproval || e.turnId === linkedApproval.sourceRunId),
+              )
             : undefined;
-        const approvalReplay = !!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim();
+        const approvalReplay =
+          !!linkedApproval || (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
         const documentInputs = await ingestDocuments(
           [
-            ...turnDocumentMetas(history, partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry.seq : undefined)),
+            ...turnDocumentMetas(history, partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry?.seq : undefined)),
             ...inbound.metas,
           ],
           input.text,
