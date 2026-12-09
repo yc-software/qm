@@ -268,7 +268,7 @@ export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAge
 }
 
 export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps): string | undefined {
-  if (misconfiguration(deps)) return undefined;
+  if (misconfiguration(req, deps)) return undefined;
   if (hasPersonalToken(req)) return personalTokenClaims(req, deps.portalSession!.secret)?.tenant;
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
@@ -283,12 +283,13 @@ interface BrowserRefusal {
 
 type BrowserLaneDeps = Pick<ServerDeps, "portalSession" | "signingSecret" | "portalUrl">;
 
-function misconfiguration(deps: BrowserLaneDeps): string | null {
+function misconfiguration(req: IncomingMessage, deps: BrowserLaneDeps): string | null {
   const secret = deps.portalSession?.secret;
   if (!secret?.trim()) return "PORTAL_SESSION_SECRET is not set";
   if (!isStrongSigningSecret(secret))
     return `PORTAL_SESSION_SECRET is shorter than ${MIN_SIGNING_SECRET_LENGTH} characters`;
   if (secret.trim() === deps.signingSecret) return "PORTAL_SESSION_SECRET must differ from CORE_SIGNING_SECRET";
+  if (hasPersonalToken(req)) return null;
   if (!originOf(deps.portalUrl ?? ""))
     return `PUBLIC_WEB_URL is not an absolute URL (got ${JSON.stringify(deps.portalUrl ?? "")})`;
   if (!Number.isFinite(deps.portalSession?.maxAgeSeconds))
@@ -311,7 +312,7 @@ export async function browserIdentity(
   tenant: Tenant | undefined,
 ): Promise<PortalIdentity | BrowserRefusal> {
   const now = Date.now();
-  const problem = misconfiguration(deps);
+  const problem = misconfiguration(req, deps);
   if (problem) {
     reportFailure("browser_session.misconfigured", new Error(problem));
     return { status: 503, error: "unavailable", message: "browser sign-in is not configured on this server" };
