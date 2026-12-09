@@ -73,7 +73,14 @@ class EmojiCompletion extends AsyncDirective {
       this.listen();
     }
     if (this.token && value !== this.input.value) this.close();
-    else if (this.token && !this.token.mention && !this.token.complete && custom?.() !== this.searched) this.suggest();
+    else if (
+      this.token &&
+      !this.token.mention &&
+      !this.token.complete &&
+      custom?.() !== this.searched &&
+      this.current()
+    )
+      this.suggest();
     queueMicrotask(this.highlight.paint);
     return nothing;
   }
@@ -129,14 +136,18 @@ class EmojiCompletion extends AsyncDirective {
       }
       return;
     }
+    this.browsed = false;
     this.suggest();
   };
 
   private suggest() {
+    const held = this.browsed ? this.matches[this.active]?.label : undefined;
     this.searched = this.custom?.();
     this.matches = emojiMatches(this.token!.query, 8, this.searched).map(emojiRow);
-    this.active = 0;
-    this.browsed = false;
+    this.active = Math.max(
+      0,
+      this.matches.findIndex((row) => row.label === held),
+    );
     if (this.matches.length) this.draw();
   }
 
@@ -265,7 +276,7 @@ class EmojiCompletion extends AsyncDirective {
 function emojiRow(row: EmojiRow): Row {
   const label = `:${row.n}:`;
   return row.url
-    ? { lead: projectIconTpl({ kind: "image", url: row.url }, 22), label, insert: `${label} ` }
+    ? { lead: projectIconTpl({ kind: "image", url: row.url }, 20), label, insert: `${label} ` }
     : { lead: row.c, label, insert: row.c };
 }
 
