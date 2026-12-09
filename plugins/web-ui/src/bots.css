@@ -1576,7 +1576,7 @@ textarea.bot-inline-instructions:focus {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .route-bot {
+  .route-bot .bot-avatar {
     animation: none;
   }
   .new-bot-quick-chip {
