@@ -2,7 +2,11 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scopeId, type TurnRequest } from "../src/types.ts";
-import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApp, freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { conversationHeaderEvent } from "../src/core/orchestrator/prompt-blocks.ts";
 import { createCompaction } from "../src/core/orchestrator/compaction.ts";
@@ -1176,6 +1180,116 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
     (await noScreenerObs.sessions.screeningState(tenant, noScreenerRes.sessionId!, true)).screened,
     undefined,
   );
+
+  for (const mode of ["enforce", "observe"] as const) {
+    const routedPayloads: string[] = [];
+    const routedApp = buildApp(
+      testConfig({
+        dataDir: mkdtempSync(join(tmpdir(), `routed-${mode}-`)),
+        securityScreen: mode,
+        securityPosture: "auto",
+      }),
+      {
+        decisionBackend: {
+          async choose() {
+            return { "route-ada": { ada: 0.95, keep: 0.05 } };
+          },
+        },
+        securityScreener: {
+          provider: "spy",
+          async classify({ payload }) {
+            routedPayloads.push(payload);
+            const strict = payload.includes("bad_routed");
+            return {
+              verdict: strict ? { decision: "strict", reason: "routed injection" } : { decision: "auto" },
+              score: strict ? 0.99 : 0,
+              threshold: 0.5,
+            };
+          },
+        },
+      },
+    );
+    const created = await routedApp.app.personas!.create("UR0", { name: "Ada" });
+    assert.equal(created.status, "ok");
+    const ada = created.value;
+    await routedApp.app.personas!.setAccess("UR0", ada.id, [
+      { scopeId: scopeId("personal", "UR0"), role: "owner" },
+      { scopeId: scopeId("personal", "UR1"), role: "write" },
+    ]);
+    await routedApp.decisions!.saveProvider(tenant, { id: "gw", protocol: "chat-completions" }, { actorId: "UR0" });
+    await routedApp.decisions!.saveRule(
+      tenant,
+      {
+        id: "route-ada",
+        hook: "turn_start",
+        question: "route-ada",
+        options: {
+          keep: { description: "No", action: "keep" },
+          ada: { description: "Yes", action: "use_persona", persona: ada.id },
+        },
+        model: { provider: "gw", model: "example/decision-model" },
+        mode: "enforce",
+        onError: "keep",
+      },
+      { actorId: "UR0" },
+    );
+    const rCred = await routedApp.keychain!.save({
+      ownerId: "UR0",
+      service: `routed_${mode}`,
+      secret: "s",
+      envKey: "ROUTED_TOK",
+    });
+    await routedApp.keychain!.createGrant({
+      credentialId: rCred.id,
+      ownerId: "UR0",
+      audienceScopeId: scopeId("persona", ada.id),
+      mode: "standing",
+      purpose: "routed",
+    });
+    const runRouted = (threadRef: string) =>
+      routedApp.app.turn({
+        surface: "slack",
+        actor: audience[1]!,
+        conversation: { kind: "dm", threadRef, audience: [audience[1]!] },
+        text: "!sysprompt",
+      });
+    const r1 = await runRouted(`dm:routed:${mode}`);
+    assert.equal(r1.status, "ok");
+    assert.ok(routedPayloads.join().includes(`routed_${mode}`), `${mode} must screen routed persona credential`);
+    assert.match(
+      r1.reply ?? "",
+      new RegExp(`routed_${mode}`),
+      `${mode} must keep screened routed credential in manifest`,
+    );
+    assert.ok(
+      (await routedApp.sessions.screeningState(tenant, r1.sessionId!, false)).screened?.credentials?.some(
+        (c) => c.label === `routed_${mode}`,
+      ),
+    );
+    routedPayloads.length = 0;
+    const r2 = await runRouted(`dm:routed:${mode}`);
+    assert.equal(r2.status, "ok");
+    assert.ok(!routedPayloads.join().includes(`routed_${mode}`));
+    assert.match(r2.reply ?? "", new RegExp(`routed_${mode}`));
+
+    if (mode === "enforce") {
+      const badCred = await routedApp.keychain!.save({
+        ownerId: "UR0",
+        service: "bad_routed",
+        secret: "s",
+        envKey: "BAD_ROUTED_TOK",
+      });
+      await routedApp.keychain!.createGrant({
+        credentialId: badCred.id,
+        ownerId: "UR0",
+        audienceScopeId: scopeId("persona", ada.id),
+        mode: "standing",
+        purpose: "bad",
+      });
+      const held = await runRouted("dm:routed:enforce:bad");
+      assert.equal(held.status, "pending_approval");
+    }
+  }
 });
 
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {

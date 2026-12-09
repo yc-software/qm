@@ -513,7 +513,11 @@ export interface SessionStore {
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
-  deleteSession(sessionId: string): Promise<void>;
+  deleteSession(sessionId: string): Promise<boolean>;
+  deleteSessions(
+    sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
+  ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }>;
   markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;
   claimExpiredEphemeral(
@@ -567,7 +571,7 @@ export interface SessionStore {
 
   countSessions(): Promise<number>;
 
-  listByScope(scope: ScopeId): Promise<Session[]>;
+  listByScope(scope: ScopeId, opts?: { includeEphemeral?: boolean }): Promise<Session[]>;
 
   scopeHasSessions(scope: ScopeId): Promise<boolean>;
 

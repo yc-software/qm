@@ -40,11 +40,11 @@ The migration stops without changing application data if it finds any of these c
 - **A stored access list or scope record has an invalid shape.** Repair the named field on the previous release and retry. An explicit JSON `null` is not evidence that an audience has no members.
 - **Moving an asset would overwrite another row.** Reconcile entries at the reported destination, or duplicate active skill names or duplicate memory bindings within the Project, on the previous version. A pinned Bot keeps its own assets; the migration never chooses between two rows for the new Bot.
 
-## Clearing untracked environment deltas (0038)
+## Clearing untracked environment deltas (0039)
 
-Migration 0038 clears pre-upgrade replayable `items.body.environment` deltas that lack `environmentLabels` (including credential, roster, ask-resolution, and `Joined:`/`Left:` notes), resets their `prompt_snapshots` rows so the next turn re-emits and screens current labels cleanly, and backfills `environmentLabels` and `lastUserAt` onto the latest pre-upgrade `ContextCompaction` row per session. It scopes its `items` update exception to its own transaction via `SET LOCAL qm.migration_0038 = 'on'` rather than toggling table triggers, so concurrent `INSERT`s are not blocked.
+Migration 0039 clears pre-upgrade replayable `items.body.environment` deltas that lack `environmentLabels` (including credential, roster, ask-resolution, and `Joined:`/`Left:` notes), resets their `prompt_snapshots` rows so the next turn re-emits and screens current labels cleanly, and backfills `environmentLabels` and `lastUserAt` onto the latest pre-upgrade `ContextCompaction` row per session. It scopes its `items` update exception to its own transaction via `SET LOCAL qm.migration_0039 = 'on'` rather than toggling table triggers, so concurrent `INSERT`s are not blocked.
 
-Because the migration ledger records 0038 once, drain and stop previous-release writers before applying it so old instances do not write new untracked deltas or unbackfilled compactions after it finishes. If you roll back to a previous release and old writers create additional old-format rows, apply the idempotent SQL in `db/migrations/0038-clear-untracked-environment-deltas.sql` manually inside a transaction before returning to the new release.
+Because the migration ledger records 0039 once, drain and stop previous-release writers before applying it so old instances do not write new untracked deltas or unbackfilled compactions after it finishes. If you roll back to a previous release and old writers create additional old-format rows, apply the idempotent SQL in `db/migrations/0039-clear-untracked-environment-deltas.sql` manually inside a transaction before returning to the new release.
 
 ## Adding a change
 

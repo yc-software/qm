@@ -1,10 +1,10 @@
 SET LOCAL lock_timeout = '5s';
-SET LOCAL qm.migration_0038 = 'on';
+SET LOCAL qm.migration_0039 = 'on';
 
 DO $$
 BEGIN
-  IF current_setting('qm.migration_0038', true) IS DISTINCT FROM 'on' THEN
-    RAISE EXCEPTION 'migration 0038 must run inside a transaction';
+  IF current_setting('qm.migration_0039', true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'migration 0039 must run inside a transaction';
   END IF;
 END $$;
 
@@ -12,7 +12,7 @@ CREATE OR REPLACE FUNCTION public.forbid_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
    BEGIN
-     IF TG_TABLE_NAME = 'items' AND TG_OP = 'UPDATE' AND current_setting('qm.migration_0038', true) = 'on' THEN
+     IF TG_TABLE_NAME = 'items' AND TG_OP = 'UPDATE' AND current_setting('qm.migration_0039', true) = 'on' THEN
        RETURN NEW;
      END IF;
      RAISE EXCEPTION '% on % is forbidden', TG_OP, TG_TABLE_NAME USING ERRCODE = 'integrity_constraint_violation';

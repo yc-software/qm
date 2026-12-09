@@ -388,20 +388,7 @@ async function buildInboundScreen(turn: InboundScreenTurn) {
 }
 
 export async function screenInboundInput(turn: InboundScreenTurn) {
-  const {
-    deps,
-    input,
-    actor,
-    conversation,
-    resolution,
-    screenInbound,
-    replaysHeldInput,
-    enforceScreen,
-    classifyAs,
-    recordScreenRequest,
-    audit,
-    approvalGrantsFor,
-  } = turn;
+  const { deps, input, screenInbound, replaysHeldInput, enforceScreen, classifyAs, recordScreenRequest, audit } = turn;
   let flaggedScreenedInput:
     { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] } | undefined;
   let inputUnscreened = false;
@@ -414,7 +401,10 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
     if (deps.securityScreener || deps.agent.screenSecurity)
       void buildInboundScreen(turn)
         .then(async ({ screenPayloads, hasUnscreenableAttachment }) => {
-          if (!screenPayloads?.length) return;
+          if (!screenPayloads?.length) {
+            if (!hasUnscreenableAttachment && screenPayloads !== undefined) observedClean = true;
+            return;
+          }
           const verdict = await screenChunks(
             screenPayloads,
             classifyAs({ hook: "user_input", surface: input.surface, awaitObserve: true }),
@@ -467,24 +457,122 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
       }
     }
   }
-  if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
-    const existing = await deps.sessions.getByThread(conversation.threadRef);
-    const flagGrantKey = `security-screen:${input.surface ?? "unknown"}`;
-    for (const grant of await approvalGrantsFor(actor.id)) {
-      if (!resolution.approvalGrantModes[grant.scope]) continue;
-      if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-      if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
-      audit({
-        action: "security_posture.flag_allowed_by_grant",
-        resource: input.surface ?? "unknown",
-        status: "allowed",
-        detail: JSON.stringify({ scope: grant.scope, reason: flaggedScreenedInput.reason }),
-      });
-      flaggedScreenedInput = undefined;
-      break;
-    }
-  }
+  if (
+    flaggedScreenedInput &&
+    !flaggedScreenedInput.onceOnly &&
+    (await allowFlaggedByGrant(turn, flaggedScreenedInput.reason))
+  )
+    flaggedScreenedInput = undefined;
   return { flaggedScreenedInput, inputUnscreened, screenedClean, isObservedClean: () => observedClean };
+}
+
+async function allowFlaggedByGrant(
+  turn: Pick<
+    InboundScreenTurn,
+    "deps" | "input" | "actor" | "conversation" | "resolution" | "audit" | "approvalGrantsFor"
+  >,
+  reason: string,
+): Promise<boolean> {
+  const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
+  const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
+  for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
+    if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
+    if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
+    if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
+    turn.audit({
+      action: "security_posture.flag_allowed_by_grant",
+      resource: turn.input.surface ?? "unknown",
+      status: "allowed",
+      detail: JSON.stringify({ scope: grant.scope, reason }),
+    });
+    return true;
+  }
+  return false;
+}
+
+export async function screenExtraLabels(
+  turn: Pick<
+    InboundScreenTurn,
+    | "deps"
+    | "input"
+    | "actor"
+    | "conversation"
+    | "people"
+    | "resolution"
+    | "enforceScreen"
+    | "classifyAs"
+    | "recordScreenRequest"
+    | "audit"
+    | "approvalGrantsFor"
+  >,
+) {
+  const payloads = securityScreenChunks("conversation-metadata", JSON.stringify({ people: turn.people }));
+  let observedClean = false;
+  if (!turn.enforceScreen) {
+    if (payloads?.length && (turn.deps.securityScreener || turn.deps.agent.screenSecurity))
+      void screenChunks(
+        payloads,
+        turn.classifyAs({ hook: "user_input", surface: turn.input.surface, awaitObserve: true }),
+        { batch: 4 },
+      )
+        .then((verdict) => {
+          if (cleanVerdict(verdict)) observedClean = true;
+        })
+        .catch(swallowAs("orchestrator: observed routed persona screen", undefined));
+    return {
+      flagged: undefined,
+      screenedClean: false,
+      allowedByGrant: false,
+      unscreened: false,
+      isObservedClean: () => observedClean,
+    };
+  }
+  const canScreen = !!payloads?.length && (!!turn.deps.securityScreener || !!turn.deps.agent.screenSecurity);
+  let verdict = payloads ? undefined : oversizeVerdict();
+  if (canScreen && payloads)
+    verdict = await screenChunks(
+      payloads,
+      turn.classifyAs({ hook: "user_input", surface: turn.input.surface }, turn.recordScreenRequest),
+      { batch: 4 },
+    );
+  if (verdict?.decision === "strict") {
+    const sources = ["conversation-metadata"];
+    const reason = verdict.reason ?? "strict security screen verdict";
+    const onceOnly = verdict.unscreened === true;
+    turn.audit(flaggedAudit(turn.input.surface ?? "unknown", "pending_approval", reason, sources));
+    if (!onceOnly && (await allowFlaggedByGrant(turn, reason)))
+      return {
+        flagged: undefined,
+        screenedClean: false,
+        allowedByGrant: true,
+        unscreened: false,
+        isObservedClean: () => false,
+      };
+    return {
+      flagged: { reason, sources, onceOnly },
+      screenedClean: false,
+      allowedByGrant: false,
+      unscreened: false,
+      isObservedClean: () => false,
+    };
+  }
+  const clean = cleanVerdict(verdict);
+  if (!clean)
+    turn.audit({
+      action: "security_posture.input_failed_open",
+      resource: turn.input.surface ?? "unknown",
+      status: "allowed",
+      detail: JSON.stringify({
+        cause: !turn.deps.securityScreener && !turn.deps.agent.screenSecurity ? "no-screener" : UNSCREENED_REASON,
+      }),
+    });
+  return {
+    flagged: undefined,
+    screenedClean: clean,
+    allowedByGrant: false,
+    unscreened: !clean,
+    isObservedClean: () => false,
+  };
 }
 
 export const countSkills = (listed: { skills: readonly unknown[] }) => ({ "qm.skills": listed.skills.length });

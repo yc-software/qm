@@ -2497,7 +2497,6 @@ export function buildApp(
     turnStream,
     runStreamEvents,
     runActivity,
-    promptSnapshots,
     signals: runSignals,
     modelCredentials,
     userModelCredentials,

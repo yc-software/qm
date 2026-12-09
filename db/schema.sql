@@ -5749,4 +5749,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-clear-untracked-environment-deltas', 'f403135fe61e493994ded63efa1f0157f164a600bbe0bc0d25d7549cb22d9cdd');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-purge-orphaned-session-runs', 'd75a6f20ee81b0e2c102e986eb7e59d6a54bc1ac3978d352a16df36e4234d156');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-untracked-environment-deltas', '5ce134efc66574dd5f10444bf104db7166585904608eae4835c32a7dfdddfa52');

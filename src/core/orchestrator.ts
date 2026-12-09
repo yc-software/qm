@@ -280,6 +280,7 @@ import {
   createInboundFileScreen,
   createSkillScreen,
   createToolResultScreen,
+  screenExtraLabels,
   screenInboundInput,
   screenedFields,
   type SecurityScreenContext,
@@ -906,24 +907,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
-      const retainedSpeakers = [
-        ...screeningState.speakers,
-        ...shownPeople,
-        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
-        ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
-      ];
-      const screenedLabelsFor = (clean: boolean) =>
-        nextScreenedLabels(
-          screeningState.screened,
-          { speakers: retainedSpeakers, credentials: allCredentialLabels },
-          clean ? { speakers: shownPeople, credentials: unscreenedCredentials } : { speakers: [], credentials: [] },
-        );
-      const screenedLabels = screenedLabelsFor(screenedClean);
       const sessionMode = {
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
       };
-      if (flaggedScreenedInput) {
+      const holdScreenedInput = async (
+        flagged: { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] },
+        heldNames: readonly string[],
+      ): Promise<TurnResult> => {
         let type: SessionType = "channel";
         if (conversation.kind === "dm") type = "dm";
         else if (conversation.kind === "group") type = "group";
@@ -940,7 +931,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           await deps.sessions.addParticipant(session.id, actor.id);
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
-        const heldReason = `${flaggedScreenedInput.reason}; flagged sources: ${flaggedScreenedInput.sources.join(", ") || "message"}`;
+        const heldReason = `${flagged.reason}; flagged sources: ${flagged.sources.join(", ") || "message"}`;
         try {
           return await withManagedRosterVersion(async (): Promise<TurnResult> => {
             await reconcileSessionParticipants(session.id);
@@ -954,12 +945,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               command: "security-screen",
               summary: "Let through a message held by the security screen",
               reason: heldReason,
-              ...(people.length ? { people } : {}),
+              ...(heldNames.length ? { people: [...heldNames] } : {}),
               blocksInput: true,
               kind: "input",
-              classifiedAttachments: flaggedScreenedInput.classifiedAttachments,
+              classifiedAttachments: flagged.classifiedAttachments,
               approvalKey: `security-screen:${input.surface ?? "unknown"}`,
-              ...(flaggedScreenedInput.onceOnly ? { grantModes: { session: false, always: false } } : {}),
+              ...(flagged.onceOnly ? { grantModes: { session: false, always: false } } : {}),
             });
             return { status: "pending_approval", sessionId: session.id, pendingApprovals: [approval] };
           });
@@ -967,7 +958,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           if (err instanceof ProjectRosterChanged) return rosterChanged(session.id);
           throw err;
         }
-      }
+      };
+      if (flaggedScreenedInput) return await holdScreenedInput(flaggedScreenedInput, people);
       const notebookOnly =
         input.memoryNotebookOnly === true ||
         delegatedSession?.spawnMeta?.memoryNotebookOnly === true ||
@@ -1062,6 +1054,108 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution.personaScopeId = persona.scope;
       }
       const scopeKeychainGrants = () => credentialGrants(persona?.scope);
+      const boundPersonaScope = boundPersona && typeof boundPersona === "object" ? boundPersona.scope : undefined;
+      let effectiveKeychainNames = keychainNames;
+      let screenedCurrentCredentials = currentCredentialLabels;
+      let effectiveAllCredentials = allCredentialLabels;
+      let effectiveShownPeople = shownPeople;
+      let effectiveUnscreenedCredentials = unscreenedCredentials;
+      let effectiveInputUnscreened = inputUnscreened;
+      let effectiveScreenedClean = screenedClean;
+      let effectiveObservedClean = isObservedClean;
+      if (persona?.scope && persona.scope !== boundPersonaScope && !strictReadOnly && !external) {
+        const routedGrants = await scopeKeychainGrants();
+        const routedCreds = keychainCredentialLabels(routedGrants);
+        const routedOwners = keychainOwners(keychainView, routedGrants, []);
+        effectiveKeychainNames = [
+          ...keychainNames,
+          ...routedOwners.filter((o) => !keychainNames.some((k) => personKey(k.id) === personKey(o.id))),
+        ];
+        effectiveAllCredentials = mergeCredentialLabels(allCredentialLabels, routedCreds);
+        const boundIds = new Set(currentCredentialLabels.map((c) => c.id));
+        const newRoutedCreds = routedCreds.filter((c) => !boundIds.has(c.id));
+        const extraUnscreened = unscreenedCredentialLabels(
+          newRoutedCreds.filter((c) => !samePerson(c.ownerId, actor.id)),
+          screeningState.screened,
+        );
+        const shownIds = new Set(shownPeople.map((p) => personKey(p.id)));
+        const extraOwners = peopleToScreen(
+          actor.id,
+          undefined,
+          undefined,
+          routedOwners,
+          [],
+          screeningState.screened,
+        ).filter((p) => !shownIds.has(personKey(p.id)));
+        const extraPeople = [
+          ...new Set([...extraOwners.map((p) => p.name), ...extraUnscreened.map((c) => c.label)]),
+        ].sort();
+        if (
+          !extraPeople.length ||
+          securityPolicy.screening === "off" ||
+          (replaysHeldInput && extraPeople.every((n) => heldPeople.has(n)))
+        ) {
+          screenedCurrentCredentials = mergeCredentialLabels(currentCredentialLabels, newRoutedCreds);
+        } else if (input.approval?.approved !== false) {
+          const extra = await screenExtraLabels({
+            deps,
+            input,
+            actor,
+            conversation,
+            people: extraPeople,
+            resolution,
+            enforceScreen,
+            classifyAs,
+            recordScreenRequest,
+            audit,
+            approvalGrantsFor,
+          });
+          if (extra.flagged)
+            return await holdScreenedInput(extra.flagged, [...new Set([...people, ...extraPeople])].sort());
+          if (enforceScreen) {
+            if (extra.screenedClean || extra.allowedByGrant) {
+              screenedCurrentCredentials = mergeCredentialLabels(currentCredentialLabels, newRoutedCreds);
+              if (extra.screenedClean) {
+                effectiveShownPeople = [...shownPeople, ...extraOwners];
+                effectiveUnscreenedCredentials = [...unscreenedCredentials, ...extraUnscreened];
+                if (
+                  !effectiveScreenedClean &&
+                  !shownPeople.length &&
+                  !unscreenedCredentials.length &&
+                  !effectiveInputUnscreened
+                )
+                  effectiveScreenedClean = true;
+              }
+            } else {
+              effectiveInputUnscreened = true;
+              const unscreenedIds = new Set(extraUnscreened.map((c) => c.id));
+              screenedCurrentCredentials = mergeCredentialLabels(
+                currentCredentialLabels,
+                newRoutedCreds.filter((c) => !unscreenedIds.has(c.id)),
+              );
+            }
+          } else {
+            effectiveShownPeople = [...shownPeople, ...extraOwners];
+            effectiveUnscreenedCredentials = [...unscreenedCredentials, ...extraUnscreened];
+            effectiveObservedClean = () => isObservedClean() && extra.isObservedClean();
+          }
+        }
+      }
+      const retainedSpeakers = [
+        ...screeningState.speakers,
+        ...effectiveShownPeople,
+        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
+        ...effectiveKeychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
+      ];
+      const screenedLabelsFor = (clean: boolean) =>
+        nextScreenedLabels(
+          screeningState.screened,
+          { speakers: retainedSpeakers, credentials: effectiveAllCredentials },
+          clean
+            ? { speakers: effectiveShownPeople, credentials: effectiveUnscreenedCredentials }
+            : { speakers: [], credentials: [] },
+        );
+      const screenedLabels = screenedLabelsFor(effectiveScreenedClean);
 
       const context = await resolveTurnContext({
         tenant,
@@ -1737,11 +1831,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeKeychainGrants,
           rosterMembers,
           keychain: keychainView,
-          keychainNames,
+          keychainNames: effectiveKeychainNames,
           ...(enforceScreen
             ? {
                 screenedCredentials: new Map(
-                  currentCredentialLabels
+                  screenedCurrentCredentials
                     .filter((c) => !samePerson(c.ownerId, actor.id))
                     .map((c) => [c.id, { service: c.service, label: c.label }]),
                 ),
@@ -2336,7 +2430,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               input.text,
             );
         const unscreenedNote =
-          inputUnscreened || inboundUnscreened || documentInputs.unscreened ? unscreenedNotice("inbound content") : "";
+          effectiveInputUnscreened || inboundUnscreened || documentInputs.unscreened
+            ? unscreenedNotice("inbound content")
+            : "";
         const screenSwarmMessage = async (text: string): Promise<string | null> => {
           const screen = await orchestrator.screenSecuritySteer({
             tenant,
@@ -2694,7 +2790,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               })
             : undefined;
           let recordedRecall = false;
-          let recordedCleanLabels = screenedClean;
+          let recordedCleanLabels = effectiveScreenedClean;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
             const stamped = (entry: NewItem): NewItem => {
@@ -2702,7 +2798,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
-              if (isAgentReply(entry) && !recordedCleanLabels && isObservedClean()) {
+              if (isAgentReply(entry) && !recordedCleanLabels && effectiveObservedClean()) {
                 const observedLabels = screenedLabelsFor(true);
                 if (observedLabels) {
                   body.screenedLabels = observedLabels;
@@ -2727,7 +2823,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (!recordedRecall && !steered && !overheard) {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
-                const cleanNow = screenedClean || isObservedClean();
+                const cleanNow = effectiveScreenedClean || effectiveObservedClean();
                 const labelsToStore = cleanNow ? screenedLabelsFor(true) : screenedLabels;
                 if (cleanNow) recordedCleanLabels = true;
                 if (labelsToStore) body.screenedLabels = labelsToStore;
