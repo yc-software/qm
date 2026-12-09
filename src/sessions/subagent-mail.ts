@@ -11,8 +11,9 @@ import type { SessionStore } from "./session-store.ts";
 import { armedWatches, finalWakeMonitorId, type MonitorStore } from "../monitors/monitor-store.ts";
 import type { BotReplyMeta, SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import { swallowAs } from "../util/errors.ts";
-import { claimThenBind } from "../tenants/claim.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
+import { claimThenBind, inTenant } from "../tenants/claim.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { type Item, proseText } from "./items.ts";
 import {
   ANCESTOR_STOP,
@@ -90,6 +91,7 @@ export interface SubagentMailDeps {
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   verifyBotReply?: (parent: Session, reply: BotReplyMeta, prepared: OrchestratorInput) => Promise<string | null>;
+  onBotReplyFailed?: (tenant: Tenant, parent: Session, message: SessionMessage, reason: string) => Promise<void>;
 }
 
 type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
@@ -394,6 +396,7 @@ type UnreadMailDeps = ParentMailDeps & {
   signals: Pick<RunSignalStore, "pending">;
   advisoryLock: AdvisoryLock;
   verifyBotReply?: SubagentMailDeps["verifyBotReply"];
+  onBotReplyFailed?: SubagentMailDeps["onBotReplyFailed"];
 };
 
 export async function wakeForUnreadMail(
@@ -401,17 +404,21 @@ export async function wakeForUnreadMail(
   run: Run,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
   if (run.result?.stopped && !sparesDescendants(run.result.stopScope)) return undefined;
-  const parent = await deps.sessions.getByThread(run.sessionId);
-  return parent ? wakeParentForMail(deps, parent) : undefined;
+  return inTenant(run.tenantId, async (tenant) => {
+    const parent = await deps.sessions.getByThread(run.sessionId);
+    return parent ? wakeParentForMail(deps, parent, tenant) : undefined;
+  });
 }
 
 export async function sweepUnreadMailWakes(deps: UnreadMailDeps): Promise<void> {
-  await claimThenBind(deps.mailbox.claimWakeTenants, async () => {
+  await claimThenBind(deps.mailbox.claimWakeTenants, async (_id, tenant) => {
     for (let page = await deps.mailbox.awaitingWake(); page.length;) {
       for (const recipientId of new Set(page.map((message) => message.recipientId))) {
         const parent = await deps.sessions.get(recipientId);
         if (parent && !(await deps.runs.inFlightForThread(parent.threadRef)).length)
-          await wakeParentForMail(deps, parent).catch(swallowAs("sessions: recover unread mail wake", undefined));
+          await wakeParentForMail(deps, parent, tenant).catch(
+            swallowAs("sessions: recover unread mail wake", undefined),
+          );
       }
       page = await deps.mailbox.awaitingWake(page.at(-1)?.id);
     }
@@ -421,6 +428,7 @@ export async function sweepUnreadMailWakes(deps: UnreadMailDeps): Promise<void> 
 async function wakeParentForMail(
   deps: UnreadMailDeps,
   parent: Session,
+  tenant: Tenant,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
   if (!deps.runs.get) return undefined;
   const runs = { get: deps.runs.get };
@@ -461,9 +469,23 @@ async function wakeParentForMail(
                 rejected = await deps.verifyBotReply(parent, message.botReply, turn.prepared);
               } catch (error) {
                 swallowAs("sessions: verify bot reply", undefined)(error);
-                return "busy";
+                const attempts = await deps.mailbox.recordVerifyAttempt(parent.id, message.id);
+                if (attempts < Math.max(1, deps.maxAttempts)) return "busy";
+                await deps
+                  .onBotReplyFailed?.(
+                    tenant,
+                    parent,
+                    message,
+                    `Reply verification failed after ${attempts} attempts: ${errMessage(error)}`,
+                  )
+                  .catch(swallowAs("sessions: handle failed bot reply", undefined));
+                await deps.mailbox.acknowledge(parent.id, [message.id]);
+                return "settled";
               }
               if (rejected) {
+                await deps
+                  .onBotReplyFailed?.(tenant, parent, message, rejected)
+                  .catch(swallowAs("sessions: handle rejected bot reply", undefined));
                 await deps.mailbox.acknowledge(parent.id, [message.id]);
                 return "settled";
               }

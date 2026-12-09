@@ -4,6 +4,7 @@ import test from "node:test";
 import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import {
+  builtInSteerRule,
   createSteering,
   parseGuardrails,
   steeringCheckpoints,
@@ -97,7 +98,7 @@ test("later checkpoints ask whether the work changed and only offer guardrails n
   assert.match(keep.calls[0]!.state, new RegExp(`- ${rules[0]!.id} `));
 
   const change = harness("enforce", (key): Record<string, number> =>
-    key === "steer-guardrails" ? { same: 0.1, changed: 0.9 } : { yes: 0.7, no: 0.3 },
+    key === "steer-guardrails" ? { same: 0.1, changed: 0.9 } : { yes: 0.95, no: 0.05 },
   );
   const note = await (await change.start())!([...shown, user("now let people upload files")]);
   assert.deepEqual(
@@ -124,13 +125,20 @@ test("guardrails the agent already read in the skill are named, not repeated", a
   assert.ok(note!.text.endsWith(`\n${rules[0]!.id} (${rules[0]!.severity}) ${rules[0]!.title}`));
 });
 
-test("observe mode records a choice without showing the agent anything", async () => {
-  const h = harness("observe", yesFor([rules[0]!.id]));
-  assert.deepEqual(await (await h.start())!([user("add an export endpoint")]), {
-    text: "",
-    guides: ["guardrails chosen"],
-  });
-  assert.equal(h.events.find((e) => e.action === "steering.select")?.status, "observed");
+test("without a saved steer rule the built-in rule steers on the deployment's classifier and shows the guardrails", async () => {
+  const models: string[] = [];
+  const backend: DecisionBackend = {
+    async choose({ questions, model }) {
+      models.push(`${model.provider}/${model.model}`);
+      return Object.fromEntries(Object.keys(questions).map((k) => [k, { yes: 0.9, no: 0.1 }]));
+    },
+  };
+  const audit = { record: () => {} } as unknown as AuditLog;
+  const steering = createSteering({ rules: async () => [] }, backend, audit, () => builtInSteerRule("utility"));
+  const steer = await steering({ tenant, scopeLabel: personalScope("u1") }, async () => rules);
+  const note = await steer!([user("add an export endpoint")]);
+  assert.equal(note?.guides.length, rules.length + 1);
+  assert.deepEqual(models, ["steer-gateway/utility"]);
 });
 
 test("a failed classifier shows nothing, leaves its error in the audit log, and is not retried until the work changes", async () => {
@@ -149,7 +157,7 @@ test("a failed classifier shows nothing, leaves its error in the audit log, and 
   assert.match(JSON.parse(events[0]!.detail!).failed[0], /classifier HTTP 503/);
 });
 
-test("a tool result waits for guardrails being chosen, but not for a check that keeps", async () => {
+test("a tool result waits a bounded time for guardrails being chosen, never for a check that keeps", async () => {
   const note = { text: "[guardrails]", guides: ["guardrails chosen"] };
   let release!: () => void;
   const choosing: Steer = async (_messages, selecting) => {
@@ -162,6 +170,14 @@ test("a tool result waits for guardrails being chosen, but not for a check that 
   const taken = chosen.take();
   release();
   assert.deepEqual(await taken, note);
+
+  const slow = steeringCheckpoints(choosing, () => [], 10);
+  slow.start();
+  assert.equal(await slow.take(), undefined);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await slow.take(), note);
+
   const asking = steeringCheckpoints(
     () => new Promise(() => {}),
     () => [],

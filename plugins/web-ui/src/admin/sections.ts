@@ -71,7 +71,7 @@ export function settingsRoute(base: string) {
   return { view, params, session, pathScope: history && kind === "scopes" ? decode(id) : null };
 }
 
-interface AdminResponse<T = any> {
+export interface AdminResponse<T = any> {
   ok: boolean;
   status: number;
   data: T;

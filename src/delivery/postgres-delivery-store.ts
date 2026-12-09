@@ -52,6 +52,12 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     return rows[0] ? rowToDelivery(rows[0]) : null;
   }
 
+  async function listByKeys(idempotencyKeys: string[]): Promise<Delivery[]> {
+    if (!idempotencyKeys.length) return [];
+    const rows = await q("SELECT * FROM deliveries WHERE idempotency_key = ANY($1::text[])", [idempotencyKeys]);
+    return rows.map(rowToDelivery);
+  }
+
   async function expireOveraged(): Promise<void> {
     const rows = await q(
       `UPDATE deliveries
@@ -257,12 +263,9 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     get,
     async existingKeys(idempotencyKeys) {
-      if (!idempotencyKeys.length) return new Set();
-      const rows = await q("SELECT idempotency_key FROM deliveries WHERE idempotency_key = ANY($1::text[])", [
-        idempotencyKeys,
-      ]);
-      return new Set(rows.map((r) => r.idempotency_key as string));
+      return new Set((await listByKeys(idempotencyKeys)).map((d) => d.idempotencyKey));
     },
+    listByKeys,
     async recordRecipientThread(id, recipientThreadRef, at) {
       await query(
         `UPDATE deliveries
@@ -286,15 +289,23 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       return rows.map(rowToDelivery).reverse();
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
+      const key = opts?.idempotencyKey;
       const rows = await q(
-        `SELECT * FROM deliveries
-          WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
-          ORDER BY created_at DESC, seq DESC
-          LIMIT $3`,
-        [sourceSessionId, sourceThreadRef, limit],
+        key
+          ? `SELECT * FROM deliveries
+              WHERE (provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2)
+                AND (starts_with(idempotency_key, $3) OR idempotency_key = $4)
+              ORDER BY created_at ASC, seq ASC`
+          : `SELECT * FROM deliveries
+              WHERE provenance->>'sourceSessionId' = $1 OR provenance->>'sourceThreadRef' = $2
+              ORDER BY created_at DESC, seq DESC
+              LIMIT $3`,
+        key
+          ? [sourceSessionId, sourceThreadRef, key.prefix, key.exact ?? ""]
+          : [sourceSessionId, sourceThreadRef, Math.max(1, opts?.limit ?? 20)],
       );
-      return rows.map(rowToDelivery).reverse();
+      const result = rows.map(rowToDelivery);
+      return key ? result : result.reverse();
     },
     onEnqueue(listener) {
       return enqueueListeners.add(listener);

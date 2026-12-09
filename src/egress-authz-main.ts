@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isIP } from "node:net";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { EGRESS_PROXY_AUD, verifyCapabilityToken, type CapabilityClaims } from "./auth/capability-token.ts";
+import { verificationKeys } from "./auth/signed-token.ts";
 import {
   DENY_ALL_EGRESS,
   egressDecision,
@@ -55,7 +56,7 @@ export function hostFromAuthority(authority: string): string | null {
 export type { EgressAuditRecorder };
 
 export interface EgressAuthzDeps {
-  capabilitySecret?: string;
+  capabilitySecret?: string | string[];
   audit: EgressAuditRecorder;
   tokenless?: "open" | "deny";
   now?: () => number;
@@ -235,7 +236,7 @@ export function tenantRecorder(sink: EgressAuditSink): EgressAuditRecorder {
 
 function main(): void {
   const port = numEnv(process.env.AUTHZ_PORT) ?? 48081;
-  const capabilitySecret = process.env.CAPABILITY_SECRET;
+  const capabilitySecret = verificationKeys(process.env.CAPABILITY_SECRET, process.env.CAPABILITY_SECRET_PREVIOUS);
   const databaseUrl = process.env.DATABASE_URL;
   const coreApiUrl = process.env.CORE_API_URL;
   const relaySecret = process.env.CORE_SIGNING_SECRET;

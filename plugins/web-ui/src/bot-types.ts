@@ -36,7 +36,8 @@ export interface PersonaAccessInput {
 export interface PersonaGrant extends PersonaAccessInput {
   grantedBy?: string;
   grantedAt?: number | string;
-  personasEnabled: boolean;
+  label?: string;
+  pinned?: boolean;
 }
 
 export interface PersonaDetail extends PersonaView {

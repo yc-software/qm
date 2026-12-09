@@ -33,8 +33,20 @@ export async function requireScopedResource<T>(
 
 export const FILES_PAGE_SIZE = 200;
 
-export async function personNamer(app: App, deps: ServerDeps): Promise<(principalId: string) => string | undefined> {
-  const [members] = await Promise.all([app.directoryMembers(), deps.identity.refresh()]);
+export const namer = (nameOf: (principalId: string) => string | undefined) => (principalId: string | undefined) => {
+  const name = principalId ? nameOf(principalId) : undefined;
+  return name && name !== principalId ? name : undefined;
+};
+
+export async function personNamer(
+  app: App,
+  deps: ServerDeps,
+  only?: readonly string[],
+): Promise<(principalId: string) => string | undefined> {
+  const [members] = await Promise.all([
+    only ? app.directoryMembersFor(only).then((found) => [...found.values()]) : app.directoryMembers(),
+    deps.identity.refresh(),
+  ]);
   const byId = new Map(members.map((m) => [foldPrincipalId(m.principalId), m.displayName?.trim() || m.principalId]));
   return (principalId) => {
     const ids = [principalId, ...personIds(principalId)];

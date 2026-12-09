@@ -310,9 +310,6 @@ a.chat-row-open {
 .recent-project:not(:has(.session-row)) + .recent-project:not(:has(.session-row)) > .recent-project-head {
   margin-top: 2px;
 }
-.recent-project-head.renaming {
-  padding: 0;
-}
 .recent-project-toggle {
   display: flex;
   flex: 1;

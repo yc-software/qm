@@ -8,7 +8,7 @@ import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
 import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
 import { samePerson } from "../directory/person.ts";
-import type { ProjectIcon } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import {
   createDeployGitStore,
   type DeployGitBlobRef,
@@ -90,7 +90,7 @@ export interface PublishedApp {
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
   displayName?: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   currentVersion: number;
   status: AppStatus;
   endpoint: DeployEndpoint | null;
@@ -173,7 +173,7 @@ export interface DeployStore {
   setName(id: string, name: string): Promise<void>;
   setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
-  setIcon(id: string, icon: ProjectIcon | undefined): Promise<void>;
+  setIcon(id: string, icon: Icon | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
   setThumbnail(id: string, html: string, at: number): Promise<void>;

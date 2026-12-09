@@ -13,6 +13,9 @@ import { runApprovedToolCall, type BridgedTool } from "../src/agent/turn-support
 import type { Agent, AgentTurnInput, AgentTurnResult } from "../src/agent/agent.ts";
 import type { PersonaResult } from "../src/personas/persona-service.ts";
 import { approvalMessage } from "../src/slack/approval-cards.ts";
+import { orgId } from "../src/config.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { CROSS_OWNER_BOT_ASK_TTL_MS } from "../src/sessions/session-mailbox.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
@@ -102,7 +105,7 @@ function scriptedAgent(
   };
 }
 
-test("bots tool gates on personas flag, delivers 0-click shared-access round-trips, and enforces A1 approval + C1 delivery", async () => {
+test("bots tool attaches when askable or pending, delivers 0-click shared-access round-trips, and enforces A1 approval + C1 delivery", async () => {
   const dbUrl = testMigratedDatabaseUrl();
   let handler: ScriptFn = async () => "ok";
   const wakes: Array<{ input: string; actorId?: string; sessionId?: string; runId?: string }> = [];
@@ -134,7 +137,6 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
   assert.equal(offTurn.status, "ok", JSON.stringify(offTurn));
   assert.equal(sawBots, false);
 
-  for (const u of [ALICE, BOB, CAROL, DAN]) await built.featureFlags.setEnabled("personas", ps(u), true, "admin");
   const qa = ok(await personas.create(ALICE, { name: "QA Bot", description: "Checks CI status" }));
   const fin = ok(
     await personas.create(BOB, { name: "Finance Bot", description: "Q4 runway", instructions: "Secret." }),
@@ -160,7 +162,7 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     assert.match(missNone.text, /No askable bot matched/);
     const noPin = await call("bots", { action: "ask", bot: "QA Bot", question: "ready?" });
     assert.equal(noPin.isError, true);
-    assert.match(noPin.text, /doesn't have a pinned chat yet/);
+    assert.match(noPin.text, /doesn't have an owner-only pinned chat yet.*pin it on its bot page/);
     return "checked";
   };
   await app.turn({
@@ -780,6 +782,29 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     text: "check mail after toctou",
   });
   assert.doesNotMatch(afterToctouMail, /TOCTOU_SECRET_REPLY/);
+  const toctouNotify = (await built.deliveries.pending("principal")).filter((d) =>
+    d.idempotencyKey?.startsWith(`bot-reply-failed:reply-${toctouAskId}:`),
+  );
+  assert.deepEqual(
+    toctouNotify.map((d) => d.destination.target),
+    [BOB],
+  );
+  assert.match(toctouNotify[0]!.text, /audience grew.*reopened/);
+  let reopenedList = "";
+  handler = async ({ call }) => {
+    reopenedList = (await call("bots", { action: "list" })).text;
+    const declined = await call("bots", { action: "decline", askId: toctouAskId });
+    assert.equal(declined.isError, false, declined.text);
+    return "reopened checked";
+  };
+  await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "fin-pin"),
+    personaId: fin.id,
+    text: "check reopened",
+  });
+  assert.match(reopenedList, new RegExp(toctouAskId));
 
   const teamBot = ok(
     await personas.create(BOB, {
@@ -838,11 +863,11 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     conversation: dm(ALICE, "main"),
     text: "ask board",
   });
-  assert.match(sharedPinRefused, /doesn't have a pinned chat yet/);
+  assert.match(sharedPinRefused, /doesn't have an owner-only pinned chat yet.*pin it on its bot page/);
 
-  let mixedListText = "";
-  handler = async ({ call }) => {
-    mixedListText = (await call("bots", { action: "list" })).text;
+  let mixedSawBots = true;
+  handler = async ({ toolNames }) => {
+    mixedSawBots = toolNames.includes("bots");
     return "listed";
   };
   await app.turn({
@@ -852,8 +877,104 @@ test("bots tool gates on personas flag, delivers 0-click shared-access round-tri
     conversation: salesConv,
     text: "list in mixed",
   });
-  assert.doesNotMatch(mixedListText, /Finance Bot/);
-  assert.doesNotMatch(mixedListText, /QA Bot/);
+  assert.equal(mixedSawBots, false);
+
+  const orgBot = ok(
+    await personas.create(BOB, {
+      name: "Org Bot",
+      description: "Org owned",
+      access: [
+        { scopeId: scopeId("org", orgId()), role: "owner" },
+        { scopeId: ps(ALICE), role: "ask" },
+      ],
+    }),
+  );
+  handler = async () => "seed org";
+  await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "org-pin"),
+    personaId: orgBot.id,
+    text: "seed org",
+  });
+  const orgPinSess = (await built.sessions.getByThread(dmRef(BOB, "org-pin")))!;
+  await built.sessions.pinSession(tenant, scopeId("persona", orgBot.id), orgPinSess.id, BOB);
+  const aliceMainSess = (await built.sessions.getByThread(dmRef(ALICE, "main")))!;
+  await built.sessions.updateTitle(aliceMainSess.id, "Confidential Layoff Plan");
+  let privateDmAskId = "";
+  handler = async ({ call }) => {
+    const r = await call("bots", { action: "ask", bot: orgBot.id, question: "Org budget?" });
+    assert.equal(r.isError, false, r.text);
+    privateDmAskId = /askId: (ask-[a-f0-9]+)/.exec(r.text)?.[1] ?? "";
+    return "asked org";
+  };
+  await app.turn({
+    surface: "web",
+    actor: { externalId: ALICE, displayName: "Alice" },
+    conversation: dm(ALICE, "main"),
+    text: "ask org bot",
+  });
+  assert.ok(privateDmAskId);
+  const orgNotify = (await built.deliveries.pending("principal")).filter((d) =>
+    d.idempotencyKey?.startsWith(`bot-ask-notify:${privateDmAskId}:`),
+  );
+  assert.deepEqual(
+    orgNotify.map((d) => d.destination.target),
+    [BOB],
+  );
+  assert.doesNotMatch(orgNotify[0]!.text, /Confidential Layoff Plan/);
+  assert.match(orgNotify[0]!.text, /from private chat/);
+
+  let orgListText = "";
+  handler = async ({ call }) => {
+    orgListText = (await call("bots", { action: "list" })).text;
+    await call("bots", { action: "reply", askId: privateDmAskId, text: "Org reply." });
+    return "org draft";
+  };
+  const orgDraft = await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "org-pin"),
+    personaId: orgBot.id,
+    text: "draft org reply",
+  });
+  assert.doesNotMatch(orgListText, /Confidential Layoff Plan/);
+  assert.match(orgListText, /from: private chat/);
+  assert.equal(orgDraft.status, "pending_approval");
+  assert.doesNotMatch(orgDraft.pendingApprovals![0]!.summaryDetail ?? "", /Confidential Layoff Plan/);
+  assert.match(orgDraft.pendingApprovals![0]!.summaryDetail ?? "", /To: private chat/);
+
+  const pg = createPgPool(dbUrl);
+  try {
+    await pg.q("UPDATE session_mailbox SET json = jsonb_set(json, '{createdAt}', to_jsonb($2::bigint)) WHERE id = $1", [
+      privateDmAskId,
+      Date.now() - CROSS_OWNER_BOT_ASK_TTL_MS - 1000,
+    ]);
+  } finally {
+    await pg.close();
+  }
+  let staleNote = "not-empty";
+  let staleList = "";
+  let staleReply = "";
+  let staleDecline = "";
+  handler = async ({ turn, call }) => {
+    staleNote = turn.environment ?? "";
+    staleList = (await call("bots", { action: "list" })).text;
+    staleReply = (await call("bots", { action: "reply", askId: privateDmAskId, text: "Late." })).text;
+    staleDecline = (await call("bots", { action: "decline", askId: privateDmAskId })).text;
+    return "checked stale";
+  };
+  await app.turn({
+    surface: "web",
+    actor: { externalId: BOB, displayName: "Bob" },
+    conversation: dm(BOB, "org-pin"),
+    personaId: orgBot.id,
+    text: "check stale",
+  });
+  assert.doesNotMatch(staleNote, /Pending bot question/);
+  assert.doesNotMatch(staleList, new RegExp(privateDmAskId));
+  assert.match(staleReply, /expired after 7 days/);
+  assert.match(staleDecline, /expired after 7 days/);
 
   let depthErr = "";
   handler = async ({ call }) => {

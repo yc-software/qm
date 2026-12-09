@@ -766,6 +766,30 @@ CREATE FUNCTION public.claim_org_ambient_flag_tenants() RETURNS TABLE(tenant_id 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'org_ambient_flag'::text FROM org_ambient_flag WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_passive_memory_tenants(p_org_id text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  SELECT t.tenant_id, 'channel_messages'::text AS id
+  FROM public.qm_serving_tenants() AS t(tenant_id)
+  CROSS JOIN LATERAL (
+    SELECT 1
+    FROM public.channel_messages cm
+    WHERE cm.tenant_id = t.tenant_id
+      AND cm.org_id = p_org_id
+      AND cm.memory_claimed = FALSE
+      AND cm.deleted = FALSE
+      AND cm.handled = FALSE
+      AND cm.self = FALSE
+      AND cm.bot = FALSE
+      AND cm.bot_id IS NULL
+      AND cm.mentions_self = FALSE
+      AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
+      AND length(btrim(cm.text)) > 0
+    LIMIT 1
+  ) AS hit;
+$$;
+
 CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1659,6 +1683,14 @@ BEGIN
   DELETE FROM personal_scope_tally;
 END $_$;
 
+CREATE FUNCTION public.qm_refuse_project_write() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'Projects moved to Bots; stop the old writer and upgrade it' USING ERRCODE = '55000';
+END
+$$;
+
 CREATE FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2211,7 +2243,8 @@ CREATE TABLE public.channel_messages (
     surface text DEFAULT 'slack'::text NOT NULL,
     account text DEFAULT ''::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    ambient_claimed boolean DEFAULT true NOT NULL
+    ambient_claimed boolean DEFAULT true NOT NULL,
+    memory_claimed boolean DEFAULT true NOT NULL
 );
 
 CREATE TABLE public.channel_policy (
@@ -3000,6 +3033,16 @@ CREATE TABLE public.process_sessions (
     credential_files jsonb,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_actor text
+);
+
+CREATE TABLE public.project_bot_map (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    project_id text NOT NULL,
+    bot_id text,
+    action text NOT NULL,
+    migrated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_bot_map_action_check CHECK ((action = ANY (ARRAY['create'::text, 'skip'::text]))),
+    CONSTRAINT project_bot_map_check CHECK (((action = 'skip'::text) = (bot_id IS NULL)))
 );
 
 CREATE TABLE public.projects (
@@ -3880,6 +3923,9 @@ ALTER TABLE ONLY public.porter_deploy_bodies
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_pkey PRIMARY KEY (tenant_id, process_id);
 
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_pkey PRIMARY KEY (tenant_id, project_id);
+
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4144,6 +4190,10 @@ CREATE INDEX channel_messages_live_by_container ON public.channel_messages USING
 
 CREATE INDEX channel_messages_tsv ON public.channel_messages USING gin (tsv);
 
+CREATE INDEX channel_messages_unclaimed_memory ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, ts) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
+
+CREATE INDEX channel_messages_unclaimed_memory_latest ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, GREATEST(COALESCE(edited_at, (0)::bigint), created_at) DESC) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
+
 CREATE INDEX channel_policy_history_container ON public.channel_policy_history USING btree (org_id, container, id DESC);
 
 CREATE INDEX consent_links_inbound_id ON public.consent_links USING btree (id);
@@ -4372,6 +4422,8 @@ CREATE INDEX sessions_other_background_by_scope_activity ON public.sessions USIN
 
 CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree (tenant_id, COALESCE(last_user_activity, created_at) DESC, id DESC) WHERE ((parent_session_id IS NULL) AND (NOT ephemeral));
 
+CREATE INDEX sessions_scope_channel_name ON public.sessions USING btree (tenant_id, scope_id, channel_name);
+
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
 
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
@@ -4455,6 +4507,8 @@ CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EA
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
+
+CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
@@ -4813,6 +4867,9 @@ ALTER TABLE ONLY public.porter_deploy_bodies
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5213,6 +5270,8 @@ ALTER TABLE public.porter_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.process_sessions ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.project_bot_map ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.prompt_snapshots ENABLE ROW LEVEL SECURITY;
@@ -5517,6 +5576,8 @@ CREATE POLICY tenant_isolation ON public.porter_deploy_bodies USING ((tenant_id 
 
 CREATE POLICY tenant_isolation ON public.process_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.project_bot_map USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.prompt_snapshots USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5683,4 +5744,10 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-held-pushes', '2aa7645feeff8ced8c7f582610bedffe4947454f6b18c88b1811ee5818bf830c');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0031-items-mentions-index', '41ffab6bbe491ca5d492374fffec64ae476edf4919337e94a2c734211ee415ba');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-persona-access-ask-role', 'bb315d1c12819fbcd5d200623dc2dd7e2813883a9a5d7f0ab81b1194b8599e69');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-channel-messages-memory-claimed', '7239e496c803c4bf9c6df78a89339bbe0c36525d9d3dc24e1c8c7e7a5d4ffd66');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-persona-access-ask-role', 'ce5d6bdb877feba0154751bbc77f563ed61cb4960369e656f6545c39c2b0af79');

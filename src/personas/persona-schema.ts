@@ -1,4 +1,4 @@
-import { isSharedScope, parseScopeId, type ScopeId } from "../types.ts";
+import { isSharedScope, isSystemActor, parseScopeId, type ScopeId } from "../types.ts";
 
 export const PERSONA_ROLES = ["ask", "read", "write", "owner"] as const;
 export type PersonaRole = (typeof PERSONA_ROLES)[number];
@@ -12,5 +12,5 @@ export const useGrants = <T extends { role: PersonaRole }>(access: readonly T[])
   access.filter((entry) => isUseRole(entry.role));
 export const activeHolder = (holder: ScopeId, isActive: (principalId: string) => boolean): boolean => {
   const { kind, ref } = parseScopeId(holder);
-  return !isSharedScope(holder) && (kind !== "personal" || isActive(ref!));
+  return !isSharedScope(holder) && (kind !== "personal" || (!isSystemActor(ref) && isActive(ref!)));
 };

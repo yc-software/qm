@@ -29,8 +29,9 @@ import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../auth/portal-identity.ts";
 import { errMessage } from "../util/errors.ts";
-import { canonicalScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { canonicalScopeId, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
+import { verificationKeys } from "../auth/signed-token.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
 import {
   armBodyDeadline,
@@ -103,7 +104,8 @@ interface GateResult {
 interface Wiring {
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   requirePortalIdentity: boolean;
   allowUnsignedSourceAuth: boolean;
@@ -123,7 +125,7 @@ const rawBodies = new WeakMap<IncomingMessage, string>();
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
-  { app, deps, secret }: Wiring,
+  { app, deps, capabilityKeys }: Wiring,
   method: string,
   pathname: string,
   required: { aud: string; bearer?: true } | null,
@@ -135,7 +137,7 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: `${requiredAud} capability token required` });
     return null;
   }
-  const capability = await requestCapability(req, capToken, deps.capabilitySecret ?? secret);
+  const capability = await requestCapability(req, capToken, capabilityKeys);
   if (!capability) {
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
     return null;
@@ -212,7 +214,8 @@ async function gate(
   boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
-  const { deps, secret, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const { deps, signingKeys, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const secret = deps.signingSecret;
   const isPublicRoute = routeAuth === "public";
   const browser = !isPublicRoute && usesBrowserSession(req, route);
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
@@ -245,7 +248,7 @@ async function gate(
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      signingKeys,
       auth,
       canonicalPayload(method, pathname + new URL(req.url ?? "/", "http://localhost").search, raw),
       method !== "GET",
@@ -402,18 +405,20 @@ function rawUrl(req: IncomingMessage): URL {
   return new URL(req.url ?? "/", "http://localhost");
 }
 
-function requestUrl(req: IncomingMessage): URL {
+async function requestUrl(req: IncomingMessage, identity?: { refresh(): Promise<void> }): Promise<URL> {
   const url = rawUrl(req);
+  if (!url.searchParams.has("scope") && !url.searchParams.has("scopeId")) return url;
+  if (identity) await identity.refresh();
   for (const key of ["scope", "scopeId"]) {
     if (!url.searchParams.has(key)) continue;
     const values = url.searchParams.getAll(key);
     url.searchParams.delete(key);
-    for (const value of values) url.searchParams.append(key, canonicalScopeId(value as ScopeId));
+    for (const value of values) url.searchParams.append(key, knownScopeId(value as ScopeId));
   }
   return url;
 }
 
-function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url = requestUrl(req)): BaseCtx {
+function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url: URL): BaseCtx {
   const bound = requestTenants.get(req);
   return {
     req,
@@ -474,7 +479,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     const req = request.raw;
     const res = reply.raw;
     try {
-      const base = baseCtx(req, res, wiring);
+      const url = await requestUrl(req, requestTenants.get(req)?.tenant ? wiring.deps.identity : undefined);
+      const base = baseCtx(req, res, wiring, url);
       const raw = rawBodies.get(req) ?? "";
       const found = findRoute(matchRoutes, base.method, base.pathname);
       const g = await gate(
@@ -537,7 +543,10 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
   });
 
   const gateHook = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const url = requestUrl(request.raw);
+    const url = await requestUrl(
+      request.raw,
+      requestTenants.get(request.raw)?.tenant ? wiring.deps.identity : undefined,
+    );
     const raw = rawBodies.get(request.raw) ?? "";
     const result = await gate(
       request.raw,
@@ -563,8 +572,12 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     reply.hijack();
     const route = request.routeOptions.config.route!;
     const g = request.gate!;
+    const url = await requestUrl(
+      request.raw,
+      requestTenants.get(request.raw)?.tenant ? wiring.deps.identity : undefined,
+    );
     const ctx: ApiCtx = {
-      ...baseCtx(request.raw, reply.raw, wiring),
+      ...baseCtx(request.raw, reply.raw, wiring, url),
       body: g.body,
       capability: g.capability,
       actor: g.actor,
@@ -600,14 +613,18 @@ type Matched<C extends BaseCtx> = { route: Route<C>; params: Record<string, stri
 function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boolean): Server {
   const requirePortalIdentity = Boolean(deps.requireSignedPortalIdentity || deps.production);
   if (deps.signingSecret && !deps.replayDedupe) throw new Error("source auth requires a replay dedupe store");
+  const signingKeys = verificationKeys(deps.signingSecret, deps.signingSecretPrevious);
   const auth =
-    deps.signingSecret && deps.replayDedupe
-      ? createSourceAuth({ signingSecret: deps.signingSecret, dedupe: deps.replayDedupe })
+    signingKeys && deps.replayDedupe
+      ? createSourceAuth({ signingSecret: signingKeys, dedupe: deps.replayDedupe })
       : null;
   const wiring: Wiring = {
     app,
     deps: { ...deps, control: createControlService(app, deps.scheduler) },
-    secret: deps.signingSecret,
+    signingKeys,
+    capabilityKeys: deps.capabilitySecret
+      ? verificationKeys(deps.capabilitySecret, deps.capabilitySecretPrevious)
+      : signingKeys,
     auth,
     requirePortalIdentity,
     allowUnsignedSourceAuth,
@@ -632,7 +649,6 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   server.maxConnections = 1024;
   logUnansweredCloses(server, "core");
 
-  const capabilitySecret = deps.capabilitySecret ?? deps.signingSecret;
   async function upgradeFront(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const res = isWebSocketUpgrade(req) ? responseOnSocket(req, socket) : null;
     if (!res) return void socket.destroy();
@@ -666,11 +682,11 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   ): Promise<void> {
     const route = found?.route;
     const boot = bootTenant();
-    const next = (tenant: Tenant | undefined): Promise<void> => {
+    const next = async (tenant: Tenant | undefined): Promise<void> => {
       requestTenants.set(req, { tenant, boot });
       if (tenant) base.tenant = tenant;
       if (boot) base.bootTenant = boot;
-      base.url = requestUrl(req);
+      base.url = await requestUrl(req, tenant ? deps.identity : undefined);
       return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
@@ -685,7 +701,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
       req,
       res,
       route,
-      capabilitySecret,
+      wiring.capabilityKeys,
       boot,
       next,
       deps.portalIdentitySecret ?? deps.signingSecret,
@@ -722,7 +738,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     const routeAuth = matched?.route.auth;
     const acceptsSourceAuth = !matched || routeAuth === "source" || routeAuth === "either";
     if (
-      wiring.secret &&
+      wiring.deps.signingSecret &&
       !capabilityToken(req, false) &&
       routeAuth !== "public" &&
       acceptsSourceAuth &&

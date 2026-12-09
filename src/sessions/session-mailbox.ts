@@ -5,6 +5,8 @@ import type { ScopeId } from "../types.ts";
 
 export const PEER_TASK_BANNER =
   "Task handed to you by another conversation (see from/fromSessionId below). Decide whether to do it now, after your current task, or not at all; if you defer or decline it, tell the sender with sessions send_message and wake:false:";
+export const CROSS_OWNER_BOT_ASK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 export interface BotAskMeta {
   askId: string;
   callerSessionId: string;
@@ -20,6 +22,8 @@ export interface BotAskMeta {
   crossOwner: boolean;
   question: string;
   answeredAt?: number;
+  reopenCount?: number;
+  lastFailedReplyId?: string;
 }
 
 export interface BotReplyMeta {
@@ -45,8 +49,13 @@ export interface SessionMessage {
   resultOf?: string;
   delegatingRunId?: string;
   peerDepth?: number;
+  verifyAttempts?: number;
   botAsk?: BotAskMeta;
   botReply?: BotReplyMeta;
+}
+
+export function isExpiredBotAsk(row: Pick<SessionMessage, "createdAt" | "botAsk">, now = Date.now()): boolean {
+  return Boolean(row.botAsk?.crossOwner && !row.botAsk.answeredAt && now - row.createdAt >= CROSS_OWNER_BOT_ASK_TTL_MS);
 }
 
 export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
@@ -76,17 +85,51 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
         ...(row.botAsk && !row.botAsk.answeredAt ? { botAsk: { ...row.botAsk, answeredAt: Date.now() } } : {}),
       });
     },
+    async recordVerifyAttempt(recipientId: string, id: string): Promise<number> {
+      const updated = await backing.update(id, (row) =>
+        row.recipientId === recipientId ? { ...row, verifyAttempts: (row.verifyAttempts ?? 0) + 1 } : row,
+      );
+      return updated?.verifyAttempts ?? 0;
+    },
+    async reopenBotAsk(recipientId: string, id: string, failedReplyId: string): Promise<SessionMessage | null> {
+      const now = Date.now();
+      let reopened: SessionMessage | null = null;
+      await backing.update(id, (row) => {
+        if (row.recipientId !== recipientId || !row.botAsk) return row;
+        if (row.botAsk.lastFailedReplyId === failedReplyId) return row;
+        if (row.botAsk.crossOwner && now - row.createdAt >= CROSS_OWNER_BOT_ASK_TTL_MS) return row;
+        const { answeredAt: _a, ...openAsk } = row.botAsk;
+        const { consumed: _c, wake: _w, ...rest } = row;
+        reopened = {
+          ...rest,
+          botAsk: {
+            ...openAsk,
+            reopenCount: (openAsk.reopenCount ?? 0) + 1,
+            lastFailedReplyId: failedReplyId,
+          },
+        };
+        return reopened;
+      });
+      return reopened;
+    },
     async pending(...recipientIds: string[]): Promise<SessionMessage[]> {
+      const now = Date.now();
       const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });
-      return rows.filter((row) => !row.consumed).sort((a, b) => a.createdAt - b.createdAt);
+      return rows
+        .filter((row) => !row.consumed && !isExpiredBotAsk(row, now))
+        .sort((a, b) => a.createdAt - b.createdAt);
     },
     async unansweredBotAsks(recipientId: string): Promise<Array<Omit<SessionMessage, "text">>> {
+      const now = Date.now();
       const rows = await backing.select({
         where: { field: "recipientId", anyOfFold: [recipientId] },
         omit: ["text"],
       });
       return rows
-        .filter((row) => row.recipientId === recipientId && row.botAsk && !row.botAsk.answeredAt)
+        .filter(
+          (row) =>
+            row.recipientId === recipientId && row.botAsk && !row.botAsk.answeredAt && !isExpiredBotAsk(row, now),
+        )
         .sort((a, b) => a.createdAt - b.createdAt);
     },
     async unread(recipientId: string, id: string): Promise<boolean> {

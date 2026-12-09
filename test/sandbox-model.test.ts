@@ -323,7 +323,10 @@ test("sandbox code reaches a company's own provider through core's chat completi
   const built = buildApp(config, { modelCredentialFetch: fetch });
   configurePublicFetch(new Set([new URL(upstreamUrl).origin]), () => false);
   t.after(() => configurePublicFetch(new Set()));
-  const server = createServer(built.app, { ...built, modelCredentialFetch: fetch });
+  const spent: number[] = [];
+  const record = async (_tenant: unknown, _actor: unknown, usd: number) => void spent.push(usd);
+  const budget = { check: async () => ({ allowed: true, spentUsd: 0, limitUsd: 1 }), record };
+  const server = createServer(built.app, { ...built, modelCredentialFetch: fetch, budget });
   const root = await listen(server as unknown as ReturnType<typeof httpServer>);
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   await built.customProviders.upsert(
@@ -419,6 +422,11 @@ test("sandbox code reaches a company's own provider through core's chat completi
   const structured = await call("/v1/chat/completions", { ...chat, response_format: format });
   assert.match(await structured.text(), /"content":"{\\"q\\":\\"moat\\"}"/);
   assert.deepEqual(seen.at(-1)!.body.tool_choice, { type: "function", function: { name: "structured_result" } });
+  const charged = spent.length;
+  const other = { type: "function", function: { name: "other" } };
+  const missed = await call("/v1/chat/completions", { ...chat, tools: wire.tools, tool_choice: other });
+  assert.match(await missed.text(), /did not call the other tool; it called \[\\"lookup\\"\]/);
+  assert.equal(spent.length, charged + 1);
 
   const before = seen.length;
   assert.equal((await call("/v1/chat/completions", { ...chat, stream: true })).status, 400);

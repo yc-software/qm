@@ -8,7 +8,6 @@ import { personaWornBy } from "../personas/persona-service.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
 import { formatCronRuntime } from "../cron/runtime.ts";
 import { samePerson } from "../directory/person.ts";
-import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
 
@@ -135,12 +134,7 @@ export function createCronShareMethods(
       (await sessionPersona(ownSession)) ??
       (source.sessionRef !== ownSession ? await sessionPersona(source.sessionRef) : undefined) ??
       pinned;
-    const projectId = kind === "group" ? projectIdFromGroupRef(ref) : null;
-    const project = projectId ? await deps.projects?.get(projectId) : null;
-    return {
-      ...(personaId ? { personaId } : {}),
-      ...(project ? { project: { id: project.id, name: project.name } } : {}),
-    };
+    return personaId ? { personaId } : {};
   }
 
   async function lendPersona(

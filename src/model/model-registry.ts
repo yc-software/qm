@@ -17,6 +17,7 @@ export interface ModelEntry {
     contextWindow: number;
     maxTokens: number;
     thinkingLevelMap?: Model<Api>["thinkingLevelMap"];
+    supportsForcedToolChoice?: false;
 
     tiers?: ReadonlyArray<{
       inputTokensAbove: number;
@@ -44,6 +45,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     clone: {
       template: "claude-opus-4-8",
       thinkingLevelMap: { off: null },
+      supportsForcedToolChoice: false,
       input: 4,
       output: 20,
       cacheRead: 0.2,
@@ -59,6 +61,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     base: true,
     clone: {
       template: "claude-fable-5",
+      supportsForcedToolChoice: false,
       input: 8,
       output: 40,
       cacheRead: 0.2,
@@ -74,6 +77,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     base: true,
     clone: {
       template: "claude-fable-5",
+      supportsForcedToolChoice: false,
       input: 10,
       output: 50,
       cacheRead: 0.25,
@@ -106,6 +110,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     clone: {
       template: "claude-opus-4-8",
       thinkingLevelMap: { off: null },
+      supportsForcedToolChoice: false,
       input: 2,
       output: 10,
       cacheRead: 0.1,

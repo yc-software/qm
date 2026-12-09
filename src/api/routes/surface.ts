@@ -767,7 +767,6 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
       },
       {
         swarmsEnabled: Boolean(await ctx.app.swarms?.authorizes(capability)),
-        personasEnabled: Boolean(await ctx.app.personas?.enabledFor(capability.actorId)),
       },
       ctx.url.searchParams.get("q") ?? "",
     ),
@@ -1044,7 +1043,7 @@ async function listSkills(ctx: ApiCtx): Promise<void> {
 async function getSkillDetail(ctx: ApiCtx): Promise<void> {
   const { res, app, url, capability, actor } = ctx;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
-  if (!capability && !actor && ctx.secret) {
+  if (!capability && !actor && ctx.deps.signingSecret) {
     return sendJson(res, 401, { error: "capability_required" });
   }
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
@@ -1089,7 +1088,7 @@ async function restoreSkill(ctx: ApiCtx): Promise<void> {
   const b = (ctx.body ?? {}) as { principalId?: unknown };
   const principalId =
     ctx.capability?.actorId ?? ctx.actor?.p ?? (typeof b.principalId === "string" ? b.principalId : "");
-  if (!ctx.capability && !ctx.actor && ctx.secret) {
+  if (!ctx.capability && !ctx.actor && ctx.deps.signingSecret) {
     return sendJson(ctx.res, 401, { error: "capability_required" });
   }
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });

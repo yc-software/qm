@@ -34,7 +34,7 @@ export interface AuditLog {
 export const SECURITY_FLAGGED = "security_posture.flagged";
 export const SECURITY_TOOL_RESULT_QUARANTINE = "security_posture.tool_result_quarantine";
 
-export function recordAuditManyInBinding(
+function recordAuditManyInBinding(
   auditLog: Pick<AuditLog, "record" | "recordMany"> | undefined,
   events: readonly AuditEvent[],
 ): void {
