@@ -8,7 +8,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 82px;
+  min-height: 88px;
   outline: 0;
 }
 .composer-voice.calling {

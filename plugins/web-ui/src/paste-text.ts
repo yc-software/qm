@@ -36,20 +36,20 @@ function insertPadded(
   text: string,
   cursor: number | null,
   pad: string,
-  gap: RegExp,
+  padded: (edge: string) => boolean,
 ): { draft: string; cursor: number } {
   const at = cursor === null || cursor < 0 || cursor > draft.length ? draft.length : cursor;
   const before = draft.slice(0, at);
   const after = draft.slice(at);
-  const lead = before && !gap.test(before.at(-1)!) ? pad : "";
-  const trail = after && !gap.test(after[0]!) ? pad : "";
+  const lead = before && !padded(before.at(-1)!) ? pad : "";
+  const trail = after && !padded(after[0]!) ? pad : "";
   return { draft: before + lead + text + trail + after, cursor: before.length + lead.length + text.length };
 }
 
 export function insertIntoDraft(draft: string, text: string, cursor: number | null): { draft: string; cursor: number } {
-  return insertPadded(draft, text, cursor, "\n", /\n/);
+  return insertPadded(draft, text, cursor, "\n", (edge) => edge === "\n");
 }
 
 export function insertSpoken(draft: string, text: string, cursor: number | null): { draft: string; cursor: number } {
-  return insertPadded(draft, text, cursor, " ", /\s/);
+  return insertPadded(draft, text, cursor, " ", (edge) => edge.trim() === "");
 }

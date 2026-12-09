@@ -167,7 +167,7 @@ test("dictation explains a blocked microphone", async (t) => {
   const dictation = createDictation({ onChange: () => {} });
   await dictation.start();
   assert.equal(dictation.state.phase, "error");
-  assert.match(dictation.state.message, /Allow the microphone/);
+  assert.ok(dictation.state.message.includes("Allow the microphone"));
 });
 
 test("a voice call hands a spoken request to the open conversation and speaks the result", async (t) => {
