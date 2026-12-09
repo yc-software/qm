@@ -915,7 +915,6 @@ export interface AppDeps {
   turnStream?: TurnStream;
   runStreamEvents?: EventBus<RunStreamEvent>;
   runActivity?: RunActivityStore;
-  promptSnapshots?: { delete(id: string): Promise<void> };
   signals: RunSignalStore;
   settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
   modelCredentials: ModelCredentialStore;
