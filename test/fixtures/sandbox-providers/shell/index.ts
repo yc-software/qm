@@ -5,6 +5,7 @@ import {
   createExecFileOps,
   createExecProcessSessions,
   createExecSandboxBase,
+  execFailureDetail,
   shq,
   type ExecResult,
   type Sandbox,
@@ -20,12 +21,17 @@ const provider: SandboxProvider = {
     const exec = (_name: string, script: string, timeoutSec: number): Promise<ExecResult> =>
       new Promise((resolve) =>
         execFile(
-          "bash",
+          "sh",
           ["-c", script],
-          { cwd: homeDir, env: { PATH: ctx.env.PATH, HOME: homeDir }, timeout: timeoutSec * 1000 },
+          { cwd: homeDir, env: { PATH: ctx.env.PATH, HOME: homeDir }, timeout: timeoutSec * 1000, maxBuffer: Infinity },
           (error, stdout, stderr) => {
-            const failed = typeof error?.code === "number" ? error.code : 124;
-            resolve({ stdout, stderr, code: error ? failed : 0, timedOut: error?.killed === true });
+            const exit = typeof error?.code === "number" ? error.code : undefined;
+            resolve({
+              stdout,
+              stderr: error && exit === undefined ? stderr + error.message : stderr,
+              code: error ? (exit ?? 124) : 0,
+              timedOut: error?.killed === true,
+            });
           },
         ),
       );
@@ -57,7 +63,7 @@ const provider: SandboxProvider = {
         processSessions: true,
         egressEnforcement: "none",
         ...(actsAsCreator ? { actsAsCreator } : {}),
-        spec: { os: "The machine core runs on, through bash.", homeDir, workdir: base.workspaceDir },
+        spec: { os: "The machine core runs on, through sh.", homeDir, workdir: base.workspaceDir },
       },
       ...processes,
       ...createExecFileOps({ label: "shell", exec, writeInline: writeAbsBytes }),
@@ -68,7 +74,11 @@ const provider: SandboxProvider = {
       readFileBytes: base.readFileBytes,
       readFile: base.readFile,
       teardown: base.teardown,
-      destroyScope: async (scope) => void (await exec(scope, `rm -rf ${shq(base.workspaceDir)}`, 60)),
+      destroyScope: async (scope) => {
+        const removed = await exec(scope, `rm -rf ${shq(base.workspaceDir)}`, ctx.defaultTimeoutSec);
+        if (removed.code !== 0)
+          throw new Error(`shell delete ${scope}: ${execFailureDetail(removed, ctx.defaultTimeoutSec)}`);
+      },
     };
   },
 };

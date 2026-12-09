@@ -17,7 +17,7 @@ export interface SandboxProviderContext {
   installFiles(): readonly LayerInstallFile[];
   blobStaging: BlobStagingOptions;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
-  actorHeaders(person: string): Record<string, string>;
+  creatorHeaders(backingScopeId: string): Promise<Record<string, string>>;
   onError(e: { category: string; code: string; message: string; scopeLabel?: string }, error?: unknown): void;
 }
 
@@ -48,7 +48,7 @@ export function loadSandboxProviders(dir: string = CORE_PROVIDERS_DIR): SandboxP
 }
 
 export function buildSandboxProviders(
-  ctx: Omit<SandboxProviderContext, "actorHeaders">,
+  ctx: Omit<SandboxProviderContext, "creatorHeaders">,
   providers: SandboxProvider[] = loadSandboxProviders(),
 ): Record<string, Sandbox> {
   const built: Record<string, Sandbox> = {};
@@ -56,7 +56,12 @@ export function buildSandboxProviders(
     const { id } = provider;
     const sandbox = provider.build({
       ...ctx,
-      actorHeaders: (person) => attestedActorHeaders(attestedPerson(person, `sandbox provider ${id}`)),
+      async creatorHeaders(backingScopeId) {
+        const creator = await ctx.creatorOf(backingScopeId);
+        if (!creator)
+          throw new Error(`sandbox provider ${id}: ${backingScopeId} is not a computer that acts as its creator`);
+        return attestedActorHeaders(attestedPerson(creator, `sandbox provider ${id}`));
+      },
     });
     if (!sandbox) continue;
     if (sandbox.profile.backend !== id)

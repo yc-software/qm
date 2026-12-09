@@ -2,7 +2,7 @@ import { tenantSandboxChoice } from "./tenant-sandbox-shape.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { personOrOwningBot } from "../auth/capability-token.ts";
-import { attestableAudience, samePerson } from "../directory/person.ts";
+import { attestableAudience, ownPrivateConversation, samePerson } from "../directory/person.ts";
 import { randomUUID } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -257,10 +257,10 @@ export function createSandboxResources(opts: {
     if (!record) throw new SandboxAccessError(`sandbox not found: ${id}`);
     return record;
   };
-  const agentRecord = async (actorId: string, id: string): Promise<SandboxResource> => {
+  const agentRecord = async (actorId: string, id: string, retiring = false): Promise<SandboxResource> => {
     const record = await get(id);
     if (record.jobOnly) throw new SandboxAccessError(JOB_ONLY_REFUSAL);
-    if (actsAsAnother(record, actorId)) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
+    if (!retiring && actsAsAnother(record, actorId)) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
     await authorize(actorId, record.ownerScopeId);
     return record;
   };
@@ -327,7 +327,10 @@ export function createSandboxResources(opts: {
       const record = await backedBy(backingScopeId);
       return record && imageRef(record);
     },
-    creatorOf: async (backingScopeId) => (await backedBy(backingScopeId))?.createdBy,
+    async creatorOf(backingScopeId) {
+      const record = await backedBy(backingScopeId);
+      return record?.actsAsCreator ? record.createdBy : undefined;
+    },
     forTurn: (turn) =>
       createSandboxResources({
         ...opts,
@@ -373,7 +376,7 @@ export function createSandboxResources(opts: {
     },
     async retire(actorId, id) {
       await initialize();
-      const record = await agentRecord(actorId, id);
+      const record = await agentRecord(actorId, id, true);
       await opts.lock.withLock(`sandbox-resource:${id}`, () =>
         opts.lock.withLock(`sandbox-default:${record.ownerScopeId}`, async () => {
           const current = await get(id);
@@ -445,10 +448,11 @@ export function createSandboxResources(opts: {
         return decision;
       };
       for (const record of await opts.records.all()) {
-        if (record.jobOnly || actsAsAnother(record, actorId) || !(await canUse(record.ownerScopeId))) continue;
+        if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
+        const mayUse = !actsAsAnother(record, actorId) && tenantMayUse(record.backend);
         let availableActions = actionsFor(backend).filter(
-          (action) => action !== "create" && (action === "retire" || tenantMayUse(record.backend)),
+          (action) => action !== "create" && (action === "retire" || mayUse),
         );
         if (record.state === "retired")
           availableActions = (record.cleanupPending || record.error) && backend?.destroyScope ? ["retire"] : [];
@@ -498,7 +502,11 @@ export function createSandboxResources(opts: {
       return opts.lock.withLock(`sandbox-resource:${id}`, async () => {
         const existing = await opts.records.get(id);
         if (existing) {
-          if (existing.ownerScopeId !== scopeId || existing.backend !== backend)
+          if (
+            existing.ownerScopeId !== scopeId ||
+            existing.backend !== backend ||
+            (actsAsCreator && !samePerson(existing.createdBy, actorId))
+          )
             throw new Error("sandbox reservation ownership mismatch");
           if (existing.state === "ready") return existing;
           if (existing.state === "retired") throw new Error("sandbox reservation is retired");
@@ -561,6 +569,7 @@ export function createTurnSandboxAccess(ctx: {
   actor: Principal;
   resolution: Resolution;
   scopeId: ScopeId;
+  audienceScopeId?: ScopeId;
   openResourceAccess?: boolean;
   botMayUse?: (resource: SandboxResource) => Promise<boolean>;
 }) {
@@ -595,8 +604,9 @@ export function createTurnSandboxAccess(ctx: {
       botMayUse,
     );
     const crossScope = resource.ownerScopeId !== writableScopeId && resource.ownerScopeId !== scopeId;
+    if (resource.actsAsCreator && (crossScope || !ownPrivateConversation(actor.id, scopeId, ctx.audienceScopeId)))
+      throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
     if (!crossScope) return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
-    if (resource.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
     await deps.config!.refreshSecurity([resource.ownerScopeId]);
     const credentialScopeId = resource.ownerScopeId === personalScope(actor.id) ? resource.ownerScopeId : undefined;
     return {
@@ -619,7 +629,7 @@ export function createTurnSandboxAccess(ctx: {
       const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(
         (error: unknown) => (swallow("sandbox inventory: access check", error), error),
       );
-      if (!refusal) usable.push(record);
+      if (!refusal && !actsAsAnother(record, actor.id)) usable.push(record);
     }
     return usable;
   };

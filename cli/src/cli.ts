@@ -555,10 +555,7 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectUnknownFlags(flags, [...common, ...provider.upFlags]);
       const upOptions = provider.upOptions(ctx, flags, dryRun);
       const { sandboxProviders } = runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
-      const leftOut = sandboxProvidersLeftOut(sandboxProviders, ctx.target, {
-        ...upOptions,
-        coreImage: ctx.config.imageOverrides.core,
-      });
+      const leftOut = sandboxProvidersLeftOut(sandboxProviders, ctx.target, upOptions);
       if (leftOut) throw new CliError(leftOut, { clause: "sandbox-providers.delivery" });
       await provider.createBackend(ctx).up(upOptions);
       return;

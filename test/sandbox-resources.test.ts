@@ -1379,10 +1379,21 @@ test("the recorded load sample takes mem and disk totals from the created size, 
 });
 
 test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {
+  let local!: Sandbox;
   const { resources } = fixture((backend) => {
-    backend.profile.actsAsCreator = true;
+    local = backend;
   });
+  const shared = await resources.create("alice", "channel:team", "local");
+  await resources.create("admin", "personal:alice", "local", "theirs", "reserved-1");
+  local.profile.actsAsCreator = true;
   const refused = /acts as the person who created it/;
+  assert.equal((await resources.access("admin", shared.id)).id, shared.id);
+  assert.equal(await resources.creatorOf(shared.backingScopeId), undefined);
+  await assert.rejects(
+    resources.create("alice", "personal:alice", "local", "mine", "reserved-1"),
+    /reservation ownership mismatch/,
+  );
+
   await assert.rejects(resources.create("alice", "channel:team", "local"), refused);
   await assert.rejects(resources.create("admin", "personal:alice", "local"), refused);
   await assert.rejects(resources.create("alice", "personal:alice", "local", "job", undefined, true), refused);
@@ -1392,23 +1403,31 @@ test("a computer that acts as its creator is made and used only by them, private
   assert.equal(mine.actsAsCreator, true);
   assert.equal((await resources.access("alice", mine.id)).id, mine.id);
   await assert.rejects(resources.access("admin", mine.id), refused);
-  await assert.rejects(resources.retire("admin", mine.id), refused);
   await assert.rejects(resources.setDefault("alice", "personal:alice", mine.id), refused);
-  const listedFor = async (actor: string) =>
-    (await resources.list(actor, "personal:alice")).sandboxes.some((box) => box.id === mine.id);
-  assert.deepEqual([await listedFor("alice"), await listedFor("admin")], [true, false]);
+  const actionsFor = async (actor: string) =>
+    (await resources.list(actor, "personal:alice")).sandboxes.find((box) => box.id === mine.id)?.availableActions;
+  assert.deepEqual(await actionsFor("alice"), ["status", "restart", "retire"]);
+  assert.deepEqual(await actionsFor("admin"), ["retire"]);
   assert.equal(await resources.creatorOf(mine.backingScopeId), "alice");
+
+  const turn = (actor: string, scopeId: string, audienceScopeId?: string) =>
+    createTurnSandboxAccess({
+      deps: {
+        sandboxResources: resources,
+        config: { resolveSharingPostureDurable: async () => "open" } as never,
+        isCurrentSharedScopeMember: async () => true,
+      },
+      actor: { id: actor, type: "internal" },
+      resolution: { writableScopeId: scopeId, egress: undefined } as never,
+      scopeId,
+      ...(audienceScopeId ? { audienceScopeId } : {}),
+      openResourceAccess: true,
+    });
   const theirs = await resources.create("admin", personalScope("admin"), "local");
-  const fromChannel = createTurnSandboxAccess({
-    deps: {
-      sandboxResources: resources,
-      config: { resolveSharingPostureDurable: async () => "open" } as never,
-      isCurrentSharedScopeMember: async () => true,
-    },
-    actor: { id: "admin", type: "internal" },
-    resolution: { writableScopeId: "channel:team" } as never,
-    scopeId: "channel:team",
-    openResourceAccess: true,
-  });
-  await assert.rejects(fromChannel.accessResource(theirs.id), refused);
+  await assert.rejects(turn("admin", "channel:team").accessResource(theirs.id), refused);
+  await assert.rejects(turn("alice", "personal:alice").accessResource(mine.id), refused);
+  assert.equal((await turn("alice", "personal:alice", "personal:alice").accessResource(mine.id)).resource.id, mine.id);
+
+  await resources.retire("admin", mine.id);
+  assert.equal((await resources.get(mine.id)).state, "retired");
 });

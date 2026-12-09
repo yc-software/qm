@@ -4,7 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapabilityUnsupportedError } from "../src/sandbox/sandbox.ts";
-import { buildSandboxProviders, loadSandboxProviders } from "../src/sandbox/sandbox-providers.ts";
+import {
+  buildSandboxProviders,
+  loadSandboxProviders,
+  type SandboxProviderContext,
+} from "../src/sandbox/sandbox-providers.ts";
 
 const ctx = {
   env: {},
@@ -65,5 +69,19 @@ test("a provider that cannot load stops core with its file named", () => {
   assert.throws(
     () => buildSandboxProviders(ctx, loadSandboxProviders(mislabeled)),
     /sandbox provider pool built a computer whose profile names backend "other"; it must be "pool"/,
+  );
+});
+
+test("a provider can name only the creator of a computer that acts as them", async () => {
+  let given!: SandboxProviderContext;
+  const creatorOf = (scope: string) => Promise.resolve(scope === "sandbox-1" ? "alice@example.com" : undefined);
+  buildSandboxProviders({ ...ctx, creatorOf }, [{ id: "pool", build: (provided) => void (given = provided) }]);
+  assert.deepEqual(await given.creatorHeaders("sandbox-1"), {
+    "x-qm-actor": "alice@example.com",
+    "x-qm-actor-aliases": "[]",
+  });
+  await assert.rejects(
+    given.creatorHeaders("sandbox-2"),
+    /sandbox provider pool: sandbox-2 is not a computer that acts as its creator/,
   );
 });

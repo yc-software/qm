@@ -41,8 +41,6 @@ export type SandboxBackendName = (typeof SANDBOX_BACKEND_NAMES)[number];
 
 export type SandboxBackends = Record<string, Sandbox>;
 
-const builtIn = (name: string | undefined): boolean => SANDBOX_BACKEND_NAMES.some((known) => known === name);
-
 export class NoDefaultSandboxError extends Error {
   constructor() {
     super(
@@ -173,8 +171,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
     async provision(scope: ScopeId, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
       const resource = await resourceFor(scope, provOpts?.sandboxId);
-      const chosen = provOpts?.scratch && !builtIn(resource?.backend) ? undefined : resource?.backend;
-      const backend = chosen ?? (provOpts?.scratch ? await resources.defaultBackend() : defaultBackend);
+      const backend = resource?.backend ?? (provOpts?.scratch ? await resources.defaultBackend() : defaultBackend);
       const sandbox = backendFor(backend);
       const provision = async (target: ScopeId, options = provOpts) => {
         try {

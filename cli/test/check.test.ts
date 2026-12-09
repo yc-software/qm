@@ -174,6 +174,8 @@ test("sandbox-providers/ holds one <id>/index.ts per provider and reaches core o
     }
     writeFileSync(join(dir, "sandbox-providers", "installed", "package.json"), "{}");
     writeFileSync(join(dir, "sandbox-providers", "notes.md"), "");
+    writeFileSync(join(dir, "sandbox-providers", "pool", ".env"), "");
+    symlinkSync("/etc/hostname", join(dir, "sandbox-providers", "pool", "linked.ts"));
   });
   const providers = join(d.dir, "sandbox-providers");
   try {
@@ -181,14 +183,16 @@ test("sandbox-providers/ holds one <id>/index.ts per provider and reaches core o
       () => check(d),
       (error: Error) =>
         [
-          "sandbox-providers/Bad_Id/: a provider id is 1 to 63 lowercase letters, digits or hyphens",
+          "sandbox-providers/Bad_Id/: a provider id is lowercase letters, digits or hyphens",
           "sandbox-providers/e2b/: e2b is already a built-in sandbox backend",
           "sandbox-providers/empty/ has no index.ts",
-          "sandbox-providers/installed/ holds package.json; a provider imports Node built-ins and qm/sandbox-provider only",
+          "sandbox-providers/installed/package.json: a provider imports Node built-ins and qm/sandbox-provider only",
+          "sandbox-providers/pool/.env is hidden; everything in sandbox-providers/ ships in the core image",
+          "sandbox-providers/pool/linked.ts is a symlink; the core image would not carry what it points at",
           "sandbox-providers/notes.md is not a provider directory",
         ].every((problem) => error.message.includes(problem)),
     );
-    for (const bad of ["e2b", "Bad_Id", "empty", "installed", "notes.md"])
+    for (const bad of ["e2b", "Bad_Id", "empty", "installed", "notes.md", "pool/.env", "pool/linked.ts"])
       rmSync(join(providers, bad), { recursive: true });
     const { sandboxProviders } = check(d);
     assert.deepEqual(sandboxProviders, ["pool"]);
@@ -200,15 +204,10 @@ test("sandbox-providers/ holds one <id>/index.ts per provider and reaches core o
     );
     assert.match(
       sandboxProvidersLeftOut(sandboxProviders, "fly", { buildFrom: true }) ?? "",
-      /target fly cannot build it into core, so build your own core image/,
+      /target fly cannot build it into core/,
     );
-    for (const carried of [
-      { buildFrom: true },
-      { candidate: "candidate.json" },
-      { coreImage: "registry.example/core" },
-    ])
+    for (const carried of [{ buildFrom: true }, { candidate: "candidate.json" }, { only: ["slack"] }])
       assert.equal(sandboxProvidersLeftOut(sandboxProviders, "aws", carried), null);
-    assert.equal(sandboxProvidersLeftOut(sandboxProviders, "aws", { only: ["slack"] }), null);
     assert.equal(sandboxProvidersLeftOut([], "fly", {}), null);
   } finally {
     rmSync(d.dir, { recursive: true, force: true });

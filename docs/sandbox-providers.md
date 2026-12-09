@@ -10,7 +10,7 @@ sandbox-providers/
   <id>/<other files it imports>
 ```
 
-`<id>` is the provider's name as the agent sees it: 1 to 63 lowercase letters, digits or hyphens, not starting or ending with a hyphen, and not the name of a built-in sandbox backend. `sandbox-providers/` holds provider directories only. `qm check` validates this layout; it does not run the code.
+`<id>` is the provider's name as the agent sees it: lowercase letters, digits or hyphens, not starting or ending with a hyphen, and not the name of a built-in sandbox backend. `sandbox-providers/` holds provider directories only, with no hidden files and no symlinks, because all of it ships in the core image. `qm check` validates this layout; it does not run the code.
 
 ## The contract
 
@@ -30,7 +30,7 @@ interface SandboxProviderContext {
   installFiles(): readonly LayerInstallFile[];
   blobStaging: BlobStagingOptions;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
-  actorHeaders(person: string): Record<string, string>;
+  creatorHeaders(backingScopeId: string): Promise<Record<string, string>>;
   onError(e: { category: string; code: string; message: string; scopeLabel?: string }, error?: unknown): void;
 }
 ```
@@ -41,17 +41,17 @@ interface SandboxProviderContext {
 
 `ctx` carries what core hands its built-in providers:
 
-| Field               | Meaning                                                                                                                                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `env`               | Core's environment. A provider reads its own settings from it and returns `undefined` without them.                                                                                                                     |
-| `defaultTimeoutSec` | The deployment's default command timeout.                                                                                                                                                                               |
-| `credentialPaths`   | The home paths that hold logins (`.aws`, `.netrc`, `.config/gh` and those the deployment's tools declare). Passed to `createExecSandboxBase`, they are what `execute` with `credentials` fills.                         |
-| `advertisedTools`   | Names of the deployment's sandbox tools, for `profile.spec.tools`.                                                                                                                                                      |
-| `installFiles`      | The deployment's sandbox tool files, for `createLayerToolInstaller`.                                                                                                                                                    |
-| `blobStaging`       | Options for `createBackendBlobStaging`, which moves large files between core and the computer.                                                                                                                          |
-| `creatorOf`         | The person who created the computer behind a backing scope, from its sandbox record.                                                                                                                                    |
-| `actorHeaders`      | The `x-qm-actor` and `x-qm-actor-aliases` headers that name a person to another service, as [memory providers](./memory-providers.md) receive them. It throws for a person QM cannot attest, such as an external guest. |
-| `onError`           | Core's error log.                                                                                                                                                                                                       |
+| Field               | Meaning                                                                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env`               | Core's environment. A provider reads its own settings from it and returns `undefined` without them.                                                                                                                         |
+| `defaultTimeoutSec` | The deployment's default command timeout.                                                                                                                                                                                   |
+| `credentialPaths`   | The home paths that hold logins (`.aws`, `.netrc`, `.config/gh` and those the deployment's tools declare). Passed to `createExecSandboxBase`, they are what `execute` with `credentials` fills.                             |
+| `advertisedTools`   | Names of the deployment's sandbox tools, for `profile.spec.tools`.                                                                                                                                                          |
+| `installFiles`      | The deployment's sandbox tool files, for `createLayerToolInstaller`.                                                                                                                                                        |
+| `blobStaging`       | Options for `createBackendBlobStaging`, which moves large files between core and the computer.                                                                                                                              |
+| `creatorOf`         | The person a computer that [acts as its creator](#computers-that-act-as-their-creator) acts as, from its sandbox record. `undefined` for any other computer, which several people may use.                                  |
+| `creatorHeaders`    | The `x-qm-actor` and `x-qm-actor-aliases` headers that name that person to another service, as [memory providers](./memory-providers.md) receive them. It throws for any other computer, and for a person QM cannot attest. |
+| `onError`           | Core's error log.                                                                                                                                                                                                           |
 
 ## What a provider imports
 
@@ -69,7 +69,7 @@ Nothing is installed for a provider in v1: `sandbox-providers/` holds no `packag
 
 ## A complete provider
 
-This provider runs every computer's commands with bash on the machine core runs on. Core's own tests load it from `test/fixtures/sandbox-providers/shell/`.
+This provider runs every computer's commands with `sh` on the machine core runs on. Core's own tests load it from `test/fixtures/sandbox-providers/shell/`.
 
 ```ts
 import { execFile } from "node:child_process";
@@ -79,6 +79,7 @@ import {
   createExecFileOps,
   createExecProcessSessions,
   createExecSandboxBase,
+  execFailureDetail,
   shq,
   type ExecResult,
   type Sandbox,
@@ -94,12 +95,17 @@ const provider: SandboxProvider = {
     const exec = (_name: string, script: string, timeoutSec: number): Promise<ExecResult> =>
       new Promise((resolve) =>
         execFile(
-          "bash",
+          "sh",
           ["-c", script],
-          { cwd: homeDir, env: { PATH: ctx.env.PATH, HOME: homeDir }, timeout: timeoutSec * 1000 },
+          { cwd: homeDir, env: { PATH: ctx.env.PATH, HOME: homeDir }, timeout: timeoutSec * 1000, maxBuffer: Infinity },
           (error, stdout, stderr) => {
-            const failed = typeof error?.code === "number" ? error.code : 124;
-            resolve({ stdout, stderr, code: error ? failed : 0, timedOut: error?.killed === true });
+            const exit = typeof error?.code === "number" ? error.code : undefined;
+            resolve({
+              stdout,
+              stderr: error && exit === undefined ? stderr + error.message : stderr,
+              code: error ? (exit ?? 124) : 0,
+              timedOut: error?.killed === true,
+            });
           },
         ),
       );
@@ -131,7 +137,7 @@ const provider: SandboxProvider = {
         processSessions: true,
         egressEnforcement: "none",
         ...(actsAsCreator ? { actsAsCreator } : {}),
-        spec: { os: "The machine core runs on, through bash.", homeDir, workdir: base.workspaceDir },
+        spec: { os: "The machine core runs on, through sh.", homeDir, workdir: base.workspaceDir },
       },
       ...processes,
       ...createExecFileOps({ label: "shell", exec, writeInline: writeAbsBytes }),
@@ -142,7 +148,11 @@ const provider: SandboxProvider = {
       readFileBytes: base.readFileBytes,
       readFile: base.readFile,
       teardown: base.teardown,
-      destroyScope: async (scope) => void (await exec(scope, `rm -rf ${shq(base.workspaceDir)}`, 60)),
+      destroyScope: async (scope) => {
+        const removed = await exec(scope, `rm -rf ${shq(base.workspaceDir)}`, ctx.defaultTimeoutSec);
+        if (removed.code !== 0)
+          throw new Error(`shell delete ${scope}: ${execFailureDetail(removed, ctx.defaultTimeoutSec)}`);
+      },
     };
   },
 };
@@ -150,12 +160,14 @@ const provider: SandboxProvider = {
 export default provider;
 ```
 
-A real provider replaces `exec` with a call to its own machines, starts or finds the machine in `ensureResident`, and deletes it in `deleteInstance` and `destroyScope`. `sandbox` offers `retire` when the provider implements `destroyScope`, and `status` and `restart` when it implements `computerStatus` and `restartComputer`.
+A real provider replaces `exec` with a call to its own machines, starts or finds the machine in `ensureResident`, and deletes it in `deleteInstance` and `destroyScope`. This one leaves the deployment's sandbox tools out; a provider that wants them on its machines passes `installLayerTools: createLayerToolInstaller(ctx.installFiles)` to `createExecSandboxBase` and lists `ctx.advertisedTools` in `profile.spec.tools`. `sandbox` offers `retire` when the provider implements `destroyScope`, and `status` and `restart` when it implements `computerStatus` and `restartComputer`.
 
 ## What core does with a deployment's provider
 
-- It is used only through sandbox resources: the agent creates a computer with `sandbox create` and the provider's id. A deployment's provider can never be `SANDBOX_BACKEND`, and scratch computers never run on one. When a scope's default computer is such a provider's, scratch commands run on the deployment's default backend.
+- It is used only through sandbox resources: the agent creates a computer with `sandbox create` and the provider's id. A deployment's provider can never be `SANDBOX_BACKEND`, so core reaches one only through a computer somebody made on it.
+- Scratch computers follow a scope's default computer, as with any backend. A provider that cannot make one rejects in `recreateScratch` with `CapabilityUnsupportedError`, as the example does, and a scratch command in a scope whose default computer is that provider's then fails with that error.
 - Core cannot tell whether a deployment's provider keeps tenants apart, so only a single-tenant deployment can use one.
+- A deployment's provider boots its own image: `SANDBOX_IMAGES` refuses its id.
 - What `createExecSandboxBase` does on a machine: it makes `<homeDir>/workspace`, and, when given `credentialPaths`, at each provision it replaces those home paths with links into `/tmp/agent-creds`, moving anything already there to `<homeDir>/.agent-displaced`. Outside the workspace core otherwise only adds files of its own: `$HOME/.agent-proc` for background jobs, `$HOME/.auto-pilot` for the review gate's git hooks when the turn has one, `<homeDir>/.qm-exec-*` while a detached command runs, and temporary files under `/tmp`. Skills and subagent directories live in the workspace.
 
 ## Computers that act as their creator
@@ -163,20 +175,23 @@ A real provider replaces `exec` with a call to its own machines, starts or finds
 A provider sets `profile.actsAsCreator` when a machine holds the identity and logins of the person it was made for, so whoever runs a command on it acts as that person. Core stores the flag on each sandbox record when the computer is created, and then enforces:
 
 - Only the creator can create it, and only in their own personal scope: never as a background job's computer or a swarm's worker or forum.
-- Only the creator can use, list or retire it, and only from their own private conversation with QM.
+- Only the creator can use it, and only from their own private conversation with QM: a turn in their personal scope whose replies go to them alone, the rule under which core names a person to a [memory provider](./memory-providers.md).
+- Someone else who may manage the creator's personal scope, such as an org admin removing a departed person's computers, can see it and retire it, and do nothing else with it.
 - It is never a scope's default computer, so every command names it with `sandbox_id`.
 - `execute` on it refuses `credentials`.
 
-Such a provider leaves `credentialPaths` out of `createExecSandboxBase`, so core does not touch the home's login paths: they are the person's own. It finds the person with `ctx.creatorOf` and names them to its own machines' service with `ctx.actorHeaders`, so that service can check the machine belongs to them.
+Such a provider leaves `credentialPaths` out of `createExecSandboxBase`, so core does not touch the home's login paths: they are the person's own. It finds the person with `ctx.creatorOf` and names them to its own machines' service with `ctx.creatorHeaders`, so that service can check the machine belongs to them.
+
+The flag belongs to a computer from the moment it is created and does not change afterwards. A provider that starts setting it later leaves its earlier computers as they were, shared and with no creator for `ctx.creatorOf` to return, so set it before the provider's first computer is made.
 
 ## How a provider reaches core
 
 Core loads the providers it finds in `sandbox-providers/` beside its own source, which is `/app/sandbox-providers/` in the core image. There is no setting: the directory is the switch, and each provider decides from its own environment whether it is offered. Give a provider its settings with `env.core` and its secrets with `secretEnv.core` in `qm.config.jsonc`.
 
-`qm up --build-from` on the `docker` and `aws` targets hands the deployment's `sandbox-providers/` to the core image build as the `sandbox-providers` build context (this needs BuildKit, the default builder since Docker 23). Every other way of running core leaves the directory out, and `qm up` refuses rather than deploy without it:
+`qm up --build-from` on the `docker` and `aws` targets hands the deployment's `sandbox-providers/` to the core image build as the `sandbox-providers` build context, which fills the stage of that name in `deploy/core/Dockerfile`. This needs BuildKit with named build contexts, the default builder since Docker 23; a Dockerfile of your own named in `aws.services.core.dockerfile` must keep that stage and its `COPY`. Every other way of running core leaves the directory out, and `qm up` refuses rather than deploy without it:
 
-- The released core image does not carry a deployment's providers. Build core from source, or build an image of your own on top of the released one with the directory at `/app/sandbox-providers` and name it in `imageOverrides.core`.
-- The `fly` and `render` targets cannot hand the directory to their builds. Name an image of your own in `imageOverrides.core`.
+- The released core image does not carry a deployment's providers, so a deployment with `sandbox-providers/` builds core from source.
+- The `fly` and `render` targets cannot hand the directory to their builds.
 - An AWS `--candidate` deploys the images it was built with, so build the candidate with `--build-from`.
 
-Provider code runs in core with core's privileges. It never travels through the deployment-layer API or the database.
+Provider code runs in core with core's privileges: it sees core's whole environment and can reach anything core can. It never travels through the deployment-layer API or the database.

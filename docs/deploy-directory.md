@@ -27,7 +27,7 @@ sandbox-providers/
   <id>/<other files it imports>
 ```
 
-Each directory is one [sandbox provider](./sandbox-providers.md): code that core loads at boot and runs beside its built-in providers. `qm check` validates the ids and the layout without running the code. A core source build on the `docker` and `aws` targets (`qm up --build-from`) puts the directory in the core image; `qm up` refuses to deploy a core image that would leave it out.
+Each directory is one [sandbox provider](./sandbox-providers.md): code that core loads at boot and runs beside its built-in providers. `qm check` validates the ids and the layout without running the code. A core source build on the `docker` and `aws` targets (`qm up --build-from`) puts the directory in the core image; any other `qm up` of core refuses while the directory exists, because the released core image and the other targets' builds would leave it out.
 
 ## Configuration
 
