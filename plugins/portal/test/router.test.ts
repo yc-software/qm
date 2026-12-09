@@ -72,6 +72,14 @@ const upstream = createServer((req: IncomingMessage, res) => {
       JSON.stringify({ status: "authorize", authorizeUrl: "https://accounts.google.test/o/oauth2?x=1" }),
     );
   }
+  if (
+    typeof req.url === "string" &&
+    req.url.startsWith("/v1/connectors/oauth/google/callback") &&
+    req.url.includes("state=wrong")
+  ) {
+    res.writeHead(403, { "content-type": "application/json" });
+    return void res.end(JSON.stringify({ error: "wrong_recipient", provider: "google", label: "Google" }));
+  }
   if (req.url?.startsWith("/v1/principals/U-admin-alias/canonical")) {
     res.writeHead(200, { "content-type": "application/json" });
     return void res.end(JSON.stringify({ canonicalId: "U-admin" }));
@@ -448,13 +456,23 @@ test("the provider callback requires a signed-in session and forwards a verified
   });
   assert.equal(imp.status, 403);
   assert.match(await imp.text(), /impersonating/);
+  const wrong = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=wrong`, {
+    headers: { cookie: sessionCookie("U2") },
+    redirect: "manual",
+  });
+  assert.equal(wrong.status, 403);
+  assert.match(wrong.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await wrong.text(), /started by someone else/);
   const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
     headers: { cookie: sessionCookie("U1"), "x-portal-identity": "spoofed" },
     redirect: "manual",
   });
   assert.equal(cb.status, 200);
   const cbb = (await cb.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
-  assert.equal(cbb.url, "/v1/connectors/oauth/google/callback?code=c&state=s");
+  const forwarded = new URL(cbb.url, "http://core.local");
+  assert.equal(forwarded.pathname, "/v1/connectors/oauth/google/callback");
+  assert.equal(forwarded.searchParams.get("code"), "c");
+  assert.equal(forwarded.searchParams.get("state"), "s");
   assert.equal(cbb.cookie, null);
   assert.equal(principalOf(cbb.headers["x-portal-identity"]), "U1");
   assert.ok(cbb.headers["x-timestamp"] && cbb.headers["x-signature"]);

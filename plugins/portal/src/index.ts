@@ -23,13 +23,12 @@ import {
   connectImpersonatingHtml,
   connectPage,
   connectSignInRequiredHtml,
+  connectWrongAccountHtml,
   connectWrongRecipientHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
-  PAGE_CSP,
   noWorkspaceHtml,
   notConfiguredHtml,
-  sendHtml,
   serveCardScene,
   setCardBrandSource,
   signInErrorHtml,
@@ -97,7 +96,6 @@ import {
   FORWARD_AGENT_API_HEADERS,
   FORWARD_APP_GIT_HEADERS,
   FORWARD_DEPLOYMENT_LAYER_HEADERS,
-  FORWARD_OAUTH_HEADERS,
   FORWARD_BROKER_HEADERS,
   INTERNAL_HEADERS,
 } from "./proxy.ts";
@@ -109,6 +107,7 @@ import { errMessage } from "../../chassis/src/errors.ts";
 import {
   json,
   escapeHtml,
+  sendBuffered,
   serveFavicon,
   readBody,
   PayloadTooLargeError,
@@ -396,6 +395,24 @@ function identityUnavailable(req: IncomingMessage, res: ServerResponse): void {
   json(res, 503, { error: "identity_unavailable", message: "could not confirm your identity, try again in a moment" });
 }
 
+const PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_CSP): void {
+  sendBuffered(
+    res,
+    status,
+    {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": csp,
+      "cross-origin-opener-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    },
+    html,
+  );
+}
+
 function isTopLevelNavigation(req: IncomingMessage): boolean {
   return req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
 }
@@ -491,6 +508,7 @@ async function handleConnectorCallback(
   o: {
     pathname: string;
     search: string;
+    provider: string;
     state: string;
     session: SessionClaims | null;
     staleSession: SessionClaims | null;
@@ -501,26 +519,50 @@ async function handleConnectorCallback(
   if (impersonationFor(o.session, req.headers.cookie, impersonateKey, Date.now())) {
     return sendHtml(res, 403, connectImpersonatingHtml());
   }
-  let identity: Record<string, string> | null;
+  const path = withSourceAuthNonce(`${o.pathname}${o.search}`, CORE_SIGNING_SECRET);
+  let r: Response;
   try {
     const state = o.state.trim();
-    identity = state
+    const identity = state
       ? await linkIdentity(req, o.session, { kind: "oauth_flow", id: state })
       : portalIdentityHeaders(o.session.sub, o.session.t);
+    if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    r = await fetch(`${CORE}${path}`, {
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
+      redirect: "manual",
+    });
   } catch (error) {
-    console.warn(`[portal] connector callback workspace lookup failed: ${errMessage(error)}`);
+    console.warn(`[portal] connector callback failed: ${errMessage(error)}`);
     return sendHtml(
       res,
       502,
       connectErrorHtml("We couldn't reach the connection service. Please try connecting again in a moment."),
     );
   }
-  if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
-  const pathWithQuery = `${o.pathname}${o.search}`;
-  return proxyToUpstream(req, res, { baseUrl: CORE, path: o.pathname, search: o.search }, FORWARD_OAUTH_HEADERS, {
-    ...signedHeaders(CORE_SIGNING_SECRET, "GET", pathWithQuery),
-    ...identity,
-  });
+  const location = r.headers.get("location");
+  if (r.status >= 300 && r.status < 400 && location) {
+    res.writeHead(r.status, { location, "cache-control": "no-store" });
+    return void res.end();
+  }
+  const body = await r.text();
+  if (r.status === 401) return sendHtml(res, 401, connectSignInRequiredHtml());
+  if (r.status === 403) {
+    let data: { error?: string; provider?: string; label?: string };
+    try {
+      data = JSON.parse(body) as { error?: string; provider?: string; label?: string };
+    } catch {
+      data = {};
+    }
+    if (data.error === "wrong_recipient") {
+      return sendHtml(res, 403, connectWrongAccountHtml({ provider: data.provider || o.provider, label: data.label }));
+    }
+  }
+  sendBuffered(
+    res,
+    r.status,
+    { "content-type": r.headers.get("content-type") ?? "application/json; charset=utf-8", "cache-control": "no-store" },
+    body,
+  );
 }
 
 async function handleConsentRedeem(
@@ -1043,10 +1085,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     );
   }
 
-  if (method === "GET" && CONNECTOR_OAUTH_CALLBACK.test(method, pathname, {})) {
+  const callbackParams: Record<string, string> = {};
+  if (method === "GET" && CONNECTOR_OAUTH_CALLBACK.test(method, pathname, callbackParams)) {
     return handleConnectorCallback(req, res, {
       pathname,
       search: url.search,
+      provider: callbackParams.provider ?? "",
       state: url.searchParams.get("state") ?? "",
       session,
       staleSession,

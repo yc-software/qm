@@ -37,13 +37,26 @@ function sign(method: string, pathWithQuery: string, body = ""): Record<string, 
   };
 }
 
-async function signAs(pathWithQuery: string, principalId?: string): Promise<Record<string, string>> {
+async function signAs(pathWithQuery: string, principalId?: string, imp?: string): Promise<Record<string, string>> {
   return {
     ...sign("GET", pathWithQuery),
     ...(principalId
-      ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: principalId, exp: Date.now() + 60_000 }, SECRET) }
+      ? {
+          [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity(
+            { p: principalId, ...(imp ? { imp } : {}), exp: Date.now() + 60_000 },
+            SECRET,
+          ),
+        }
       : {}),
   };
+}
+
+async function startGoogleState(base: string, principalId = "U1"): Promise<string> {
+  const startPath = `/v1/connectors/oauth/google/start?principalId=${principalId}&redirectUri=${encodeURIComponent(`${base}/v1/connectors/oauth/google/callback`)}`;
+  const { authorizeUrl } = (await (await fetch(`${base}${startPath}`, { headers: sign("GET", startPath) })).json()) as {
+    authorizeUrl: string;
+  };
+  return new URL(authorizeUrl).searchParams.get("state")!;
 }
 
 function start(
@@ -101,8 +114,7 @@ test("OAuth start, signed-in callback, status, and revoke are principal-bound", 
       redirect: "manual",
     });
     assert.equal(noIdentity.status, 401);
-    assert.match(noIdentity.headers.get("content-type") ?? "", /text\/html/);
-    assert.match(await noIdentity.text(), /Sign in required/);
+    assert.equal(((await noIdentity.json()) as { error: string }).error, "unauthorized");
     assert.equal(exchanged, false);
 
     const callbackRes = await fetch(`${srv.base}${callbackPath}`, {
@@ -205,14 +217,7 @@ test("OAuth callback rejects forged state and provider mismatch, and refuses una
     assert.equal(res.status, 400);
     assert.match(await res.text(), /oauth_callback_failed/);
 
-    const redirectUri = `${srv.base}/v1/connectors/oauth/google/callback`;
-    const startPath = `/v1/connectors/oauth/google/start?principalId=U1&redirectUri=${encodeURIComponent(redirectUri)}`;
-    const { authorizeUrl } = (await (
-      await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) })
-    ).json()) as {
-      authorizeUrl: string;
-    };
-    const state = new URL(authorizeUrl).searchParams.get("state")!;
+    const state = await startGoogleState(srv.base);
     const wrongProvider = `/v1/connectors/oauth/github/callback?code=abc&state=${encodeURIComponent(state)}`;
     const mismatch = await fetch(`${srv.base}${wrongProvider}`, { headers: await signAs(wrongProvider, "U1") });
     assert.equal(mismatch.status, 400);
@@ -229,44 +234,25 @@ test("OAuth callback refuses a different or impersonated signed-in identity with
     return { ok: true, status: 200, json: async () => ({ access_token: "leaked", expires_in: 3600 }) };
   });
   try {
-    const startForU1 = async () => {
-      const redirectUri = `${srv.base}/v1/connectors/oauth/google/callback`;
-      const startPath = `/v1/connectors/oauth/google/start?principalId=U1&redirectUri=${encodeURIComponent(redirectUri)}`;
-      const { authorizeUrl } = (await (
-        await fetch(`${srv.base}${startPath}`, { headers: sign("GET", startPath) })
-      ).json()) as { authorizeUrl: string };
-      return `/v1/connectors/oauth/google/callback?code=victim-code&state=${encodeURIComponent(new URL(authorizeUrl).searchParams.get("state")!)}`;
-    };
+    const nextCallback = async () =>
+      `/v1/connectors/oauth/google/callback?code=victim-code&state=${encodeURIComponent(await startGoogleState(srv.base))}`;
 
-    const viaPortal = await startForU1();
+    const viaPortal = await nextCallback();
     const refused = await fetch(`${srv.base}${viaPortal}`, {
       headers: await signAs(viaPortal, "U2"),
       redirect: "manual",
     });
     assert.equal(refused.status, 403);
-    assert.match(refused.headers.get("content-type") ?? "", /text\/html/);
-    const html = await refused.text();
-    assert.match(html, /started by someone else/);
-    assert.match(html, /No tokens were saved/);
+    assert.equal(((await refused.json()) as { error: string }).error, "wrong_recipient");
 
-    const viaCookie = await startForU1();
-    const cookieOnly = await fetch(`${srv.base}${viaCookie}`, {
-      headers: { cookie: browserSessionCookie("U1") },
-      redirect: "manual",
-    });
-    assert.equal(cookieOnly.status, 401);
+    const viaCookie = await nextCallback();
+    assert.equal(
+      (await fetch(`${srv.base}${viaCookie}`, { headers: { cookie: browserSessionCookie("U1") } })).status,
+      401,
+    );
 
-    const viaImp = await startForU1();
-    const impRefused = await fetch(`${srv.base}${viaImp}`, {
-      headers: {
-        ...sign("GET", viaImp),
-        [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity(
-          { p: "U1", imp: "U-admin", exp: Date.now() + 60_000 },
-          SECRET,
-        ),
-      },
-      redirect: "manual",
-    });
+    const viaImp = await nextCallback();
+    const impRefused = await fetch(`${srv.base}${viaImp}`, { headers: await signAs(viaImp, "U1", "U-admin") });
     assert.equal(impRefused.status, 403);
     assert.match(await impRefused.text(), /impersonating/i);
 

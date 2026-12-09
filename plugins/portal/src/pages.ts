@@ -1,7 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { escapeHtml, json, sendBuffered } from "../../chassis/src/http.ts";
+import { escapeHtml, json } from "../../chassis/src/http.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
 
@@ -131,22 +131,8 @@ export const OTHER_WORKSPACE = {
   body: "Sign in to the workspace where the agent asked for it, then open the link again.",
 };
 
-export const PAGE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-
-export function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_CSP): void {
-  sendBuffered(
-    res,
-    status,
-    {
-      "content-type": "text/html; charset=utf-8",
-      "content-security-policy": csp,
-      "cross-origin-opener-policy": "same-origin",
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
-    },
-    html,
-  );
+function selfConnectAction(provider: string, label: string): string {
+  return `<a class="btn primary" href="/connect/${encodeURIComponent(provider)}/self-connect">Connect my ${escapeHtml(label)}</a>`;
 }
 
 export function connectSignInRequiredHtml(): string {
@@ -166,16 +152,12 @@ export function connectImpersonatingHtml(): string {
   });
 }
 
-export function connectWrongAccountHtml(o: { provider: string; label?: string; selfConnect?: boolean }): string {
+export function connectWrongAccountHtml(o: { provider: string; label?: string }): string {
   const prov = o.label ?? providerLabel(o.provider);
   return connectPage({
     title: "This connection was started by someone else",
     body: `You're signed in as a different account than the one that started connecting ${prov}. No tokens were saved.`,
-    ...(o.selfConnect
-      ? {
-          action: `<a class="btn primary" href="/connect/${encodeURIComponent(o.provider)}/self-connect">Connect my ${escapeHtml(prov)}</a>`,
-        }
-      : {}),
+    action: selfConnectAction(o.provider, prov),
     icon: LOCK_ICON,
   });
 }
@@ -197,7 +179,7 @@ export function connectWrongRecipientHtml(o: { provider: string; alreadyConnecte
   return connectPage({
     title: "This link was for someone else",
     body: `This connect link was created for a different teammate. Want to connect your own ${prov} instead?`,
-    action: `<a class="btn primary" href="/connect/${encodeURIComponent(o.provider)}/self-connect">Connect my ${escapeHtml(prov)}</a>`,
+    action: selfConnectAction(o.provider, prov),
     icon: LOCK_ICON,
   });
 }

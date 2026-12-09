@@ -23,7 +23,6 @@ import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
-import { connectSignInRequiredHtml, connectWrongAccountHtml, sendHtml } from "../../../plugins/portal/src/pages.ts";
 import { refuseImpersonated, sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
@@ -152,7 +151,7 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
   res.setHeader("cache-control", "no-store");
   res.setHeader("referrer-policy", "no-referrer");
   const actor = personKey(ctx.actor?.p);
-  if (!actor) return sendHtml(res, 401, connectSignInRequiredHtml());
+  if (!actor) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
   if (ctx.actor?.imp) return refuseImpersonated(res);
   const provider = ctx.params.provider!;
   const code = url.searchParams.get("code") ?? "";
@@ -174,15 +173,12 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
         resource: provider,
         scopeLabel: state.principalId,
       });
-      return sendHtml(
-        res,
-        403,
-        connectWrongAccountHtml({
-          provider,
-          ...(oauthProvider(provider)?.label ? { label: oauthProvider(provider)!.label } : {}),
-          selfConnect: Boolean(deps.portalUrl),
-        }),
-      );
+      return sendJson(res, 403, {
+        error: "wrong_recipient",
+        provider,
+        ...(oauthProvider(provider)?.label ? { label: oauthProvider(provider)!.label } : {}),
+        message: "signed-in account does not match the account that started this connection",
+      });
     }
     if (!(await deps.replayDedupe.claim(`oauth:${state.nonce}`, state.issuedAt + OAUTH_STATE_MAX_AGE_MS))) {
       throw new Error("OAuth state was already used or replay protection is unavailable");
