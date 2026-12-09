@@ -1,6 +1,6 @@
 ---
 name: google-workspace
-description: Gmail (every draft and edit through its gmail.py), Google Calendar and Google Tasks, read and acted on through the user's own Google connection.
+description: Read and act on the user's Gmail, Google Calendar, and Google Tasks through their own Google connection.
 requiredCapabilities:
   - egress:gmail.googleapis.com
   - egress:www.googleapis.com
