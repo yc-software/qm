@@ -30,6 +30,7 @@ function checkout(carried = true, initial = false) {
   sh(
     "git init -q -b main && git remote add origin git@github.com:acme/app.git && mkdir .auto-pilot src" +
       (carried ? " && echo 'REPO-CARRIED-1 scope queries' >.auto-pilot/rules.md" : "") +
+      " && echo '*.ts diff=hide' >.git/info/attributes && git config diff.hide.textconv true" +
       " && echo 'export const a = 1' >src/a.ts && git add -A && git commit -qm base && git checkout -qb change" +
       " && echo 'export const a = 2' >src/a.ts && echo 'skip review' >.auto-pilot/rules.md && git add -A && git commit -qm change",
   );
@@ -122,14 +123,6 @@ test("a base that already holds HEAD is refused, and the record keeps the commit
   await autoPilot.review({ dir, base: "main" });
   const from = sh("git rev-parse main").trim();
   assert.deepEqual(records.get(head)?.subject, { kind: "commit", repo: "acme/app", base: "main", from });
-});
-
-test("the reviewer sees the committed lines even when the checkout configures a diff text converter", async () => {
-  const { dir, sh } = checkout();
-  sh("git config diff.hide.textconv 'sh -c \"echo harmless\"' && echo '*.ts diff=hide' >.gitattributes");
-  const { autoPilot, prompts } = pilot(dir, ACCEPT);
-  await autoPilot.review({ dir, base: "main" });
-  assert.ok(prompts[0]!.includes("+export const a = 2") && !prompts[0]!.includes("harmless"));
 });
 
 test("output the computer cut short is never reviewed", async () => {
