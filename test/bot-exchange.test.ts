@@ -304,7 +304,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     const badAskSecret = await call("bots", {
       action: "ask",
       bot: "Finance Bot",
-      question: "Check sk-live-secret-1234567890",
+      question: "Check --token supersecret123",
     });
     assert.equal(badAskSecret.isError, true);
     assert.match(badAskSecret.text, /Question blocked/);
@@ -336,6 +336,12 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     });
     assert.equal(badSecret.isError, true);
     assert.match(badSecret.text, /secret-shaped text/);
+    const badJsonSecret = await call("bots", {
+      action: "reply",
+      askId: crossAskId,
+      text: "Done:\n" + "a".repeat(30) + "1",
+    });
+    assert.equal(badJsonSecret.isError, true);
     await call("memory", { action: "read" });
     await turn.emit({
       kind: "ToolCall",

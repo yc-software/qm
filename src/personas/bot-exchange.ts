@@ -163,7 +163,8 @@ function sourcesReadInTurn(items: readonly Item[]): string[] {
 }
 
 function hasSecretMismatch(text: string): boolean {
-  return redactApprovalText(text) !== text;
+  const json = JSON.stringify(text);
+  return redactApprovalText(text) !== text || redactApprovalText(json) !== json;
 }
 
 function ownersInSession(owners: readonly string[], people: readonly string[]): string[] {
