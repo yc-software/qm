@@ -484,6 +484,28 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
   }
 });
 
+test("owner promotes a skill org-wide and archives it there, while a member cannot promote", async () => {
+  const s = await start();
+  try {
+    const pat = "owner-pat";
+    const skill = (await s.built.app.createOwnedSkill({ principalId: pat, name: "hb", description: "d", body: "b" }))!;
+    const origin = browserSessionDeps.portalUrl;
+    const as = (sub: string, method: string, path: string, body: object) =>
+      fetch(`${s.base}${path}`, {
+        method,
+        headers: { cookie: browserSessionCookie(sub), origin },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await as("bob@example.com", "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 403);
+    assert.equal((await as(pat, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 200);
+    const promoted = (await s.built.app.listSkills()).find((row) => row.scopeId === ORG)!;
+    await as(pat, "DELETE", `/v1/skills/${promoted.id}`, { principalId: pat });
+    assert.equal((await s.built.app.getSkill(promoted.id))?.status, "archived");
+  } finally {
+    await s.close();
+  }
+});
+
 test("trustedOidcAdminRole=owner provisions trusted-entry and self-serve users as owner", async () => {
   const s = await start({
     trustedOidcAdminIssuer: "https://auth.example",

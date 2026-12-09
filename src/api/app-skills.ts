@@ -265,12 +265,15 @@ export function createSkillMethods(
   const { canManageSkill, manageableSkills, republishIfShared } = h;
   const managesSkillById = async (skill: Skill, principalId: string, opts?: SkillEditor) =>
     (await canManageSkill(skill, principalId, opts?.botActor === true)) ||
-    asOrgAdmin(deps, {
-      actorId: principalId,
-      botActor: opts?.botActor,
-      personAuthority: opts?.personAuthority,
-      scopeId: skill.scopeId,
-    });
+    asOrgAdmin(
+      { isOrgAdmin: (actorId) => h.administersScope(actorId, skill.scopeId) },
+      {
+        actorId: principalId,
+        botActor: opts?.botActor,
+        personAuthority: opts?.personAuthority,
+        scopeId: skill.scopeId,
+      },
+    );
   return {
     listSkills() {
       return deps.skills.list();
