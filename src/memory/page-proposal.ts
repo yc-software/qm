@@ -36,7 +36,7 @@ export interface PageProposal {
 
 function proposedChanges(reply: Record<string, unknown>, notebook: PagedNotebook): PageChange[] {
   const malformed = (what: string, value: unknown) =>
-    new PageProposalFailed(`the model's ${what} was not usable: ${JSON.stringify(value)?.slice(0, 200)}`);
+    new PageProposalFailed(`the model's ${what} was not usable: ${JSON.stringify(value)}`);
   const list = (key: string): unknown[] => {
     const value = reply[key];
     if (value === undefined || value === null) return [];

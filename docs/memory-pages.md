@@ -29,8 +29,8 @@ facts are classified like any other write, and a reworded fact keeps its provena
 
 The web UI's **Tell QM what to change** bar sends the request and the notebook the person
 can see to the utility model (`src/memory/page-proposal.ts`), turns its reply into changes
-and applies them. **Organize** does the same for unfiled facts, one bounded pass per request,
-and the page repeats passes until nothing is left to file. Both return the undo list, which
+and applies them. **Organize** does the same for every unfiled fact, and the page repeats passes
+while each one files more facts. Both return the undo list, which
 the page offers as **Undo**.
 
 ## Disclosure

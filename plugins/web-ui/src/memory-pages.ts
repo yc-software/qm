@@ -1,12 +1,12 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { ArrowUp, Copy, Pencil, Search, Trash2 } from "lucide";
+import { ArrowUp, Copy, Pencil, Trash2 } from "lucide";
 import "./memory.css";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
-import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
+import { listBackLink, listPageTpl } from "./list-page";
 import { appState, replacePanePreservingFocus } from "./shell";
 import { tip } from "./tooltip";
 import { brandName, copyText, relTime, workingWave } from "./ui";
@@ -213,8 +213,7 @@ function instruct(): void {
     notebook = await send("/instruct", { instruction, ...(openId && openId !== UNFILED ? { pageId: openId } : {}) });
     const text = notebook.explanation ?? "";
     draft = "";
-    if (!notebook.undo?.length)
-      return { text: "No changes were made.", ...(text ? { detail: { label: "See why", text, open: false } } : {}) };
+    if (!notebook.undo?.length) return { text: text || "No changes were made." };
     return {
       text: "Memory updated.",
       undo: notebook.undo,
@@ -355,49 +354,42 @@ function indexTpl(book: Notebook): TemplateResult {
   else if (!groups.length) empty = "Nothing in memory matches this search.";
   return html`
     ${at.back ? listBackLink(at.back.label, at.back.run) : nothing}
-    <div class="list-page-head">
-      <div><h1 class="pane-title">${at.title}</h1></div>
-      <div class="list-page-actions">
-        ${
-          empty
-            ? nothing
-            : html`<button
-                class="btn"
-                type="button"
-                @click=${(e: Event) => void copyText(markdown(), e.currentTarget as HTMLButtonElement)}
-              >
-                ${icon(Copy, 14)}<span>Copy as Markdown</span>
-              </button>`
-        }
-      </div>
-      <label class="list-search"
-        >${icon(Search, 16)}<input
-          type="search"
-          aria-label="Search memory"
-          placeholder="Search memory"
-          .value=${live(search)}
-          @input=${(e: Event) => {
-            search = (e.currentTarget as HTMLInputElement).value;
-            draw();
-          }}
-      /></label>
-    </div>
-    ${
-      book.editable && book.unfiled.length
-        ? html`<div class="action-notice memory-unfiled">
-            <span
-              >${plural(book.unfiled.length, "fact")} ${book.unfiled.length === 1 ? "is" : "are"} not on a page
-              yet.</span
+    ${listPageTpl({
+      title: at.title,
+      ...(empty
+        ? {}
+        : {
+            controls: html`<button
+              class="btn"
+              type="button"
+              @click=${(e: Event) => void copyText(markdown(), e.currentTarget as HTMLButtonElement)}
             >
-            ${organizeButton()}
-          </div>`
-        : nothing
-    }
-    ${
-      empty
-        ? html`<div class="empty compact">${empty}</div>`
-        : listGroupsTpl(groups.map((group) => ({ label: group.label, body: listRowsTpl(group.pages.map(rowTpl)) })))
-    }
+              ${icon(Copy, 14)}<span>Copy as Markdown</span>
+            </button>`,
+          }),
+      search: {
+        value: search,
+        placeholder: "Search memory",
+        onInput: (value) => {
+          search = value;
+          draw();
+        },
+      },
+      ...(book.editable && book.unfiled.length
+        ? {
+            filters: html`<div class="action-notice memory-unfiled">
+              <span
+                >${plural(book.unfiled.length, "fact")} ${book.unfiled.length === 1 ? "is" : "are"} not on a page
+                yet.</span
+              >
+              ${organizeButton()}
+            </div>`,
+          }
+        : {}),
+      rows: [],
+      groups: groups.map((group) => ({ label: group.label, rows: group.pages.map(rowTpl) })),
+      empty,
+    })}
   `;
 }
 

@@ -152,7 +152,7 @@ test("a request typed in the bar is carried out on the open page, explained, and
   assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Change undone.", ""]);
 });
 
-test("a question changes nothing, says so, and offers the answer", async () => {
+test("a question changes nothing and shows the answer", async () => {
   const main = await mount("/memory/7");
   const input = main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!;
   input.value = "Which airline?";
@@ -160,10 +160,8 @@ test("a question changes nothing, says so, and offers the answer", async () => {
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await settle();
   assert.deepEqual(texts(main, ".memory-page-fact span"), ["Flies United"]);
-  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["No changes were made.", "See why"]);
+  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Travel says Tess flies United.", ""]);
   assert.equal(main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!.value, "");
-  press(main, "See why");
-  assert.deepEqual(texts(main, ".memory-bar-detail"), ["Travel says Tess flies United."]);
 });
 
 test("Organize files unfiled facts pass by pass until none are left, and a reader gets no way to change anything", async () => {
