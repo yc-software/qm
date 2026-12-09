@@ -8,7 +8,7 @@ import {
   thinkingLevelsFor,
   modelUnavailableReason,
 } from "../model/pi-models.ts";
-import type { ScopeId, SessionRuntime } from "../types.ts";
+import type { ScopeId, TurnRuntime } from "../types.ts";
 import type { Agent, AgentTurnInput, RuntimeChoice, SessionRoute } from "./agent.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { governGoal, type GoalGovernorInput } from "./goal.ts";
@@ -64,6 +64,8 @@ function storedChoice(stored: RuntimeChoice): RuntimeChoice {
   };
 }
 
+type ResolvedRuntime = RuntimeChoice & { settingModelId?: string };
+
 export async function resolveRuntimeChoice(
   config: ScopedConfigStore,
   orgScopeId: ScopeId,
@@ -72,8 +74,8 @@ export async function resolveRuntimeChoice(
   requested?: Partial<RuntimeChoice>,
   hydrateModelCatalog?: () => Promise<unknown>,
   purpose?: TurnRuntimePurpose,
-  sessionRuntime?: Pick<SessionRuntime, "modelId" | "settingModelId">,
-): Promise<RuntimeChoice> {
+  sessionRuntime?: Pick<TurnRuntime, "modelId" | "settingModelId">,
+): Promise<ResolvedRuntime> {
   if (purpose === "infrequentCron") scope = orgScopeId;
   const [orgStored, scopedStored, orgLegacy, scopedLegacy, purposeRuntime] = await Promise.all([
     config.getRuntimeSelectionDurable(orgScopeId),
@@ -116,7 +118,7 @@ export async function resolveRuntimeChoice(
   const sessionModelId = sessionRuntime?.modelId;
   const sessionStored =
     sessionModelId &&
-    (sessionRuntime.settingModelId ?? settingModelId) === settingModelId &&
+    sessionRuntime.settingModelId === settingModelId &&
     modelSupported(sessionModelId) &&
     !modelUnavailableReason(sessionModelId)
       ? { modelId: sessionModelId }
@@ -129,14 +131,14 @@ export async function resolveRuntimeChoice(
   const choice = { ...inherited, ...requested };
   if (!modelSupported(choice.modelId)) {
     if (requested?.modelId) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
-    return normalizeRuntimeChoice({ ...org, ...requested });
+    return { ...normalizeRuntimeChoice({ ...org, ...requested }), settingModelId };
   }
-  return normalizeRuntimeChoice(choice);
+  return { ...normalizeRuntimeChoice(choice), settingModelId };
 }
 
 export function withResolvedRuntime(
   agent: Agent,
-  resolve: (input: AgentTurnInput, routedBy: (ruleId: string) => void) => RuntimeChoice | Promise<RuntimeChoice>,
+  resolve: (input: AgentTurnInput, routedBy: (ruleId: string) => void) => ResolvedRuntime | Promise<ResolvedRuntime>,
   resolveSession: (route: SessionRoute) => Promise<RuntimeChoice>,
 ): Agent {
   const resolved = <I extends SessionRoute, R>(call: ((input: I) => Promise<R>) | undefined) =>
@@ -149,7 +151,7 @@ export function withResolvedRuntime(
     ...(shouldRespond ? { shouldRespond } : {}),
     async runTurn(input) {
       let routedBy: string | undefined;
-      const choice = await resolve(input, (ruleId) => {
+      const { settingModelId, ...choice } = await resolve(input, (ruleId) => {
         routedBy = ruleId;
       });
       const label = safeModelMetadata(choice.modelId)?.label;
@@ -157,6 +159,7 @@ export function withResolvedRuntime(
         modelId: choice.modelId,
         ...(label ? { label } : {}),
         ...(routedBy ? { change: { rule: routedBy } } : {}),
+        ...(settingModelId ? { settingModelId } : {}),
       });
       const judge = agent.judge;
       return agent.runTurn({

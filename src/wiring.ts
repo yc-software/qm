@@ -1851,6 +1851,9 @@ export function buildApp(
     memberOf: (principalId, scopes) =>
       currentSharedScopesOf({ managedGroups: projects, directory, identity }, principalId, scopes),
     config: configStore,
+    settingModelId: async (scope) =>
+      (await resolveRuntimeChoice(configStore, runtimeOrgScope, scope, fallback, {}, hydrateModelCatalog))
+        .settingModelId!,
     ...(keychain ? { keychain } : {}),
   });
   const personaHandover = createPersonaHandover({

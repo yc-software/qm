@@ -73,8 +73,8 @@ export interface PersonaService {
     session: Pick<Session, "id" | "scopeId" | "runtime">,
     personaId: string | null,
   ): Promise<PersonaResult<(PersonaView & { sessionModelId?: string }) | null>>;
-  startOnDefaultModel<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
-  adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S>;
+  startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
+  adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(session: S, personaId: string): Promise<S>;
   pinnedIn(scope: ScopeId): Promise<string | null>;
   forTurn(
     personaId: string | undefined,
@@ -128,6 +128,7 @@ export function createPersonaService(deps: {
   memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable">;
+  settingModelId?: (scope: ScopeId) => Promise<string | undefined>;
 }): PersonaService {
   const { store } = deps;
   const enabledFor = (principalId: string) => deps.flags.enabled("personas", scopeId("personal", principalId));
@@ -179,18 +180,23 @@ export function createPersonaService(deps: {
     }));
   }
 
-  async function startOnDefaultModel<S extends Pick<Session, "id" | "runtime">>(
+  async function startOnDefaultModel<S extends Pick<Session, "id" | "runtime" | "scopeId">>(
     session: S,
     personaId: string,
   ): Promise<S> {
     if (session.runtime) return session;
     const modelId = (await deps.config?.getRuntimeSelectionDurable(personaScope(personaId)))?.modelId;
     if (!modelId) return session;
-    await deps.sessions.setRuntime(session.id, { modelId });
-    return { ...session, runtime: { modelId } };
+    const settingModelId = await deps.settingModelId?.(session.scopeId);
+    const runtime = { modelId, ...(settingModelId ? { settingModelId } : {}) };
+    await deps.sessions.setRuntime(session.id, runtime);
+    return { ...session, runtime };
   }
 
-  async function adopt<S extends Pick<Session, "id" | "runtime">>(session: S, personaId: string): Promise<S> {
+  async function adopt<S extends Pick<Session, "id" | "runtime" | "scopeId">>(
+    session: S,
+    personaId: string,
+  ): Promise<S> {
     await deps.sessions.setPersona(session.id, personaId);
     return startOnDefaultModel(session, personaId);
   }

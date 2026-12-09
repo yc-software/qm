@@ -2212,9 +2212,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
         let turnRuntime: TurnRuntime | undefined;
-        const runtimeSetting = deps
-          .resolveSessionRuntime?.({ scopeLabel: scopeId })
-          .catch(swallowAs("orchestrator: runtime setting", undefined));
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)
@@ -2813,10 +2810,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
         if (turnRuntime) finalResult = { ...finalResult, runtime: turnRuntime };
         if (cronScript) finalResult = { ...finalResult, scriptVerdict: cronScript.verdict };
-        if (turnRuntime) {
-          const settingModelId = (await runtimeSetting)?.modelId;
-          await deps.sessions.setRuntime(session.id, { ...turnRuntime, ...(settingModelId ? { settingModelId } : {}) });
-        }
+        if (turnRuntime) await deps.sessions.setRuntime(session.id, turnRuntime);
         await firstMessageTitle?.written;
 
         tailOwnsCleanup = true;

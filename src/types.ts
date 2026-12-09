@@ -173,7 +173,7 @@ export interface Session {
   spawnMeta?: SpawnMeta;
   botWork?: true;
   surfaceBinding?: TurnSurfaceOrigin;
-  runtime?: SessionRuntime;
+  runtime?: TurnRuntime;
   personaId?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
@@ -527,9 +527,6 @@ export interface TurnRuntime {
   modelId: string;
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
-}
-
-export interface SessionRuntime extends TurnRuntime {
   settingModelId?: string;
 }
 
