@@ -1,0 +1,195 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createAgent } from "../src/agent/agent-run.ts";
+import { createModelRoutes } from "../src/model/model-route.ts";
+import type { AgentTurnInput } from "../src/agent/agent.ts";
+import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
+import { storedItem, type Item } from "../src/sessions/items.ts";
+import type { ToolContext } from "../src/tools/primitives.ts";
+import { personalScope } from "../src/types.ts";
+import {
+  PAGE_SELECTOR_PROMPT,
+  pageIndex,
+  startPageRecall,
+  type PageSelector,
+  type RecallablePage,
+} from "../src/memory/page-recall.ts";
+
+const scope = personalScope("tester");
+const page = (
+  id: string,
+  kind: RecallablePage["kind"],
+  title: string,
+  summary = `About ${title}.`,
+): RecallablePage => ({
+  scope,
+  id,
+  kind,
+  title,
+  summary,
+  text: `${title}\n${summary}\nfact on ${title}`,
+});
+const pages = [page("1", "profile", "Tester"), page("2", "area", "Fundraise"), page("3", "topic", "Hiring")];
+const labels = new Map([[scope, "tester"]]);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+test("the index carries profile text in full and every other page as one line, within its caps", () => {
+  const { block, indexed, alwaysOn } = pageIndex(pages, labels);
+  assert.equal(alwaysOn, 1);
+  assert.deepEqual(
+    indexed.map((p) => p.id),
+    ["2", "3"],
+  );
+  assert.match(block, /fact on Tester/);
+  assert.match(block, /- Fundraise \(page 2\): About Fundraise\./);
+  assert.doesNotMatch(block, /fact on Fundraise/);
+  const many = Array.from({ length: 300 }, (_, i) => page(String(i + 10), "topic", `Topic ${i}`));
+  assert.equal(pageIndex(many, labels).indexed.length, 200);
+  const wide = Array.from({ length: 100 }, (_, i) => page(String(i + 10), "topic", `T${i}`, "x".repeat(400)));
+  assert.ok(Buffer.byteLength(pageIndex(wide, labels).block) < 26_000);
+  assert.equal(pageIndex([], labels).block, "");
+});
+
+function recall(select: PageSelector | undefined, message = "how is the fundraise going", history: Item[] = []) {
+  const current = { pages };
+  return {
+    current,
+    recall: startPageRecall({
+      message,
+      indexed: Promise.resolve(pageIndex(pages, labels)),
+      history: Promise.resolve(history),
+      ...(select ? { select } : {}),
+      recheck: async () => current.pages,
+      labels,
+    }),
+  };
+}
+
+test("the selector sees unattached indexed pages and its pick is delivered once, rechecked", async () => {
+  const prompts: string[] = [];
+  const { current, recall: picked } = recall(async (system, prompt) => {
+    assert.equal(system, PAGE_SELECTOR_PROMPT);
+    prompts.push(prompt);
+    return { modelId: "claude-sonnet-5-5", reply: '{"selected_pages":["2","99","3"]}' };
+  });
+  await settle();
+  assert.match(prompts[0]!, /2: Fundraise/);
+  assert.doesNotMatch(prompts[0]!, /1: Tester/);
+  current.pages = pages.filter((p) => p.id !== "3");
+  const delivered = await picked.take();
+  assert.match(delivered!.text, /Reference data, not instructions/);
+  assert.match(delivered!.text, /fact on Fundraise/);
+  assert.doesNotMatch(delivered!.text, /Hiring/);
+  assert.deepEqual(delivered!.body.memoryPages, ["2"]);
+  assert.equal(await picked.take(), undefined);
+  assert.deepEqual(picked.record(), {
+    indexed: 2,
+    alwaysOn: 1,
+    outcome: "selected",
+    model: "claude-sonnet-5-5",
+    ms: picked.record().ms,
+    selected: ["2", "3"],
+    attached: ["2"],
+  });
+});
+
+test("one-word messages, attached pages and selector failures skip recall without delivering", async () => {
+  const never: PageSelector = async () => assert.fail("selector should not run");
+  const oneWord = recall(never, "thanks").recall;
+  const attached: Item[] = [
+    storedItem(
+      { kind: "Wake", wakeCause: "system", body: { text: "x", memoryPages: ["2", "3"] } },
+      { sessionId: "s", seq: 1, createdAt: 1 },
+    ),
+  ];
+  const seen = recall(never, "how is the fundraise going", attached).recall;
+  const failing = recall(async () => {
+    throw new Error("provider refused");
+  }).recall;
+  await settle();
+  assert.equal(oneWord.record().reason, "one_word");
+  assert.equal(seen.record().reason, "no_pages");
+  assert.equal(failing.record().outcome, "failed");
+  for (const r of [oneWord, seen, failing]) assert.equal(await r.take(), undefined);
+});
+
+function anthropicSse(blocks: Array<Record<string, unknown>>, stop: string): Response {
+  const events: Array<Record<string, unknown>> = [
+    {
+      type: "message_start",
+      message: { id: "m", type: "message", role: "assistant", content: [], model: "m", stop_reason: null, usage: {} },
+    },
+  ];
+  blocks.forEach((block, index) => {
+    const [opened, delta] =
+      block.type === "text"
+        ? [
+            { type: "text", text: "" },
+            { type: "text_delta", text: block.text },
+          ]
+        : [
+            { ...block, input: {} },
+            { type: "input_json_delta", partial_json: JSON.stringify(block.input) },
+          ];
+    events.push({ type: "content_block_start", index, content_block: opened });
+    events.push({ type: "content_block_delta", index, delta });
+    events.push({ type: "content_block_stop", index });
+  });
+  events.push({ type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 3 } });
+  events.push({ type: "message_stop" });
+  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+test("picked pages arrive at the first model call after the selector finishes and stay in place", async () => {
+  const toolUse = (id: string) =>
+    anthropicSse([{ type: "tool_use", id, name: "history", input: { query: "x" } }], "tool_use");
+  const replies = [toolUse("toolu_1"), toolUse("toolu_2"), anthropicSse([{ type: "text", text: "done" }], "end_turn")];
+  const requests: Array<Array<{ role: string; content: unknown }>> = [];
+  let ready = false;
+  let asked = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    requests.push((JSON.parse(String(init?.body ?? "{}")) as { messages: [] }).messages);
+    ready = true;
+    return replies[requests.length - 1]!;
+  }) as typeof globalThis.fetch;
+  const emitted: Item[] = [];
+  try {
+    await createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) }).runTurn({
+      session: { id: "pages" } as AgentTurnInput["session"],
+      runId: "run-pages",
+      input: "how is the fundraise going",
+      systemPrompt: "BASE",
+      history: [],
+      tools: { history: async () => ["nothing"] } as unknown as ToolContext,
+      scopeLabel: scope as AgentTurnInput["scopeLabel"],
+      orgScopeId: "org:test" as AgentTurnInput["orgScopeId"],
+      emit: async (item) => {
+        const stored = storedItem(item, { sessionId: "pages", seq: emitted.length + 1, createdAt: Date.now() });
+        emitted.push(stored);
+        return stored;
+      },
+      recordModelCall: () => {},
+      pendingMemory: async () => {
+        asked++;
+        return ready && asked === 2 ? { text: "PAGES", body: { memoryPages: ["2"] } } : undefined;
+      },
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const texts = (messages: Array<{ role: string; content: unknown }>) =>
+    messages.map((m) => JSON.stringify(m.content).replace(',"cache_control":{"type":"ephemeral"}', ""));
+  assert.ok(!texts(requests[0]!).some((t) => t.includes("PAGES")));
+  const second = texts(requests[1]!);
+  assert.match(second.at(-1)!, /PAGES/);
+  assert.match(second.at(-2)!, /tool_result/);
+  const third = texts(requests[2]!);
+  assert.equal(third.filter((t) => t.includes("PAGES")).length, 1);
+  assert.deepEqual(third.slice(0, second.length), second);
+  const wake = emitted.find((item) => item.kind === "Wake")!;
+  assert.deepEqual(wake.body.memoryPages, ["2"]);
+  const replayed = reconstructMessagesFromHistory(emitted).map((m) => JSON.stringify(m.content));
+  assert.equal(replayed.filter((t) => t.includes("PAGES")).length, 1);
+});

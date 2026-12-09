@@ -118,6 +118,7 @@ export interface AgentToolsOptions {
   ephemeral?: boolean;
   botActor?: boolean;
   memoryNotebookOnly?: boolean;
+  memoryPages?: boolean;
   surfaceTools?: boolean;
   delegateWork?: boolean;
   surfaceName?: string;
@@ -131,6 +132,7 @@ export type CoreToolOptions = Omit<
   | "ephemeral"
   | "botActor"
   | "memoryNotebookOnly"
+  | "memoryPages"
   | "surfaceTools"
   | "surfaceName"
   | "surfacePrompt"

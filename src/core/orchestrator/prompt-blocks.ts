@@ -498,6 +498,7 @@ const SYSTEM_CONTEXT_ORDER = [
   "Personas",
   "Credentials",
   "Skills",
+  "Memory pages",
 ] as const;
 
 export type SystemContextBlocks = Partial<Record<(typeof SYSTEM_CONTEXT_ORDER)[number], string>>;

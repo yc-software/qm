@@ -59,6 +59,7 @@ import {
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
 import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import { MODEL_REGISTRY } from "../model/model-registry.ts";
 import {
   type Agent,
   type CompactInput,
@@ -146,6 +147,7 @@ export interface AgentOptions {
   routes?: ModelRoutes;
   titleModelId?: string;
   judgeModelId?: string;
+  pageSelectorModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
@@ -160,10 +162,21 @@ export interface AgentOptions {
   signals?: RunSignalStore;
 }
 
+const PAGE_SELECTOR_MODEL_ID = "claude-sonnet-5-5";
+
+function pageSelectorModels(primary: string): string[] {
+  const price = resolveModel(primary)?.cost.input ?? 0;
+  const peers = MODEL_REGISTRY.map(({ id }) => id).filter(
+    (id) => id !== primary && id.includes("sonnet") && (resolveModel(id)?.cost.input ?? Infinity) <= price,
+  );
+  return [primary, ...peers.slice(0, 2)];
+}
+
 export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
     ...(config.judgeModelId ? { judgeModelId: config.judgeModelId } : {}),
+    ...(config.pageSelectorModelId ? { pageSelectorModelId: config.pageSelectorModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -385,6 +398,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(turn.ephemeral ? { ephemeral: true } : {}),
       ...(turn.botActor ? { botActor: true } : {}),
       ...(turn.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
+      ...(turn.memoryPages ? { memoryPages: true } : {}),
       ...(opts?.execTimeoutMs !== undefined ? { execTimeoutMs: opts.execTimeoutMs } : {}),
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
@@ -596,6 +610,24 @@ export function createAgent(opts?: AgentOptions): Agent {
         const steps = createStepRecorder(turn, persist);
         activeSteps = steps;
         entry.ref.emit = steps.emit;
+        const shapeContext = entry.agentSession.agent.transformContext;
+        entry.agentSession.agent.transformContext = async (messages, signal) => {
+          const recalled = await turn.pendingMemory?.().catch(swallowAs("pi: memory pages", undefined));
+          if (recalled) {
+            const message = {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: recalled.text }],
+              timestamp: Date.now(),
+            };
+            messages.push(message);
+            entry.agentSession.agent.state.messages = [...entry.agentSession.agent.state.messages, message];
+            steps.flush();
+            persist(() =>
+              turn.emit({ kind: "Wake", wakeCause: "system", body: { text: recalled.text, ...recalled.body } }),
+            );
+          }
+          return shapeContext ? shapeContext(messages, signal) : messages;
+        };
         const onMessageEnd = async (message: unknown): Promise<void> => {
           const role = (message as { role?: string }).role;
           if (role === "assistant") steps.assistant(message as AssistantMessage);
@@ -1216,6 +1248,27 @@ export function createAgent(opts?: AgentOptions): Agent {
         signal,
         thinkingLevel: "low",
       });
+    },
+
+    async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
+      let refused: unknown;
+      for (const modelId of pageSelectorModels(opts?.pageSelectorModelId ?? PAGE_SELECTOR_MODEL_ID)) {
+        const route = await routes.utility(modelId);
+        if (!route) continue;
+        try {
+          const reply = await oneShot("pi-pages", route.model, route.keys, systemPrompt, prompt, {
+            modelGateway: route.gateway,
+            purpose: "memory_pages",
+            signal,
+            thinkingLevel: "low",
+          });
+          return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
+        } catch (error) {
+          if (!(error instanceof ProviderTurnError && FALLBACK_CODES.has(error.code))) throw error;
+          refused = error;
+        }
+      }
+      throw refused ?? new Error("no configured credential serves the page selector");
     },
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {

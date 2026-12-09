@@ -3,8 +3,9 @@
 A notebook's facts can be filed onto **pages**: a titled group of facts with a kind
 (`profile`, `topic`, `area` or `person`) and a one-sentence summary. Pages are how people
 read and steer memory in the web UI (`/memory` for a person, a bot's **Memory** for its
-`persona:<id>` notebook). They do not change what a turn recalls: facts stay the unit of
-capture, recall, search and disclosure, and a fact that is on no page is simply unfiled.
+`persona:<id>` notebook). Facts stay the unit of capture, search and disclosure, and a fact
+that is on no page is simply unfiled. With `hybrid_memory` on, turns also recall pages (see
+[Recall](#recall)); fact recall is unchanged.
 
 Pages are behind the `hybrid_memory` feature flag, checked for the person viewing. With it
 off, `/memory` is the flat fact list, a bot has no **Memory**, and the page routes answer
@@ -48,3 +49,24 @@ write holders.
 implements them, and the provider router sends them to the provider that manages the scope
 (the first route with `manage` enabled, see [memory providers](./memory-providers.md)). A
 provider that keeps its own pages can serve the same web UI by implementing both.
+
+## Recall
+
+`hybrid_memory` is checked for the person acting on the turn, as `auto_pilot` is. When it is
+on (`src/memory/page-recall.ts`):
+
+- Pages are read from the notebooks fact recall reads for the conversation, through the same
+  disclosure as facts. A page with any fact the whole audience may not read is left out.
+- The system prompt gets one line about using memory pages and a **Memory pages** block:
+  `profile` pages in full (3,000 characters each), every other page as one line of title, ID
+  and summary, ordered by notebook then page ID, capped at 200 lines or 25 KB.
+- For a person's message of more than one word, a selector model (`PI_PAGE_SELECTOR_MODEL`,
+  default `claude-sonnet-5-5`) starts beside the turn and picks up to five indexed pages not
+  yet attached in the conversation. If the provider refuses it, up to two other Sonnet models
+  at the same or lower input price are tried; any failure only skips page recall.
+- At the first model call after the selector finishes, its pages are read again under the
+  same disclosure and appended once as a hidden `Wake` item whose `memoryPages` lists their
+  IDs, so later turns skip them. A turn that makes no later call gets none.
+- The turn's reply records `memoryPageRecall`: pages indexed and always on, outcome, skip
+  reason, selector model, latency, and the pages selected and attached.
+- The `memory` tool reads one page with `read` and `page`.
