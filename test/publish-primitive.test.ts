@@ -1,4 +1,4 @@
-import type { AutoPilotTurn } from "../src/auto-pilot/service.ts";
+import { assertReviewFits, type AutoPilotTurn } from "../src/auto-pilot/service.ts";
 import type { ReviewRecord } from "../src/auto-pilot/review.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -702,26 +702,39 @@ test("publish drops git metadata on the per-file fallback path too", async () =>
   );
 });
 
-test("with auto-pilot on, publish ships a directory only once QM's own review of that content cleared it", async () => {
-  const s = svc();
+test("publish reviews mixed-density app assets together before clearing the exact bundle", async () => {
+  const { deploy, captured } = spyDeploy();
   const records = new Map<string, ReviewRecord>();
   const store = {
     get: async (id: string) => records.get(id) ?? null,
     put: async (id: string, value: ReviewRecord) => void records.set(id, value),
     update: async () => null,
   };
+  const files = [
+    ...appFile(),
+    ...appFile("public/generated.txt", "!@#$%^&*()_+{}\n".repeat(5_000)),
+    ...appFile(
+      "public/help.txt",
+      "The application connects the user to their workspace.\n".repeat(6_000) + "End of help",
+    ),
+  ];
   const prompts: string[] = [];
-  const ask = async (_system: string, prompt: string) => {
+  const ask = async (system: string, prompt: string) => {
+    assertReviewFits(system, prompt, 200_000);
     prompts.push(prompt);
     return { answer: '{"verdict": "accept", "findings": []}', model: "m" };
   };
-  const tc = ctx(s.deploy, { files: appFile(), autoPilot: { store, ask } });
+  const tc = ctx(deploy, { files, autoPilot: { store, ask } });
   const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
 
   await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by QM"));
-  assert.equal(await s.deployStore.getByName("gated-app"), null);
+  assert.equal(captured(), undefined);
   const outcome = await tc.autoPilot!.review({ publishDir: "." });
   assert.equal(outcome.record.verdict, "accept");
-  assert.ok(prompts[0]!.includes('<document name="app: server.js">'));
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.includes("!@#$%^&*()_+{}") && prompts[0]!.includes("End of help"));
   assert.equal((await publish()).version, 1);
+  assert.deepEqual(captured()?.files, files);
+  files[2]!.data = bytes("Changed since review");
+  await assert.rejects(publish(), /has no review recorded by QM/);
 });
