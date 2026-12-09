@@ -4,6 +4,7 @@ import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type 
 import { activityItems } from "./items.ts";
 import { REACTION_PREFIX, splitOnce } from "./slack-text.ts";
 import { subagentRows } from "./subagent-activity.ts";
+import { joinWork } from "./work-rows.ts";
 
 export function hiddenMessage(message: AgentMessage): boolean {
   const { opener, resumeAnchor } = message as { opener?: boolean; resumeAnchor?: boolean };
@@ -62,18 +63,10 @@ const foldedRows = new WeakMap<WorkRow, { into: AssistantWork; merged: Assistant
 function foldInto(into: AssistantWork & { entrySeqs?: number[] }, row: WorkRow): AssistantWork {
   const hit = foldedRows.get(row);
   if (hit?.into === into) return hit.merged;
-  const work = into.work;
   const merged = {
     ...into,
     entrySeqs: [...(into.entrySeqs ?? []), ...(row.entrySeqs ?? [])],
-    work: work
-      ? {
-          ...work,
-          startedAt: work.startedAt ?? row.work.startedAt,
-          finishedAt: row.work.finishedAt ?? work.finishedAt,
-          activity: [...work.activity, ...row.work.activity],
-        }
-      : row.work,
+    work: joinWork(into.work ? [into.work, row.work] : [row.work]),
   };
   foldedRows.set(row, { into, merged });
   return merged;

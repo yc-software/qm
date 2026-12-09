@@ -1226,34 +1226,6 @@ test("a silent wake keeps its real tool work but drops the finish_silently call"
   );
 });
 
-test("back-to-back silent wakes share one Worked row timed without the gap between them", () => {
-  const wake = (seq: number, at: number): Item[] => [
-    wakeEntry(seq, at),
-    item("ToolCall", { createdAt: at + 10, seq: seq + 1, tool: "background", body: { action: "poll" } }),
-    item("ToolResult", { createdAt: at + 15, seq: seq + 2, tool: "background", body: { action: "poll" } }),
-    ...silentFinish(seq + 3, at + 20),
-    item("AgentMessage", {
-      createdAt: at + 40,
-      seq: seq + 5,
-      text: "",
-      body: { workStartedAt: at, workFinishedAt: at + 40 },
-    }),
-  ];
-  const msgs = itemsToMessages(
-    [
-      item("UserMessage", { createdAt: 10, seq: 1, text: "build it" }),
-      item("AgentMessage", { createdAt: 20, seq: 2, text: "Building." }),
-      ...wake(3, 1000),
-      ...wake(9, 5000),
-    ],
-    MODEL,
-  );
-  assert.equal(msgs.length, 3);
-  const work = (msgs[2] as AssistantWork).work!;
-  assert.equal(activityItems(work.activity).length, 4);
-  assert.equal(work.finishedAt! - work.startedAt!, 80);
-});
-
 test("a wake that replies is unchanged", () => {
   const items: Item[] = [
     wakeEntry(1, 100),

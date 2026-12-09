@@ -2363,7 +2363,6 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
   let posted = false;
   let stoppedShown = false;
   let hiddenPrompt = false;
-  let lastSilentWake: (AssistantWork & { entrySeqs?: number[] }) | null = null;
   let turn = { id: null as string | null, start: 0 };
   const heldPosts = new Map<string, { text: string; item: Item }>();
   const spillHeldPosts = (): void => {
@@ -2403,8 +2402,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
   ): void => {
     if (!text && !pending.length && !deliveryFiles.length && !stopped) return;
     if (stopped) stoppedShown = true;
-    const silentWake = hiddenPrompt && !text && !stopped && pending.some(deliveredSilence);
-    if (silentWake) {
+    if (hiddenPrompt && !text && !stopped && pending.some(deliveredSilence)) {
       pending = pending.filter((item) => !SILENCE_TOOLS.has(item.tool ?? ""));
       if (!pending.some((item) => item.kind === "ToolCall") && !deliveryFiles.length) {
         pending = [];
@@ -2422,7 +2420,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         pending.splice(lastText, 1);
       }
     }
-    const msg: AssistantWork & { entrySeqs?: number[] } = {
+    const msg: AssistantWork = {
       persisted: true,
       ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
@@ -2446,19 +2444,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       };
     }
     if (deliveryFiles.length) msg.deliveredFiles = deliveryFiles;
-    const previous = out.at(-1) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
-    if (silentWake && msg.work && !msg.deliveredFiles && previous && previous === lastSilentWake && previous.work) {
-      const prev = previous.work;
-      const gap = (msg.work.startedAt ?? 0) - (prev.finishedAt ?? msg.work.startedAt ?? 0);
-      if (prev.startedAt !== undefined && gap > 0) prev.startedAt += gap;
-      prev.finishedAt = msg.work.finishedAt;
-      prev.activity = [...prev.activity, ...msg.work.activity];
-      previous.entrySeqs = [...(previous.entrySeqs ?? []), ...(msg.entrySeqs ?? [])];
-      previous.timestamp = msg.timestamp;
-    } else {
-      out.push(msg as AgentMessage);
-      lastSilentWake = silentWake && !msg.deliveredFiles ? msg : null;
-    }
+    out.push(msg as AgentMessage);
     pending = [];
     deliveryFiles = [];
   };

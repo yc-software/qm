@@ -243,6 +243,7 @@ import { pageAnchor, storeTranscript } from "./transcript-cache";
 import { tip } from "./tooltip";
 import { goalWorked, workSeconds, workedLabel } from "./work-duration";
 import { liveWorkDuration } from "./live-work-duration";
+import { coalesceWork, type RowShows } from "./work-rows";
 import { decorateTextCodeBlocks } from "./text-code";
 
 import { createTranscriptViewport, preserveTranscriptScroll } from "./transcript-viewport";
@@ -365,6 +366,7 @@ export function createChatSurface(
   const inlineSteers = new Map<number, { message: AgentMessage; index: number }>();
   let continuedSpeakerRows = new Set<AgentMessage>();
   let versions = replyVersions([]);
+  let workRows = coalesceWork([], () => "nothing");
   let slackReactions = collectReactions([], messageText);
   const slackOutbox = new SlackOutbox();
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
@@ -400,9 +402,12 @@ export function createChatSurface(
     slackReactions = collectReactions(isReadOnlySlackView() ? messages : [], (message) =>
       message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message),
     );
+    workRows = coalesceWork(messages, rowShows);
     continuedSpeakerRows = continuedSpeakers(
       isReadOnlySlackView(),
-      messages.filter((m) => !hiddenMessage(m) && !rendersInsideWork(m) && !slackReactions.reactionRows.has(m)),
+      messages.filter(
+        (m) => !hiddenMessage(m) && !rendersInsideWork(m) && !slackReactions.reactionRows.has(m) && !absorbedRow(m),
+      ),
     );
   }
 
@@ -2054,14 +2059,14 @@ export function createChatSurface(
     index: number,
     isStreaming: boolean,
   ): TemplateResult | typeof nothing {
-    if (rendersInsideWork(message) || versions.absorbed.has(message)) return nothing;
+    if (rendersInsideWork(message) || absorbedRow(message)) return nothing;
     const msg = message as AssistantWork & {
       stopReason?: string;
       errorMessage?: string;
       approvalDecision?: string;
       sendFailure?: string;
     };
-    const work = msg.work;
+    const work = (workRows.folded.get(message) ?? msg).work;
     const facesResolveLater = (message as { note?: string }).note === "members_changed";
     const cacheable =
       !isStreaming &&
@@ -2134,7 +2139,7 @@ export function createChatSurface(
   ): TemplateResult | typeof nothing {
     if (hiddenMessage(message) || slackReactions.reactionRows.has(message)) return nothing;
     const role = (message as { role?: string }).role;
-    if (!inline && (rendersInsideWork(message) || versions.absorbed.has(message))) return nothing;
+    if (!inline && (rendersInsideWork(message) || absorbedRow(message))) return nothing;
     if (role === "user" || role === "user-with-attachments") {
       const mail = (message as { subagentMail?: SubagentMailRef }).subagentMail;
       if (mail) {
@@ -2251,9 +2256,8 @@ export function createChatSurface(
       );
     }
     if (role === "assistant") {
-      const msg = (
-        versions.superseded.has(message) ? { ...message, content: [] } : (versions.folded.get(message) ?? message)
-      ) as AssistantMessage;
+      const shown = workRows.folded.get(message) ?? message;
+      const msg = (versions.superseded.has(message) ? { ...shown, content: [] } : shown) as AssistantMessage;
       if ((msg as AssistantWork).retryableSend) return nothing;
       const work = (msg as AssistantWork).work;
       const text = assistantDisplayText(messageText(msg)).trim();
@@ -2300,7 +2304,7 @@ export function createChatSurface(
           entrySeqs: rowEntrySeqs(
             versions,
             message,
-            messageEntrySeqs(message).filter((seq) => !inlineSteers.has(seq)),
+            messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
           content: html`${workView} ${assistantContent(msg, isStreaming, showWork)} ${assistantFileList(deliveredFiles)}
@@ -2318,7 +2322,7 @@ export function createChatSurface(
           data-entry-seqs=${rowEntrySeqs(
             versions,
             message,
-            messageEntrySeqs(message).filter((seq) => !inlineSteers.has(seq)),
+            messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           )}
         >
           ${
@@ -2502,6 +2506,22 @@ export function createChatSurface(
 
   function rendersInsideWork(message: AgentMessage): boolean {
     return Boolean((message as { steered?: boolean }).steered) && !isReadOnlySlackView();
+  }
+
+  function absorbedRow(message: AgentMessage): boolean {
+    return versions.absorbed.has(message) || workRows.absorbed.has(message);
+  }
+
+  function rowShows(message: AgentMessage): RowShows {
+    if (hiddenMessage(message) || slackReactions.reactionRows.has(message) || rendersInsideWork(message))
+      return "nothing";
+    const row = message as AssistantWork & { approvalDecision?: string };
+    if (row.role !== "assistant") return versions.absorbed.has(message) ? "nothing" : "other";
+    if (row.retryableSend) return "nothing";
+    if (row.stopReason !== "stop" || row.approvalDecision) return "other";
+    const text = versions.superseded.has(message) ? "" : assistantDisplayText(messageText(row)).trim();
+    if (!versions.absorbed.has(message) && (text || row.deliveredFiles?.length || row.continuing)) return "reply";
+    return row.work ? "work" : "nothing";
   }
 
   function assistantDisplayText(text: string): string {

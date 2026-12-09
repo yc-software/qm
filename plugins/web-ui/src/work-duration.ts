@@ -3,9 +3,19 @@ import type { GoalStripState } from "./goal-strip.ts";
 import { workPausedForApproval, type WorkBlock } from "./core-bridge.ts";
 import { activityCreatedAt } from "./items.ts";
 
+function activityTimes(work: WorkBlock): number[] {
+  return work.activity.map(activityCreatedAt).filter((t) => typeof t === "number" && t > 0);
+}
+
+export function workStartedAt(work: WorkBlock): number | undefined {
+  if (work.startedAt != null) return work.startedAt;
+  const times = activityTimes(work);
+  return times.length ? Math.min(...times) : undefined;
+}
+
 export function workSeconds(work: WorkBlock): number {
-  const times = work.activity.map(activityCreatedAt).filter((t) => typeof t === "number" && t > 0);
-  const start = work.startedAt ?? (times.length ? Math.min(...times) : null);
+  const times = activityTimes(work);
+  const start = workStartedAt(work);
   if (start == null) return 0;
   const live = work.status === "thinking" || work.status === "working";
   const phase = currentTextPhase(work);
@@ -48,8 +58,7 @@ export function goalWorked(messages: readonly unknown[], goal: GoalStripState): 
   for (const m of messages as readonly GoalTurn[]) {
     const work = m.role === "assistant" ? m.work : undefined;
     if (!work) continue;
-    const times = work.activity.map(activityCreatedAt).filter((t) => typeof t === "number" && t > 0);
-    const start = work.startedAt ?? (times.length ? Math.min(...times) : undefined);
+    const start = workStartedAt(work);
     if (!counting) {
       if (start === undefined || (work.finishedAt ?? Infinity) < goal.createdAt) continue;
       counting = true;
