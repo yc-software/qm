@@ -1796,17 +1796,11 @@ export async function pollRun(
   signal?: AbortSignal,
   notify?: () => void,
 ): Promise<void> {
-  let consecutiveFailures = 0;
-  let lastError: unknown = null;
   const failIdle = (): void => {
-    if (consecutiveFailures)
-      reportHandledError(
-        "web:run_poll_idle",
-        new Error(`${consecutiveFailures} consecutive run polls failed`, { cause: lastError }),
-      );
     (partial as AssistantWork).interruptedRunId = runId;
     fail(stream, partial, "Timed out waiting for the agent to respond.");
   };
+  let consecutiveFailures = 0;
   for (;;) {
     if (signal?.aborted) return abortStream(stream, partial);
     let run: RunPoll;
@@ -1824,7 +1818,6 @@ export async function pollRun(
       }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
-      lastError = e;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();
       await sleep(Math.min(POLL_MS * 2 ** Math.min(consecutiveFailures, 4), POLL_RETRY_MAX_MS));
       continue;
@@ -2102,7 +2095,7 @@ function deliveredFilesFromAttachments(
     }));
 }
 
-export function sleep(ms: number): Promise<void> {
+function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
