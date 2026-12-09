@@ -1,6 +1,7 @@
 import { mergeable, type ReviewStore } from "./review.ts";
 
-type Merge = { heads: string[] } | { refused: string };
+type Merge = { heads: string[]; repo: string; pull: string } | { refused: string };
+export type GitHubRead = { json: unknown } | { why: string };
 
 function segments(pathname: string): string[] {
   let path = pathname;
@@ -66,7 +67,27 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
       refused:
         "code leaves this computer only by git push, past the review gate, never by writing commits through the API",
     };
-  if (m === "PUT" && endsWith(segs, "repos", "pulls")) return { heads: bodyField(body, "sha").map(String) };
+  if (m === "PUT" && endsWith(segs, "repos", "pulls")) {
+    const [root, owner, project, resource, pull, action] = segs;
+    if (
+      url.hostname !== "api.github.com" ||
+      segs.length !== 6 ||
+      root !== "repos" ||
+      !owner ||
+      !project ||
+      resource !== "pulls" ||
+      !pull ||
+      action !== "merge" ||
+      ![...pull].every((c) => "0123456789".includes(c))
+    ) {
+      return { refused: "the GitHub pull request could not be identified" };
+    }
+    return {
+      heads: bodyField(body, "sha").map(String),
+      repo: `${encodeURIComponent(owner)}/${encodeURIComponent(project)}`,
+      pull,
+    };
+  }
   return null;
 }
 
@@ -78,6 +99,7 @@ export async function autoPilotMergeDenial(
   url: URL,
   body: string | undefined,
   reviews: Pick<ReviewStore, "get"> | undefined,
+  githubRead?: (path: string) => Promise<GitHubRead>,
 ): Promise<string | null> {
   const merge = mergeRequest(method, url, body);
   if (!merge) return null;
@@ -86,7 +108,36 @@ export async function autoPilotMergeDenial(
   if (heads.length !== 1 || !isCommit(heads[0]!))
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
   if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
-  if (!mergeable(await reviews.get(heads[0]!)))
+  const record = await reviews.get(heads[0]!);
+  if (!record || !mergeable(record))
     return `auto-pilot holds this merge: commit ${heads[0]} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
+  const head = heads[0]!;
+  const subject = record.subject;
+  if (subject.kind !== "commit")
+    return "auto-pilot holds this merge: QM's review covers a published app, not a commit.";
+  if (subject.repo.toLowerCase() !== merge.repo.toLowerCase())
+    return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${merge.repo}.`;
+  if (!subject.from)
+    return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
+  if (!githubRead) return "auto-pilot holds this merge: QM cannot read the pull request from GitHub here.";
+  const prefix = `/repos/${merge.repo}`;
+  const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
+  if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
+  const pr = read.json as { head?: { sha?: string }; base?: { sha?: string }; state?: string; draft?: boolean };
+  if (pr.state !== "open" || pr.draft !== false)
+    return `auto-pilot holds this merge: pull request ${merge.pull} is ${pr.draft ? "a draft" : (pr.state ?? "in an unknown state")}.`;
+  if (pr.head?.sha !== head)
+    return `auto-pilot holds this merge: pull request ${merge.pull} is at ${pr.head?.sha ?? "an unknown head"}, not the reviewed ${head}.`;
+  const base = pr.base?.sha;
+  if (!base || !isCommit(base))
+    return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
+  if (base !== subject.from) {
+    const compared = await githubRead(`${prefix}/compare/${base}...${head}?per_page=1`);
+    if ("why" in compared)
+      return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
+    const mergeBase = (compared.json as { merge_base_commit?: { sha?: string } }).merge_base_commit?.sha;
+    if (mergeBase !== subject.from)
+      return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
+  }
   return null;
 }

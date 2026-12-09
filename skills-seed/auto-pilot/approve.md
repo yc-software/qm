@@ -23,7 +23,7 @@ jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pu
     -H 'content-type: application/json' --data-binary @-
 ```
 
-Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, a GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
+Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, of a pull request GitHub does not show open and ready at that commit with the base QM reviewed, a GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 
 ## 3. Otherwise, leave it open
 
