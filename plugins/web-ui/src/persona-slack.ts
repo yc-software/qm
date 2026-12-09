@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
+import { takeSlackInstallReturn } from "./slack-install-return";
 
 interface PersonaSlackStatus {
   status: "unconnected" | "pending_install" | "connected";
@@ -47,6 +48,9 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
     error: "",
     notice: "",
   };
+  const installReturn = takeSlackInstallReturn();
+  if (installReturn?.tone === "ok") state.notice = installReturn.message;
+  else if (installReturn) state.error = installReturn.message;
   redraw();
   try {
     const status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`);

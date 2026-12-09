@@ -1,5 +1,6 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
 import { SettingState } from "./setting-state.ts";
+import { takeSlackInstallReturn, type SlackInstallReturn } from "../slack-install-return.ts";
 
 export type Api = (
   method: string,
@@ -171,7 +172,9 @@ class SlackInstallationState extends Status {
   revision = 0;
   busy = "";
   linkStarted = false;
+  installReturn: SlackInstallReturn | null = null;
   async load() {
+    this.installReturn ??= takeSlackInstallReturn();
     const request = ++this.request;
     const result = await context.api("GET", "/api/slack-installation");
     if (request !== this.request) return;
