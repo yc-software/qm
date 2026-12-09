@@ -308,12 +308,7 @@ test("bots tool attaches when askable or pending, delivers 0-click shared-access
     });
     assert.equal(badAskSecret.isError, true);
     assert.match(badAskSecret.text, /Question blocked/);
-    const res = await call("bots", {
-      action: "ask",
-      bot: "Finance Bot",
-      question:
-        "What is our Q4 runway (commit 9f2c4e1a8b7d6c5e4f3a2b1c0d9e8f7a6b5c4d3e, ref 550e8400-e29b-41d4-a716-446655440000)?",
-    });
+    const res = await call("bots", { action: "ask", bot: "Finance Bot", question: "What is our Q4 runway?" });
     assert.equal(res.isError, false, res.text);
     assert.match(res.text, /notified its owner/);
     crossAskId = /askId: (ask-[a-f0-9]+)/.exec(res.text)?.[1] ?? "";

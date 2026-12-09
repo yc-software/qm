@@ -162,61 +162,8 @@ function sourcesReadInTurn(items: readonly Item[]): string[] {
   return [...seen];
 }
 
-function isHexStr(value: string, lowerOnly = false): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const c = value.charCodeAt(i);
-    const ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (!lowerOnly && c >= 65 && c <= 70);
-    if (!ok) return false;
-  }
-  return value.length > 0;
-}
-
-function isBenignId(token: string): boolean {
-  if (token.length === 40) return isHexStr(token, true);
-  return (
-    token.length === 36 &&
-    token[8] === "-" &&
-    token[13] === "-" &&
-    token[18] === "-" &&
-    token[23] === "-" &&
-    isHexStr(token.slice(0, 8)) &&
-    isHexStr(token.slice(9, 13)) &&
-    isHexStr(token.slice(14, 18)) &&
-    isHexStr(token.slice(19, 23)) &&
-    isHexStr(token.slice(24))
-  );
-}
-
-function isWordChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 45 ||
-    code === 95
-  );
-}
-
-function maskBenignIds(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    if (!isWordChar(text.charCodeAt(i))) {
-      out += text[i++];
-      continue;
-    }
-    let j = i;
-    while (j < text.length && isWordChar(text.charCodeAt(j))) j++;
-    const token = text.slice(i, j);
-    out += isBenignId(token) ? "0" : token;
-    i = j;
-  }
-  return out;
-}
-
 function hasSecretMismatch(text: string): boolean {
-  const normalized = maskBenignIds(text);
-  return redactApprovalText(normalized) !== normalized;
+  return redactApprovalText(text) !== text;
 }
 
 function ownersInSession(owners: readonly string[], people: readonly string[]): string[] {
