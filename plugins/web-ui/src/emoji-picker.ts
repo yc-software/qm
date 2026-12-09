@@ -46,9 +46,16 @@ export function filterEmoji(rows: readonly EmojiRow[], query: string): EmojiRow[
 
 export function emojiMatches(query: string, limit: number, custom: readonly EmojiRow[] = []): EmojiRow[] {
   const needle = needleOf(query);
-  const exact = rowForName(needle) ?? custom.find((row) => normalizeName(row.n) === needle);
-  const rest = filterEmoji([...EMOJI_ROWS, ...custom], query).filter((row) => row !== exact);
-  return (exact ? [exact, ...rest] : rest).slice(0, limit);
+  const exact: EmojiRow[] = [];
+  const prefix: EmojiRow[] = [];
+  const within: EmojiRow[] = [];
+  for (const row of filterEmoji([...EMOJI_ROWS, ...custom], query)) {
+    const names = [row.n, ...row.a].map(normalizeName);
+    if (names.includes(needle)) exact.push(row);
+    else if (names.some((name) => name.startsWith(needle))) prefix.push(row);
+    else within.push(row);
+  }
+  return [...exact, ...prefix, ...within].slice(0, limit);
 }
 
 export function charForName(name: string): string | null {
