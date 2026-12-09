@@ -826,13 +826,13 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
     const urls: string[] = [];
     const fetchImpl: BrokerFetch = async (url) => {
       urls.push(url);
-      const failed = typeof pull === "number" && !url.endsWith("/merge");
-      const body = failed
-        ? { message: "Not Found" }
-        : url.includes("/compare/")
-          ? { merge_base_commit: { sha: mergeBase } }
-          : pull;
-      return { status: failed ? pull : 200, contentType: "application/json", text: async () => JSON.stringify(body) };
+      const reply = (status: number, body: unknown) => ({
+        status,
+        contentType: "application/json",
+        text: async () => JSON.stringify(body),
+      });
+      if (typeof pull === "number" && !url.endsWith("/merge")) return reply(pull, { message: "Not Found" });
+      return reply(200, url.includes("/compare/") ? { merge_base_commit: { sha: mergeBase } } : pull);
     };
     const result = await brokerCredentialCall(
       base({
