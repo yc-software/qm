@@ -4,6 +4,7 @@ import test from "node:test";
 import type { AuditEvent, AuditLog } from "../src/audit/audit-log.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import {
+  builtInSteerRule,
   createSteering,
   parseGuardrails,
   steeringCheckpoints,
@@ -124,13 +125,20 @@ test("guardrails the agent already read in the skill are named, not repeated", a
   assert.ok(note!.text.endsWith(`\n${rules[0]!.id} (${rules[0]!.severity}) ${rules[0]!.title}`));
 });
 
-test("observe mode records a choice without showing the agent anything", async () => {
-  const h = harness("observe", yesFor([rules[0]!.id]));
-  assert.deepEqual(await (await h.start())!([user("add an export endpoint")]), {
-    text: "",
-    guides: ["guardrails chosen"],
-  });
-  assert.equal(h.events.find((e) => e.action === "steering.select")?.status, "observed");
+test("without a saved steer rule the built-in rule steers on the deployment's classifier and shows the guardrails", async () => {
+  const models: string[] = [];
+  const backend: DecisionBackend = {
+    async choose({ questions, model }) {
+      models.push(`${model.provider}/${model.model}`);
+      return Object.fromEntries(Object.keys(questions).map((k) => [k, { yes: 0.9, no: 0.1 }]));
+    },
+  };
+  const audit = { record: () => {} } as unknown as AuditLog;
+  const steering = createSteering({ rules: async () => [] }, backend, audit, () => builtInSteerRule("utility"));
+  const steer = await steering({ tenant, scopeLabel: personalScope("u1") }, async () => rules);
+  const note = await steer!([user("add an export endpoint")]);
+  assert.equal(note?.guides.length, rules.length + 1);
+  assert.deepEqual(models, ["steer-gateway/utility"]);
 });
 
 test("a failed classifier shows nothing, leaves its error in the audit log, and is not retried until the work changes", async () => {
