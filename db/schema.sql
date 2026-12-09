@@ -2989,6 +2989,14 @@ CREATE TABLE public.persona_versions (
     CONSTRAINT persona_versions_version_check CHECK ((version > 0))
 );
 
+CREATE TABLE public.personal_access_tokens (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    principal_id text NOT NULL,
+    name text NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
 CREATE TABLE public.personas (
     id text NOT NULL,
     name text NOT NULL,
@@ -3910,6 +3918,9 @@ ALTER TABLE ONLY public.persona_access
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_pkey PRIMARY KEY (tenant_id, persona_id, version);
 
+ALTER TABLE ONLY public.personal_access_tokens
+    ADD CONSTRAINT personal_access_tokens_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4376,6 +4387,8 @@ CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
+
+CREATE INDEX personal_access_tokens_by_owner ON public.personal_access_tokens USING btree (tenant_id, principal_id);
 
 CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
 
@@ -4849,6 +4862,9 @@ ALTER TABLE ONLY public.persona_versions
 ALTER TABLE ONLY public.persona_versions
     ADD CONSTRAINT persona_versions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.personal_access_tokens
+    ADD CONSTRAINT personal_access_tokens_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_created_by_fkey FOREIGN KEY (tenant_id, created_by) REFERENCES public.users(tenant_id, id);
 
@@ -5261,6 +5277,8 @@ ALTER TABLE public.persona_access ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.personal_access_tokens ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.personas ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.pinned_sessions ENABLE ROW LEVEL SECURITY;
@@ -5567,6 +5585,8 @@ CREATE POLICY tenant_isolation ON public.persona_access USING ((tenant_id = publ
 
 CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.personal_access_tokens USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.personas USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.pinned_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5749,3 +5769,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-personal-access-tokens', 'c1c9c28ee13ca617841822b42c1cbab89cbac1e6a6930a2206b782c6de3989b2');

@@ -113,6 +113,18 @@ and skills, sandbox image, infrastructure — lives in a **deployment directory*
 sandbox, memory) sits behind an interface. Memory can also be routed by scope to
 [external providers](./docs/memory-providers.md) while retaining the built-in notebook.
 
+## Call the API as yourself
+
+In Settings → Personal access tokens, name the token, choose its expiry date and copy it before closing Settings. Keep it in your local credential store. A token has your current permissions on the user API, including admin access if you have it. Revoke it in Settings to stop new requests immediately.
+
+```sh
+curl --fail-with-body "$QM_URL/api/turn" -H "Authorization: Bearer $QM_TOKEN" \
+  --json '{"text":"Hello"}'
+curl -N "$QM_URL/api/runs/$RUN_ID/events" -H "Authorization: Bearer $QM_TOKEN"
+```
+
+Use the `runId` from the first response as `RUN_ID`. Neither request needs a browser cookie.
+
 ## Security and secrets
 
 QM's approach follows local coding agents like OpenCode, Codex, and Claude Code: the

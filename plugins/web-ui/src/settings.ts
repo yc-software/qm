@@ -2,6 +2,7 @@ import { settingsSection as titledSection } from "./settings-layout";
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
+import "./personal-tokens";
 import {
   alwaysSteer,
   botRouting,
@@ -568,6 +569,7 @@ function generalPane(): TemplateResult {
         { card: false },
       )}
       ${titledSection("Account", accountRow())}
+      ${titledSection("Personal access tokens", html`<qm-personal-tokens></qm-personal-tokens>`)}
     </div>
   `;
 }

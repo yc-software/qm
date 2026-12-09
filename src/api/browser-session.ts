@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { deriveKey, impersonationFor, openSession, readCookie } from "../../plugins/portal/src/session.ts";
 import { originOf, sameOriginRequest } from "../../plugins/chassis/src/http.ts";
+import { hasPersonalToken, personalTokenClaims } from "../auth/personal-access-token.ts";
 import type { PortalIdentity } from "../auth/portal-identity.ts";
 import { isStrongSigningSecret, MIN_SIGNING_SECRET_LENGTH } from "../auth/source-auth.ts";
 import { orgId } from "../config.ts";
@@ -15,6 +16,9 @@ import { activePrincipal } from "./routes/shared.ts";
 import type { Tenant } from "../tenants/context.ts";
 
 export const API_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["GET /api/personal-tokens", "/v1/personal-tokens"],
+  ["POST /api/personal-tokens", "/v1/personal-tokens"],
+  ["DELETE /api/personal-tokens/:id", "/v1/personal-tokens/:id"],
   ["GET /api/sessions", "/v1/sessions"],
   ["GET /api/sessions/row", "/v1/sessions/row"],
   ["GET /api/sessions/:id/children", "/v1/sessions/:id/children"],
@@ -232,7 +236,7 @@ const aliasMatchers = [...API_ALIASES].map(([key, target]) => {
   return { method, path: compilePath(path), target: target.split("/") };
 });
 
-export function apiAlias(method: string, pathname: string): string | null {
+export function apiAlias(method: string, pathname: string, authenticatedOnly = false): string | null {
   for (const alias of aliasMatchers) {
     const params: Record<string, string> = {};
     if (alias.method !== method || !alias.path.test(method, pathname, params)) continue;
@@ -240,7 +244,8 @@ export function apiAlias(method: string, pathname: string): string | null {
       .map((seg) => (seg.startsWith(":") ? encodeURIComponent(params[seg.slice(1)]!) : seg))
       .join("/");
     const route = findRoute(apiRoutes, method, target)?.route;
-    return route?.browser || route?.auth === "public" ? target : null;
+    if (route?.auth === "public") return authenticatedOnly ? null : target;
+    return route?.browser ? target : null;
   }
   return null;
 }
@@ -264,7 +269,8 @@ export function sessionCookieTenant(req: IncomingMessage, secret: string, maxAge
 }
 
 export function browserSessionTenant(req: IncomingMessage, deps: BrowserLaneDeps): string | undefined {
-  if (misconfiguration(deps)) return undefined;
+  if (misconfiguration(req, deps)) return undefined;
+  if (hasPersonalToken(req)) return personalTokenClaims(req, deps.portalSession!.secret)?.tenant;
   return sessionCookieTenant(req, deps.portalSession!.secret, deps.portalSession!.maxAgeSeconds);
 }
 
@@ -278,12 +284,13 @@ interface BrowserRefusal {
 
 type BrowserLaneDeps = Pick<ServerDeps, "portalSession" | "signingSecret" | "portalUrl">;
 
-function misconfiguration(deps: BrowserLaneDeps): string | null {
+function misconfiguration(req: IncomingMessage, deps: BrowserLaneDeps): string | null {
   const secret = deps.portalSession?.secret;
   if (!secret?.trim()) return "PORTAL_SESSION_SECRET is not set";
   if (!isStrongSigningSecret(secret))
     return `PORTAL_SESSION_SECRET is shorter than ${MIN_SIGNING_SECRET_LENGTH} characters`;
   if (secret.trim() === deps.signingSecret) return "PORTAL_SESSION_SECRET must differ from CORE_SIGNING_SECRET";
+  if (hasPersonalToken(req)) return null;
   if (!originOf(deps.portalUrl ?? ""))
     return `PUBLIC_WEB_URL is not an absolute URL (got ${JSON.stringify(deps.portalUrl ?? "")})`;
   if (!Number.isFinite(deps.portalSession?.maxAgeSeconds))
@@ -306,12 +313,19 @@ export async function browserIdentity(
   tenant: Tenant | undefined,
 ): Promise<PortalIdentity | BrowserRefusal> {
   const now = Date.now();
-  const problem = misconfiguration(deps);
+  const problem = misconfiguration(req, deps);
   if (problem) {
     reportFailure("browser_session.misconfigured", new Error(problem));
     return { status: 503, error: "unavailable", message: "browser sign-in is not configured on this server" };
   }
   const { secret, maxAgeSeconds, apiOrigins } = deps.portalSession!;
+  for (const header of RELAY_IDENTITY_HEADERS) delete req.headers[header];
+  if (hasPersonalToken(req)) {
+    const claims = personalTokenClaims(req, secret);
+    const actor =
+      tenant && tenant.id === claims?.tenant ? await deps.personalTokens?.identity(tenant, claims.id) : null;
+    return actor ?? { status: 401, error: "unauthorized", message: "invalid or expired personal access token" };
+  }
   const cookies = req.headers.cookie;
   const session = openSession(
     readCookie(cookies, "portal_session"),
@@ -330,7 +344,6 @@ export async function browserIdentity(
     embeddable && typeof req.headers.origin === "string" && apiOrigins?.has(req.headers.origin) === true;
   if (method !== "GET" && method !== "HEAD" && !listedOrigin && !sameOriginRequest(req, originOf(deps.portalUrl!)))
     return { status: 403, error: "forbidden", message: "cross-origin request refused" };
-  for (const header of RELAY_IDENTITY_HEADERS) delete req.headers[header];
   await deps.identity?.refresh();
   const sub = canonicalPerson(session.sub);
   const foreign = req.headers.origin !== undefined && !sameOriginRequest(req, originOf(deps.portalUrl!));

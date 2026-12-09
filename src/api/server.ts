@@ -44,7 +44,7 @@ import {
 import {
   findRoute,
   run,
-  usesBrowserSession,
+  userApiCredential,
   type AdminAccess,
   type ApiCtx,
   type BaseCtx,
@@ -96,6 +96,7 @@ function canonicalPath(req: IncomingMessage, pathname: string): boolean {
 }
 
 interface GateResult {
+  userCredential?: NonNullable<ApiCtx["userCredential"]>;
   body: unknown;
   capability: CapabilityClaims | null;
   actor: PortalIdentity | null;
@@ -217,7 +218,8 @@ async function gate(
   const { deps, signingKeys, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
   const secret = deps.signingSecret;
   const isPublicRoute = routeAuth === "public";
-  const browser = !isPublicRoute && usesBrowserSession(req, route);
+  const credential = isPublicRoute ? undefined : userApiCredential(req, route);
+  const browser = credential !== undefined;
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
   const requiredAud = requiredAuth?.aud ?? null;
   let capability: CapabilityClaims | null = null;
@@ -370,7 +372,7 @@ async function gate(
       }
     }
   }
-  return { body, capability, actor };
+  return { body, capability, actor, ...(credential && actor ? { userCredential: credential } : {}) };
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {
@@ -502,9 +504,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       if (found) {
         const ctx: ApiCtx = {
           ...base,
-          body: g.body,
-          capability: g.capability,
-          actor: g.actor,
+          ...g,
         };
         await run(found.route, found.params, ctx);
         return;
@@ -580,9 +580,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     );
     const ctx: ApiCtx = {
       ...baseCtx(request.raw, reply.raw, wiring, url),
-      body: g.body,
-      capability: g.capability,
-      actor: g.actor,
+      ...g,
     };
     try {
       await run(route, request.params as Record<string, string>, ctx);
@@ -692,7 +690,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
       return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
-    const browserSession = usesBrowserSession(req, route);
+    const browserSession = userApiCredential(req, route);
     if (inbound)
       return withInboundTenant(app, inbound, next, async () =>
         browserSession
@@ -744,7 +742,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
       !capabilityToken(req, false) &&
       routeAuth !== "public" &&
       acceptsSourceAuth &&
-      !usesBrowserSession(req, matched?.route)
+      !userApiCredential(req, matched?.route)
     ) {
       const timestamp = Number(req.headers["x-timestamp"] ?? 0);
       if (
@@ -759,7 +757,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
         return;
       }
     }
-    if (!matched?.route.streamBody || !usesBrowserSession(req, matched.route))
+    if (!matched?.route.streamBody || !userApiCredential(req, matched.route))
       rawBodies.set(req, await readRawBody(req, matched?.route.maxBodyBytes));
     await ready;
     routing(req, res);

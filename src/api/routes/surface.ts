@@ -55,7 +55,7 @@ import {
 } from "../../surfaces/ui-state.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
-import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
 import {
@@ -271,7 +271,7 @@ async function webSession(
   if (
     ctx.tenant &&
     !ctx.actor?.imp &&
-    usesBrowserSession(ctx.req, { browser: true }) &&
+    ctx.userCredential &&
     (await canContinueLinkedOnWeb(ctx.tenant, ctx.deps, principalId, session, decisions))
   )
     return { ...session, canContinue: true };
