@@ -49,6 +49,14 @@ test("buildAuthorizeUrl carries code+PKCE+state+nonce", () => {
   assert.equal(u.searchParams.get("code_challenge_method"), "S256");
   assert.equal(u.searchParams.get("prompt"), null);
   assert.equal(u.searchParams.get("hd"), null);
+  assert.equal(u.searchParams.get("team"), null);
+});
+
+test("buildAuthorizeUrl pins the workspace when an expected team is configured", () => {
+  const u = new URL(
+    buildAuthorizeUrl({ ...cfg, expectedTeamId: "T123" }, { state: "ST", nonce: "NO", challenge: "CH" }),
+  );
+  assert.equal(u.searchParams.get("team"), "T123");
 });
 
 test("buildAuthorizeUrl forwards prompt and hosted-domain hints when configured", () => {

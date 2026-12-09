@@ -42,6 +42,7 @@ export function buildAuthorizeUrl(cfg: OidcConfig, args: { state: string; nonce:
   u.searchParams.set("code_challenge", args.challenge);
   u.searchParams.set("code_challenge_method", "S256");
   if (cfg.prompt) u.searchParams.set("prompt", cfg.prompt);
+  if (cfg.expectedTeamId) u.searchParams.set("team", cfg.expectedTeamId);
   if (cfg.hostedDomain) u.searchParams.set("hd", cfg.hostedDomain);
   return u.toString();
 }
