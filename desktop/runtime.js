@@ -3,6 +3,8 @@
   const TEXT_LIMIT = 100_000;
   const IMAGE_BUDGET = 800_000;
   const IMAGE_EDGE = 1568;
+  const TERMINAL_NOTE =
+    "setValue fails on terminal grids and paste cannot confirm readback in terminals (do not retry paste); use typeText instead.";
   const appNotes = new Map([
     [
       "com.google.Chrome",
@@ -20,6 +22,12 @@
       "com.apple.finder",
       "Changing folders or switching view modes changes the item layout. Observe the new view before selecting file or folder targets.",
     ],
+    [
+      "com.googlecode.iterm2",
+      `${TERMINAL_NOTE} AXTextArea truncates long scrollback, so use getScreenshot() to verify recent output at the bottom of the window.`,
+    ],
+    ["com.apple.Terminal", TERMINAL_NOTE],
+    ["com.mitchellh.ghostty", TERMINAL_NOTE],
   ]);
   const notedApps = new Set();
   const observedWindows = new Map();
@@ -469,6 +477,11 @@ app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the m
 Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
 raise the window. Use real clicks, keyboard input or raise() only when those cannot do the job, and tell the person first.
+
+Spaces & visibility: listApps(), getMenuBar(), pressMenuItem(), reading AX trees, pure AX actions (AXPress, setValue,
+performSecondaryAction, selectText), and single-window screenshots work across macOS Spaces when macOS exposes the
+window. Real pointer clicks, drags, scrolls, and keyboard input still require the window on the active Space (and
+Chromium/Electron apps may pause web AX updates while covered or off-Space).
 
 Observe the intended app before acting and use targets from its current state. Actions return after input is sent and
 confirm the requested outcome only when given expect. Otherwise observe to verify each meaningful change, and stop once

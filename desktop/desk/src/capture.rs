@@ -33,6 +33,40 @@ extern "C" {
     fn CGImageDestinationFinalize(destination: CFTypeRef) -> bool;
 }
 
+extern "C" {
+    fn CGImageGetTypeID() -> core_foundation::base::CFTypeID;
+}
+
+fn hw_capture(id: u32) -> Option<CGImage> {
+    use std::ffi::{c_int, c_void};
+    type MainConn = unsafe extern "C" fn() -> u32;
+    type HwCapture = unsafe extern "C" fn(c_int, *mut u32, c_int, u32) -> CFTypeRef;
+    let main_sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"SLSMainConnectionID".as_ptr()) };
+    let cap_sym = unsafe {
+        let p = libc::dlsym(libc::RTLD_DEFAULT, c"SLSHWCaptureWindowList".as_ptr());
+        if p.is_null() { libc::dlsym(libc::RTLD_DEFAULT, c"CGSHWCaptureWindowList".as_ptr()) } else { p }
+    };
+    if main_sym.is_null() || cap_sym.is_null() {
+        return None;
+    }
+    let cid = c_int::try_from(unsafe { std::mem::transmute::<*mut c_void, MainConn>(main_sym)() }).ok()?;
+    if cid == 0 {
+        return None;
+    }
+    let mut wid = id;
+    let arr_ptr = unsafe { std::mem::transmute::<*mut c_void, HwCapture>(cap_sym)(cid, &mut wid, 1, (1 << 11) | (1 << 8)) };
+    if arr_ptr.is_null() {
+        return None;
+    }
+    let images: CFArray<CFTypeRef> = unsafe { CFArray::wrap_under_create_rule(arr_ptr as _) };
+    let first = *images.get(0)?;
+    if first.is_null() || unsafe { core_foundation::base::CFGetTypeID(first) != CGImageGetTypeID() } {
+        return None;
+    }
+    let img = unsafe { CGImage::from_ptr(CFRetain(first) as _) };
+    (img.width() > 0 && img.height() > 0).then_some(img)
+}
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_EDGE: f64 = 32_768.0;
 
@@ -88,7 +122,12 @@ fn plan(content: &SCShareableContent, id: u32, above: &[u32], panels: &[u32], fr
     let windows = unsafe { content.windows() };
     let target = windows.iter().find(|w| unsafe { w.windowID() } == id).ok_or("The window is not available to capture.")?;
     if !unsafe { target.isOnScreen() } {
-        return Err("The window is not visible on the current Space; show it before capturing.".into());
+        let Some(image) = hw_capture(id) else {
+            return Err("The window is not visible on the current Space and off-Space capture is unavailable; show it before capturing.".into());
+        };
+        tx.send(Ok(Part::Plan { area: frame, pieces: 1 })).map_err(|e| e.to_string())?;
+        tx.send(Ok(Part::Piece(Piece { image, at: frame }))).map_err(|e| e.to_string())?;
+        return Ok(());
     }
     let candidates: Vec<(u32, Rect)> = windows
         .iter()
