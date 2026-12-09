@@ -207,7 +207,9 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   assert.equal(await botDm.readMemory("persona:ops"), null);
   assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
 
-  const t1 = await f.runTurn(routed, "yard");
+  const t1 = await f.runTurn(routed, "yard", {
+    personas: { summaries: () => Promise.reject(new Error("Bot list unavailable")) },
+  });
   const dm = t1.ctx;
   assert.deepEqual(dm.memoryAccess?.read, [ALICE_PERSONAL, ORG_SCOPE]);
   assert.deepEqual(dm.baseRecallScopes, [ALICE_PERSONAL, ORG_SCOPE]);

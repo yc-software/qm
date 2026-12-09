@@ -147,7 +147,9 @@ export async function resolveTurnContext(input: ContextInput) {
           input.actor.id,
           roomSessionId,
           undefined,
-          await input.personas?.summaries(input.tenant, input.actor.id, input.targetScope),
+          await input.personas
+            ?.summaries(input.tenant, input.actor.id, input.targetScope)
+            .catch(swallowAs("DM recall: readable Bots", [])),
         )
       : new Map();
   let snapshotRooms: Promise<RecallRooms> | undefined;
