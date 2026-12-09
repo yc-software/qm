@@ -132,7 +132,7 @@ test("browser requests run on the person's own Claude key, as their session does
   assert.deepEqual(calls[0]?.body.tool_choice, { type: "tool", name: "structured_result" });
   assert.match(JSON.stringify(calls[0]?.body.system), /Browse safely/);
   assert.match(JSON.stringify(calls[0]?.body.messages), /"media_type":"image\/png"/);
-  await post(claims, { ...toolRequest, model: "claude-opus-5" });
+  await post({ ...claims, browserModel: "claude-fable-5" }, { ...toolRequest, model: "claude-fable-5" });
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "any", disable_parallel_tool_use: true });
   await post(claims, { ...toolRequest, model: "claude-opus-5", tool_choice: "none" });
   assert.deepEqual(calls.pop()?.body.tool_choice, { type: "none" });

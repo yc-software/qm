@@ -4,6 +4,7 @@ import type { Context, ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { errMessage } from "../util/errors.ts";
 import { buildModelRuntime, zeroUsage } from "./model-runtime.ts";
 import { routeLabel, type ModelRoute } from "./model-route.ts";
+import { modelSupportsForcedToolChoice } from "./pi-models.ts";
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -25,19 +26,12 @@ export class ChatCompletionError extends Error {
   }
 }
 
-function toolOptions(
-  api: string,
-  choice: unknown,
-  name: unknown,
-  parallel: unknown,
-  canForce: boolean,
-): Record<string, unknown> {
+function toolOptions(api: string, choice: unknown, parallel: unknown): Record<string, unknown> {
+  const name = object(object(choice)?.function)?.name;
   if (api === "anthropic-messages") {
-    const forcedType = name ? "tool" : "any";
-    let type = choice ?? "auto";
-    if (name || choice === "required") type = canForce ? forcedType : "auto";
+    const type = choice === "required" ? "any" : (choice ?? "auto");
     const serial = parallel === false && type !== "none" ? true : undefined;
-    return { tool_choice: { type, name: type === "tool" ? name : undefined, disable_parallel_tool_use: serial } };
+    return { tool_choice: { type: name ? "tool" : type, name, disable_parallel_tool_use: serial } };
   }
   const named = name && api !== "openai-completions" ? { type: "function", name } : choice;
   return {
@@ -152,8 +146,8 @@ export async function completeChatRequest(
   const named = object(object(choice)?.function)?.name;
   const wanted = typeof named === "string" ? `the ${named} tool` : "one of the tools";
   const forced = choice === "required" || typeof named === "string";
-  const canForce = model.api !== "anthropic-messages" || model.thinkingLevelMap?.off !== null;
-  if (forced && !canForce && choice !== structuredChoice) systems.push(`Answer by calling ${wanted}.`);
+  const unforced = forced && !modelSupportsForcedToolChoice(model);
+  if (unforced && choice !== structuredChoice) systems.push(`Answer by calling ${wanted}.`);
   context.systemPrompt = systems.join("\n\n");
   const limit = body.max_completion_tokens ?? body.max_tokens ?? model.maxTokens;
   if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit <= 0)
@@ -170,7 +164,7 @@ export async function completeChatRequest(
         : (raw) => {
             const payload = object(raw);
             if (!payload) throw new ChatCompletionError("Invalid model request");
-            return { ...payload, ...toolOptions(modelApi, choice, named, body.parallel_tool_calls, canForce) };
+            return { ...payload, ...toolOptions(modelApi, unforced ? "auto" : choice, body.parallel_tool_calls) };
           },
   });
   const usage = {
