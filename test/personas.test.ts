@@ -79,6 +79,18 @@ test("the creator owns the personas they make and others cannot see them", async
   assert.equal((await personas.detail(BOB, ada.id)).status, "not_found");
 });
 
+test("sharing a bot with another bot does not share it with that bot's users", async () => {
+  const { personas } = setup();
+  const a = ok(await personas.create(ALICE, { name: "Assistant" }));
+  const b = ok(await personas.create(BOB, { name: "Ledger", access: [{ scopeId: `persona:${a.id}`, role: "write" }] }));
+  const chat = scopeId("personal", ALICE);
+  assert.equal(await personas.role(ALICE, b.id), null);
+  assert.equal(await personas.role(scopeActor(`persona:${a.id}`), b.id), "write");
+  assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "object");
+  ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
+  assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "string");
+});
+
 test("readers chat, writers edit, only owners share, and the last owner cannot be removed", async () => {
   const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));

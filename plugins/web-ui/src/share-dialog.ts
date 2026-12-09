@@ -13,6 +13,7 @@ import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
 import { api, isSharedScopeId } from "./core-bridge";
 import { closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
+import { personaById, personaGlyph, personaSeeds } from "./personas";
 import { ensureContexts, scopeGlyph, scopeTitle } from "./contexts";
 import { isOpaquePersonId, rememberScopeLabels, scopeName, scopePerson, scopePersonLabel } from "./scope-labels";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
@@ -87,6 +88,10 @@ export function scopeIdentity(scope: string, fallbackLabel?: string | null): { a
   if (scope.startsWith("personal:")) {
     const name = fallbackLabel?.trim() || scopePersonLabel(scope);
     return { avatar: scopeAvatarTpl(scope, name), label: name };
+  }
+  if (scope.startsWith("persona:")) {
+    const id = scope.slice("persona:".length);
+    return { avatar: personaGlyph(id, 18), label: personaById(id)?.name ?? "Bot" };
   }
   if (scope.startsWith("team:")) {
     const name = fallbackLabel?.trim() || scopeName(scope) || `Team ${scope.slice("team:".length)}`;
@@ -319,7 +324,10 @@ export async function openShare(
       ]);
       const lower = term.toLowerCase();
       const teamMatches = matchedTeams.map(teamToMatch);
-      const places = contexts
+      const places = [
+        ...contexts,
+        ...(type === "bot" ? personaSeeds().filter((p) => p.scopeId !== `persona:${id}`) : []),
+      ]
         .filter((c) => c.kind !== "personal" && c.name?.toLowerCase().includes(lower))
         .map((c) => ({ principalId: c.scopeId, scopeId: c.scopeId, displayName: c.name!, type: "context" }));
       const owned = new Set(ownerScopes());
@@ -435,8 +443,7 @@ export async function openShare(
                                 const chosen = selected;
                                 if (chosen.scopeId.startsWith("personal:"))
                                   rememberScopeLabels(undefined, { [chosen.scopeId]: chosen.displayName });
-                                else if (chosen.scopeId.startsWith("team:") || chosen.scopeId.startsWith("channel:"))
-                                  rememberScopeLabels({ [chosen.scopeId]: chosen.displayName });
+                                else rememberScopeLabels({ [chosen.scopeId]: chosen.displayName });
                                 void change(chosen.scopeId, chosen.email ? "view" : access, chosen.email);
                               }
                             }}
@@ -455,7 +462,7 @@ export async function openShare(
                           ${icon(Search, 16)}<input
                             id="app-people-query"
                             aria-label="Add people"
-                            placeholder=${`Add people, teams, or channels by ${offers.email ? "name or email" : "name"}`}
+                            placeholder=${`Add ${type === "bot" ? "people, bots, teams, or channels" : "people, teams, or channels"} by ${offers.email ? "name or email" : "name"}`}
                             type="search"
                             autocomplete="off"
                             maxlength="254"

@@ -12,6 +12,7 @@ import {
   parseScopeId,
   personaSlackAccount,
   scopeId,
+  scopeActor,
   wornPersona,
 } from "../types.ts";
 import type { ScopeId, Session, WornPersona } from "../types.ts";
@@ -123,6 +124,7 @@ export interface PersonaService {
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
+    via?: readonly string[],
   ): Promise<PersonaForTurn | string | null>;
 }
 
@@ -141,7 +143,7 @@ export async function unsharedAppRefusal(
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";
 
-const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group"]);
+const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group", "persona"]);
 
 function validateAccessEntries(
   access: unknown,
@@ -157,7 +159,7 @@ function validateAccessEntries(
     if (!parsed.kind || !GRANTEE_KINDS.has(parsed.kind) || !parsed.ref)
       return {
         ok: false,
-        message: `scopeId must be personal:, team:, org:, channel: or group: (got ${raw})`,
+        message: `scopeId must be personal:, team:, org:, channel:, group: or persona: (got ${raw})`,
       };
     const target = canonicalScopeId(raw);
     if (!PERSONA_ROLES.includes(e.role as PersonaRole))
@@ -229,6 +231,8 @@ export function createPersonaService(deps: {
     onlyScopes?: readonly ScopeId[],
   ): Promise<ScopeId[]> {
     const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
+    const bot = ownPersonaId(principalId);
+    if (bot) return !onlyScopes || onlyScopes.includes(personaScope(bot)) ? [personaScope(bot)] : [];
     if (onlyScopes) return onlyScopes.filter((s) => isSharedScope(s) || (s === deps.orgScope && activePerson));
     const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
     return [
@@ -506,7 +510,11 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
-    async forTurn(personaId, actorId, contextScope) {
+    async forTurn(personaId, actorId, contextScope, via = []) {
+      for (const id of via) {
+        if (!(await role(actorId, id, contextScope))) return "The calling bot no longer has access.";
+        actorId = scopeActor(personaScope(id));
+      }
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       const pinnedHere = isSharedScope(contextScope)
         ? (await store.pinnedIn([contextScope])).get(contextScope)

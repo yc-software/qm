@@ -602,11 +602,30 @@ test("an editor saves name, description and instructions inline with PATCH", asy
   ]);
 });
 
-test("an owner opens the share dialog from Add people", async () => {
+test("an owner grants another bot chat access in the share dialog", async () => {
   const { main } = await openPersonaPage("Ada");
-  button(main, "Add people").click();
+  button(main, "Add people or bots").click();
   await settle();
-  assert.ok(document.querySelector("dialog.share-dialog"));
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
+  const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;
+  input.value = "Bo";
+  input.dispatchEvent(new window.Event("input"));
+  await new Promise((r) => setTimeout(r, 180));
+  const result = [...dialog.querySelectorAll<HTMLButtonElement>(".project-member-result")].find(
+    (b) => b.querySelector(".project-member-name")?.textContent?.trim() === "Bo",
+  );
+  assert.ok(result);
+  result.click();
+  await settle();
+  button(dialog, "Add").click();
+  await settle();
+  assert.deepEqual(putBody(), {
+    access: [
+      { scopeId: "personal:tester", role: "owner" },
+      { scopeId: "channel:C9", role: "read" },
+      { scopeId: "persona:p-bo", role: "read" },
+    ],
+  });
 });
 
 test("an owner changes a person's role and removes them from the row", async () => {
@@ -996,7 +1015,7 @@ test("New bot with Slack lets users add a Team with role and creates a private S
 test("Share dialog searches Teams with human names, offers Bot roles, and confirms public-channel credential exposure", async () => {
   teams = [{ id: "acme-labs", scopeId: "team:acme-labs", name: "Acme Labs", memberCount: 6 }];
   const { main } = await openPersonaPage("Ada");
-  button(main, "Add people").click();
+  button(main, "Add people or bots").click();
   await settle();
   const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
   const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;

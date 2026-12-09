@@ -25,7 +25,8 @@ import type {
   StopScope,
   TurnOrigin,
 } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import type { PersonaService } from "../personas/persona-service.ts";
+import { isSystemActor, scopeActor, scopeId } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
 import { sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
 import { filterSessionsByParticipants } from "./session-participants.ts";
@@ -236,6 +237,7 @@ const READ_MAX_CHARS_CEILING = 20_000;
 const LAST_SAID_SCAN = 40;
 
 export interface SessionOpenInput {
+  persona?: string;
   requestId?: string;
   task: string;
   name?: string;
@@ -405,6 +407,7 @@ export interface SessionSyscallDeps {
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   authorize?: (target: Session, request: SessionSyscallBinding["request"]) => Promise<boolean>;
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
+  personas?: Pick<PersonaService, "summaries">;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
@@ -1083,6 +1086,28 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   },
                   async () => deps.defaultModel?.(binding.scopeId),
                 ));
+              const worn = binding.request.personaId;
+              let personaId = worn;
+              const via = binding.session.spawnMeta?.personaVia ?? [];
+              if (input.persona) {
+                if (
+                  !binding.tenant ||
+                  binding.request.surfaceOrigin?.audience === "external" ||
+                  (!worn && binding.request.botActor)
+                )
+                  throw new Error("Bots are unavailable here.");
+                const actor = worn ? scopeActor(scopeId("persona", worn)) : binding.request.actor.id;
+                const bots = (await deps.personas?.summaries(binding.tenant, actor, binding.scopeId)) ?? [];
+                const ref = input.persona.trim();
+                const named = bots.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
+                personaId =
+                  bots.find((b) => b.id === ref || `persona:${b.id}` === ref)?.id ??
+                  (named.length === 1 ? named[0]?.id : undefined);
+                if (!personaId)
+                  throw new Error(
+                    `No unique accessible bot matches "${ref}"; use its id or ask its owner to share it.`,
+                  );
+              }
               const child = await deps.sessions.getOrCreateByThread(
                 threadRef,
                 binding.session.type,
@@ -1114,6 +1139,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 }),
                 origin: caller.origin,
                 openFingerprint: fingerprint,
+                personaId,
+                personaVia: input.persona && worn && worn !== personaId ? [...via, worn] : via.length ? via : undefined,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
                 ...(input.persistent ? { persistent: true } : {}),

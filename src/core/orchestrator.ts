@@ -782,7 +782,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personaRead =
         external || !deps.personas
           ? Promise.resolve(null)
-          : deps.personas.forTurn(input.personaId ?? thread.kept, actor.id, scopeId);
+          : deps.personas.forTurn(
+              input.personaId ?? thread.kept,
+              actor.id,
+              scopeId,
+              delegatedSession?.spawnMeta?.personaVia,
+            );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona, boundGrants] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
@@ -799,6 +804,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? []
           : personaRead.then((bound) => credentialGrants(bound && typeof bound === "object" ? bound.scope : undefined)),
       ]);
+      if (delegatedSession?.spawnMeta?.personaVia?.length && (!boundPersona || typeof boundPersona === "string"))
+        return { status: "refused", reason: "The calling bot no longer has access to this bot." };
       const rosterHistory = rosterItem ? [rosterItem] : [];
       const previousNames = previousRoster(rosterHistory);
       const knownNames = new Map<string, string>();
@@ -1934,7 +1941,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           capability: runtimeClaims,
           request: {
             ...input,
-            ...(persona ? { personaId: persona.persona.id } : {}),
+            personaId: persona?.persona.id,
             readOnly: strictReadOnly,
             memoryNotebookOnly: notebookOnly,
             cancel: turnAbort.signal,

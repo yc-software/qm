@@ -266,7 +266,7 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   );
   return sectionTpl(
     "Who has access",
-    owner ? rowAction("Add people", Plus, () => void md().sharePersona(persona)) : nothing,
+    owner ? rowAction("Add people or bots", Plus, () => void md().sharePersona(persona)) : nothing,
     html`<div class="project-member-list persona-access-list">
       ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", shownByScope))}
     </div>`,

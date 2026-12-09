@@ -175,6 +175,7 @@ export interface ChildIsolation {
 }
 
 export interface SpawnMeta {
+  personaVia?: string[];
   surfaceOrigin?: TurnSurfaceOrigin;
   personaId?: string;
   surfaceTools?: boolean;
