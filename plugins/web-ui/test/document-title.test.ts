@@ -12,7 +12,7 @@ test("page titles retain the static product title", () => {
 test("chat and non-chat views have useful fallbacks", () => {
   assert.equal(documentTitle("chats"), `Chats · ${PRODUCT_TITLE}`);
   assert.equal(documentTitle("chats", null, true), `New chat · ${PRODUCT_TITLE}`);
-  assert.equal(documentTitle("contexts"), `Projects · ${PRODUCT_TITLE}`);
+  assert.equal(documentTitle("contexts"), `Contexts · ${PRODUCT_TITLE}`);
   assert.equal(documentTitle("files"), `Files · ${PRODUCT_TITLE}`);
   assert.equal(documentTitle("keychain"), `Keychain · ${PRODUCT_TITLE}`);
 });

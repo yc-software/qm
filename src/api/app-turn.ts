@@ -21,6 +21,7 @@ import {
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
+import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
@@ -311,7 +312,7 @@ export function createTurnMethods(
         sessionParticipantIds = [actor.id];
       }
 
-      async function withCurrentProjectRoster<T>(fn: () => Promise<T>): Promise<T | null> {
+      async function withCurrentRoster<T>(fn: () => Promise<T>): Promise<T | null> {
         if (!roster) return fn();
         if (!conversationRef) return null;
         return (await deps.managedGroups.withVersion(conversationRef, roster.version, fn)) ?? null;
@@ -333,6 +334,10 @@ export function createTurnMethods(
         if (record.sessionId !== session.id || (await approvalResumable(session, actorId, record)) !== "ok")
           return null;
         if (!live || live.status !== "running" || leaseLapsed(live, Date.now())) return null;
+        const linked = request.linkedWebContinuation;
+        const liveLinked = live.request.linkedWebContinuation;
+        const liveRoot = liveLinked && (liveLinked === true ? live.id : liveLinked.sourceRunId);
+        if (linked && (linked === true || linked.sourceRunId !== liveRoot)) return null;
         const liveOrigin = live.request.origin;
         if (
           !samePerson(live.request.actor.id, actorId) ||
@@ -346,7 +351,7 @@ export function createTurnMethods(
           return null;
         const dedupeKey = `approval:${decision.requestId}:${record.createdAt ?? 0}:${decision.approved}:${live.id}`;
         let signalId: string | undefined;
-        const routedRunId = await withCurrentProjectRoster(async () => {
+        const routedRunId = await withCurrentRoster(async () => {
           signalId = await deps.signals!.send(live.id, {
             kind: "steer",
             text: APPROVAL_DECISION_SIGNAL_TEXT,
@@ -445,6 +450,7 @@ export function createTurnMethods(
 
       const input = {
         surface: req.surface,
+        ...(req.linkedWebContinuation ? { linkedWebContinuation: req.linkedWebContinuation } : {}),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
@@ -627,7 +633,7 @@ export function createTurnMethods(
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
         if (route.kind === "abort") {
-          const stopped = await withCurrentProjectRoster(async () => {
+          const stopped = await withCurrentRoster(async () => {
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
             for (const { run } of routes.filter((r) => r.route.kind === "abort"))
@@ -652,7 +658,7 @@ export function createTurnMethods(
             freshSteerTs();
           let signalId: string | undefined;
           const steerDedupeKey = redeliveryKey ?? dedupKey;
-          const routedRunId = await withCurrentProjectRoster(async () => {
+          const routedRunId = await withCurrentRoster(async () => {
             if (route.kind === "steer") {
               signalId = await deps.signals!.send(target.id, {
                 kind: "steer",
@@ -694,7 +700,7 @@ export function createTurnMethods(
           };
       }
 
-      const enqueued = await withCurrentProjectRoster(async () => {
+      const enqueued = await withCurrentRoster(async () => {
         const queued = await deps.runs.enqueue({
           sessionId: conversation.threadRef,
           request,
@@ -912,6 +918,13 @@ export function createTurnMethods(
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
       if (viewer && !(await viewerMayUseRun(run, viewer))) return { accepted: false, reason: "not_found" };
+      if (
+        signal.kind === "steer" &&
+        viewer &&
+        deps.linkedWebContinuation &&
+        linkedDirectChatRef(run.request.conversation.threadRef)
+      )
+        return { accepted: false, ...LINKED_CHAT_QUEUE_ONLY };
       if (
         signal.kind === "steer" &&
         run.request.surface === "web" &&

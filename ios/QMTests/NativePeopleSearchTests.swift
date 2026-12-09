@@ -128,7 +128,7 @@ final class NativePeopleSearchTests: XCTestCase {
     {"hits":[
       {"id":"w1","kind":"webhooks","title":"Launch hook","snippet":""},
       {"id":"sk1","kind":"skills","title":"launch-notes","snippet":"Writes launch notes"},
-      {"id":"group:p1","kind":"contexts","title":"Launch","snippet":"Project"},
+      {"id":"group:p1","kind":"contexts","title":"Launch","snippet":"Channel"},
       {"id":"sk2","kind":"skills","title":"launch-check","snippet":""}
     ],"failed":[]}
     """
@@ -352,7 +352,7 @@ final class NativePeopleSearchTests: XCTestCase {
       case .cron(_, let cron): "cron \(cron.id)"
       case .app(let app): "app \(app.id)"
       case .webhook(_, let webhook): "webhook \(webhook.id)"
-      case .project(_, let context): "project \(context.scopeId)"
+      case .context(_, let context): "context \(context.scopeId)"
       case nil: nil
       }
     }
@@ -360,7 +360,7 @@ final class NativePeopleSearchTests: XCTestCase {
     let cron = try await detail("crons", "c1")
     let app = try await detail("apps", "d1")
     let webhook = try await detail("webhooks", "w1")
-    let project = try await detail("contexts", "channel:C1")
+    let context = try await detail("contexts", "channel:C1")
     let removed = try await detail("crons", "gone")
     let removedSkill = try await detail("skills", "gone")
     let removedApp = try await detail("apps", "gone")
@@ -369,7 +369,7 @@ final class NativePeopleSearchTests: XCTestCase {
     XCTAssertEqual(cron, "cron c1")
     XCTAssertEqual(app, "app d1")
     XCTAssertEqual(webhook, "webhook w1")
-    XCTAssertEqual(project, "project channel:C1")
+    XCTAssertEqual(context, "context channel:C1")
     XCTAssertNil(removed)
     XCTAssertNil(removedSkill)
     XCTAssertNil(removedApp)

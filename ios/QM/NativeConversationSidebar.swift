@@ -54,7 +54,7 @@ struct NativeConversationSection: Identifiable {
         sections.append(
           Self(
             id: "scope:\(scope)", title: title, icon: icon, conversations: [conversation],
-            members: kind == .group && context?.project == nil ? context?.groupMembers ?? [] : []))
+            members: kind == .group ? context?.groupMembers ?? [] : []))
       }
     }
     return sections

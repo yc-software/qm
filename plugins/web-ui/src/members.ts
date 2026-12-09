@@ -183,13 +183,6 @@ export function chatRoom(scopeId: string | null, sessionId: string | null): Chat
     void ensureContexts().then(() => changed());
   }
   const fixed = { canAdd: false, canRemove: false, name: context && scopeTitle(context.scopeId, context.name) };
-  const project = context?.project;
-  if (project)
-    return {
-      ...fixed,
-      members: project.members.map((member) => ({ ...member, owner: member.principalId === project.ownerId })),
-      note: "Everyone here can see and join this project's chats.",
-    };
   const self = { principalId: me.user, displayName: me.displayName || me.user };
   if (context?.groupMembers?.length)
     return { ...fixed, members: [self, ...context.groupMembers], note: "Members of this Slack conversation." };

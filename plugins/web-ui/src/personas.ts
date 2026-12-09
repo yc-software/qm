@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
 import "./bots.css";
-import { api, ApiError, type CoreSession, type ProjectIcon } from "./core-bridge";
+import { api, type CoreSession, type ProjectIcon } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
@@ -102,28 +102,15 @@ function personaIconTpl(value: ProjectIcon | null | undefined, size = 18): Templ
   return projectIconTpl(value ?? undefined, size) ?? icon(Bot, size);
 }
 
-function isPersonasDisabled(e: unknown): boolean {
-  return (
-    e instanceof ApiError && e.status === 404 && (e.body as { error?: unknown } | null)?.error === "personas_disabled"
-  );
-}
-
 export async function loadPersonas(): Promise<void> {
   const seq = ++refreshSeq;
   try {
     const r = await api<{ personas?: PersonaView[] }>("/api/personas");
     if (seq !== refreshSeq) return;
-    personasState.enabled = true;
     setPersonaList(r.personas ?? []);
     notice = "";
   } catch (e) {
     if (seq !== refreshSeq) return;
-    if (isPersonasDisabled(e)) {
-      personasState.enabled = false;
-      setPersonaList([]);
-      notice = "";
-      return;
-    }
     notice = errMessage(e, "Couldn't load bots.");
   }
 }
@@ -196,7 +183,6 @@ function drawPersonasPage(): void {
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
   let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
   if (loading && !personasState.list.length) empty = "Loading bots…";
-  else if (!personasState.enabled) empty = "Bots aren't turned on for you.";
   else if (term && personasState.list.length) empty = "No bots match your search.";
   const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
   if (visible.length)
@@ -212,29 +198,25 @@ function drawPersonasPage(): void {
   render(
     listPageTpl({
       title: "Bots",
-      ...(personasState.enabled
-        ? {
-            action: {
-              label: "New bot",
-              onClick: () =>
-                showNewPersonaForm(paneHost(), {
-                  onBack: backToList,
-                  onCreated: (created, flash = "") => {
-                    setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-                    void openPersona(created.id, flash, { push: true });
-                  },
-                }),
+      action: {
+        label: "New bot",
+        onClick: () =>
+          showNewPersonaForm(paneHost(), {
+            onBack: backToList,
+            onCreated: (created, flash = "") => {
+              setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+              void openPersona(created.id, flash, { push: true });
             },
-            search: {
-              value: query,
-              placeholder: "Search bots",
-              onInput: (value: string) => {
-                query = value;
-                drawPersonasPage();
-              },
-            },
-          }
-        : {}),
+          }),
+      },
+      search: {
+        value: query,
+        placeholder: "Search bots",
+        onInput: (value: string) => {
+          query = value;
+          drawPersonasPage();
+        },
+      },
       filters: rosterSummary(personasState.list.map(statusOf)),
       rows,
       empty,

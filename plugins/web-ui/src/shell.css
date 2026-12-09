@@ -5338,8 +5338,6 @@ a.connector-widget:focus-visible {
   align-items: center;
   gap: 8px;
 }
-.project-create-button,
-.context-add-member,
 .project-dialog-actions .btn {
   display: inline-flex;
   align-items: center;
@@ -6318,11 +6316,6 @@ a.file-card:hover {
   cursor: default;
   opacity: 0.45;
 }
-.project-member-picker {
-  width: min(440px, 100%);
-  margin-top: 12px;
-}
-.project-member-picker > label,
 .project-name-field > span {
   display: block;
   margin-bottom: 6px;
@@ -6478,14 +6471,6 @@ a.file-card:hover {
   }
 }
 @media (max-width: 430px) {
-  .project-create-button span {
-    display: none;
-  }
-  .project-create-button {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-  }
   .context-detail-actions {
     padding-left: 0;
   }
@@ -7431,24 +7416,6 @@ a.file-card:hover {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-}
-.project-slack-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.project-slack-actions {
-  display: flex;
-  gap: 8px;
-}
-.project-slack .project-slack-link {
-  align-self: flex-start;
-}
-.context-hint {
-  margin: 8px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1.45;
 }
 .context-model .loadout-control {
   align-self: flex-start;
@@ -12111,19 +12078,6 @@ body.app-edit-embed .main {
   width: 100%;
   height: 100%;
   object-fit: contain;
-}
-.context-glyph:has(.project-icon) {
-  background: transparent;
-}
-.project-icon-trigger {
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.project-icon-trigger:hover,
-.project-icon-trigger:focus-visible {
-  background: var(--secondary);
 }
 .project-icon-picker {
   position: fixed;

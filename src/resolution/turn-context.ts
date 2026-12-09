@@ -4,7 +4,6 @@ import { memoryRecallQuery, RECALL_LIMIT } from "../memory/semantic-recall.ts";
 import { samePerson } from "../directory/person.ts";
 import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
-import type { ProjectStore } from "../projects/project-store.ts";
 import {
   boundSourceEvidence,
   disclosedMemory,
@@ -73,7 +72,6 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   currentScopeMembers?: CurrentScopeMembers;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
 };
 
 const BRAIN_ABOUT =
@@ -209,7 +207,7 @@ export async function resolveTurnContext(input: ContextInput) {
             .then((held) => held.map((persona) => scopeId("persona", persona.id))));
   const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
   const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
-  const memoryLabels = await memoryRecallLabels(read, input.directory, input.projects);
+  const memoryLabels = await memoryRecallLabels(read, input.directory);
   return {
     sharingSources,
     memoryScopeId,

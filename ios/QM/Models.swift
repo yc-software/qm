@@ -76,7 +76,6 @@ struct Conversation: Codable, Identifiable, Hashable {
     if let channelName, !channelName.isEmpty { return channelName }
     switch ScopeKind(scopeId: scopeId) {
     case .personal: return nil
-    case .project: return "Project conversation"
     case .group: return "Group conversation"
     case .channel: return "Slack channel"
     case nil: return "Shared conversation"
@@ -124,6 +123,8 @@ struct Conversation: Codable, Identifiable, Hashable {
   }
   var needsInput: Bool { awaitingInput == true || (subagents?.waiting ?? 0) > 0 }
   var isSubagent: Bool { parentSessionId?.isEmpty == false }
+  var isLinkedRootConversation: Bool { surface == "partner-chat" && !isSubagent }
+  var canAttachFiles: Bool { !isLinkedRootConversation }
   var canReply: Bool { localOnly == true || canContinue == true }
 }
 

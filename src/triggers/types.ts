@@ -67,7 +67,6 @@ export interface Cron extends TriggerBase {
 export interface CronOrigin {
   personaId?: string;
   persona?: WornPersona;
-  project?: { id: string; name: string };
 }
 
 interface WebhookVerification {

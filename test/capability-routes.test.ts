@@ -13,7 +13,6 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, personalScope } from "../src/types.ts";
-import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { artifactPath } from "../src/files/file-artifact-store.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -1129,7 +1128,6 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     await sync(["U1", "U2"]);
     const c = scopeId("channel", "C");
     const own = { owner: "U1", createdBy: "U1", ownerScopeId: personalScope("U1") };
-    const proj = (await built.app.createProject("U1", "AudienceProj"))!;
     const cron = await built.app.createCron({ ...own, schedule: { everyMs: 60_000 }, action: "secret task" });
     const hook = await built.app.createWebhook({
       ...own,
@@ -1154,19 +1152,17 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
         headers: { ...(body ? { "content-type": "application/json" } : {}), "x-agent-capability": cap },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
-    for (const k of ["projects", "webhooks", "crons"] as const)
+    for (const k of ["webhooks", "crons"] as const)
       assert.ok(((await (await call("GET", `/v1/${k}`)).json()) as any)[k].length >= 1);
     for (const p of [`/v1/shares/file/${cFile}`, `/v1/shares/cron/${cron.id}`])
       assert.equal((await call("GET", p)).status, 200);
     await sync(["U1", "U2", "G-ROOM"]);
     for (const [m, p, s, b] of [
-      ["GET", "/v1/projects", 403],
       ["GET", "/v1/webhooks", 403],
       ["GET", "/v1/crons", 403],
       ["GET", `/v1/shares/file/${cFile}`, 404],
       ["GET", `/v1/shares/cron/${cron.id}`, 404],
       ["POST", `/v1/shares/cron/${cron.id}`, 404, { scope: c }],
-      ["POST", "/v1/projects", 403, { name: "Blocked" }],
       ["POST", "/v1/crons", 403, { schedule: { everyMs: 60_000 }, task: "dup" }],
       ["PATCH", `/v1/crons/${cron.id}`, 403, { enabled: true }],
       ["POST", `/v1/crons/${cron.id}/destination`, 403, { destinationKey: ROOT.key }],
@@ -1194,10 +1190,5 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal((await call("GET", "/v1/crons", crossAuto)).status, 403);
     assert.equal((await call("GET", `/v1/crons/${cron.id}`, crossAuto)).status, 403);
     assert.equal((await call("POST", `/v1/crons/${cron.id}/note`, crossAuto, { note: "done" })).status, 200);
-    const srcPath = "/v1/projects?principalId=U1";
-    const srcRes = (await (
-      await fetch(`${base}${srcPath}`, { headers: signedRequestHeaders(SECRET, "GET", srcPath, "") })
-    ).json()) as { projects: Array<{ id: string }> };
-    assert.ok(srcRes.projects.some((p) => p.id === proj.id));
   });
 });

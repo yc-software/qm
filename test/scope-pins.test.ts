@@ -33,8 +33,6 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
     }),
     overrides,
   );
-  const enableBots = (who: string) =>
-    built.featureFlags.setEnabled("personas", scopeId("personal", who), true, "admin");
   let seq = 0;
   const createWebChat = async (owner: string, title: string, scope?: ScopeId) => {
     const s = await built.sessions.getOrCreateByThread(
@@ -48,7 +46,7 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
     await built.sessions.addParticipant(s.id, owner);
     return s;
   };
-  return { built, enableBots, createWebChat };
+  return { built, createWebChat };
 }
 
 test("migration 0028 backfills personal pins canonically, retains participants.pinned for blue-green drain, enforces scope CHECK, cascades delete, and isolates tenants via RLS", async () => {
@@ -146,8 +144,7 @@ test("personal pins unify updateParticipantView, scope-pins API, sidebar paginat
 });
 
 test("bot and shared scope pins enforce role write checks and normal chat access filtering", async () => {
-  const { built, enableBots, createWebChat } = setup();
-  for (const who of [ALICE, BOB, CAROL]) await enableBots(who);
+  const { built, createWebChat } = setup();
 
   const created = await built.app.personas!.create(ALICE, { name: "Ops Bot", instructions: "Help with ops." });
   assert.equal(created.status, "ok");
@@ -231,10 +228,9 @@ test("bot and shared scope pins enforce role write checks and normal chat access
     server.close();
   }
 
-  const project = await built.app.createProject(ALICE, "Core Project");
-  assert.ok(project);
-  const groupScope = project.scopeId;
-  const groupChat = await createWebChat(ALICE, "Project Spec", groupScope);
+  await built.directory.upsertGroup("G1", [ALICE], "slack");
+  const groupScope = scopeId("group", "G1");
+  const groupChat = await createWebChat(ALICE, "Group Spec", groupScope);
   assert.equal(
     (await built.app.pinScopeSession(testTenant, groupScope, groupChat.id, { actorId: ALICE })).status,
     "ok",
@@ -258,8 +254,7 @@ test("bot and shared scope pins enforce role write checks and normal chat access
 });
 
 test("team scope pins, capability authority boundaries, and agent sessions tool pin/unpin/list work end-to-end", async () => {
-  const { built, enableBots, createWebChat } = setup();
-  await enableBots(ALICE);
+  const { built, createWebChat } = setup();
   await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");
   await built.teams!.apply(testTenant, { id: "platform", name: "Platform", addMembers: [ALICE] }, ALICE);
   const teamScope = scopeId("team", "platform");
@@ -334,8 +329,7 @@ test("team scope pins, capability authority boundaries, and agent sessions tool 
 });
 
 test("listScopePinsBatch holds constant Postgres query count across 1 vs 3 distinct and repeated persona scopes", async () => {
-  const { built, enableBots, createWebChat } = setup();
-  await enableBots(ALICE);
+  const { built, createWebChat } = setup();
   const personas: Array<{ scope: ScopeId; sessionId: string }> = [];
   for (const name of ["Ops", "Legal", "Finance"]) {
     const created = await built.personas!.create(ALICE, { name });

@@ -104,7 +104,7 @@ function body(r: SpendReport) {
       r.series.length ? spendChart(r) : html`<p class="empty">No model calls in this window.</p>`,
     )}${card(
       "By shared space",
-      "Work in a channel, group DM or project is billed to that space, not to whoever asked.",
+      "Work in a channel or group DM is billed to that space, not to whoever asked.",
       table(
         ["Space", "Split", "Total"],
         r.scopes.map((s) => [spaceName(s.scopeId, s.displayName), split(s), num(usd(s.costUsd))]),

@@ -3,7 +3,7 @@ import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
 import type { SessionOrigin } from "./sessions/session-store.ts";
-import type { ProjectIcon } from "./projects/project-store.ts";
+import type { Icon } from "./util/icon.ts";
 import { knownUserId, personUserId, userPerson } from "./directory/person-refs.ts";
 
 export type PrincipalType = "internal" | "guest";
@@ -37,7 +37,7 @@ export function scopeId(kind: ScopeKind, ref: string): ScopeId {
 export interface WornPersona {
   id: string;
   name: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   app?: string;
 }
 
@@ -290,7 +290,6 @@ export interface Destination {
   onBehalfOf?: string;
   relaySender?: string;
   persona?: WornPersona;
-  project?: { id: string; name: string };
   threadTs?: string;
   editRef?: string;
   unfurlLinks?: boolean;
@@ -456,6 +455,7 @@ export interface ClientToolResult {
 }
 
 export interface TurnRequest {
+  linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
   desktopName?: string;
   clientSurface?: ClientSurface;
@@ -568,7 +568,6 @@ export interface PendingApprovalRecord {
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
-  homeChannel?: string;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;

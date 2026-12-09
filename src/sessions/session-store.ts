@@ -236,7 +236,7 @@ export interface ParticipantScope {
 export interface SessionSearchRoom {
   scopeId: ScopeId;
   sessionId?: string;
-  otherSessions: "none" | "surface" | "all";
+  otherSessions: "none" | "surface";
 }
 
 export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "channelName" | "surface" | "archived"> {

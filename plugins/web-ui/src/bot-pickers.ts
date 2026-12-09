@@ -355,7 +355,7 @@ export async function openChannelPicker(
         (current) =>
           current.some((grant) => grant.scopeId === channel.scopeId)
             ? null
-            : [...current, { scopeId: channel.scopeId, role: "read" as const, pinned: false, personasEnabled: true }],
+            : [...current, { scopeId: channel.scopeId, role: "read" as const, pinned: false }],
         confirmed,
       );
       close();

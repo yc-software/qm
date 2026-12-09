@@ -71,25 +71,6 @@ export function sharedChatRequest(
   };
 }
 
-export function managedGroupsOf(...directories: ManagedGroups[]): ManagedGroups {
-  const of = (ref: string) => directories.find((directory) => directory.recognizes(ref));
-  return {
-    recognizes: (ref) => of(ref) !== undefined,
-    membership: async (ref, principalId) => of(ref)?.membership(ref, principalId),
-    members: async (ref) => of(ref)?.members(ref),
-    version: async (ref) => of(ref)?.version(ref),
-    withVersion: async (ref, version, fn) => of(ref)?.withVersion(ref, version, fn),
-    slackChannel: async (ref) => of(ref)?.slackChannel?.(ref),
-    roster: async (ref) => of(ref)?.roster(ref),
-    async rostersMany(refs) {
-      const found = await Promise.all(
-        directories.map((directory) => directory.rostersMany(refs.filter((ref) => of(ref) === directory))),
-      );
-      return new Map(found.flatMap((rosters) => [...rosters]));
-    },
-  };
-}
-
 function sharedSpawnMeta(meta: SpawnMeta, ref: string, audience: Principal[], version: string): SpawnMeta {
   const { isolation: _isolation, ...rest } = meta;
   return {

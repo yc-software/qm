@@ -294,8 +294,8 @@ for (const [label, destination, sourceThreadRef, webUiPublicUrl, footer] of [
     "Answered as Ada &lt;&amp;&gt;",
   ],
   [
-    "a persona's project cron post",
-    { persona: { id: "p 1", name: "Ada <&>" }, project: { id: "j1", name: "Launch" } },
+    "a persona's cron post",
+    { persona: { id: "p 1", name: "Ada <&>" } },
     "cron:c1:fire:123",
     "https://agent.example",
     "Weekly &lt;project&gt; &amp; check-in · <https://agent.example/crons/c1|Settings>",

@@ -228,33 +228,6 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     assert.equal(r.status, 403);
   });
 
-  it("Project reads and every mutation bind principalId to the portal identity", async () => {
-    assert.equal((await fetch(`${base}/v1/projects?principalId=U1`)).status, 401);
-    assert.equal(
-      (await fetch(`${base}/v1/projects?principalId=U2`, { headers: { "x-portal-identity": await token("U1") } }))
-        .status,
-      403,
-    );
-    assert.equal(
-      (await fetch(`${base}/v1/projects?principalId=U1`, { headers: { "x-portal-identity": await token("U1") } }))
-        .status,
-      200,
-    );
-
-    for (const [method, path, body] of [
-      ["POST", "/v1/projects", { principalId: "U2", name: "forged" }],
-      ["POST", "/v1/projects/p1/members", { principalId: "U2", memberId: "U3" }],
-      ["DELETE", "/v1/projects/p1/members/U3", { principalId: "U2" }],
-    ] as const) {
-      const response = await fetch(`${base}${path}`, {
-        method,
-        headers: { "content-type": "application/json", "x-portal-identity": await token("U1") },
-        body: JSON.stringify(body),
-      });
-      assert.equal(response.status, 403, `${method} ${path}`);
-    }
-  });
-
   it("direct cron reads and mutations require the portal actor as principalId", async () => {
     const cron = await built.app.createCron({
       ownerScopeId: personalScope("U1"),
@@ -434,9 +407,6 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     const bodyRoutes: [string, string, Record<string, unknown>][] = [
       ["PUT", "/v1/ui-state", { key: "sidebar", value: 1 }],
       ["PUT", "/v1/contexts/channel%3AC1/ambient-policy", { orders: "" }],
-      ["PATCH", "/v1/projects/p1", { name: "renamed" }],
-      ["PUT", "/v1/projects/p1/slack-channel", { channel: "C1" }],
-      ["DELETE", "/v1/projects/p1/slack-channel", {}],
       ["PUT", "/v1/runtime-config", { scopeId: personalScope("U1"), inherit: true }],
       ["PUT", "/v1/channel-header-pin", { scopeId: personalScope("U1"), on: true }],
       ["POST", "/v1/ui/canvases/s1", { pinned: true }],

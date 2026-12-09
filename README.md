@@ -20,7 +20,7 @@ Run it in your own cloud, with your own models and keys.
 
 Most agents are designed like personal assistants. You can make one work for a whole
 team, but it quickly gets complex. QM is designed for teams. Everyone gets
-their own isolated workspace, and can also collaborate with the agent in channels, group messages, and projects.
+their own isolated workspace, and can also collaborate with the agent in channels, shared chats, and bots.
 
 Each person and each room has its own scoped memory, files, keychain view, permissions,
 crons, web apps, and durable sandbox.
@@ -47,7 +47,7 @@ If you're at a bigger company and are interested in a hosted version of QM, let 
 ## Features
 
 - **Personal and shared scopes.** People customize the agent to be _theirs_, and still
-  work with it collaboratively in Slack channels and projects.
+  work with it collaboratively in Slack channels, shared chats, and bots.
 - **Slack and web.** The same identity and configuration carries between Slack and the
   web app.
 - **Admin control.** Set org-level configuration, security and sharing postures. Choose which

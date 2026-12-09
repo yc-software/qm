@@ -78,6 +78,12 @@ export function modelSupportsAdaptiveThinking(model: Pick<Model<Api>, "api" | "r
   );
 }
 
+export function modelSupportsForcedToolChoice(model: Pick<Model<Api>, "compat">): boolean {
+  return (model.compat as { supportsForcedToolChoice?: boolean } | undefined)?.supportsForcedToolChoice !== false;
+}
+
+const REJECTS_FORCED_TOOL_CHOICE = { supportsForcedToolChoice: false } as PiModel["compat"];
+
 export function modelSupportsProviderDefault(model: Pick<Model<Api>, "api" | "compat">): boolean {
   return (
     ["anthropic-messages", "openai-responses", "openai-codex-responses"].includes(model.api) ||
@@ -206,7 +212,9 @@ function cloneModel(model: PiModel, id: string, name: string, overrides: Partial
     ...(model.thinkingLevelMap || overrides.thinkingLevelMap
       ? { thinkingLevelMap: { ...model.thinkingLevelMap, ...overrides.thinkingLevelMap } }
       : {}),
-    ...(model.compat ? { compat: { ...(model.compat as Record<string, unknown>) } as PiModel["compat"] } : {}),
+    ...(model.compat || overrides.compat
+      ? { compat: { ...(model.compat as object), ...(overrides.compat as object) } as PiModel["compat"] }
+      : {}),
   };
 }
 
@@ -271,6 +279,7 @@ export function resolveBuiltinModel(id: string): PiModel | undefined {
           contextWindow: entry.clone.contextWindow,
           maxTokens: entry.clone.maxTokens,
           ...(entry.clone.thinkingLevelMap ? { thinkingLevelMap: entry.clone.thinkingLevelMap } : {}),
+          ...(entry.clone.supportsForcedToolChoice === false ? { compat: REJECTS_FORCED_TOOL_CHOICE } : {}),
           cost: {
             input: entry.clone.input,
             output: entry.clone.output,
@@ -309,11 +318,17 @@ function customPiModel(custom: CustomRuntimeModel): PiModel {
   const model = custom as unknown as PiModel;
   if (model.api !== "anthropic-messages") return model;
   const known = resolveBuiltinModel(custom.upstreamId);
-  if (known?.api !== "anthropic-messages" || !modelSupportsAdaptiveThinking(known)) return model;
+  if (known?.api !== "anthropic-messages") return model;
+  const adaptive = modelSupportsAdaptiveThinking(known);
+  const forceable = modelSupportsForcedToolChoice(known);
+  if (!adaptive && forceable) return model;
   return {
     ...model,
-    compat: { forceAdaptiveThinking: true },
-    ...(known.thinkingLevelMap ? { thinkingLevelMap: known.thinkingLevelMap } : {}),
+    compat: {
+      ...(adaptive ? { forceAdaptiveThinking: true } : (model.compat as object)),
+      ...(forceable ? {} : REJECTS_FORCED_TOOL_CHOICE),
+    } as PiModel["compat"],
+    ...(adaptive && known.thinkingLevelMap ? { thinkingLevelMap: known.thinkingLevelMap } : {}),
   };
 }
 

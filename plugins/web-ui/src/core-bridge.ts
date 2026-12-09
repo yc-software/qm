@@ -324,7 +324,6 @@ export interface CoreContext {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: CoreProject;
   groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 
@@ -332,20 +331,6 @@ export type ProjectIcon =
   | { kind: "emoji"; value: string; bg?: string }
   | { kind: "custom"; name: string; bg?: string }
   | { kind: "image"; url: string; bg?: string };
-
-export interface CoreProject {
-  id: string;
-  name: string;
-  ownerId: string;
-  memberIds: string[];
-  channelMemberIds?: string[];
-  scopeId: string;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-  slackChannel?: { channelId: string; channelName: string; linkedBy?: string; linkedAt?: number };
-  icon?: ProjectIcon;
-  createdAt?: number;
-  updatedAt?: number;
-}
 
 export function slackThreadUrl(workspaceUrl: string | null, threadRef: string): string | null {
   if (!workspaceUrl) return null;
