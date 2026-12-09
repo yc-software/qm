@@ -5,7 +5,7 @@ import { CircleAlert, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
-import { canEditPersona, type PersonaView } from "./bot-types";
+import type { PersonaView } from "./bot-types";
 import { api, ApiError, fileContentUrl } from "./core-bridge";
 import { isPlainLeftClick } from "./deep-link";
 import { createFileDragState } from "./file-drag";
@@ -38,7 +38,7 @@ import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
 import { browserRenderableImage } from "./media-layout";
-import { personaById, viewPersona } from "./personas";
+import { personaById, personaEditable, viewPersona } from "./personas";
 import { appState, syncUrlFromState } from "./shell";
 import { brandName, formatBytes } from "./ui";
 import { isTouch } from "./viewport";
@@ -82,9 +82,17 @@ function fileScope(f: FileItem): string | null {
   return f.createdInScope ?? (f.ownerScopeId?.startsWith("personal:") ? f.ownerScopeId : null) ?? personalScopeId();
 }
 
+function personaIdOf(scope: string | null): string | null {
+  if (!scope?.startsWith("persona:")) return null;
+  const id = scope.slice("persona:".length);
+  return id.trim() ? id : null;
+}
+
 function filePlace(f: FileItem): string | null {
   const scope = fileScope(f);
-  return filesScope || filesOwner || !scope || scope === personalScopeId() ? null : scopeTitle(scope);
+  if (filesScope || filesOwner || !scope || scope === personalScopeId()) return null;
+  const botId = personaIdOf(scope);
+  return botId ? (personaById(botId)?.name ?? "Bot") : scopeTitle(scope);
 }
 
 function visibleFiles(): FileRow[] {
@@ -175,7 +183,8 @@ function uploadScope(): string | null {
 }
 
 function personaFor(scope: string | null): PersonaView | undefined {
-  return scope?.startsWith("persona:") ? personaById(scope.slice("persona:".length)) : undefined;
+  const id = personaIdOf(scope);
+  return id ? personaById(id) : undefined;
 }
 
 function ownerBot(): PersonaView | undefined {
@@ -183,10 +192,8 @@ function ownerBot(): PersonaView | undefined {
 }
 
 function canAdd(): boolean {
-  const scope = uploadScope();
-  if (!scope?.startsWith("persona:")) return true;
-  const bot = personaFor(scope);
-  return bot !== undefined && canEditPersona(bot.role);
+  const id = personaIdOf(uploadScope());
+  return !id || personaEditable(id);
 }
 
 function sheetTpl(visible: FileRow[], filtered: boolean): TemplateResult {
@@ -454,16 +461,17 @@ function pickFiles(): void {
 }
 
 function onFileDrag(e: DragEvent): void {
-  if (!canAdd() || !carriesFiles(e.dataTransfer)) return;
+  if (!carriesFiles(e.dataTransfer)) return;
   e.preventDefault();
-  if (e.type === "dragenter") filesDrag.enter(e);
+  if (canAdd() && e.type === "dragenter") filesDrag.enter(e);
 }
 
 function onFileDrop(e: DragEvent): void {
-  if (!canAdd() || !carriesFiles(e.dataTransfer)) return;
+  if (!carriesFiles(e.dataTransfer)) return;
   e.preventDefault();
   e.stopPropagation();
   filesDrag.reset();
+  if (!canAdd()) return;
   const scope = uploadScope();
   void droppedFiles(e.dataTransfer).then(({ files, troubles }) => addFiles(files, troubles, scope));
 }
@@ -592,12 +600,8 @@ export function openFileById(id: string): void {
   linkedFileId = id;
 }
 
-function personaOwner(owner: string | null): string | null {
-  return owner && owner.startsWith("persona:") && owner.slice("persona:".length).trim() ? owner : null;
-}
-
 export function openFilesOwnedBy(owner: string | null): void {
-  wantedOwner = personaOwner(owner);
+  wantedOwner = personaIdOf(owner) ? owner : null;
 }
 
 export function filesOwnerShown(): string | null {
