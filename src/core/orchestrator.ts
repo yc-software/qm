@@ -515,13 +515,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (items.length === 0) return null;
       const transcript = renderTitleTranscript(items);
       const fallbackEntry = items.find((item) => isUserItem(item) && !isOverheard(item));
-      const title = await titles.generateAndStore(
-        session.id,
-        session.scopeId,
-        transcript,
-        fallbackEntry ? { fallbackText: visibleTitleEntryText(fallbackEntry) } : {},
-      );
-      return { title: title ?? session.title ?? null };
+      const title = await titles.generateAndStore(session.id, session.scopeId, transcript, {
+        principalId,
+        ...(fallbackEntry ? { fallbackText: visibleTitleEntryText(fallbackEntry) } : {}),
+      });
+      return { title: title ?? null };
     },
 
     async suggestNextPrompt(tenant, sessionId, principalId) {
