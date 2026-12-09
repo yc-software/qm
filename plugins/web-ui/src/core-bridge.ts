@@ -799,7 +799,7 @@ function attachmentBytes(a: PiAttachment): Uint8Array {
   return base64ToBytes(a.content);
 }
 
-function toHex(buf: ArrayBuffer): string {
+export function toHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -1614,6 +1614,37 @@ export interface Acc {
   acc: string;
   lastProgressAt: number;
   staleSince?: number;
+  onRun?: (run: RunPoll) => void;
+}
+
+export async function watchRun(
+  runId: string,
+  onRun: (run: RunPoll) => void,
+  signal?: AbortSignal,
+): Promise<{ run: RunPoll; reply: string } | null> {
+  let latest: RunPoll | null = null;
+  const partial: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "" }],
+    api: "unknown",
+    provider: "unknown",
+    model: "unknown",
+    usage: zeroUsage(),
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+  const st: Acc = {
+    acc: "",
+    startOffset: 0,
+    lastProgressAt: now(),
+    onRun: (run) => {
+      latest = run;
+      onRun(run);
+    },
+  };
+  await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
+  const settled: RunPoll | null = latest;
+  return settled && runIsTerminal(settled) ? { run: settled, reply: st.acc } : null;
 }
 
 function isRenderableThinking(item: Item): boolean {
@@ -1684,6 +1715,7 @@ function applyRun(
   run: RunPoll,
   notify?: () => void,
 ): "open" | "terminal" {
+  st.onRun?.(run);
   const work = (partial as AssistantWork).work;
   const beforeActivity = work?.activity.length ?? 0;
   if (mergeWork(work, run)) {
@@ -1764,11 +1796,17 @@ export async function pollRun(
   signal?: AbortSignal,
   notify?: () => void,
 ): Promise<void> {
+  let consecutiveFailures = 0;
+  let lastError: unknown = null;
   const failIdle = (): void => {
+    if (consecutiveFailures)
+      reportHandledError(
+        "web:run_poll_idle",
+        new Error(`${consecutiveFailures} consecutive run polls failed`, { cause: lastError }),
+      );
     (partial as AssistantWork).interruptedRunId = runId;
     fail(stream, partial, "Timed out waiting for the agent to respond.");
   };
-  let consecutiveFailures = 0;
   for (;;) {
     if (signal?.aborted) return abortStream(stream, partial);
     let run: RunPoll;
@@ -1786,6 +1824,7 @@ export async function pollRun(
       }
       if (e instanceof ApiError && e.status >= 400 && e.status < 500) return fail(stream, partial, e.message);
       consecutiveFailures++;
+      lastError = e;
       if (now() - st.lastProgressAt > RUN_IDLE_MS) return failIdle();
       await sleep(Math.min(POLL_MS * 2 ** Math.min(consecutiveFailures, 4), POLL_RETRY_MAX_MS));
       continue;
@@ -1817,6 +1856,17 @@ export interface InboxItemEvent {
   op: string;
 }
 
+const sessionStateWatchers = new Set<(event: SessionStateEvent | null) => void>();
+
+export function watchSessionState(watcher: (event: SessionStateEvent | null) => void): () => void {
+  sessionStateWatchers.add(watcher);
+  return () => sessionStateWatchers.delete(watcher);
+}
+
+function tellSessionStateWatchers(event: SessionStateEvent | null): void {
+  for (const watcher of sessionStateWatchers) watcher(event);
+}
+
 export function subscribeDeliveries(
   onThread: (threadRef: string) => void,
   onSessionState?: (event: SessionStateEvent) => void,
@@ -1842,15 +1892,22 @@ export function subscribeDeliveries(
       if (everOpened) {
         onResync?.();
         onInboxResync?.();
+        tellSessionStateWatchers(null);
       }
       everOpened = true;
     };
-    es.addEventListener("session_state_resync", () => onResync?.());
+    es.addEventListener("session_state_resync", () => {
+      onResync?.();
+      tellSessionStateWatchers(null);
+    });
     es.addEventListener("inbox_resync", () => onInboxResync?.());
     es.addEventListener("session_state", (e: MessageEvent) => {
       try {
         const ev = JSON.parse(e.data) as SessionStateEvent;
-        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") onSessionState?.(ev);
+        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") {
+          onSessionState?.(ev);
+          tellSessionStateWatchers(ev);
+        }
       } catch (err) {
         swallow("web-ui: handle session-state frame", err);
       }
@@ -2045,7 +2102,7 @@ function deliveredFilesFromAttachments(
     }));
 }
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 

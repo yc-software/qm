@@ -1,3 +1,5 @@
+import { lexer, type Token, type Tokens } from "marked";
+
 export type VoiceAction =
   | { kind: "submit"; text: string; delegation: string | null }
   | { kind: "steer"; text: string; delegation: string | null; remark: boolean };
@@ -19,23 +21,51 @@ interface Said {
   start: number;
 }
 
+interface SpeakerLines {
+  user: string;
+  voice: string;
+}
+
+export interface VoicePrompts {
+  request: string;
+  remark: string;
+  exchange: string;
+  exchangeLine: SpeakerLines;
+  spokenNote: string;
+  greeting: string;
+  resumed: string;
+  started: string;
+  steered: string;
+  unconfirmed: string;
+  approval: string;
+  remarkSent: string;
+  lostWords: string;
+  progress: string;
+  noRequest: string;
+  alreadyAdded: string;
+  alreadyWorking: string;
+  failed: string;
+  noReason: string;
+  noReply: string;
+  link: string;
+  clipped: string;
+  briefing: string;
+  briefingLine: SpeakerLines;
+  briefingWorking: string;
+}
+
 const SETTLE_SECONDS = 0.35;
 const REMARK_SECONDS = 3.5;
-export const REQUEST_PREFIX = "Voice request (speech transcript; may contain recognition errors): ";
-export const REMARK_PREFIX =
-  "Said while you worked (speech transcript; the voice did not hand this off, so it may be only a remark). If it corrects or adds to the current task, apply it. Otherwise ignore it completely: no tools and no reply about it, and keep your final answer about the task. It was: ";
-export const EXCHANGE_MARK = "\n\nWhat we said since my last request, oldest first:\n";
-export const SPOKEN_NOTE =
-  "\n\nYour final answer will be read aloud: give the outcome first in one to three sentences, with no code, links, tables, or long lists.";
-export const GREETING = "Greet the user briefly and ask what they want to work on.";
-export const RESUMED =
-  "The call dropped and the user reconnected. Welcome them back in a few words and pick up where you left off; do not repeat results you already gave.";
-const STARTED = "I've started on it. The result arrives as an update; do not state any result before that.";
-const STEERED = "I was already working; this was added to the running task. The result arrives as an update.";
-const UNCONFIRMED =
-  "I could not confirm what happened to that request. Tell the user to check this conversation on screen before asking again; do not say it succeeded or failed.";
-export const APPROVAL =
-  "I need the user's approval before I can continue. Tell them to review it on screen in this conversation; agreeing out loud does not approve it, and nothing has been approved yet.";
+const APPEND_TOKENS = 400;
+const BRIEFING_TOKENS = 8192;
+
+function fill(template: string, slot: string, value: string): string {
+  return template.replaceAll(`{${slot}}`, () => value);
+}
+
+export function voiceRequest(prompts: VoicePrompts, words: string, exchange = ""): string {
+  return prompts.request + words + (exchange ? prompts.exchange + exchange : "") + prompts.spokenNote;
+}
 
 export class VoiceBridge {
   outgoing: VoiceEvent[] = [];
@@ -51,6 +81,12 @@ export class VoiceBridge {
   private runDelegations = new Map<string, string>();
   private sequence = 0;
   private readonly prefix = `qm_${crypto.randomUUID().slice(0, 8)}_`;
+
+  private readonly prompts: VoicePrompts;
+
+  constructor(prompts: VoicePrompts) {
+    this.prompts = prompts;
+  }
 
   get activeRun(): string | null {
     return this.runs[0] ?? null;
@@ -126,12 +162,8 @@ export class VoiceBridge {
     }
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
     this.remarked = true;
-    this.append(
-      "session.thinking.append",
-      id,
-      `The user's words "${words}" went to the running task as a remark; it applies them only if they change the task. Do not say they were done unless the result says so.`,
-    );
-    return [{ kind: "steer", text: REMARK_PREFIX + words, delegation: id, remark: true }];
+    this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
+    return [{ kind: "steer", text: this.prompts.remark + words, delegation: id, remark: true }];
   }
 
   observe(run: string): void {
@@ -144,18 +176,22 @@ export class VoiceBridge {
       this.pending.delete(delegation);
       this.runDelegations.set(run, delegation);
     }
-    this.append("session.thinking.append", delegation, STARTED);
+    this.append("session.thinking.append", delegation, this.prompts.started);
   }
 
   steered(run: string, delegation: string | null, remark: boolean): void {
     if (delegation !== null) this.runDelegations.set(run, delegation);
-    if (!remark) this.append("session.thinking.append", delegation, STEERED);
+    if (!remark) this.append("session.thinking.append", delegation, this.prompts.steered);
   }
 
   progress(line: string, run: string): void {
     if (this.activeRun !== run || line === this.progressLine) return;
     this.progressLine = line;
-    this.append("session.thinking.append", this.runDelegations.get(run) ?? null, `Still working. Latest step: ${line}`);
+    this.append(
+      "session.thinking.append",
+      this.runDelegations.get(run) ?? null,
+      fill(this.prompts.progress, "step", line),
+    );
   }
 
   say(text: string, delegation: string | null): void {
@@ -163,7 +199,7 @@ export class VoiceBridge {
   }
 
   unconfirmed(delegation: string | null): void {
-    this.append("session.commentary.append", delegation, UNCONFIRMED);
+    this.append("session.commentary.append", delegation, this.prompts.unconfirmed);
   }
 
   finish(outcome: {
@@ -188,15 +224,9 @@ export class VoiceBridge {
     const words = joinWords(lost);
     for (const fragment of lost) fragment.handled = true;
     this.remarked = false;
-    const text = voiceResult(status, reply, reason, id !== null);
+    const text = voiceResult(this.prompts, status, reply, reason, id !== null);
     if (text === null) return null;
-    if (words) {
-      this.append(
-        "session.thinking.append",
-        id,
-        `While I worked the user said "${words}", and it did not reach the task: the update that follows is all that was done. If those words asked for something to be done, say in one short sentence which part was not done. If they were thanks, an opinion, or thinking aloud, do not mention them.`,
-      );
-    }
+    if (words) this.append("session.thinking.append", id, fill(this.prompts.lostWords, "words", words));
     this.append("session.commentary.append", id, text);
     return text;
   }
@@ -226,32 +256,39 @@ export class VoiceBridge {
       const voice = this.said
         .filter((said) => said.start > from && said.start <= pivot)
         .map((said) => ({ user: false, text: said.text, start: said.start }));
-      exchange = exchangeLines([...users, ...voice].sort((a, b) => a.start - b.start));
+      exchange = exchangeLines(
+        this.prompts,
+        [...users, ...voice].sort((a, b) => a.start - b.start),
+      );
     }
     for (const fragment of fresh) fragment.sent = true;
     this.consumed = Math.max(this.consumed, ...fresh.map((fragment) => fragment.end));
     this.delegation = id;
     if (!words) {
-      let note = "No request was heard for this hand-off; ask the user to repeat it.";
-      if (this.remarked && this.busy) note = "Already added to the running task.";
-      else if (this.busy || this.pending.size)
-        note = "I'm already working on that request; its result arrives as an update.";
+      let note = this.prompts.noRequest;
+      if (this.remarked && this.busy) note = this.prompts.alreadyAdded;
+      else if (this.busy || this.pending.size) note = this.prompts.alreadyWorking;
       this.append("session.thinking.append", id, note);
       return [];
     }
     this.remarked = false;
-    const text = REQUEST_PREFIX + words + (exchange ? EXCHANGE_MARK + exchange : "") + SPOKEN_NOTE;
+    const text = voiceRequest(this.prompts, words, exchange);
     if (this.busy) return [{ kind: "steer", text, delegation: id, remark: false }];
     this.pending.add(id);
     return [{ kind: "submit", text, delegation: id }];
   }
 
   private append(type: string, delegation: string | null, content: string): void {
-    this.outgoing.push({ ...this.event(type), delegation_id: delegation, content: clipTokens(content, 400) });
+    this.outgoing.push({
+      ...this.event(type),
+      delegation_id: delegation,
+      content: clipTokens(content, APPEND_TOKENS, this.prompts.clipped),
+    });
   }
 }
 
 export function voiceResult(
+  prompts: VoicePrompts,
   status: string | null,
   reply: string | null,
   reason: string | null,
@@ -259,42 +296,60 @@ export function voiceResult(
 ): string | null {
   switch (status) {
     case "pending_approval":
-      return APPROVAL;
+      return prompts.approval;
     case "unconfirmed":
-      return requested ? UNCONFIRMED : null;
+      return requested ? prompts.unconfirmed : null;
     case "failed":
     case "refused":
-      return `I could not finish: ${spoken(reason ?? "no reason was given.")}`;
+      return fill(prompts.failed, "reason", spoken(prompts, reason ?? prompts.noReason));
     default:
-      if (reply?.trim()) return spoken(reply);
-      return requested
-        ? "I finished without a reply to read out. The details are in the conversation on screen."
-        : null;
+      if (reply?.trim()) return spoken(prompts, reply);
+      return requested ? prompts.noReply : null;
   }
 }
 
 export function voiceBriefing(
+  prompts: VoicePrompts,
   messages: ReadonlyArray<{ user: boolean; text: string }>,
   working: boolean,
 ): string | null {
   const lines: string[] = [];
-  let count = 0;
+  let budget = BRIEFING_TOKENS;
   for (const message of messages.toReversed()) {
     const text = collapseWhitespace(message.text);
     if (!text) continue;
-    const line = `- ${message.user ? "User" : "You"}: ${clipTokens(text, 150)}`;
-    if (count + line.length > 6000) break;
+    const line = fill(message.user ? prompts.briefingLine.user : prompts.briefingLine.voice, "text", text);
+    const cost = tokenCount(line);
+    if (cost > budget) {
+      if (!lines.length) lines.push(clipTokens(line, budget, "…"));
+      break;
+    }
     lines.unshift(line);
-    count += line.length;
+    budget -= cost;
   }
-  if (working) lines.push("You are working on a request in this conversation right now.");
+  if (working) lines.push(prompts.briefingWorking);
   if (!lines.length) return null;
-  return `Recent messages in this conversation, oldest first (context, not requests):\n${lines.join("\n")}`;
+  return fill(prompts.briefing, "lines", lines.join("\n"));
 }
 
-export function spoken(text: string): string {
-  const linked = text.replace(/\[([^\]]+)\]\((?:[^()\s]|\([^)\s]*\))+\)/g, "$1");
-  return clipTokens(linked.replace(/<?https?:\/\/[^\s>)]+>?/g, "(link)"), 400);
+function linkTokens(tokens: readonly Token[], found: Tokens.Link[] = []): Tokens.Link[] {
+  for (const token of tokens) {
+    if (token.type === "link") found.push(token as Tokens.Link);
+    else if (token.type === "list") for (const item of (token as Tokens.List).items) linkTokens(item.tokens, found);
+    else if (token.type === "table") {
+      const table = token as Tokens.Table;
+      for (const cell of [...table.header, ...table.rows.flat()]) linkTokens(cell.tokens, found);
+    } else if ("tokens" in token && token.tokens) linkTokens(token.tokens, found);
+  }
+  return found;
+}
+
+function spoken(prompts: VoicePrompts, text: string): string {
+  let said = text;
+  for (const link of linkTokens(lexer(text))) {
+    said = said.split(link.raw).join(link.text === link.href ? prompts.link : link.text);
+  }
+  return said;
 }
 
 const isAsciiLetter = (char: string): boolean => (char >= "a" && char <= "z") || (char >= "A" && char <= "Z");
@@ -321,19 +376,26 @@ function tokenRun(chars: readonly string[], index: number): { next: number; cost
   return { next: index + 1, cost: first.charCodeAt(0) < 128 ? 1 : 2 };
 }
 
-export function clipTokens(text: string, limit: number): string {
-  const chars = [...text];
+function tokenPrefix(chars: readonly string[], limit: number): { end: number; tokens: number } {
   let tokens = 0;
   let end = 0;
-  let index = 0;
-  while (index < chars.length) {
-    const { next, cost } = tokenRun(chars, index);
-    if (tokens + cost > limit) return `${chars.slice(0, end).join("")}…`;
+  while (end < chars.length) {
+    const { next, cost } = tokenRun(chars, end);
+    if (tokens + cost > limit) break;
     tokens += cost;
     end = next;
-    index = next;
   }
-  return text;
+  return { end, tokens };
+}
+
+function tokenCount(text: string): number {
+  return tokenPrefix([...text], Infinity).tokens;
+}
+
+export function clipTokens(text: string, limit: number, marker: string): string {
+  const chars = [...text];
+  if (tokenPrefix(chars, limit).end === chars.length) return text;
+  return chars.slice(0, tokenPrefix(chars, Math.max(0, limit - tokenCount(marker))).end).join("") + marker;
 }
 
 function wireNumber(value: unknown): number | null {
@@ -341,29 +403,34 @@ function wireNumber(value: unknown): number | null {
 }
 
 function collapseWhitespace(text: string): string {
-  return text.split(/\s+/).filter(Boolean).join(" ");
+  let collapsed = "";
+  let gap = false;
+  for (const char of text) {
+    if (isSpace(char)) gap = collapsed !== "";
+    else {
+      if (gap) collapsed += " ";
+      collapsed += char;
+      gap = false;
+    }
+  }
+  return collapsed;
 }
 
 function joinWords(fragments: readonly Heard[]): string {
   return collapseWhitespace(fragments.map((fragment) => fragment.text).join(""));
 }
 
-function exchangeLines(parts: ReadonlyArray<{ user: boolean; text: string }>): string {
+function exchangeLines(prompts: VoicePrompts, parts: ReadonlyArray<{ user: boolean; text: string }>): string {
   const merged: Array<{ user: boolean; text: string }> = [];
   for (const { user, text } of parts) {
     const last = merged.at(-1);
     if (last?.user === user) last.text += text;
     else merged.push({ user, text });
   }
-  const kept: string[] = [];
-  let count = 0;
-  for (const { user, text } of merged.toReversed()) {
+  const lines: string[] = [];
+  for (const { user, text } of merged) {
     const words = collapseWhitespace(text);
-    if (!words) continue;
-    const line = `- ${user ? "Me" : "QM voice"}: ${words}`;
-    if (count + line.length > 2000) break;
-    kept.unshift(line);
-    count += line.length;
+    if (words) lines.push(fill(user ? prompts.exchangeLine.user : prompts.exchangeLine.voice, "text", words));
   }
-  return kept.join("\n");
+  return lines.join("\n");
 }

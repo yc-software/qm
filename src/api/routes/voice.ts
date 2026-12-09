@@ -19,6 +19,7 @@ import {
   LIVE_VOICES,
   liveVoiceName,
   transcribe,
+  VOICE_PROMPTS,
   VoiceProviderError,
 } from "../../voice/voice.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
@@ -239,7 +240,9 @@ async function voiceSettings(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, {
     enabled,
     model: LIVE_MODEL,
-    ...(enabled ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES } : {}),
+    ...(enabled
+      ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES, prompts: VOICE_PROMPTS }
+      : {}),
   });
 }
 

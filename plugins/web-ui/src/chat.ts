@@ -134,6 +134,7 @@ import {
   fileContentUrl,
   onChatPrefsChange,
   pinLatestPrompt,
+  sleep,
   switchedDefault,
 } from "./core-bridge";
 import { approvalRecord } from "./approval-card";
@@ -300,8 +301,6 @@ function nextChatCta(): string {
 }
 const connectedConnectors = new Set<string>();
 const redrawHooks = new Set<() => void>();
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export function markConnectorConnected(provider: string): void {
   if (!provider) return;

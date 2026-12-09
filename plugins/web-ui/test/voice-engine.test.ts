@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { browserEnv } from "./browser-env.ts";
+import { VOICE_PROMPTS as P } from "../../../src/voice/voice.ts";
 
 type Handler = (url: URL, init: RequestInit | undefined) => Response | undefined;
 
@@ -76,7 +77,7 @@ class FakeChannel {
   }
 }
 
-class FakePeer {
+class FakePeer extends EventTarget {
   static last: FakePeer;
   channel = new FakeChannel();
   localDescription: { sdp: string } | null = null;
@@ -87,6 +88,7 @@ class FakePeer {
   ontrack: unknown = null;
   closed = false;
   constructor() {
+    super();
     FakePeer.last = this;
   }
   addTrack() {}
@@ -177,6 +179,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
         enabled: true,
         voice: "marin",
         voices: [{ id: "marin", name: "Marin", description: "Warm" }],
+        prompts: P,
       });
     if (url.pathname === "/api/voice/sessions")
       return Response.json({ transport: { sdp: "v=0\r\nanswer" } }, { status: 201 });
@@ -190,7 +193,6 @@ test("a voice call hands a spoken request to the open conversation and speaks th
     return undefined;
   });
   const { createVoiceCall, voiceCallSupported } = await env.vite.ssrLoadModule("/src/voice/call.ts");
-  const { GREETING, REQUEST_PREFIX, SPOKEN_NOTE } = await env.vite.ssrLoadModule("/src/voice/bridge.ts");
   assert.equal(voiceCallSupported(), true);
   const call = createVoiceCall({ threadRef: "web:dana:t1", scopeId: "personal:dana", onChange: () => {} });
   await call.load();
@@ -204,7 +206,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
 
   peer.channel.deliver({ type: "session.started" });
   assert.equal(call.phase, "live");
-  assert.equal(peer.channel.sent.at(-1)!.content, GREETING);
+  assert.equal(peer.channel.sent.at(-1)!.content, P.greeting);
 
   peer.channel.deliver({
     type: "session.input_transcript.delta",
@@ -216,7 +218,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.delegation.created", offset_ms: 600, delegation: { id: "d1" } });
   await until(() => peer.channel.sent.some((event) => event.content === "Sent the note."));
   const turn = media.calls.find((entry) => entry.path === "/api/turn")!.body as Record<string, unknown>;
-  assert.equal(turn.text, REQUEST_PREFIX + "Email the team" + SPOKEN_NOTE);
+  assert.equal(turn.text, P.request + "Email the team" + P.spokenNote);
   assert.equal(turn.threadRef, "web:dana:t1");
   assert.equal(turn.scopeId, "personal:dana");
   assert.equal(turn.fastMode, true);
@@ -237,13 +239,12 @@ test("a voice call hands a spoken request to the open conversation and speaks th
 
 test("a dropped voice connection fails with its reason and a restart resumes the conversation", async (t) => {
   const { env } = await setup(t, (url) => {
-    if (url.pathname === "/api/voice") return Response.json({ enabled: true, voice: "marin", voices: [] });
+    if (url.pathname === "/api/voice") return Response.json({ enabled: true, voice: "marin", voices: [], prompts: P });
     if (url.pathname === "/api/voice/sessions") return Response.json({ transport: { sdp: "v=0" } }, { status: 201 });
     if (url.pathname === "/api/runs/active") return Response.json({ runId: null, run: null });
     return undefined;
   });
   const { createVoiceCall } = await env.vite.ssrLoadModule("/src/voice/call.ts");
-  const { RESUMED } = await env.vite.ssrLoadModule("/src/voice/bridge.ts");
   const call = createVoiceCall({ threadRef: "web:dana:t2", onChange: () => {} });
   await call.start();
   const first = FakePeer.last;
@@ -259,7 +260,7 @@ test("a dropped voice connection fails with its reason and a restart resumes the
   const second = FakePeer.last;
   assert.notEqual(second, first);
   second.channel.deliver({ type: "session.started" });
-  assert.equal(second.channel.sent.at(-1)!.content, RESUMED);
+  assert.equal(second.channel.sent.at(-1)!.content, P.resumed);
   call.dispose();
   assert.ok(second.closed);
 });

@@ -14,7 +14,7 @@ import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
-import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { LIVE_VOICES, VOICE_PROMPTS } from "../src/voice/voice.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;
@@ -385,6 +385,7 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
     model: "gpt-live-1",
     voice: "marin",
     voices: LIVE_VOICES,
+    prompts: VOICE_PROMPTS,
   });
   assert.equal(capability.headers.get("cache-control"), "no-store");
 });
