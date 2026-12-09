@@ -14,7 +14,7 @@ import {
 import { createExecProcessSessions } from "./exec-process-session.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
 import type { SandboxProviderConfig } from "./sandbox-provider-config.ts";
-import type { AgentComputerProfile, ExecResult, Sandbox } from "./sandbox.ts";
+import { CapabilityUnsupportedError, type AgentComputerProfile, type ExecResult, type Sandbox } from "./sandbox.ts";
 
 const NAME_PREFIX = "qm";
 const REQUEST_GRACE_MS = 60_000;
@@ -158,6 +158,14 @@ export function createProviderSandbox(opts: ProviderSandboxOptions): Sandbox {
     },
   };
 
+  const workspaceExport = createExecExport({
+    label: id,
+    exec,
+    readAbsBytes,
+    defaultHomeDir: homeDir,
+    ephemeralCredentialPrefixes: ephemeralCredLinkPaths(opts.credentialPaths).map(({ rel }) => rel),
+  });
+
   const processes = createExecProcessSessions({
     run: (handle, command, execOpts) =>
       exec(handle.id, command, execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : opts.defaultTimeoutSec),
@@ -178,15 +186,11 @@ export function createProviderSandbox(opts: ProviderSandboxOptions): Sandbox {
     writeFile: base.writeFile,
     readFileBytes: base.readFileBytes,
     readFile: base.readFile,
-    exportFiles: createExecExport({
-      label: id,
-      exec,
-      readAbsBytes,
-      defaultHomeDir: homeDir,
-      ephemeralCredentialPrefixes: actsAsCreator
-        ? []
-        : ephemeralCredLinkPaths(opts.credentialPaths).map(({ rel }) => rel),
-    }).exportFiles,
+    exportFiles(handle, exportOpts) {
+      if (!exportOpts?.include?.every((area) => area === "workspace"))
+        throw new CapabilityUnsupportedError(id, "exporting files outside the workspace");
+      return workspaceExport.exportFiles(handle, exportOpts);
+    },
     teardown: base.teardown,
     destroyScope: (scopeId) =>
       base.provisionQueue(scopeId, async () => {

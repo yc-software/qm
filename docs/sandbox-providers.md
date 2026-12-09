@@ -49,7 +49,7 @@ The token's value goes in the gitignored `.env` and reaches the target with `qm 
 - A provider does not keep tenants apart, so only a single-tenant deployment can use one.
 - Core reports no egress enforcement for these computers and sends none of its egress proxy settings; the machine's network is the provider's.
 - `status` and `restart` are not offered. `retire` calls `delete`.
-- Core installs no deployment tools and takes no home snapshots on these machines. Their disk is the provider's to keep.
+- Core installs no deployment tools and takes no home snapshots on these machines, and it exports files (to publish an app) only from the workspace. Their disk is the provider's to keep.
 - On a provider without `actsAsCreator`, `execute` with `credentials` works as on any computer: at each provision core replaces the home's credential paths (`.aws`, `.netrc`, `.config/gh`, `.config/glab`, `.config/glab-cli`, `.config/gcloud` and those the deployment declares) with links into `/tmp/agent-creds`, moving anything already there to `<homeDir>/.agent-displaced`.
 
 Outside `<homeDir>/workspace` core otherwise only adds files of its own: `$HOME/.agent-proc` for background jobs, `$HOME/.auto-pilot` for the review gate's git hooks when the turn has one, `<homeDir>/.qm-exec-*` while a detached command runs, and temporary files under `/tmp`. Skills and subagent directories live in the workspace.

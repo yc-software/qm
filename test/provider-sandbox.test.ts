@@ -79,6 +79,12 @@ test("a provider's computer is ensured until ready, then runs commands and moves
   await sandbox.writeFileBytes(handle, "dir/big.bin", bytes);
   assert.ok(Buffer.from((await sandbox.readFileBytes(handle, "dir/big.bin"))!).equals(bytes));
   assert.equal(await sandbox.readFile(handle, "missing"), null);
+  const exported = await sandbox.exportFiles!(handle, { include: ["workspace"] });
+  assert.deepEqual(
+    exported.map((entry) => entry.path),
+    ["dir/big.bin"],
+  );
+  assert.throws(() => sandbox.exportFiles!(handle), /does not support exporting files outside the workspace/);
   await sandbox.destroyScope!("sandbox-1");
   assert.deepEqual([...new Set(calls.map((call) => call.op))], ["ensure", "exec", "delete"]);
   for (const call of calls) {
