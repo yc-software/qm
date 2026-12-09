@@ -32,7 +32,7 @@ export const DEFAULT_SHARED_ORG_SOUL =
 
 export function effectiveOrgSoul(parts: OrgSoulParts): string {
   if (parts.replacesShared) return parts.own ?? "";
-  return [parts.shared, parts.own].filter((text) => text?.trim()).join("\n\n");
+  return [parts.shared, parts.own].flatMap((text) => (text?.trim() ? [text.trimEnd()] : [])).join("\n\n");
 }
 
 export function soulRevision(

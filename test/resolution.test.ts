@@ -177,7 +177,7 @@ test("the organization prompt inherits the live shared prompt unless the organiz
   const prompt = async () => (await res.resolve(tenant, conv, actor, false, false)).systemPrompt;
   assert.equal(await prompt(), "## Organization instructions\nSHARED_V1");
   await config.setSoul(scopeId("org", "default-org"), "ORG_ADDITION");
-  shared = "SHARED_V2";
+  shared = "SHARED_V2\n";
   assert.equal(await prompt(), "## Organization instructions\nSHARED_V2\n\nORG_ADDITION");
   await config.setSoul(scopeId("org", "default-org"), "ORG_OWN", undefined, undefined, true);
   await config.setSoul(scopeId("org", "default-org"), "ORG_OWN_EDIT");
