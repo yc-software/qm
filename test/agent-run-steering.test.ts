@@ -201,6 +201,21 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       );
       await agent.runTurn(turnInput("steer-order", { entries: [] }, { history: forModelContext(sink.entries) }));
       assert.equal(JSON.stringify(requestMessages.at(-1)).split("first step").length, 2, "replayed once");
+      const steered = sink.entries.findIndex((entry) => entry.kind === "SteeringMessage");
+      const interrupted = sink.entries.slice(0, steered + 1).map((entry) => ({ ...entry, turnId: "run-order" }));
+      const resumed = await agent.runTurn(
+        turnInput(
+          "steer-order",
+          { entries: [] },
+          {
+            runId: "run-order",
+            continueTurn: true,
+            resumeUserSeq: interrupted[0]!.seq,
+            history: forModelContext(interrupted),
+          },
+        ),
+      );
+      assert.equal(resumed.reply, "first step\n\nfinal reply", "a resumed run still delivers the earlier answer");
     } finally {
       globalThis.fetch = realFetch;
     }

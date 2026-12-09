@@ -87,7 +87,7 @@ import {
   type SeededMessage,
 } from "./replay.ts";
 import { estimateHistoryTokens } from "./context-compaction.ts";
-import { createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
+import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
 import { summarizeHistory } from "./history-summary.ts";
 import { countTokens } from "../util/tokens.ts";
@@ -573,7 +573,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         let steerWake = new AbortController();
         entry.ref.steered = steerWake.signal;
         const pendingSteers: Array<SteerIntake & { prompt: string; documents?: AgentTurnInput["documents"] }> = [];
-        const answersBeforeSteers: string[] = [];
+        const answersBeforeSteers = answersBeforeRecordedSteers(turn.history, turn.runId);
         const withAnswersBeforeSteers = (reply: string): string =>
           [...answersBeforeSteers, reply].filter((text) => text.trim()).join("\n\n");
         const unrecordedPrompts = new Set<string>();

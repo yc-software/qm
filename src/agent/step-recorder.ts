@@ -3,7 +3,7 @@ import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
 import { guidesOf } from "./pi-messages.ts";
-import type { Item, NewItem } from "../sessions/items.ts";
+import { isNarration, type Item, type NewItem } from "../sessions/items.ts";
 import {
   recordedToolArguments,
   toolReplayText,
@@ -76,6 +76,17 @@ function toolResultWire(
 
 function resultText(content: ToolResultMessage["content"]): string {
   return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
+export function answersBeforeRecordedSteers(history: readonly Item[], runId: string | undefined): string[] {
+  const answers: string[] = [];
+  let answer = "";
+  for (const item of history) {
+    if (!runId || item.turnId !== runId || item.kind === "Reasoning") continue;
+    if (item.kind === "SteeringMessage" && answer.trim()) answers.push(answer);
+    answer = isNarration(item) && !item.body.retracted && !item.body.prodded ? answer + (item.text ?? "") : "";
+  }
+  return answers;
 }
 
 export type StepRecorder = ReturnType<typeof createStepRecorder>;
