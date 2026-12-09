@@ -17,7 +17,7 @@ import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessi
 import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
-import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
@@ -145,6 +145,7 @@ export function createSessionMethods(
   | "belongsToScope"
   | "belongsToScopes"
   | "isOrgAdmin"
+  | "administersScope"
   | "canManageArtifactHome"
   | "artifactGrantPermission"
   | "getArtifactHome"
@@ -1521,9 +1522,8 @@ export function createSessionMethods(
         throw new Error("promote targets the org scope — use share or move for anything narrower");
       if (personAuthority !== true)
         throw new AdminError(403, "promoting a skill org-wide takes a person's own authority");
-      if (!deps.admin) throw new Error("org promotion requires an admin service");
-      const status = await deps.admin.adminStatusOf(ambientTenant(), { id: actorId, type: "internal" });
-      if (!status.isAdmin) throw new AdminError(403, "only an org admin can promote a skill org-wide");
+      if (!(await h.administersScope(actorId, targetScopeId)))
+        throw new AdminError(403, "only an org admin or owner can promote a skill org-wide");
       const promoted = await deps.skills.promote(id, targetScopeId);
       h.recordAudit({
         at: Date.now(),
@@ -1546,6 +1546,8 @@ export function createSessionMethods(
     async isOrgAdmin(principalId) {
       return (await deps.isOrgAdmin?.(principalId)) === true;
     },
+
+    administersScope: h.administersScope,
 
     canManageArtifactHome(homeScopeId, createdBy, principalId) {
       return principalManagesArtifactHome(homeScopeId, createdBy, principalId);

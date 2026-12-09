@@ -12,6 +12,7 @@ import {
 } from "../webhooks/webhook-store.ts";
 import {
   asOrgAdmin,
+  asScopeAdmin,
   personOrOwningBot,
   scopeAuthorizationClaims,
   type ActingClaims,
@@ -266,6 +267,7 @@ async function inShareAudience(
 
 async function mayShare(
   app: App,
+  type: ArtifactType,
   home: ArtifactHome,
   cron: Cron | null,
   capability: CapabilityClaims,
@@ -280,7 +282,7 @@ async function mayShare(
     );
   return (
     (await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId)) ||
-    asOrgAdmin(app, capability)
+    (type === "skill" ? asScopeAdmin(app, capability, home.ownerScopeId) : asOrgAdmin(app, capability))
   );
 }
 
@@ -963,7 +965,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (!home || !(await inShareAudience(app, type, home, capability)))
         return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
       const cron = type === "cron" ? await app.getCron(home.id) : null;
-      if (!(await mayShare(app, home, cron, capability)))
+      if (!(await mayShare(app, type, home, cron, capability)))
         return {
           ok: false,
           code: "forbidden",
@@ -1052,12 +1054,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "bad_request",
           message: "a personal cron runs with your whole keychain, so it can't be shared for editing",
         };
-      const ceding = orgSkillCede && personAuthority && (await app.isOrgAdmin(capability.actorId));
-      if (orgSkillCede ? !ceding : !(await mayShare(app, home, cron, capability))) {
+      const ceding = !orgSkillCede || (personAuthority && (await app.administersScope(capability.actorId, toScope)));
+      if (!ceding || !(await mayShare(app, req.type, home, cron, capability))) {
         const who = {
           cron: "only the cron's owner can share it",
           deploy: "only the owner can change who can reach this app",
-          skill: orgSkillCede ? "only an org admin can promote a skill org-wide" : undefined,
+          skill: orgSkillCede
+            ? "only an org admin, or an org owner who manages the skill, can promote it org-wide"
+            : undefined,
         }[req.type as string];
         return {
           ok: false,
