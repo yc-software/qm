@@ -199,6 +199,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     choice: () => ({ asked, nominated, chosen, declined }),
     restore(choice) {
       if (chosen !== undefined || declined !== null) return;
+      if (!choice.nominated && choice.chosen === undefined && choice.declined === null) return;
       cancel();
       ({ asked, nominated, chosen, declined } = choice);
     },
