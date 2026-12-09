@@ -43,7 +43,9 @@ class PersonalTokens extends LitElement {
       }
       const r = await webFetch(url);
       if (!r.ok) throw new Error(`Could not load tokens (${r.status})`);
-      this.tokens = (await r.json()).tokens;
+      const tokens = (await r.json())?.tokens;
+      if (!Array.isArray(tokens)) throw new Error("Could not load the token list: unexpected response");
+      this.tokens = tokens;
     } catch (e) {
       this.error = errMessage(e);
     } finally {
@@ -97,4 +99,4 @@ class PersonalTokens extends LitElement {
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
   }
 }
-customElements.define("qm-personal-tokens", PersonalTokens);
+if (!customElements.get("qm-personal-tokens")) customElements.define("qm-personal-tokens", PersonalTokens);
