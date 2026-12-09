@@ -27,10 +27,15 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   const host = dom.window.document.createElement("div");
   const draw = (): void => render(html`${route.button()}${route.notice()}`, host);
   const route = createBotRoute(draw, () => false);
-  const pick = (name: string): void =>
+  const pick = (name: string): void => {
+    host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+    assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, false);
     [...host.querySelectorAll<HTMLButtonElement>(".route-menu .menu-option")]
       .find((option) => option.textContent?.includes(name))!
       .click();
+    assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, true);
+  };
+  dom.window.document.body.append(host);
   draw();
   assert.ok(host.querySelector(".route-bot"), "the picker is there before any bot is suggested");
 
@@ -69,6 +74,9 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   await pause(500);
   assert.equal(asked.length, 2, "a bot picked by hand is not second-guessed");
   assert.equal(route.target()?.name, "Atlas");
+  route.reset();
+  route.restore();
+  assert.equal(route.target()?.name, "Atlas", "a failed send keeps the bot that was picked");
   pick("No bot");
   assert.equal(route.target(), null);
 });

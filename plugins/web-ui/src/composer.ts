@@ -1639,6 +1639,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);
+    botRoute.restore();
   }
 
   async function enqueueTurn(

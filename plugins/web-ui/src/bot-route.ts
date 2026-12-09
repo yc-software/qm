@@ -18,6 +18,7 @@ interface BotRoute {
   button(): TemplateResult;
   notice(): TemplateResult | typeof nothing;
   reset(): void;
+  restore(): void;
 }
 
 const keepFocus = (e: Event): void => e.preventDefault();
@@ -29,6 +30,10 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   let nominated: string | null = null;
   let chosen: string | null | undefined;
   let declined: string | null = null;
+  let lastChoice: { chosen: string | null | undefined; declined: string | null } = {
+    chosen: undefined,
+    declined: null,
+  };
   let switchedOff = false;
   let inflight: AbortController | undefined;
 
@@ -74,13 +79,26 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
 
   function choose(botId: string | null, e: Event): void {
     const trigger = (e.currentTarget as HTMLElement).closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
-    const suggested = chosen === undefined ? target() : null;
-    declined = botId === null && suggested ? suggested.name : null;
-    chosen = botId;
-    stop();
+    if (botId !== null || target()) {
+      const suggested = chosen === undefined ? target() : null;
+      declined = botId === null && suggested ? suggested.name : null;
+      chosen = botId;
+      stop();
+    }
     closeFormMenus();
     redraw();
     if ((e as MouseEvent).detail === 0) trigger?.focus();
+  }
+
+  function keys(e: KeyboardEvent): void {
+    const control = e.currentTarget as HTMLElement;
+    if (
+      ["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) &&
+      !control.classList.contains("open") &&
+      closeOtherMenus()
+    )
+      redraw();
+    formMenuKeys(e);
   }
 
   function option(bot: PersonaView | null): TemplateResult {
@@ -110,6 +128,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   return {
     consider(draft, eligible) {
       const text = draft.trim();
+      if (chosen && !personaById(chosen)) chosen = undefined;
       if (!eligible || !text || chosen !== undefined) return stop();
       if (text === asked) return false;
       asked = text;
@@ -121,7 +140,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     button() {
       const bot = target();
       const label = bot ? `Sending to ${bot.name}. Choose another bot` : "Send to a bot";
-      return html`<div class="route-pick form-menu-control" data-align="right" @keydown=${formMenuKeys}>
+      return html`<div class="route-pick form-menu-control" data-align="right" @keydown=${keys}>
         <button
           class="route-bot"
           type="button"
@@ -176,9 +195,13 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     },
     reset() {
       stop();
+      lastChoice = { chosen, declined };
       chosen = undefined;
       declined = null;
       switchedOff = false;
+    },
+    restore() {
+      ({ chosen, declined } = lastChoice);
     },
   };
 }
