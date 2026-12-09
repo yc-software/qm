@@ -23,6 +23,7 @@ import {
   scopeSurfaceUrl,
   onBotJoinedChannel,
 } from "../src/slack/lib.ts";
+import { createSlackTurnTransport } from "../src/slack/turn-transport.ts";
 
 test("slackReplyArgs keeps channel replies thread-only and never broadcasts them", () => {
   assert.deepEqual(slackReplyArgs("C1", "reply", "123.45", { threadOnly: true, appPersonaId: undefined }), {
@@ -1218,4 +1219,12 @@ test("postWithVerify: a replay of split blocks posts only the missing batch", as
     res.parts?.map((part) => part.reused ?? false),
     [true, false],
   );
+});
+
+test("a reply another worker already posted is found by its key and not sent again", async () => {
+  const hit = { ts: "5.1", metadata: { event_type: "qm_delivery", event_payload: { idempotency_key: "run:r1" } } };
+  const chat = { postMessage: async () => ({ ts: "9.9" }) };
+  const client = { chat, conversations: { history: async () => ({ messages: [hit] }) } };
+  const t = createSlackTurnTransport({ client, kind: "dm", channel: "D1", triggerTs: "1.0" } as never);
+  assert.equal(await t.post("hi", { idempotencyKey: "run:r1", runId: "r1" }), "5.1");
 });
