@@ -2,11 +2,12 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantWork, WorkBlock } from "./core-bridge.ts";
 import { workSeconds, workStartedAt } from "./work-duration.ts";
 
-export type RowShows = "nothing" | "work" | "reply" | "other";
+export type RowShows = "nothing" | "work" | "work then reply" | "reply then work" | "other";
 
 interface WorkRows {
   absorbed: Set<AgentMessage>;
   folded: Map<AgentMessage, AssistantWork>;
+  drawn: Map<number, number>;
 }
 
 type Row = AssistantWork & { entrySeqs?: number[] };
@@ -51,25 +52,39 @@ export function coalesceWork(
 ): WorkRows {
   const absorbed = new Set<AgentMessage>();
   const folded = new Map<AgentMessage, AssistantWork>();
+  const drawn = new Map<number, number>();
+  const slots = new Map<Row, number>();
   let run: Row[] = [];
+  let opener: Row | undefined;
   const close = (): void => {
     const last = run.at(-1);
-    const works = run.flatMap((row) => (row.work ? [row.work] : []));
     if (last && run.length > 1) {
-      for (const row of run.slice(0, -1)) absorbed.add(row);
-      folded.set(last, { ...last, entrySeqs: run.flatMap((row) => row.entrySeqs ?? []), work: joinWork(works) } as Row);
+      const hidden = run.slice(opener ? 1 : 0, -1);
+      for (const row of hidden) absorbed.add(row);
+      if (opener) folded.set(opener, { ...opener, work: undefined });
+      folded.set(last, {
+        ...last,
+        entrySeqs: [...hidden, last].flatMap((row) => row.entrySeqs ?? []),
+        work: joinWork(run.flatMap((row) => (row.work ? [row.work] : []))),
+      } as Row);
+      const first = slots.get(hidden[0] ?? last)!;
+      drawn.set(first, slots.get(last)!).set(slots.get(last)!, first);
     }
     run = [];
+    opener = undefined;
   };
-  for (const message of messages) {
+  for (const [slot, message] of messages.entries()) {
     const kind = shows(message);
     if (kind === "nothing") continue;
     const row = message as Row;
-    if (kind === "other" || (run[0] && speaker(run[0]) !== speaker(message))) close();
+    const apart = kind === "other" || kind === "reply then work";
+    if (apart || (run[0] && speaker(run[0]) !== speaker(message))) close();
     if (kind === "other") continue;
     run.push(row);
-    if (kind === "reply") close();
+    slots.set(row, slot);
+    if (kind === "reply then work") opener = row;
+    if (kind === "work then reply") close();
   }
   close();
-  return { absorbed, folded };
+  return { absorbed, folded, drawn };
 }

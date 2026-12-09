@@ -1756,10 +1756,11 @@ export function createChatSurface(
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
-      messageContent = messages.map(
-        (m, i) =>
-          html`${settledChatMessage(m, i - inheritedOffset, agent.state.isStreaming && m === agent.state.streamingMessage)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`,
-      );
+      messageContent = messages.map((m, i) => {
+        const at = workRows.drawn.get(i) ?? i;
+        const row = messages[at]!;
+        return html`${settledChatMessage(row, at - inheritedOffset, agent.state.isStreaming && row === agent.state.streamingMessage)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
+      });
     }
     const tier = ctx.density();
     const glanceTier = tier === "card" || tier === "strip" ? tier : null;
@@ -2321,7 +2322,7 @@ export function createChatSurface(
         });
       const labeled = chatState.labelSpeakers;
       const speaker = assistantSpeaker(msg);
-      const workBelow = isReadOnlySlackView();
+      const workBelow = workBelowReply();
       return html`
         <article
           class="message-row assistant-row ${labeled ? "named-assistant-row" : ""} ${isStreaming ? "streaming" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""}"
@@ -2511,6 +2512,10 @@ export function createChatSurface(
     return isReadOnlySlackView() ? timeline.filter((item) => item.kind !== "steer") : timeline;
   }
 
+  function workBelowReply(): boolean {
+    return !ctx.inbox && isReadOnlySlackView();
+  }
+
   function rendersInsideWork(message: AgentMessage): boolean {
     return Boolean((message as { steered?: boolean }).steered) && !isReadOnlySlackView();
   }
@@ -2527,7 +2532,8 @@ export function createChatSurface(
     if (row.retryableSend) return "nothing";
     if (row.stopReason !== "stop" || row.approvalDecision) return "other";
     const text = versions.superseded.has(message) ? "" : assistantDisplayText(messageText(row)).trim();
-    if (!versions.absorbed.has(message) && (text || row.deliveredFiles?.length || row.continuing)) return "reply";
+    if (!versions.absorbed.has(message) && (text || row.deliveredFiles?.length || row.continuing))
+      return workBelowReply() ? "reply then work" : "work then reply";
     return row.work ? "work" : "nothing";
   }
 
