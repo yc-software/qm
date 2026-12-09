@@ -78,7 +78,7 @@ function fixture() {
     memory: MemoryService,
     msg: string,
     ov: TurnOver = {},
-    opt: { sid?: string; at?: number; history?: Item[]; query?: string } = {},
+    opt: { sid?: string; at?: number; history?: Item[]; query?: string; readOnlyScopeIds?: ScopeId[] } = {},
   ) => {
     const actor = ov.actor ?? p(ALICE);
     const targetScope = ov.targetScope ?? personalScope(actor.id);
@@ -97,7 +97,7 @@ function fixture() {
       config,
       resolution: {
         writableScopeId: targetScope,
-        readOnlyScopeIds: [ORG_SCOPE],
+        readOnlyScopeIds: opt.readOnlyScopeIds ?? [ORG_SCOPE],
         orgScopeId: ORG_SCOPE,
         sharingPosture: "isolated",
         grantedHandles: [],
@@ -195,6 +195,9 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     ('${ALICE_PERSONAL}','FROM_OPS yard decision','ordinary',ARRAY['persona:ops'],false,${AT},${AT}),
     ('${ALICE_PERSONAL}','OTHER_SOURCE yard decision','ordinary',ARRAY['persona:ops','persona:other'],false,${AT},${AT})`,
   );
+  const worn = (await f.runTurn(f.pgMemory, "yard", { personas }, { readOnlyScopeIds: [ORG_SCOPE, "persona:ops"] }))
+    .ctx;
+  assert.equal((await worn.searchMemory("yard"))?.hits.filter((h) => h.includes("CPERS_PERSONA_NOTE")).length, 1);
   const botDm = (await f.runTurn(f.pgMemory, "yard", { personas })).ctx;
   assert.match((await botDm.readMemory("persona:ops")) ?? "", /CPERS_PERSONA_NOTE/);
   assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
