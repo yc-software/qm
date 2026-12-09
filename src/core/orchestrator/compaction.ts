@@ -1,6 +1,6 @@
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId } from "../../types.ts";
-import type { EnvironmentLabels, ScreenedLabels, SessionWriter } from "../../sessions/session-store.ts";
+import type { EnvironmentLabels, SessionWriter } from "../../sessions/session-store.ts";
 import { contextSummary } from "../../sessions/session-store.ts";
 import { compactionScreeningCarry } from "./prompt-blocks.ts";
 import {
@@ -39,7 +39,6 @@ interface Summarized {
   mode?: "recent";
   savedSummary?: string;
   environmentLabels?: EnvironmentLabels;
-  screenedLabels?: ScreenedLabels;
   lastUserAt?: number;
 }
 
@@ -159,7 +158,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     writer: SessionWriter;
     summarized: Summarized;
   }): Promise<Item> {
-    const { text, throughSeq, mode, savedSummary, environmentLabels, screenedLabels, lastUserAt } = input.summarized;
+    const { text, throughSeq, mode, savedSummary, environmentLabels, lastUserAt } = input.summarized;
     const summary = await deps.sessions.append(input.writer, {
       kind: "ContextCompaction",
       text,
@@ -168,7 +167,6 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
         ...(mode ? { mode } : {}),
         ...(savedSummary ? { savedSummary } : {}),
         ...(environmentLabels ? { environmentLabels } : {}),
-        ...(screenedLabels ? { screenedLabels } : {}),
         ...(lastUserAt !== undefined ? { lastUserAt } : {}),
       },
     });

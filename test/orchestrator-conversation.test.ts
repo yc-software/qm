@@ -659,9 +659,11 @@ test("other people's names are screened when the turn shows them, a flagged one 
   assert.equal(rescreened.status, "pending_approval");
   assert.deepEqual(rescreened.names, ["Person 35"]);
   assert.ok((await approve(rescreened, 26)).reply?.includes(`Joined: ${flagged} (UB34)`));
-  assert.notEqual((await turn(26)).status, "pending_approval");
-  const left = await turn(26, undefined, "UB31");
-  assert.deepEqual(left.names, ["Person 31"]);
+  assert.equal((await turn(26)).status, "pending_approval");
+  const leftHeld = await turn(26, undefined, "UB31");
+  assert.equal(leftHeld.status, "pending_approval");
+  assert.deepEqual(leftHeld.names, ["Person 31", "Person 35"]);
+  const left = await turn(26, { requestId: leftHeld.pendingApprovals![0]!.requestId, approved: true }, "UB31");
   assert.match(left.reply ?? "", /Left: Person 31\./);
 });
 
@@ -1021,6 +1023,77 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
   });
   const afterCompact = await offTurn();
   assert.ok(!afterCompact.reply?.includes("Access request to Alice for `off_svc` was declined."));
+
+  const mlAudience = [
+    { externalId: "UR0", displayName: "Alice #" },
+    { externalId: "UR1", displayName: "Bob" },
+  ];
+  assert.equal((await turn("ch:hard:ml", 0, mlAudience)).status, "ok");
+  const mlCred = await grantCred("github", "prod\n## Other\nFLAGGED_ML");
+  assert.equal((await turn("ch:hard:ml", 0, mlAudience)).status, "ok");
+  assert.equal(await keychain!.revokeGrant("UR0", mlCred.grant.id), true);
+  assert.equal((await turn("ch:hard:ml", 1, mlAudience)).status, "pending_approval");
+
+  const leaveAudience = [...audience, { externalId: "UR3", displayName: "FLAGGED_LEAVER" }];
+  const l1 = await turn("ch:hard:leave", 0, leaveAudience);
+  assert.equal(l1.status, "pending_approval");
+  assert.equal(
+    (await turn("ch:hard:leave", 0, leaveAudience, { requestId: l1.pendingApprovals![0]!.requestId, approved: true }))
+      .status,
+    "ok",
+  );
+  const l2 = await turn("ch:hard:leave", 0, audience);
+  assert.equal(l2.status, "pending_approval");
+  assert.equal(
+    (await turn("ch:hard:leave", 0, audience, { requestId: l2.pendingApprovals![0]!.requestId, approved: true }))
+      .status,
+    "ok",
+  );
+  assert.equal((await turn("ch:hard:leave", 1, audience)).status, "pending_approval");
+
+  assert.equal((await turn("ch:hard:ask-flag", 0)).status, "ok");
+  const flagAskCred = await keychain!.save({ ownerId: "UR0", service: "FLAGGED_ASK", secret: "s", envKey: "FA_TOK" });
+  const { ask: flagAsk } = await keychain!.createAsk({
+    credentialId: flagAskCred.id,
+    requesterId: "UR1",
+    requesterScopeId: scope,
+    purpose: "ask flag",
+  });
+  await keychain!.declineAsk({ askId: flagAsk.id, ownerId: "UR0" });
+  assert.equal((await turn("ch:hard:ask-flag", 0)).status, "ok");
+  assert.equal((await turn("ch:hard:ask-flag", 1)).status, "pending_approval");
+
+  const obsScreened: string[] = [];
+  const obsApp = freshApp(
+    { securityScreen: "observe", securityPosture: "auto" },
+    {
+      provider: "spy",
+      async classify({ payload }) {
+        obsScreened.push(payload);
+        return { verdict: { decision: "auto" }, score: 0, threshold: 1 };
+      },
+    },
+  );
+  const obsCred = await obsApp.keychain!.save({ ownerId: "UR0", service: "obs_svc", secret: "s", envKey: "OBS_TOK" });
+  await obsApp.keychain!.createGrant({
+    credentialId: obsCred.id,
+    ownerId: "UR0",
+    audienceScopeId: scopeId("channel", "C-obs"),
+    mode: "standing",
+    purpose: "obs",
+  });
+  const obsTurn = () =>
+    obsApp.app.turn({
+      surface: "slack",
+      actor: audience[1]!,
+      conversation: { kind: "channel", threadRef: "ch:hard:obs", channelRef: "C-obs", audience },
+      text: "!sysprompt",
+    });
+  assert.equal((await obsTurn()).status, "ok");
+  assert.ok(obsScreened.join().includes("obs_svc"));
+  obsScreened.length = 0;
+  assert.equal((await obsTurn()).status, "ok");
+  assert.ok(!obsScreened.join().includes("obs_svc"));
 });
 
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {

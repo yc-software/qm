@@ -77,6 +77,7 @@ type Screened = Pick<SecurityScreenClassification, "verdict"> & Partial<Security
 
 export interface SecurityScreenContext {
   mode: "observe" | "enforce";
+  awaitObserve?: boolean;
   hook?: SecurityScreenHook;
   surface?: string;
   origin?: TurnOrigin["kind"];
@@ -206,6 +207,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
     };
 
     if (observe) {
+      if (context.awaitObserve) return settle(await attempt(), 1) ?? unscreenedVerdict();
       void attempt()
         .then((result) => settle(result, 1))
         .catch(swallowAs("orchestrator: observed security screen", undefined));
@@ -401,16 +403,21 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
     { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] } | undefined;
   let inputUnscreened = false;
   let screenedClean = false;
+  let observedClean = false;
   if (replaysHeldInput && enforceScreen) {
     const { screenPayloads, hasUnscreenableAttachment } = await buildInboundScreen({ ...turn, screenInbound: true });
     inputUnscreened = !screenPayloads || hasUnscreenableAttachment;
   } else if (screenInbound && !enforceScreen) {
     void buildInboundScreen(turn)
-      .then(({ screenPayloads }) =>
-        screenPayloads?.length
-          ? screenChunks(screenPayloads, classifyAs({ hook: "user_input", surface: input.surface }))
-          : undefined,
-      )
+      .then(async ({ screenPayloads, hasUnscreenableAttachment }) => {
+        if (hasUnscreenableAttachment || !screenPayloads?.length) return;
+        const verdict = await screenChunks(
+          screenPayloads,
+          classifyAs({ hook: "user_input", surface: input.surface, awaitObserve: true }),
+          { batch: 4 },
+        );
+        if (cleanVerdict(verdict)) observedClean = true;
+      })
       .catch(swallowAs("orchestrator: observed inbound screen", undefined));
   } else if (screenInbound) {
     const { hasUnscreenableAttachment, screenedAttachments, externalPromptData, screenPayloads } =
@@ -473,7 +480,7 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
       break;
     }
   }
-  return { flaggedScreenedInput, inputUnscreened, screenedClean };
+  return { flaggedScreenedInput, inputUnscreened, screenedClean, isObservedClean: () => observedClean };
 }
 
 export const countSkills = (listed: { skills: readonly unknown[] }) => ({ "qm.skills": listed.skills.length });

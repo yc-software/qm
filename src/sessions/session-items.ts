@@ -448,21 +448,15 @@ export function createSessionItems(deps: {
         ORDER BY c.seq DESC LIMIT 1`;
       const [screenedRows, labelRows] = await Promise.all([
         db.forTenant(tenant).q(
-          `WITH compaction AS (${latestCompaction})
-           SELECT body -> 'screenedLabels' AS screened_labels
-           FROM (
-             SELECT i.seq, i.body
-             FROM items i
-             WHERE i.tenant_id = $1 AND i.session_id = $2
-               AND i.seq >= COALESCE((SELECT through_seq + 1 FROM compaction), 0)
-               AND ${userTurn("i")}
-               AND i.body ? 'screenedLabels'
-             UNION ALL
-             SELECT c.seq, c.body
-             FROM compaction c
-             WHERE c.body ? 'screenedLabels'
-           ) s
-           ORDER BY s.seq DESC LIMIT 1`,
+          `SELECT i.body -> 'screenedLabels' AS screened_labels
+           FROM items i
+           WHERE i.tenant_id = $1 AND i.session_id = $2
+             AND (
+               ${userTurn("i")}
+               OR i.kind = 'AgentMessage'
+             )
+             AND i.body ? 'screenedLabels'
+           ORDER BY i.seq DESC LIMIT 1`,
           [tenant.id, sessionId],
         ),
         db.forTenant(tenant).q(
@@ -482,7 +476,7 @@ export function createSessionItems(deps: {
            FROM (
              SELECT ${speakerExpr} AS speaker_id, NULLIF(BTRIM(u.body ->> 'name'), '') AS name
              FROM window_items u
-             WHERE u.kind <> 'ContextCompaction'
+             WHERE $3::boolean AND u.kind <> 'ContextCompaction'
              UNION ALL
              SELECT NULLIF(BTRIM(s ->> 'id'), ''), NULLIF(BTRIM(s ->> 'name'), '')
              FROM window_items u,
@@ -493,7 +487,7 @@ export function createSessionItems(deps: {
                  END
                ) AS s
            ) speakers
-           WHERE $3::boolean AND speaker_id IS NOT NULL AND name IS NOT NULL
+           WHERE speaker_id IS NOT NULL AND name IS NOT NULL
            UNION ALL
            SELECT DISTINCT 'credential'::text AS kind,
              NULLIF(BTRIM(c ->> 'id'), '') AS id,

@@ -290,6 +290,8 @@ export function keychainOwners(
   ];
 }
 
+const singleLine = (value: string): string => value.replaceAll("\r", " ").replaceAll("\n", " ").trim();
+
 export function keychainCredentialLabels(
   grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
 ): Array<{ id: string; ownerId: string; service: string; label: string }> {
@@ -301,7 +303,7 @@ export function keychainCredentialLabels(
     const key = `${credential.id}\0${label}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    labels.push({ id: credential.id, ownerId: credential.ownerId, service: credential.service.trim(), label });
+    labels.push({ id: credential.id, ownerId: credential.ownerId, service: singleLine(credential.service), label });
   }
   return labels;
 }
@@ -335,7 +337,7 @@ export async function addConversationBlocks(turn: {
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
-  screenedCredentials: ReadonlyMap<string, { service: string; label: string }>;
+  screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
 }): Promise<{ manifestEntries: KeychainManifestEntry[] }> {
   const {
     deps,
@@ -362,12 +364,12 @@ export async function addConversationBlocks(turn: {
     for (const connector of connectors) allowedIds.add(connector.credentialId);
   const allowedCredential = <T extends KeychainCredentialMeta>(credential: T): T | null => {
     const label = visibleCredentialLabel(credential);
-    if (!label || samePerson(credential.ownerId, actor.id)) {
+    if (!screenedCredentials || !label || samePerson(credential.ownerId, actor.id)) {
       allowedIds.add(credential.id);
       return credential;
     }
     const screened = screenedCredentials.get(credential.id);
-    if (!screened || screened.service !== credential.service.trim()) {
+    if (!screened || screened.service !== singleLine(credential.service)) {
       blockedIds.add(credential.id);
       return null;
     }
@@ -396,7 +398,7 @@ export async function addConversationBlocks(turn: {
       !entry.credentialId ||
       (!blockedIds.has(entry.credentialId) &&
         (samePerson(entry.ownerId, actor.id) ||
-          entry.ownerId === "Organization" ||
+          samePerson(entry.ownerId, "Organization") ||
           allowedIds.has(entry.credentialId))),
   );
   const manifest = renderKeychainManifest({

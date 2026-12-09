@@ -15,6 +15,7 @@ import {
   parkedOutputKey,
 } from "../src/sessions/tool-output.ts";
 import { scopeId } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import type { Item, NewItem } from "../src/sessions/items.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
@@ -322,7 +323,7 @@ test(
         text: "pre",
         body: {
           name: "Pre Speaker",
-          screenedLabels: { people: [["u_pre", "Pre Speaker"]], credentials: [] },
+          screenedLabels: { speakers: [{ id: "U_PRE", name: "Pre Speaker" }], credentials: [] },
           environment: 'Added to "Credentials › Alice":\n- `env:1` — old',
         },
       });
@@ -334,12 +335,25 @@ test(
       const delta = await store.append(writer, {
         kind: "UserMessage",
         text: "delta",
-        body: { environment: 'Added to "Credentials › Alice":\n- `env:2` — leak', memoryRecall: { facts: ["f1"] } },
+        body: {
+          environment: 'Added to "Credentials › Alice":\n- `env:2` — leak',
+          memoryRecall: { facts: ["f1"] },
+          conversationHeader: "hdr",
+          appSource: { rev: 1 },
+        },
+      });
+      const leftDelta = await store.append(writer, {
+        kind: "UserMessage",
+        text: "left",
+        body: { environment: "Left: Departed Person." },
       });
       const ordinary = await store.append(writer, {
         kind: "UserMessage",
         text: "ok",
-        body: { environment: "Local time: 2026-12-09" },
+        body: {
+          environment: "Local time: 2026-12-09",
+          screenedLabels: { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] },
+        },
       });
       const tenantId = (await raw.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
       await raw.query("INSERT INTO prompt_snapshots (tenant_id, id, json) VALUES ($1, $2, '{}'::jsonb)", [
@@ -369,12 +383,17 @@ test(
       const items = await store.getItems(session.id);
       const compacted = items.find((i) => i.seq === compaction.seq);
       assert.deepEqual(compacted?.body.environmentLabels, { speakers: [{ id: "U_PRE", name: "Pre Speaker" }] });
-      assert.deepEqual(compacted?.body.screenedLabels, { people: [["u_pre", "Pre Speaker"]], credentials: [] });
+      assert.equal(compacted?.body.screenedLabels, undefined);
       assert.equal(compacted?.body.lastUserAt, pre.createdAt);
       assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");
       assert.equal(items.find((i) => i.seq === delta.seq)?.body.environment, undefined);
       assert.equal(items.find((i) => i.seq === delta.seq)?.body.memoryRecall, undefined);
+      assert.equal(items.find((i) => i.seq === delta.seq)?.body.conversationHeader, undefined);
+      assert.equal(items.find((i) => i.seq === delta.seq)?.body.appSource, undefined);
+      assert.equal(items.find((i) => i.seq === leftDelta.seq)?.body.environment, undefined);
       assert.ok(typeof items.find((i) => i.seq === ordinary.seq)?.body.environment === "string");
+      const state = await store.screeningState(testTenant, session.id, true);
+      assert.deepEqual(state.screened, { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] });
       assert.equal((await raw.query("SELECT 1 FROM prompt_snapshots WHERE id = $1", [session.id])).rowCount, 0);
       await assert.rejects(
         raw.query("UPDATE items SET text = 'x' WHERE session_id = $1 AND seq = $2", [session.id, ordinary.seq]),

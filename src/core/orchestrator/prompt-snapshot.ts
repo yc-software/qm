@@ -39,8 +39,12 @@ export function snapshotLastBody(snapshot: Pick<PromptSnapshot, "body" | "lastBo
   return snapshot.lastBody ?? snapshot.body;
 }
 
-export function promptSectionLabel(section: string, group?: string): string {
+function promptSectionLabel(section: string, group?: string): string {
   return [section, group].filter(Boolean).join(" › ");
+}
+
+export function parsePromptLines(prompt: string): LabeledLine[] {
+  return parsePrompt(prompt).lines;
 }
 
 function parsePrompt(prompt: string): ParsedPrompt {

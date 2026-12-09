@@ -19,10 +19,12 @@ import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import type { AskResolutionNotice, KeychainManifestEntry } from "../../credentials/keychain.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
-import { promptSectionLabel, type LabeledLine } from "./prompt-snapshot.ts";
+import { parsePromptLines, type LabeledLine } from "./prompt-snapshot.ts";
+
+const singleLine = (value: string): string => value.replaceAll("\r", " ").replaceAll("\n", " ").trim();
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
-  `${m.displayName} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
+  `${singleLine(m.displayName)} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
 
 const rosterMemberLine = (m: { principalId: string; displayName: string; slackId?: string }): string =>
   `- ${memberLabel(m)}`;
@@ -163,17 +165,9 @@ export function environmentLabelsForTurn(input: {
   rosterMembers?: readonly DirectoryMember[];
   manifestEntries?: readonly KeychainManifestEntry[];
   askNotice?: AskResolutionNotice;
+  membershipSpeakers?: ReadonlyArray<{ id: string; name: string }>;
 }): EnvironmentLabels | undefined {
-  const rosterHeading = promptSectionLabel(ROSTER_SECTION);
-  const credentialsPrefix = `${promptSectionLabel(CREDENTIALS_SECTION)} › `;
-  const addedRoster = new Set(
-    input.promptDeltaAdded.filter((line) => line.label === rosterHeading).map((line) => line.text),
-  );
-  const addedCredentials = new Set(
-    input.promptDeltaAdded
-      .filter((line) => line.label.startsWith(credentialsPrefix))
-      .map((line) => pairKey(line.label, line.text)),
-  );
+  const added = new Set(input.promptDeltaAdded.map((line) => pairKey(line.label, line.text)));
   const speakersByKey = new Map<string, { id: string; name: string }>();
   const addSpeaker = (id: string, name: string | undefined) => {
     const trimmed = name?.trim();
@@ -181,9 +175,11 @@ export function environmentLabelsForTurn(input: {
     const key = pairKey(personKey(id), trimmed);
     if (!speakersByKey.has(key)) speakersByKey.set(key, { id, name: trimmed });
   };
-  if (addedRoster.size) {
+  if (added.size) {
     for (const member of rosterShown(input.rosterMembers ?? [])) {
-      if (addedRoster.has(rosterMemberLine(member))) addSpeaker(member.principalId, member.displayName);
+      const parsed = parsePromptLines(`## ${ROSTER_SECTION}\n${rosterMemberLine(member)}`);
+      if (parsed.some((line) => added.has(pairKey(line.label, line.text))))
+        addSpeaker(member.principalId, member.displayName);
     }
   }
   const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
@@ -193,16 +189,17 @@ export function environmentLabelsForTurn(input: {
     const key = pairKey(credential.id, label);
     if (!credsByKey.has(key)) credsByKey.set(key, { id: credential.id, ownerId: credential.ownerId, label });
   };
-  if (addedCredentials.size) {
+  if (added.size) {
     for (const entry of input.manifestEntries ?? []) {
-      if (!addedCredentials.has(pairKey(promptSectionLabel(CREDENTIALS_SECTION, entry.ownerName), entry.text)))
-        continue;
+      const parsed = parsePromptLines(`## ${CREDENTIALS_SECTION}\n### ${entry.ownerName}\n${entry.text}`);
+      if (!parsed.some((line) => added.has(pairKey(line.label, line.text)))) continue;
       addSpeaker(entry.ownerId, entry.ownerName);
       if (entry.credential) addCredential(entry.credential);
     }
   }
   for (const owner of input.askNotice?.owners ?? []) addSpeaker(owner.id, owner.name);
   for (const credential of input.askNotice?.credentials ?? []) addCredential(credential);
+  for (const speaker of input.membershipSpeakers ?? []) addSpeaker(speaker.id, speaker.name);
 
   const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
   const credentials = [...credsByKey.values()].sort(
@@ -223,7 +220,6 @@ export function lastUserTimestamp(items: readonly Item[]): number | undefined {
 
 export function compactionScreeningCarry(items: readonly Item[]): {
   environmentLabels?: EnvironmentLabels;
-  screenedLabels?: ScreenedLabels;
   lastUserAt?: number;
 } {
   const speakersByKey = new Map<string, { id: string; name: string }>();
@@ -243,7 +239,6 @@ export function compactionScreeningCarry(items: readonly Item[]): {
     const key = pairKey(tid, tlabel);
     if (!credsByKey.has(key)) credsByKey.set(key, { id: tid, ownerId: towner, label: tlabel });
   };
-  let screenedLabels: ScreenedLabels | undefined;
   let lastUserAt: number | undefined;
   for (const item of items) {
     if (item.body.overheard === true || item.body.slackReplyReceipt === true) continue;
@@ -262,13 +257,6 @@ export function compactionScreeningCarry(items: readonly Item[]): {
       for (const s of Array.isArray(env.speakers) ? env.speakers : []) addSpeaker(s?.id, s?.name);
       for (const c of Array.isArray(env.credentials) ? env.credentials : []) addCred(c?.id, c?.ownerId, c?.label);
     }
-    if (
-      (isUserItem(item) || item.kind === "ContextCompaction") &&
-      item.body.screenedLabels &&
-      typeof item.body.screenedLabels === "object"
-    ) {
-      screenedLabels = item.body.screenedLabels as ScreenedLabels;
-    }
   }
   const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
   const credentials = [...credsByKey.values()].sort(
@@ -280,7 +268,6 @@ export function compactionScreeningCarry(items: readonly Item[]): {
       : undefined;
   return {
     ...(environmentLabels ? { environmentLabels } : {}),
-    ...(screenedLabels ? { screenedLabels } : {}),
     ...(lastUserAt !== undefined ? { lastUserAt } : {}),
   };
 }
@@ -289,7 +276,7 @@ export function membershipEvent(
   current: ReadonlyArray<{ principalId: string; displayName: string; slackId?: string }> | undefined,
   history: readonly Item[],
   sessionId: string,
-): { text: string; record?: RosterSnapshot } {
+): { text: string; record?: RosterSnapshot; speakers?: Array<{ id: string; name: string }> } {
   if (!current) return { text: "" };
   const roster = current
     .map((m) => ({ id: m.principalId, name: m.displayName }))
@@ -299,12 +286,13 @@ export function membershipEvent(
   if (!previous) return { text: "", record };
   const changes = rosterChanges(current, previous);
   const joined = changes.joined.toSorted((a, b) => a.principalId.localeCompare(b.principalId)).map(memberLabel);
-  const left = changes.left.map((m) => m.name);
+  const left = changes.left.map((m) => singleLine(m.name));
   const parts = [
     joined.length ? `Joined: ${joined.join(", ")}.` : "",
     left.length ? `Left: ${left.join(", ")}.` : "",
   ].filter(Boolean);
-  return { text: parts.join(" "), record };
+  const speakers = [...changes.joined.map((m) => ({ id: m.principalId, name: m.displayName })), ...changes.left];
+  return { text: parts.join(" "), record, ...(speakers.length ? { speakers } : {}) };
 }
 
 function rosterOf(item: Item): RosterSnapshot | undefined {

@@ -293,7 +293,8 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
 const MODEL_ONLY_FIELDS: Partial<Record<Item["kind"], ReadonlySet<string>>> = {
   UserMessage: MESSAGE_MODEL_CONTEXT,
   SteeringMessage: MESSAGE_MODEL_CONTEXT,
-  ContextCompaction: new Set(["environmentLabels", "screenedLabels", "lastUserAt"]),
+  AgentMessage: new Set(["screenedLabels"]),
+  ContextCompaction: new Set(["environmentLabels", "lastUserAt"]),
   ToolResult: new Set([ROOM_SOURCES_FIELD]),
   Reasoning: new Set(["thinkingSignature"]),
 };

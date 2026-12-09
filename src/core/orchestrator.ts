@@ -887,7 +887,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             origin: input.origin.kind,
             ...context,
           });
-      const { flaggedScreenedInput, inputUnscreened, screenedClean } = await screenInboundInput({
+      const { flaggedScreenedInput, inputUnscreened, screenedClean, isObservedClean } = await screenInboundInput({
         deps,
         input,
         actor,
@@ -912,13 +912,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
         ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
       ];
-      const screenedLabels = nextScreenedLabels(
-        screeningState.screened,
-        { speakers: retainedSpeakers, credentials: allCredentialLabels },
-        screenedClean
-          ? { speakers: shownPeople, credentials: unscreenedCredentials }
-          : { speakers: [], credentials: [] },
-      );
+      const screenedLabelsFor = (clean: boolean) =>
+        nextScreenedLabels(
+          screeningState.screened,
+          { speakers: retainedSpeakers, credentials: allCredentialLabels },
+          clean ? { speakers: shownPeople, credentials: unscreenedCredentials } : { speakers: [], credentials: [] },
+        );
+      const screenedLabels = screenedLabelsFor(screenedClean);
       const sessionMode = {
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
@@ -1738,11 +1738,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           rosterMembers,
           keychain: keychainView,
           keychainNames,
-          screenedCredentials: new Map(
-            currentCredentialLabels
-              .filter((c) => !samePerson(c.ownerId, actor.id))
-              .map((c) => [c.id, { service: c.service, label: c.label }]),
-          ),
+          ...(enforceScreen
+            ? {
+                screenedCredentials: new Map(
+                  currentCredentialLabels
+                    .filter((c) => !samePerson(c.ownerId, actor.id))
+                    .map((c) => [c.id, { service: c.service, label: c.label }]),
+                ),
+              }
+            : {}),
         });
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({
@@ -2686,9 +2690,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 rosterMembers,
                 manifestEntries,
                 askNotice,
+                membershipSpeakers: snapshot.speakers,
               })
             : undefined;
           let recordedRecall = false;
+          let recordedCleanLabels = screenedClean;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
             const stamped = (entry: NewItem): NewItem => {
@@ -2696,6 +2702,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
+              if (isAgentReply(entry) && !recordedCleanLabels && isObservedClean()) {
+                const observedLabels = screenedLabelsFor(true);
+                if (observedLabels) {
+                  body.screenedLabels = observedLabels;
+                  recordedCleanLabels = true;
+                }
+              }
               if (rewrites && replacesReply(entry))
                 Object.assign(body, supersedeMarker(rewrites, [...earlierAttempts, ...emittedEntries]));
               return { ...entry, body };
@@ -2714,7 +2727,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (!recordedRecall && !steered && !overheard) {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
-                if (screenedLabels) body.screenedLabels = screenedLabels;
+                const cleanNow = screenedClean || isObservedClean();
+                const labelsToStore = cleanNow ? screenedLabelsFor(true) : screenedLabels;
+                if (cleanNow) recordedCleanLabels = true;
+                if (labelsToStore) body.screenedLabels = labelsToStore;
                 if (environmentLabels) body.environmentLabels = environmentLabels;
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;

@@ -1853,11 +1853,13 @@ export function connectorLine(
   };
 }
 
+const singleLine = (value: string): string => value.replaceAll("\r", " ").replaceAll("\n", " ").trim();
+
 export function visibleCredentialLabel(c: KeychainCredentialMeta): string | undefined {
   if (c.kind === "broker" || c.managed === "connector" || isBackendCredential(c)) return undefined;
-  const service = c.service.trim();
+  const service = singleLine(c.service);
   if (!service) return undefined;
-  const account = c.accountLabel?.trim();
+  const account = c.accountLabel ? singleLine(c.accountLabel) : "";
   return account ? `${service} (${account})` : service;
 }
 
@@ -1937,13 +1939,21 @@ export function renderKeychainManifest(
   const ownerNames = new Map<string, string>();
   const add = (ownerId: string, text: string, credential?: { id: string; ownerId: string; label: string }): void => {
     const owner = personKey(ownerId);
-    if (!ownerNames.has(owner))
-      ownerNames.set(owner, input.members.find((member) => samePerson(member.id, ownerId))?.displayName ?? ownerId);
+    if (!ownerNames.has(owner)) {
+      const display = input.members.find((member) => samePerson(member.id, ownerId))?.displayName;
+      ownerNames.set(owner, (display ? singleLine(display) : "") || singleLine(ownerId));
+    }
+    const lineText = singleLine(text);
     let rows = groups.get(owner);
     if (!rows) groups.set(owner, (rows = new Map()));
-    const existing = rows.get(text);
+    const existing = rows.get(lineText);
     if (!existing || (!existing.credential && credential))
-      rows.set(text, { ownerId, ownerName: ownerNames.get(owner)!, text, ...(credential ? { credential } : {}) });
+      rows.set(lineText, {
+        ownerId,
+        ownerName: ownerNames.get(owner)!,
+        text: lineText,
+        ...(credential ? { credential } : {}),
+      });
   };
   const execution = input.execution ?? [];
   const handleNames = new Set(execution.map((entry) => entry.handle));
@@ -2031,8 +2041,8 @@ export function renderAskResolutions(
   const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
   const lines = resolved.map((ask) => {
     const cred = credential(ask.credentialId);
-    const service = cred?.service.trim();
-    const owner = ownerName(ask.ownerId);
+    const service = cred ? singleLine(cred.service) : "";
+    const owner = singleLine(ownerName(ask.ownerId));
     owners.push({ id: ask.ownerId, name: owner });
     if (cred && service) credentials.push({ id: cred.id, ownerId: cred.ownerId, label: service });
     const what = service ? `\`${service}\`` : `deleted credential \`${ask.credentialId}\``;
