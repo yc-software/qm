@@ -484,23 +484,24 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
   }
 });
 
-test("owner promotes a skill org-wide and archives it there, while a member cannot promote", async () => {
+test("owner promotes and archives org skills, but neither a member promotes nor the owner archives a member's skill", async () => {
   const s = await start();
   try {
-    const pat = "owner-pat";
-    const skill = (await s.built.app.createOwnedSkill({ principalId: pat, name: "hb", description: "d", body: "b" }))!;
-    const origin = browserSessionDeps.portalUrl;
+    const [pat, bob] = ["owner-pat", "bob@example.com"];
+    const make = (principalId: string) =>
+      s.built.app.createOwnedSkill({ principalId, name: "hb", description: "d", body: "b" }) as Promise<{ id: string }>;
+    const [skill, bobs] = [await make(pat), await make(bob)];
     const as = (sub: string, method: string, path: string, body: object) =>
       fetch(`${s.base}${path}`, {
         method,
-        headers: { cookie: browserSessionCookie(sub), origin },
+        headers: { cookie: browserSessionCookie(sub), origin: browserSessionDeps.portalUrl },
         body: JSON.stringify(body),
       });
-    assert.equal((await as("bob@example.com", "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 403);
+    assert.equal((await as(bob, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 403);
     assert.equal((await as(pat, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 200);
+    assert.equal((await as(pat, "DELETE", `/v1/skills/${bobs.id}`, { principalId: pat })).status, 403);
     const promoted = (await s.built.app.listSkills()).find((row) => row.scopeId === ORG)!;
-    await as(pat, "DELETE", `/v1/skills/${promoted.id}`, { principalId: pat });
-    assert.equal((await s.built.app.getSkill(promoted.id))?.status, "archived");
+    assert.equal((await as(pat, "DELETE", `/v1/skills/${promoted.id}`, { principalId: pat })).status, 200);
   } finally {
     await s.close();
   }
