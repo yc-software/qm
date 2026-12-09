@@ -13,7 +13,7 @@ import {
 import type { SandboxResource, SandboxResources } from "../../sandbox/sandbox-resources.ts";
 import { IO_SATURATED_FULL60, type LoadSample } from "../../sandbox/load-probe.ts";
 import { isUserItem, type Item } from "../../sessions/items.ts";
-import type { ScreenedLabels } from "../../sessions/session-store.ts";
+import type { EnvironmentLabels, ScreenedLabels } from "../../sessions/session-store.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
@@ -148,6 +148,88 @@ export function peopleToScreen(
     if (clearedSpeakers.has(pairKey(key, trimmed))) return [];
     return [{ id, name: trimmed }];
   });
+}
+
+function promptDeltaSectionLines(promptDelta: string, prefix: string): Array<{ heading: string; text: string }> {
+  if (!promptDelta) return [];
+  const out: Array<{ heading: string; text: string }> = [];
+  let heading: string | undefined;
+  for (const line of promptDelta.split("\n")) {
+    if (line.startsWith('Added to "') && line.endsWith('":')) {
+      const label = line.slice(10, -2);
+      heading = label === prefix || label.startsWith(`${prefix} › `) ? label : undefined;
+      continue;
+    }
+    if (line === "Added:" || line.startsWith("Removed ")) {
+      heading = undefined;
+      continue;
+    }
+    if (heading) out.push({ heading, text: line });
+  }
+  return out;
+}
+
+export function environmentLabelsForTurn(input: {
+  promptDelta: string;
+  rosterMembers?: readonly DirectoryMember[];
+  keychainOwners: ReadonlyArray<{ id: string; name?: string }>;
+  credentials: ReadonlyArray<{ id: string; ownerId: string; label: string }>;
+  resolvedAskOwners?: ReadonlyArray<{ id: string; name?: string }>;
+  resolvedAskCredentials?: ReadonlyArray<{ id: string; ownerId: string; label: string }>;
+}): EnvironmentLabels | undefined {
+  const rosterLines = promptDeltaSectionLines(input.promptDelta, "Who's in this conversation");
+  const credentialLines = promptDeltaSectionLines(input.promptDelta, "Credentials");
+  const credentialHeadings = new Set(
+    credentialLines
+      .map((line) => line.heading)
+      .filter((heading) => heading.startsWith("Credentials › "))
+      .map((heading) => heading.slice("Credentials › ".length)),
+  );
+  const speakersByKey = new Map<string, { id: string; name: string }>();
+  const addSpeaker = (id: string, name: string | undefined) => {
+    const trimmed = name?.trim();
+    if (!trimmed || isSystemActor(id)) return;
+    const key = pairKey(personKey(id), trimmed);
+    if (!speakersByKey.has(key)) speakersByKey.set(key, { id, name: trimmed });
+  };
+  if (rosterLines.length) {
+    for (const member of rosterShown(input.rosterMembers ?? [])) {
+      if (
+        rosterLines.some(
+          (line) => line.text.includes(`(${member.principalId})`) || line.text.includes(`(${member.principalId}, `),
+        )
+      )
+        addSpeaker(member.principalId, member.displayName);
+    }
+  }
+  if (credentialHeadings.size) {
+    for (const owner of input.keychainOwners) {
+      const name = owner.name?.trim();
+      if (name && credentialHeadings.has(name)) addSpeaker(owner.id, name);
+    }
+  }
+  for (const owner of input.resolvedAskOwners ?? []) addSpeaker(owner.id, owner.name);
+
+  const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
+  const addCredential = (credential: { id: string; ownerId: string; label: string }) => {
+    const label = credential.label.trim();
+    if (!label) return;
+    const key = pairKey(credential.id, label);
+    if (!credsByKey.has(key)) credsByKey.set(key, { id: credential.id, ownerId: credential.ownerId, label });
+  };
+  if (credentialLines.length) {
+    for (const credential of input.credentials) {
+      if (credentialLines.some((line) => line.text.includes(`:${credential.id}\``))) addCredential(credential);
+    }
+  }
+  for (const credential of input.resolvedAskCredentials ?? []) addCredential(credential);
+
+  const speakers = [...speakersByKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
+  const credentials = [...credsByKey.values()].sort(
+    (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
+  );
+  if (!speakers.length && !credentials.length) return undefined;
+  return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
 }
 
 export function membershipEvent(

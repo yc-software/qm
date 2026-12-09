@@ -204,7 +204,7 @@ test("when the revision this session last saw has been pruned, the notice points
   );
 });
 
-test("addConversationBlocks strips unscreened non-actor credential account labels while keeping handles and actor labels", async () => {
+test("addConversationBlocks omits credentials with unscreened service and strips edited account labels while keeping actor labels", async () => {
   const scope = scopeId("channel", "C1");
   const cred = (id: string, ownerId: string, service: string, accountLabel: string) => ({
     id,
@@ -217,14 +217,15 @@ test("addConversationBlocks strips unscreened non-actor credential account label
     createdAt: 0,
     updatedAt: 0,
   });
-  const [own, ok, late, edited] = [
+  const [own, ok, late, edited, serviceEdited] = [
     cred("1", "U1", "github", "own-acct"),
     cred("2", "U2", "linear", "team-ok"),
     cred("3", "U2", "stripe", "unscreened-late"),
     cred("4", "U2", "vercel", "edited-after"),
+    cred("5", "U2", "changed-svc", "team-ok"),
   ];
   const blocks: Record<string, string> = {};
-  const shared = [ok, late, edited];
+  const shared = [ok, late, edited, serviceEdited];
   const grants = shared.map((credential) => ({
     grant: {
       id: credential.id,
@@ -265,15 +266,18 @@ test("addConversationBlocks strips unscreened non-actor credential account label
       ]),
       connectorsByOwner: new Map(),
       asks: [],
+      askCredentials: new Map(),
     },
     keychainNames: [{ id: "U2" }],
-    screenedAccountLabels: new Map([
-      ["2", "team-ok"],
-      ["4", "before-edit"],
+    screenedCredentials: new Map([
+      ["2", { service: "linear", label: "linear (team-ok)" }],
+      ["4", { service: "vercel", label: "vercel (before-edit)" }],
+      ["5", { service: "orig-svc", label: "orig-svc (team-ok)" }],
     ]),
   });
   const text = blocks["Credentials"] ?? "";
   assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
-  assert.ok(text.includes("`stripe:3` — stripe;") && text.includes("`vercel:4` — vercel;"));
-  assert.ok(!text.includes("unscreened-late") && !text.includes("edited-after"));
+  assert.ok(text.includes("`vercel:4` — vercel;"));
+  assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
+  assert.ok(!text.includes("changed-svc"));
 });

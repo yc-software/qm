@@ -60,11 +60,9 @@ function rowToItem(r: Record<string, unknown>): Item {
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
 const ITEM_FROM = "items i";
-const retainedFrom = (tenant: string, session: string): string =>
-  `coalesce((SELECT c.through_seq + 1 FROM items c
-    WHERE c.tenant_id = ${tenant} AND c.session_id = ${session} AND c.kind = 'ContextCompaction'
-      AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
-const RETAINED_FROM = retainedFrom(TENANT, "$1");
+const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
+  WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
+    AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -440,41 +438,76 @@ export function createSessionItems(deps: {
     },
 
     async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
-      const since = retainedFrom("$1", "$2");
       const speakerExpr =
         "COALESCE(NULLIF(i.body ->> 'speakerId', ''), CASE WHEN i.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(i.body ->> 'name'), '') IS NOT NULL THEN i.author END)";
-      const [screenedRows, speakerRows] = await Promise.all([
+      const [screenedRows, labelRows] = await Promise.all([
         db.forTenant(tenant).q(
           `SELECT i.body -> 'screenedLabels' AS screened_labels
            FROM items i
            WHERE i.tenant_id = $1 AND i.session_id = $2
              AND ${userTurn("i")}
              AND i.body ? 'screenedLabels'
-             AND i.seq >= ${since}
            ORDER BY i.seq DESC LIMIT 1`,
           [tenant.id, sessionId],
         ),
-        includeSpeakers
-          ? db.forTenant(tenant).q(
-              `SELECT DISTINCT
-                 ${speakerExpr} AS speaker_id,
-                 NULLIF(BTRIM(i.body ->> 'name'), '') AS name
-               FROM items i
-               WHERE i.tenant_id = $1 AND i.session_id = $2
-                 AND ${userTurn("i")}
-                 AND NOT (i.body @> '{"slackReplyReceipt":true}')
-                 AND i.seq >= ${since}`,
-              [tenant.id, sessionId],
-            )
-          : Promise.resolve([]),
+        db.forTenant(tenant).q(
+          `SELECT DISTINCT
+             ${includeSpeakers ? `${speakerExpr} AS speaker_id, NULLIF(BTRIM(i.body ->> 'name'), '') AS name,` : "NULL::text AS speaker_id, NULL::text AS name,"}
+             i.body -> 'environmentLabels' AS env_labels
+           FROM items i
+           WHERE i.tenant_id = $1 AND i.session_id = $2
+             AND ${userTurn("i")}
+             AND NOT (i.body @> '{"slackReplyReceipt":true}')
+             ${includeSpeakers ? "" : "AND i.body ? 'environmentLabels'"}`,
+          [tenant.id, sessionId],
+        ),
       ]);
-      const speakers = speakerRows.flatMap((row) =>
-        typeof row.speaker_id === "string" && row.speaker_id && typeof row.name === "string" && row.name
-          ? [{ id: row.speaker_id, name: row.name }]
-          : [],
-      );
+      const speakers: Array<{ id: string; name: string }> = [];
+      const seenSpeakers = new Set<string>();
+      const addSpeaker = (id: unknown, name: unknown) => {
+        const trimmed = typeof name === "string" ? name.trim() : "";
+        if (typeof id !== "string" || !id.trim() || !trimmed) return;
+        const key = `${id}\0${trimmed}`;
+        if (seenSpeakers.has(key)) return;
+        seenSpeakers.add(key);
+        speakers.push({ id, name: trimmed });
+      };
+      const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
+      const seenCredentials = new Set<string>();
+      const addCredential = (id: unknown, ownerId: unknown, label: unknown) => {
+        const trimmed = typeof label === "string" ? label.trim() : "";
+        if (typeof id !== "string" || !id.trim() || typeof ownerId !== "string" || !ownerId.trim() || !trimmed) return;
+        const key = `${id}\0${ownerId}\0${trimmed}`;
+        if (seenCredentials.has(key)) return;
+        seenCredentials.add(key);
+        credentials.push({ id, ownerId, label: trimmed });
+      };
+      for (const row of labelRows) {
+        if (includeSpeakers) addSpeaker(row.speaker_id, row.name);
+        const env = row.env_labels;
+        if (!env || typeof env !== "object") continue;
+        const record = env as { speakers?: unknown; credentials?: unknown };
+        if (includeSpeakers && Array.isArray(record.speakers)) {
+          for (const entry of record.speakers) {
+            if (entry && typeof entry === "object")
+              addSpeaker((entry as Record<string, unknown>).id, (entry as Record<string, unknown>).name);
+          }
+        }
+        if (Array.isArray(record.credentials)) {
+          for (const entry of record.credentials) {
+            if (entry && typeof entry === "object") {
+              const item = entry as Record<string, unknown>;
+              addCredential(item.id, item.ownerId, item.label);
+            }
+          }
+        }
+      }
       const raw = screenedRows[0]?.screened_labels;
-      return { speakers, ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}) };
+      return {
+        speakers,
+        credentials,
+        ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}),
+      };
     },
 
     async getItem(sessionId, seq): Promise<Item | undefined> {

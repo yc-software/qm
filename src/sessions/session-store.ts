@@ -285,6 +285,7 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "appSource",
   "rosterSnapshot",
   "screenedLabels",
+  "environmentLabels",
   "memoryRecall",
   "memoryRecallOutcomes",
   ROOM_SOURCES_FIELD,
@@ -403,8 +404,14 @@ export interface ScreenedLabels {
   credentials?: Array<{ id: string; label: string }>;
 }
 
+export interface EnvironmentLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; ownerId: string; label: string }>;
+}
+
 export interface SessionScreeningState {
   speakers: Array<{ id: string; name: string }>;
+  credentials: Array<{ id: string; ownerId: string; label: string }>;
   screened?: ScreenedLabels;
 }
 

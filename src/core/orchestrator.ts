@@ -226,6 +226,7 @@ import {
   conversationHeaderEvent,
   currentTimeBlock,
   defaultSandboxLoadLine,
+  environmentLabelsForTurn,
   environmentNote,
   nextScreenedLabels,
   peopleToScreen,
@@ -261,7 +262,7 @@ import {
   conversationRoster,
   finishSystemPrompt,
   forkTurnEvent,
-  keychainAccountLabels,
+  keychainCredentialLabels,
   keychainOwners,
   replacesReply,
   rewriteTargets,
@@ -792,7 +793,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         hasRoster && storedSession ? deps.sessions.latestRosterItem(storedSession.id) : undefined,
         storedSession && securityPolicy.screening !== "off"
           ? deps.sessions.screeningState(tenant, storedSession.id, conversation.kind !== "dm")
-          : { speakers: [], screened: undefined },
+          : { speakers: [], credentials: [], screened: undefined },
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
         strictReadOnly || external
@@ -811,7 +812,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const keychainNames = keychainOwners(keychainView, boundGrants, nameOf);
-      const allCredentialLabels = keychainAccountLabels(boundGrants);
+      const currentCredentialLabels = keychainCredentialLabels(boundGrants, [
+        ...(keychainView?.askCredentials.values() ?? []),
+      ]);
+      const allCredentialLabels = [
+        ...currentCredentialLabels,
+        ...screeningState.credentials.filter(
+          (historical) =>
+            !currentCredentialLabels.some(
+              (current) => current.id === historical.id && current.label === historical.label,
+            ),
+        ),
+      ];
       const otherCredentialLabels = allCredentialLabels.filter((c) => !samePerson(c.ownerId, actor.id));
       const unscreenedCredentials = unscreenedCredentialLabels(otherCredentialLabels, screeningState.screened);
       const shownPeople = peopleToScreen(
@@ -890,6 +902,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
       const retainedSpeakers = [
         ...screeningState.speakers,
+        ...shownPeople,
         ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
         ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
       ];
@@ -1719,7 +1732,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           rosterMembers,
           keychain: keychainView,
           keychainNames,
-          screenedAccountLabels: new Map(otherCredentialLabels.map((c) => [c.id, c.label])),
+          screenedCredentials: new Map(
+            currentCredentialLabels
+              .filter((c) => !samePerson(c.ownerId, actor.id))
+              .map((c) => [c.id, { service: c.service, label: c.label }]),
+          ),
         });
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({
@@ -2361,12 +2378,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         let currentPromptState = await resolvePromptState(history, visibleHistory);
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
+        const askEventSince = lastUserAt ?? session.createdAt;
+        const resolvedAsks = (keychainView?.asks ?? []).filter(
+          (ask) => ask.status !== "pending" && ask.resolvedAt !== undefined && ask.resolvedAt > askEventSince,
+        );
         const initialAskEvents = deps.keychain
           ? await askResolutionEvents(
-              keychainView?.asks ?? [],
-              lastUserAt ?? session.createdAt,
+              resolvedAsks,
+              askEventSince,
               (ownerId) => nameOf(ownerId) ?? ownerId,
-              deps.keychain.getCredential,
+              (id) => Promise.resolve(keychainView?.askCredentials.get(id) ?? null),
             )
           : "";
         const buildTurnEnvironmentContents = (
@@ -2657,6 +2678,29 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             promptDelta,
             clientSurfaceNote: clientSurface.text,
           });
+          const actorDisplayName = actor.displayName?.trim() || nameOf(actor.id)?.trim();
+          const environmentLabels = environment
+            ? environmentLabelsForTurn({
+                promptDelta,
+                rosterMembers,
+                keychainOwners: [
+                  ...(actorDisplayName ? [{ id: actor.id, name: actorDisplayName }] : []),
+                  ...keychainNames,
+                ],
+                credentials: keychainCredentialLabels(boundGrants, [
+                  ...(keychainView?.entriesByOwner.get(actor.id) ?? []),
+                  ...(keychainView?.askCredentials.values() ?? []),
+                ]),
+                resolvedAskOwners: resolvedAsks.map((ask) => ({ id: ask.ownerId, name: nameOf(ask.ownerId) })),
+                resolvedAskCredentials: keychainCredentialLabels(
+                  [],
+                  resolvedAsks.flatMap((ask) => {
+                    const cred = keychainView?.askCredentials.get(ask.credentialId);
+                    return cred ? [cred] : [];
+                  }),
+                ),
+              })
+            : undefined;
           let recordedRecall = false;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
@@ -2684,6 +2728,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
                 if (screenedLabels) body.screenedLabels = screenedLabels;
+                if (environmentLabels) body.environmentLabels = environmentLabels;
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;

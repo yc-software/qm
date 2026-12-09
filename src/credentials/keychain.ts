@@ -1845,9 +1845,12 @@ export function connectorLine(
   };
 }
 
-export function visibleAccountLabel(c: KeychainCredentialMeta): string | undefined {
+export function visibleCredentialLabel(c: KeychainCredentialMeta): string | undefined {
   if (c.kind === "broker" || c.managed === "connector" || isBackendCredential(c)) return undefined;
-  return c.accountLabel?.trim() || undefined;
+  const service = c.service.trim();
+  if (!service) return undefined;
+  const account = c.accountLabel?.trim();
+  return account ? `${service} (${account})` : service;
 }
 
 function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
@@ -1866,9 +1869,8 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
           .join(" + ")}`
       : "files in $HOME";
   const git = personalGitRemote(c);
-  const account = visibleAccountLabel(c);
   return {
-    label: `${c.service}${account ? ` (${account})` : ""}`,
+    label: visibleCredentialLabel(c) ?? c.service,
     use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };

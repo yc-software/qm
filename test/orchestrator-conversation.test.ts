@@ -833,6 +833,131 @@ test("a renamed opener's old unscreened name and shared credential account label
   assert.ok(cached.reply?.includes("github (prod-ops)") && !screened.join().includes("prod-ops"));
 });
 
+test("credential services, historical promptDelta labels, and pre-compaction speakers are screened on another person's turn", async () => {
+  const screened: string[] = [];
+  const { app, keychain, sessions } = freshApp(
+    { securityPosture: "auto" },
+    {
+      provider: "spy",
+      async classify({ payload }) {
+        screened.push(payload);
+        return { verdict: { decision: /flagged/i.test(payload) ? "strict" : "auto" }, score: 0, threshold: 1 };
+      },
+    },
+  );
+  const audience = [
+    { externalId: "UR0", displayName: "Alice" },
+    { externalId: "UR1", displayName: "Bob" },
+  ];
+  const scope = scopeId("channel", "C-hard");
+  const turn = (threadRef: string, who: number, members = audience, approval?: TurnRequest["approval"]) =>
+    app.turn({
+      surface: "slack",
+      actor: members[who]!,
+      conversation: { kind: "channel", threadRef, channelRef: "C-hard", audience: members },
+      text: "!sysprompt",
+      approval,
+    });
+  const grantCred = async (service: string, accountLabel?: string) => {
+    const cred = await keychain!.save({
+      ownerId: "UR0",
+      service,
+      secret: "s",
+      envKey: "SVC_TOKEN",
+      ...(accountLabel ? { accountLabel } : {}),
+    });
+    const grant = await keychain!.createGrant({
+      credentialId: cred.id,
+      ownerId: "UR0",
+      audienceScopeId: scope,
+      mode: "standing",
+      purpose: "test",
+    });
+    return { cred, grant };
+  };
+
+  const flaggedSvc = await grantCred("flagged_svc");
+  assert.equal((await turn("ch:hard:svc", 0)).status, "ok");
+  assert.equal((await turn("ch:hard:svc", 1)).status, "pending_approval");
+  assert.equal(await keychain!.revokeGrant("UR0", flaggedSvc.grant.id), true);
+  await grantCred("clean_svc");
+  screened.length = 0;
+  const cleanSvc = await turn("ch:hard:svc", 1);
+  assert.equal(cleanSvc.status, "ok");
+  assert.ok(cleanSvc.reply?.includes("clean_svc") && screened.join().includes("clean_svc"));
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:svc", 1)).status, "ok");
+  assert.ok(!screened.join().includes("clean_svc"));
+
+  assert.equal((await turn("ch:hard:delta", 0)).status, "ok");
+  const deltaCred = await grantCred("github", "FLAGGED_DELTA");
+  const deltaOwn = await turn("ch:hard:delta", 0);
+  assert.equal(deltaOwn.status, "ok");
+  assert.ok(deltaOwn.reply?.includes("FLAGGED_DELTA"));
+  assert.equal(await keychain!.revokeGrant("UR0", deltaCred.grant.id), true);
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:delta", 1)).status, "pending_approval");
+  assert.ok(screened.join().includes("FLAGGED_DELTA"));
+
+  assert.equal((await turn("ch:hard:roster", 0)).status, "ok");
+  const withJoiner = [...audience, { externalId: "UR2", displayName: "FLAGGED_JOINER" }];
+  const joinHeld = await turn("ch:hard:roster", 0, withJoiner);
+  assert.equal(joinHeld.status, "pending_approval");
+  assert.equal(
+    (
+      await turn("ch:hard:roster", 0, withJoiner, {
+        requestId: joinHeld.pendingApprovals![0]!.requestId,
+        approved: true,
+      })
+    ).status,
+    "ok",
+  );
+  const leaveHeld = await turn("ch:hard:roster", 0, audience);
+  assert.equal(leaveHeld.status, "pending_approval");
+  assert.equal(
+    (
+      await turn("ch:hard:roster", 0, audience, {
+        requestId: leaveHeld.pendingApprovals![0]!.requestId,
+        approved: true,
+      })
+    ).status,
+    "ok",
+  );
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:roster", 1, audience)).status, "pending_approval");
+  assert.ok(screened.join().includes("FLAGGED_JOINER"));
+
+  audience[0]!.displayName = "FLAGGED_COMPACT";
+  assert.equal((await turn("ch:hard:compact", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  const compactSession = (await sessions.getByThread("ch:hard:compact"))!;
+  const latestSeq = (await sessions.getItems(compactSession.id)).at(-1)!.seq;
+  await sessions.append(
+    { sessionId: compactSession.id },
+    { kind: "ContextCompaction", throughSeq: latestSeq, text: "UserMessage#1 (FLAGGED_COMPACT): !sysprompt" },
+  );
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:compact", 1)).status, "pending_approval");
+  assert.ok(screened.join().includes("FLAGGED_COMPACT"));
+
+  audience[0]!.displayName = "Old Ben";
+  assert.equal((await turn("ch:hard:clean-compact", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
+  const cleanSession = (await sessions.getByThread("ch:hard:clean-compact"))!;
+  await sessions.append(
+    { sessionId: cleanSession.id },
+    {
+      kind: "ContextCompaction",
+      throughSeq: (await sessions.getItems(cleanSession.id)).at(-1)!.seq,
+      text: "UserMessage#1 (Old Ben): !sysprompt",
+    },
+  );
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
+  assert.ok(!screened.join().includes("Old Ben"));
+});
+
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {
   const { app } = freshApp();
   const bare = await app.turn(channel("looks good to me", { origin: { kind: "ambient" } }));
