@@ -18,7 +18,6 @@ import {
 import { TEST_CAPABILITY_SECRET, testConfig } from "./support/test-config.ts";
 import { runNowSettled } from "./support/settle.ts";
 import { loadConfig } from "../src/config.ts";
-import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { hashId } from "../src/util/crypto.ts";
 import { runTrigger } from "../src/triggers/run-trigger.ts";
@@ -403,8 +402,8 @@ test("a connector set to attest in any audience serves every person's channel tu
   );
 });
 
-test("a turn's credential token says whether it may act as its actor in a shared conversation", async () => {
-  const { app, sandbox, serviceCreds, acl } = freshApp({
+test("a turn's credential token says whether it may act as its actor in a shared conversation, and which room audience it keeps", async () => {
+  const { app, sandbox, serviceCreds, acl, directory } = freshApp({
     signingSecret: "test-secret",
     apiBaseUrl: "https://core.example.com",
   });
@@ -431,6 +430,13 @@ test("a turn's credential token says whether it may act as its actor in a shared
   assert.equal(await actAsActor(channel(ask)), true);
   assert.equal(await actAsActor(channel(ask, { origin: { kind: "ambient", live: true } })), true);
   assert.equal(await actAsActor(channel(ask, { origin: { kind: "automation" } })), true);
+  const seats = ["U1", "U2"].map((principalId) => ({ channelId: "C1", principalId }));
+  await directory.replaceChannels([{ channelId: "C1", name: "c1" }], seats, Date.now(), ["C1"], [], true);
+  const audience = async (to: string) => {
+    await actAsActor(channel(ask, { origin: { kind: "automation", destination: principalDestination(to, "U1") } }));
+    return (await verifyCapabilityToken(executed!.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!.audienceScopeId;
+  };
+  assert.deepEqual([await audience("U2"), await audience("U3")], [scopeId("channel", "C1"), undefined]);
 });
 
 for (const hours of [undefined, "72", "0", "none"]) {
@@ -448,13 +454,8 @@ for (const hours of [undefined, "72", "0", "none"]) {
       host: "api.example.com",
     });
     await grantCred(acl, "org:default-org", "test-service");
-    let captured: ProvisionOptions | undefined;
+    const captured = captureProvision(sandbox);
     let executed: Record<string, string> | undefined;
-    const provision = sandbox.provision.bind(sandbox);
-    sandbox.provision = (owner, opts) => {
-      captured = opts;
-      return provision(owner, opts);
-    };
     const run = sandbox.run.bind(sandbox);
     sandbox.run = (handle, command, opts) => {
       if (command === "echo ttl") executed = handle.env;
@@ -466,10 +467,10 @@ for (const hours of [undefined, "72", "0", "none"]) {
     );
     assert.equal(res.status, "ok", res.reason);
     const tokens = {
-      AGENT_API_TOKEN: captured!.env!.AGENT_API_TOKEN!,
-      AGENT_OAUTH_CONSENT_TOKEN: captured!.env!.AGENT_OAUTH_CONSENT_TOKEN!,
+      AGENT_API_TOKEN: captured.opts!.env!.AGENT_API_TOKEN!,
+      AGENT_OAUTH_CONSENT_TOKEN: captured.opts!.env!.AGENT_OAUTH_CONSENT_TOKEN!,
       AGENT_CREDENTIAL_TOKEN: executed!.AGENT_CREDENTIAL_TOKEN!,
-      egressToken: captured!.egressToken!,
+      egressToken: captured.opts!.egressToken!,
     };
     for (const [name, token] of Object.entries(tokens)) {
       const claims = await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET);
@@ -764,23 +765,4 @@ test("a connector call carries the id of the message the turn answers, unchanged
   for (const request of [first, dm("scheduled", { origin: { kind: "automation" } })])
     assert.equal((await built.app.turn(request)).status, "ok");
   assert.deepEqual(sent, ["000000000000000a", "000000000000000a", undefined]);
-});
-
-test("a room fire keeps the room audience only for a recipient still in the room", async () => {
-  const { app, sandbox, directory } = buildApp(signedConfig());
-  let token = "";
-  const run = sandbox.run.bind(sandbox);
-  sandbox.run = (handle, command, opts) => ((token = handle.env?.AGENT_API_TOKEN ?? ""), run(handle, command, opts));
-  const seats = ["U1", "U2"].map((principalId) => ({ channelId: "C1", principalId }));
-  await directory.replaceChannels([{ channelId: "C1", name: "c1" }], seats, Date.now(), ["C1"], [], true);
-  const publishMembers = ["U1", "U2", "U3"].map((externalId) => ({ externalId }));
-  const audience = async (to: string) => {
-    await app.turn({
-      ...channel("!run echo fire", { surface: "cron", actor: { externalId: "U1" } }),
-      conversation: { kind: "channel", channelRef: "C1", threadRef: to, publishMembers },
-      origin: { kind: "automation", destination: principalDestination(to, "U1") },
-    });
-    return (await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET))!.audienceScopeId;
-  };
-  assert.deepEqual([await audience("U2"), await audience("U3")], [scopeId("channel", "C1"), undefined]);
 });
