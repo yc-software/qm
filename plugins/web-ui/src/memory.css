@@ -8,6 +8,7 @@
 }
 .memory-row .chat-row-open {
   justify-content: flex-start;
+  text-align: start;
   gap: 16px;
   padding: 12px;
 }
