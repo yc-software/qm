@@ -500,16 +500,17 @@ export async function loadServiceCredentialGrants(turn: {
   deps: OrchestratorDeps;
   conversation: OrchestratorInput["conversation"];
   scopeId: ScopeId;
-  resolution: CredentialCatalogTurn["resolution"];
+  orgScopeId: ScopeId;
+  credentialScope?: ScopeId;
   strictReadOnly: boolean;
   serviceAllowed: (slug: string) => boolean;
 }) {
-  const { tenant, deps, conversation, scopeId, resolution, strictReadOnly, serviceAllowed } = turn;
+  const { tenant, deps, conversation, scopeId, orgScopeId, credentialScope, strictReadOnly, serviceAllowed } = turn;
   const orgServiceCreds =
-    !strictReadOnly && deps.serviceCreds ? await deps.serviceCreds.listServiceCredentials(resolution.orgScopeId) : [];
+    !strictReadOnly && deps.serviceCreds ? await deps.serviceCreds.listServiceCredentials(orgScopeId) : [];
   const entitled: ReturnType<typeof entitledScopes> = (...member) => [
     ...entitledScopes(false)(...member),
-    ...(resolution.personaScopeId ? [resolution.personaScopeId] : []),
+    ...(credentialScope ? [credentialScope] : []),
   ];
   const aclGrantedServiceCredSlugs = async (): Promise<ServiceCredGrants> => {
     const granted: ServiceCredGrants = new Map();
@@ -518,16 +519,16 @@ export async function loadServiceCredentialGrants(turn: {
       "service-cred",
       conversation.audience,
       scopeId,
-      resolution.orgScopeId,
+      orgScopeId,
       entitled,
     )) {
       const slug = parseRef(g.ref).id;
-      const worn = g.granteeScopeId === resolution.personaScopeId ? g.granteeScopeId : undefined;
+      const worn = g.granteeScopeId === credentialScope ? g.granteeScopeId : undefined;
       granted.set(slug, granted.get(slug) ?? worn);
     }
     return granted;
   };
-  const orgWideAudience = entitledOrgWide(conversation.audience, scopeId, resolution.orgScopeId);
+  const orgWideAudience = entitledOrgWide(conversation.audience, scopeId, orgScopeId);
   const grantedServiceCredSlugs = async (records: readonly PublicServiceCredential[]): Promise<ServiceCredGrants> => {
     const granted = await aclGrantedServiceCredSlugs();
     if (orgWideAudience)

@@ -760,7 +760,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
-      const credentialScope = (scope?: ScopeId) => (via?.length ? undefined : scope);
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
@@ -800,7 +799,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         strictReadOnly || external
           ? []
           : personaRead.then((bound) =>
-              credentialGrants(credentialScope(bound && typeof bound === "object" ? bound.scope : undefined)),
+              credentialGrants(bound && typeof bound === "object" ? bound.credentialScope : undefined),
             ),
       ]);
       if (via?.length && (!boundPersona || typeof boundPersona === "string"))
@@ -1029,7 +1028,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           )
         : undefined;
       const routed =
-        external || ambientTurn || input.personaId || !deps.personas || !turnDecisions
+        external || ambientTurn || via?.length || input.personaId || !deps.personas || !turnDecisions
           ? undefined
           : (await turnDecisions()).find((r) => r.persona);
       const { turn: personaTurn, note: personaNote } =
@@ -1048,7 +1047,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
       }
-      const scopeKeychainGrants = () => credentialGrants(credentialScope(persona?.scope));
+      const scopeKeychainGrants = () => credentialGrants(persona?.credentialScope);
 
       const context = await resolveTurnContext({
         tenant,
@@ -1212,7 +1211,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         deps,
         conversation,
         scopeId,
-        resolution: { ...resolution, personaScopeId: credentialScope(resolution.personaScopeId) },
+        orgScopeId: resolution.orgScopeId,
+        credentialScope: !notebookOnly ? persona?.credentialScope : undefined,
         strictReadOnly,
         serviceAllowed,
       });

@@ -329,6 +329,13 @@ test("relayed chat uses the requester's credential grants, not the answering bot
   const target = ok(
     await personas.create(ALICE, { name: "Records", access: [{ scopeId: `persona:${relay.id}`, role: "read" }] }),
   );
+  const unattended = await personas.forTurn(
+    target.id,
+    scopeActor(scopeId("persona", relay.id)),
+    scopeId("persona", relay.id),
+  );
+  assert.ok(unattended && typeof unattended === "object");
+  assert.equal(unattended.credentialScope, undefined);
   const keychain = built.keychain!;
   const cred = await keychain.save({
     ownerId: ALICE,
