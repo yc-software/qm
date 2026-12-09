@@ -250,12 +250,11 @@ test("OAuth callback refuses a different or impersonated signed-in identity with
     assert.match(html, /No tokens were saved/);
 
     const viaCookie = await startForU1();
-    const cookieRefused = await fetch(`${srv.base}${viaCookie}`, {
-      headers: { cookie: browserSessionCookie("U2") },
+    const cookieOnly = await fetch(`${srv.base}${viaCookie}`, {
+      headers: { cookie: browserSessionCookie("U1") },
       redirect: "manual",
     });
-    assert.equal(cookieRefused.status, 403);
-    assert.match(cookieRefused.headers.get("content-type") ?? "", /text\/html/);
+    assert.equal(cookieOnly.status, 401);
 
     const viaImp = await startForU1();
     const impRefused = await fetch(`${srv.base}${viaImp}`, {
@@ -269,8 +268,7 @@ test("OAuth callback refuses a different or impersonated signed-in identity with
       redirect: "manual",
     });
     assert.equal(impRefused.status, 403);
-    assert.match(impRefused.headers.get("content-type") ?? "", /text\/html/);
-    assert.match(await impRefused.text(), /impersonating/);
+    assert.match(await impRefused.text(), /impersonating/i);
 
     assert.equal(exchanged, false);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), null);
@@ -432,10 +430,8 @@ test("a signed-in browser starts OAuth for itself with this server's callback an
       const consent = new URL(body.authorizeUrl);
       assert.equal(consent.searchParams.get("redirect_uri"), callback);
       const state = consent.searchParams.get("state")!;
-      const done = await fetch(
-        `${srv.base}/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`,
-        { headers: { cookie: browserSessionCookie("U1") }, redirect: "manual" },
-      );
+      const cbPath = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
+      const done = await fetch(`${srv.base}${cbPath}`, { headers: await signAs(cbPath, "U1"), redirect: "manual" });
       assert.equal(done.headers.get("location"), landed);
     }
     assert.equal((await browserStart({ principalId: "U2" })).status, 403);

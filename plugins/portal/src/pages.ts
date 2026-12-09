@@ -1,7 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { escapeHtml, json } from "../../chassis/src/http.ts";
+import { escapeHtml, json, sendBuffered } from "../../chassis/src/http.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
 
@@ -134,11 +134,48 @@ export const OTHER_WORKSPACE = {
 export const PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
+export function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_CSP): void {
+  sendBuffered(
+    res,
+    status,
+    {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": csp,
+      "cross-origin-opener-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    },
+    html,
+  );
+}
+
 export function connectSignInRequiredHtml(): string {
   return connectPage({
     title: "Sign in required",
     body: "Sign in to the account that started this connection, then start connecting again.",
     action: `<a class="btn primary" href="/auth/login">Sign in</a>`,
+    icon: LOCK_ICON,
+  });
+}
+
+export function connectImpersonatingHtml(): string {
+  return connectPage({
+    title: "Can't connect while impersonating",
+    body: "Stop impersonating, then connect this account yourself.",
+    icon: LOCK_ICON,
+  });
+}
+
+export function connectWrongAccountHtml(o: { provider: string; label?: string; selfConnect?: boolean }): string {
+  const prov = o.label ?? providerLabel(o.provider);
+  return connectPage({
+    title: "This connection was started by someone else",
+    body: `You're signed in as a different account than the one that started connecting ${prov}. No tokens were saved.`,
+    ...(o.selfConnect
+      ? {
+          action: `<a class="btn primary" href="/connect/${encodeURIComponent(o.provider)}/self-connect">Connect my ${escapeHtml(prov)}</a>`,
+        }
+      : {}),
     icon: LOCK_ICON,
   });
 }

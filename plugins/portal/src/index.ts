@@ -20,6 +20,7 @@ import {
   CARD_SCENE_PATH,
   cardPage,
   connectErrorHtml,
+  connectImpersonatingHtml,
   connectPage,
   connectSignInRequiredHtml,
   connectWrongRecipientHtml,
@@ -28,6 +29,7 @@ import {
   PAGE_CSP,
   noWorkspaceHtml,
   notConfiguredHtml,
+  sendHtml,
   serveCardScene,
   setCardBrandSource,
   signInErrorHtml,
@@ -59,6 +61,7 @@ import {
   seal,
   openSession,
   openImpersonation,
+  impersonationFor,
   openTmp,
   setCookie,
   sessionCookieHeaders,
@@ -106,7 +109,6 @@ import { errMessage } from "../../chassis/src/errors.ts";
 import {
   json,
   escapeHtml,
-  sendBuffered,
   serveFavicon,
   readBody,
   PayloadTooLargeError,
@@ -126,6 +128,7 @@ import {
   isMissingOrPlaceholder,
 } from "../../chassis/src/env.ts";
 import { isAppGitRoute } from "../../chassis/src/app-git.ts";
+import { compilePath } from "../../chassis/src/router.ts";
 import { matchPublicPassthrough } from "./public-passthrough.ts";
 
 const PUBLIC_URL = (process.env.PUBLIC_WEB_URL ?? "http://localhost:8097").replace(/\/$/, "");
@@ -393,21 +396,6 @@ function identityUnavailable(req: IncomingMessage, res: ServerResponse): void {
   json(res, 503, { error: "identity_unavailable", message: "could not confirm your identity, try again in a moment" });
 }
 
-function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_CSP): void {
-  sendBuffered(
-    res,
-    status,
-    {
-      "content-type": "text/html; charset=utf-8",
-      "content-security-policy": csp,
-      "cross-origin-opener-policy": "same-origin",
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
-    },
-    html,
-  );
-}
-
 function isTopLevelNavigation(req: IncomingMessage): boolean {
   return req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
 }
@@ -495,11 +483,7 @@ async function linkIdentity(
   return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
 }
 
-function isConnectorOAuthCallback(pathname: string): boolean {
-  if (!pathname.startsWith("/v1/connectors/oauth/") || !pathname.endsWith("/callback")) return false;
-  const provider = pathname.slice("/v1/connectors/oauth/".length, -"/callback".length);
-  return provider.length > 0 && !provider.includes("/");
-}
+const CONNECTOR_OAUTH_CALLBACK = compilePath("/v1/connectors/oauth/:provider/callback");
 
 async function handleConnectorCallback(
   req: IncomingMessage,
@@ -514,6 +498,9 @@ async function handleConnectorCallback(
 ): Promise<void> {
   if (o.staleSession) return identityUnavailable(req, res);
   if (!o.session) return sendHtml(res, 401, connectSignInRequiredHtml());
+  if (impersonationFor(o.session, req.headers.cookie, impersonateKey, Date.now())) {
+    return sendHtml(res, 403, connectImpersonatingHtml());
+  }
   let identity: Record<string, string> | null;
   try {
     const state = o.state.trim();
@@ -1056,7 +1043,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     );
   }
 
-  if (method === "GET" && isConnectorOAuthCallback(pathname)) {
+  if (method === "GET" && CONNECTOR_OAUTH_CALLBACK.test(method, pathname, {})) {
     return handleConnectorCallback(req, res, {
       pathname,
       search: url.search,

@@ -439,6 +439,15 @@ test("the provider callback requires a signed-in session and forwards a verified
     redirect: "manual",
   });
   assert.equal(withCap.status, 401);
+  const now = Math.floor(Date.now() / 1000);
+  const impKey = deriveKey("router-test-portal-secret", "portal.impersonate.v1");
+  const impCookie = `portal_impersonate=${encodeURIComponent(seal({ k: "impersonate", actor: "U1", target: "U2", org: "acme", iat: now, exp: now + 600 }, impKey))}`;
+  const imp = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { cookie: `${sessionCookie("U1")}; ${impCookie}` },
+    redirect: "manual",
+  });
+  assert.equal(imp.status, 403);
+  assert.match(await imp.text(), /impersonating/);
   const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
     headers: { cookie: sessionCookie("U1"), "x-portal-identity": "spoofed" },
     redirect: "manual",

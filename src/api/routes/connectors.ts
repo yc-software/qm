@@ -23,9 +23,8 @@ import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
-import { escapeHtml, sendBuffered } from "../../../plugins/chassis/src/http.ts";
-import { connectPage, connectSignInRequiredHtml, LOCK_ICON, PAGE_CSP } from "../../../plugins/portal/src/pages.ts";
-import { sendJson, sendRedirect } from "../http.ts";
+import { connectSignInRequiredHtml, connectWrongAccountHtml, sendHtml } from "../../../plugins/portal/src/pages.ts";
+import { refuseImpersonated, sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
@@ -66,16 +65,6 @@ async function providerConfigured(deps: ServerDeps, provider: string): Promise<b
   } catch {
     return false;
   }
-}
-
-function parseOAuthRoute(pathname: string): { provider: string; action: "start" } | null {
-  const prefix = "/v1/connectors/oauth/";
-  if (!pathname.startsWith(prefix)) return null;
-  const parts = pathname.slice(prefix.length).split("/");
-  if (parts.length !== 2) return null;
-  const [provider, action] = parts;
-  if (!provider || action !== "start") return null;
-  return { provider: decodeURIComponent(provider), action };
 }
 
 function safeReturnTo(value: unknown): string | undefined {
@@ -158,38 +147,13 @@ async function connectorProviderStatus(
   return Object.fromEntries(entries);
 }
 
-function sendCallbackPage(res: BaseCtx["res"], status: number, html: string): void {
-  sendBuffered(
-    res,
-    status,
-    {
-      "content-type": "text/html; charset=utf-8",
-      "content-security-policy": PAGE_CSP,
-      "cross-origin-opener-policy": "same-origin",
-      "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
-    },
-    html,
-  );
-}
-
 async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
   res.setHeader("cache-control", "no-store");
   res.setHeader("referrer-policy", "no-referrer");
   const actor = personKey(ctx.actor?.p);
-  if (!actor) return sendCallbackPage(res, 401, connectSignInRequiredHtml());
-  if (ctx.actor?.imp) {
-    return sendCallbackPage(
-      res,
-      403,
-      connectPage({
-        title: "Can't connect while impersonating",
-        body: "Stop impersonating, then connect this account yourself.",
-        icon: LOCK_ICON,
-      }),
-    );
-  }
+  if (!actor) return sendHtml(res, 401, connectSignInRequiredHtml());
+  if (ctx.actor?.imp) return refuseImpersonated(res);
   const provider = ctx.params.provider!;
   const code = url.searchParams.get("code") ?? "";
   const stateParam = url.searchParams.get("state") ?? "";
@@ -210,19 +174,13 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
         resource: provider,
         scopeLabel: state.principalId,
       });
-      const label = oauthProvider(provider)?.label ?? provider;
-      return sendCallbackPage(
+      return sendHtml(
         res,
         403,
-        connectPage({
-          title: "This connection was started by someone else",
-          body: `You're signed in as a different account than the one that started connecting ${label}. No tokens were saved.`,
-          ...(deps.portalUrl
-            ? {
-                action: `<a class="btn primary" href="/connect/${encodeURIComponent(provider)}/self-connect">Connect my ${escapeHtml(label)}</a>`,
-              }
-            : {}),
-          icon: LOCK_ICON,
+        connectWrongAccountHtml({
+          provider,
+          ...(oauthProvider(provider)?.label ? { label: oauthProvider(provider)!.label } : {}),
+          selfConnect: Boolean(deps.portalUrl),
         }),
       );
     }
@@ -445,8 +403,8 @@ interface OAuthStart {
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
-  const { url, pathname, deps } = ctx;
-  const provider = parseOAuthRoute(pathname)!.provider;
+  const { url, deps } = ctx;
+  const provider = ctx.params.provider!;
   return startOAuth(ctx, {
     provider,
     principalId: url.searchParams.get("principalId") ?? "",
@@ -687,7 +645,6 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "GET",
     path: "/v1/connectors/oauth/:provider/callback",
-    browser: "self",
     actor: "person",
     auth: "source",
     handle: oauthCallback,
@@ -702,7 +659,8 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   },
   { method: "GET", path: "/v1/app-return", auth: "public", tenant: "none", handle: appReturn },
   {
-    match: (m, p) => m === "GET" && parseOAuthRoute(p)?.action === "start",
+    method: "GET",
+    path: "/v1/connectors/oauth/:provider/start",
     actor: "query.principalId",
     auth: "source",
     handle: oauthStart,
