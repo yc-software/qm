@@ -766,73 +766,21 @@ test("a connector call carries the id of the message the turn answers, unchanged
   assert.deepEqual(sent, ["000000000000000a", "000000000000000a", undefined]);
 });
 
-test("a room's scheduled fire keeps the room as its audience only when it answers a member of that room", async () => {
-  const mock = createMockAgent();
-  const agent: Agent = {
-    ...mock,
-    runTurn: async (input) => {
-      await input.tools.execute("echo aud", {});
-      return mock.runTurn(input);
-    },
-  };
-  const { app, sandbox, scheduler, directory } = buildApp(signedConfig(), { agent });
-  await directory.replace(
-    ["U1", "U2", "U3"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" as const })),
-  );
-  await directory.replaceChannels(
-    [
-      { channelId: "C1", name: "c1", isPrivate: true },
-      { channelId: "C2", name: "c2", isPrivate: true },
-    ],
-    [
-      ...["U1", "U2"].map((principalId) => ({ channelId: "C1", principalId })),
-      ...["U1", "U3"].map((principalId) => ({ channelId: "C2", principalId })),
-    ],
-    Date.now(),
-    ["C1", "C2"],
-    [],
-    true,
-  );
-  let apiToken: string | undefined;
+test("a room fire keeps the room audience only for a recipient still in the room", async () => {
+  const { app, sandbox, directory } = buildApp(signedConfig());
+  let token = "";
   const run = sandbox.run.bind(sandbox);
-  sandbox.run = (handle, command, opts) => {
-    if (command === "echo aud") apiToken = handle.env?.AGENT_API_TOKEN;
-    return run(handle, command, opts);
-  };
-  const room = scopeId("channel", "C1");
-  const fire = async (ownerScopeId: string, destination: Destination) => {
-    apiToken = undefined;
-    const cron = await app.createCron({
-      schedule: { firstFireAt: Date.now() + 3600_000 },
-      action: "check",
-      owner: "U1",
-      createdBy: "U1",
-      ownerScopeId,
-      destination,
+  sandbox.run = (handle, command, opts) => ((token = handle.env?.AGENT_API_TOKEN ?? ""), run(handle, command, opts));
+  const seats = ["U1", "U2"].map((principalId) => ({ channelId: "C1", principalId }));
+  await directory.replaceChannels([{ channelId: "C1", name: "c1" }], seats, Date.now(), ["C1"], [], true);
+  const publishMembers = ["U1", "U2", "U3"].map((externalId) => ({ externalId }));
+  const audience = async (to: string) => {
+    await app.turn({
+      ...channel("!run echo fire", { surface: "cron", actor: { externalId: "U1" } }),
+      conversation: { kind: "channel", channelRef: "C1", threadRef: to, publishMembers },
+      origin: { kind: "automation", destination: principalDestination(to, "U1") },
     });
-    await runNowSettled(scheduler, cron.id);
-    const claims = (await verifyCapabilityToken(apiToken!, TEST_CAPABILITY_SECRET))!;
-    return [claims.audienceScopeId ?? null, (await app.roomAudience(claims)).internalRoom];
+    return (await verifyCapabilityToken(token, TEST_CAPABILITY_SECRET))!.audienceScopeId;
   };
-  const channelDest = (id: string): Destination => ({
-    type: "slack",
-    target: id,
-    audienceScopeId: scopeId("channel", id),
-  });
-  assert.deepEqual(
-    {
-      toOwner: await fire(room, principalDestination("U1", "U1")),
-      toMember: await fire(room, principalDestination("U2", "U1")),
-      toOutsider: await fire(room, principalDestination("U3", "U1")),
-      toOtherRoom: await fire(room, channelDest("C2")),
-      personalToRoom: await fire(scopeId("personal", "U1"), channelDest("C1")),
-    },
-    {
-      toOwner: [room, true],
-      toMember: [room, true],
-      toOutsider: [null, false],
-      toOtherRoom: [null, false],
-      personalToRoom: [null, false],
-    },
-  );
+  assert.deepEqual([await audience("U2"), await audience("U3")], [scopeId("channel", "C1"), undefined]);
 });

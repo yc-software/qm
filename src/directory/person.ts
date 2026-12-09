@@ -49,18 +49,15 @@ export function ownPrivateConversation(
   return attestableAudience(actorId, scope) && attestableAudience(actorId, audienceScope);
 }
 
-export function roomMemberConversation(
+export function roomMemberRecipient<Member extends { id: string }>(
   scope: string,
   audienceScope: string | undefined,
-  members: readonly { id: string }[] | undefined,
-): boolean {
+  members: readonly Member[] | undefined,
+): Member | undefined {
   const room = parseScopeId(scope).kind;
   const { kind, ref } = parseScopeId(audienceScope ?? "");
-  return (
-    (room === "channel" || room === "group") &&
-    kind === "personal" &&
-    members?.some((member) => samePerson(member.id, ref)) === true
-  );
+  if ((room !== "channel" && room !== "group") || kind !== "personal") return undefined;
+  return members?.find((member) => samePerson(member.id, ref));
 }
 
 export type AttestAudience = "personal" | "any";

@@ -186,13 +186,7 @@ import {
   turnFailureMessage,
   turnFailureItem,
 } from "./turn-error.ts";
-import {
-  ownPrivateConversation,
-  personKey,
-  roomMemberConversation,
-  rosterIds,
-  samePerson,
-} from "../directory/person.ts";
+import { ownPrivateConversation, personKey, roomMemberRecipient, rosterIds, samePerson } from "../directory/person.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
@@ -684,11 +678,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;
+      const roomRecipient = roomMemberRecipient(
+        scopeId,
+        automationDestination?.audienceScopeId,
+        conversation.publishMembers,
+      );
       const audienceScopeId =
         !automationDestination ||
         automationDestination.audienceScopeId === scopeId ||
         ownPrivateConversation(actor.id, scopeId, automationDestination.audienceScopeId) ||
-        roomMemberConversation(scopeId, automationDestination.audienceScopeId, conversation.publishMembers)
+        (!!roomRecipient && (await deps.isCurrentSharedScopeMember?.(roomRecipient.id, scopeId)) === true)
           ? scopeId
           : undefined;
       const audit = (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) =>
