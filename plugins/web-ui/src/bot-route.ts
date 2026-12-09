@@ -17,9 +17,14 @@ interface BotRoute {
   target(): PersonaView | null;
   button(): TemplateResult;
   notice(): TemplateResult | typeof nothing;
-  reset(): void;
-  pickedByHand(): boolean;
-  keep(botId: string, byHand: boolean): void;
+  reset(sending?: boolean): void;
+  restore(): void;
+}
+
+interface Choice {
+  nominated: string | null;
+  chosen: string | null | undefined;
+  declined: string | null;
 }
 
 const keepFocus = (e: Event): void => e.preventDefault();
@@ -31,6 +36,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   let nominated: string | null = null;
   let chosen: string | null | undefined;
   let declined: string | null = null;
+  let sent: Choice | null = null;
   let switchedOff = false;
   let inflight: AbortController | undefined;
 
@@ -76,12 +82,10 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
 
   function choose(botId: string | null, e: Event): void {
     const trigger = (e.currentTarget as HTMLElement).closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
-    if (botId !== null || target()) {
-      const suggested = chosen === undefined ? target() : null;
-      declined = botId === null && suggested ? suggested.name : null;
-      chosen = botId;
-      stop();
-    }
+    const suggested = chosen === undefined ? target() : null;
+    declined = botId === null && suggested ? suggested.name : null;
+    chosen = botId;
+    stop();
     closeFormMenus();
     redraw();
     if ((e as MouseEvent).detail === 0) trigger?.focus();
@@ -185,17 +189,17 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
         </button>
       </div>`;
     },
-    reset() {
+    reset(sending = false) {
+      sent = sending ? { nominated, chosen, declined } : null;
       stop();
       chosen = undefined;
       declined = null;
       switchedOff = false;
     },
-    pickedByHand: () => chosen !== undefined,
-    keep(botId, byHand) {
-      if (chosen !== undefined || declined !== null || nominated !== null) return;
-      if (byHand) chosen = botId;
-      else nominated = botId;
+    restore() {
+      if (sent && chosen === undefined && declined === null && nominated === null)
+        ({ nominated, chosen, declined } = sent);
+      sent = null;
     },
   };
 }

@@ -423,7 +423,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return composerState.fastMode === true;
   }
 
-  function resetComposer(): void {
+  function resetComposer(sending = false): void {
     composerState.draft = "";
     composerState.attachments = [];
     composerState.pasteView = null;
@@ -434,7 +434,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     composerState.openMenu = null;
     slashActiveIndex = 0;
     composerState.slashDismissed = false;
-    botRoute.reset();
+    botRoute.reset(sending);
   }
 
   function scopeKey(): string | null {
@@ -1639,6 +1639,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);
+    botRoute.restore();
   }
 
   async function enqueueTurn(
@@ -1868,7 +1869,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const attachments = composerState.attachments;
     const sentFromThread = beginSend();
     clearActiveDraft();
-    resetComposer();
+    resetComposer(true);
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     try {
@@ -1921,7 +1922,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   ): Promise<void> {
     const attachments = [...composerState.attachments];
     clearActiveDraft();
-    resetComposer();
+    resetComposer(true);
     ctx.chat.drawActiveChat(agent);
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
@@ -1935,18 +1936,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
-    const byHand = botRoute.pickedByHand();
     clearActiveDraft();
-    resetComposer();
+    resetComposer(true);
     ctx.chat.drawActiveChat(agent);
     try {
       await sendToNewChat(bot.id, draft, attachments);
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
-      if (agent !== ctx.chat.state.agent) return;
-      botRoute.keep(bot.id, byHand);
-      ctx.chat.drawActiveChat(agent);
+      if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
     }
   }
 
