@@ -54,7 +54,7 @@ export async function recallablePages(memory: MemoryService, scopes: readonly Sc
   );
   return notebooks.flatMap(({ scope, pages }) =>
     pages
-      .filter((page) => page.summary.trim())
+      .filter((page) => !page.veiled)
       .sort((a, b) => Number(a.id) - Number(b.id))
       .map(({ id, kind, title, summary, facts }) => ({
         scope,

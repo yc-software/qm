@@ -7,9 +7,11 @@ import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { storedItem, type Item } from "../src/sessions/items.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { personalScope } from "../src/types.ts";
+import type { MemoryService } from "../src/memory/memory-service.ts";
 import {
   PAGE_SELECTOR_PROMPT,
   pageIndex,
+  recallablePages,
   startPageRecall,
   type PageSelector,
   type RecallablePage,
@@ -48,6 +50,21 @@ test("the index carries profile text in full and every other page as one line, w
   const wide = Array.from({ length: 100 }, (_, i) => page(String(i + 10), "topic", `T${i}`, "x".repeat(400)));
   assert.ok(Buffer.byteLength(pageIndex(wide, labels).block) < 26_000);
   assert.equal(pageIndex([], labels).block, "");
+});
+
+test("pages the audience can only partly read stay out of recall", async () => {
+  const memory = {
+    pages: async () => [
+      { id: "2", kind: "area", title: "Fundraise", summary: "Seed round.", updatedAt: 1 },
+      { id: "3", kind: "topic", title: "Hiring", summary: "", updatedAt: 1, veiled: true },
+    ],
+    facts: async () => [{ id: "9", text: "Raising $4M.", pageId: "2", createdAt: 1, updatedAt: 1 }],
+  } as unknown as MemoryService;
+  const found = await recallablePages(memory, [scope]);
+  assert.deepEqual(
+    found.map((p) => [p.id, p.text]),
+    [["2", "Fundraise\nSeed round.\nRaising $4M."]],
+  );
 });
 
 function recall(select: PageSelector | undefined, message = "how is the fundraise going", history: Item[] = []) {
