@@ -21,7 +21,6 @@ export function cacheHitRatio(s: { cacheRead?: number; cacheWrite?: number; unca
 const DAY_MS = 86_400_000;
 const DEFAULT_WINDOW_DAYS = 30;
 const MAX_SPEND_DAYS = 93;
-const CRON_LOOKUP_CONCURRENCY = 8;
 const SPEND_EXPORT_PRINCIPAL = "spend-export";
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const EPOCH_MS = /^\d+$/;
@@ -533,12 +532,7 @@ async function cronInfoLookup(
   rows: readonly { cronId: string | null }[],
 ): Promise<Map<string, SpendCronInfo>> {
   const ids = [...new Set(rows.flatMap((row) => (row.cronId === null ? [] : [row.cronId])))];
-  const crons = new Map<string, SpendCronInfo>();
-  for (let start = 0; start < ids.length; start += CRON_LOOKUP_CONCURRENCY) {
-    const batch = await Promise.all(ids.slice(start, start + CRON_LOOKUP_CONCURRENCY).map((id) => app.getCron(id)));
-    for (const cron of batch) if (cron) crons.set(cron.id, cronInfo(cron));
-  }
-  return crons;
+  return new Map((await app.listCrons(ids)).map((cron) => [cron.id, cronInfo(cron)]));
 }
 
 async function peopleOf(deps: BaseCtx["deps"], rows: readonly { scopeId: ScopeId }[]): Promise<PersonOf> {

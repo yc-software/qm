@@ -1,7 +1,18 @@
 import { html, nothing } from "lit";
-import { badge, card, empty, skeleton, skeletonCard, skeletonTable, stacked, table, type Header } from "./shared.ts";
+import {
+  badge,
+  card,
+  empty,
+  load,
+  skeleton,
+  skeletonCard,
+  skeletonTable,
+  stacked,
+  table,
+  type Header,
+} from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { load, orgWide, plural, scopeName, scopeRows, scopeSelect } from "./activity.ts";
+import { orgWide, plural, scopeName, scopeRows, scopeSelect } from "./activity.ts";
 import { searchPage } from "./artifacts.ts";
 
 type Row = Record<string, any>;
@@ -16,16 +27,12 @@ const enc = encodeURIComponent;
 const skillHeaders = (all: boolean) => ["Skill", ...(all ? ["Scope"] : []), "Status", "Created by", "Last used", ""];
 
 export async function mount(page: AdminPage) {
+  const request = page.api("GET", "/api/skills?scope=" + enc(page.scope));
   const rows = await scopeRows(page);
   if (!page.current()) return;
   const header: Header = { actions: scopeSelect(page, rows) };
   const all = orgWide(page);
-  const data = await load(
-    page,
-    "/api/skills?scope=" + enc(page.scope),
-    header,
-    card("Installed skills", "", skeletonTable(skillHeaders(all), 8)),
-  );
+  const data = await load(page, request, header, card("Installed skills", "", skeletonTable(skillHeaders(all), 8)));
   if (!data) return;
   const lastUse = (s: Row) => s.lastUsedAt || s.updatedAt || s.createdAt || 0;
   const skills: Row[] = (data.skills || [])
