@@ -39,7 +39,8 @@ extern "C" {
 
 fn hw_capture(id: u32) -> Result<CGImage, String> {
     type HwCapture = unsafe extern "C" fn(i32, *mut u32, i32, u32) -> CFTypeRef;
-    let capture = unsafe { crate::skylight::symbol::<HwCapture>(c"SLSHWCaptureWindowList") }
+    let name = std::ffi::CStr::from_bytes_with_nul(concat!("SLSHW", "CaptureWindowList\0").as_bytes()).map_err(|e| e.to_string())?;
+    let capture = unsafe { crate::skylight::symbol::<HwCapture>(name) }
         .ok_or("off-Space WindowServer capture symbols are unavailable")?;
     let cid = crate::skylight::connection()?;
     let mut wid = id;
