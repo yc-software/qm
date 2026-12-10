@@ -51,7 +51,7 @@ export async function withRefusalFallback<T>(
   }
 }
 
-export function routeFailed(failure: ProviderTurnError, route: ModelRoute): ProviderTurnError {
+function routeFailed(failure: ProviderTurnError, route: ModelRoute): ProviderTurnError {
   return new ProviderTurnError(`${routeLabel(route)}: ${failure.message}`, {
     code: failure.code,
     retryable: failure.retryable,
