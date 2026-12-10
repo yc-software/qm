@@ -117,8 +117,12 @@ function record(attempt, failure) {
   try {
     appendFileSync(auditLog(), `${JSON.stringify(attempt)}\n`, { mode: 0o600 });
   } catch (error) {
-    const after = failure ? ` after ${failure.message}` : "";
-    throw new Error(`QM could not write the local command audit log${after}: ${error.message}`, { cause: error });
+    const outcome = failure ? failure.message : `The command finished with exit ${attempt.exitCode}`;
+    throw new AggregateError(
+      failure ? [failure, error] : [error],
+      `${outcome}, and QM could not write the local command audit log: ${error.message}`,
+      { cause: error },
+    );
   }
 }
 
