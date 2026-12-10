@@ -285,6 +285,35 @@ function focusBar(): void {
 
 function rowTpl(page: Page): TemplateResult {
   const filed = page.id !== UNFILED;
+  let actions: TemplateResult | typeof nothing = nothing;
+  if (notebook?.editable && filed && !page.veiled)
+    actions = html`<span class="chat-row-actions">
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label=${`Change ${page.title}`}
+        ${tip(`Tell ${place!.name} what to change`)}
+        @click=${() => {
+          show(page.id, true);
+          focusBar();
+        }}
+      >
+        ${icon(Pencil, 13.5)}
+      </button>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label=${`Delete ${page.title}`}
+        ${tip("Delete")}
+        @click=${() => apply([{ type: "removePage", id: page.id }], `Deleted “${page.title}”.`)}
+      >
+        ${icon(Trash2, 13.5)}
+      </button>
+    </span>`;
+  else if (notebook?.editable)
+    actions = html`<span class="chat-row-actions" aria-hidden="true"
+      ><span class="icon-btn"></span><span class="icon-btn"></span
+    ></span>`;
   return html`<div class="list-row chat-row">
     <a
       class="chat-row-open"
@@ -301,33 +330,7 @@ function rowTpl(page: Page): TemplateResult {
       >
       <span class="list-row-date">Updated ${listWhen(page.updatedAt)}</span>
     </a>
-    ${
-      notebook?.editable && filed && !page.veiled
-        ? html`<span class="chat-row-actions">
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label=${`Change ${page.title}`}
-              ${tip(`Tell ${place!.name} what to change`)}
-              @click=${() => {
-                show(page.id, true);
-                focusBar();
-              }}
-            >
-              ${icon(Pencil, 13.5)}
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label=${`Delete ${page.title}`}
-              ${tip("Delete")}
-              @click=${() => apply([{ type: "removePage", id: page.id }], `Deleted “${page.title}”.`)}
-            >
-              ${icon(Trash2, 13.5)}
-            </button>
-          </span>`
-        : nothing
-    }
+    ${actions}
   </div>`;
 }
 

@@ -19,13 +19,16 @@
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
+.chat-row-actions[aria-hidden="true"] {
+  visibility: hidden;
+}
 .memory-doc {
   margin: 0;
 }
 .memory-doc dt {
   margin-top: 20px;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: var(--font-12-5);
 }
 .memory-doc dd {
   margin: 4px 0 0;
