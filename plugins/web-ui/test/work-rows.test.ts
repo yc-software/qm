@@ -85,12 +85,13 @@ async function workBlocks(loaded: unknown[], view: View = {}) {
   const indicators = "details.work, .stopped-work, .stopped-head[role=status]";
   const blocks = [...document.querySelectorAll<HTMLDetailsElement>(indicators)].map((block) => {
     const row = block.closest(".assistant-row") ?? block;
-    const said = [...row.querySelectorAll<Element & { content?: string }>(".streaming-text qm-markdown")];
+    const parts = ".streaming-text qm-markdown, .slack-reaction";
+    const said = [...row.querySelectorAll<Element & { content?: string }>(parts)];
     return {
       open: block.open,
       label: (block.querySelector("summary") ?? block).textContent!.trim(),
       tools: block.querySelectorAll(".tool-expandable").length,
-      reply: said.map((text) => text.content).join(" ") || undefined,
+      reply: said.map((text) => text.content ?? text.textContent).join(" ") || undefined,
     };
   });
   await h.close();
@@ -140,8 +141,10 @@ test("where a reply's work is drawn under its text, later work joins it there", 
   const ada = { personaId: "ada" };
   const first = [...opening, ...wake(10, at + hour, "First half is up.", ada)];
   const thread = [...first, ...[2, 3].flatMap((n) => wake(n * 10, at + n * hour, "", ada))];
-  assert.deepEqual(await workBlocks(thread, { session }), [
-    { open: false, label: "Worked for 30s", tools: 6, reply: "First half is up." },
+  const eyes = '[Slack reaction] Pete reacted with :eyes: on your message: "*First* half".';
+  const reaction = item("UserMessage", { seq: 38, createdAt: at + 4 * hour, turnId: "r", text: eyes });
+  assert.deepEqual(await workBlocks([...thread, reaction], { session }), [
+    { open: false, label: "Worked for 30s", tools: 6, reply: "First half is up. 👀1" },
   ]);
   const said = [
     item("SteeringMessage", { seq: 2, createdAt: at + hour, turnId: "t2", text: "Tests too." }),

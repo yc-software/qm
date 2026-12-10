@@ -120,7 +120,11 @@ export function collectReactions(
         : !reactionRows.has(m) && (m as { speaker?: string }).speaker === reaction.author,
     );
     const quote = reaction.quote.trim();
-    const target = (quote && byOwner.find((m) => textOf(m).trim().startsWith(quote))) || byOwner[0];
+    const posted = (m: AgentMessage): boolean =>
+      (m as AssistantWork).role !== "assistant" ||
+      Boolean(textOf(m).trim() || (m as AssistantWork).deliveredFiles?.length);
+    const target =
+      (quote && byOwner.find((m) => textOf(m).trim().startsWith(quote))) || byOwner.find(posted) || byOwner[0];
     if (!target) return;
     reactionRows.add(message);
     const tally = onMessage.get(target) ?? new Map<string, string[]>();
