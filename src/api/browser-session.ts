@@ -292,7 +292,7 @@ function misconfiguration(deps: BrowserLaneDeps): string | null {
   return null;
 }
 
-async function isAdmin(deps: ServerDeps, tenant: Tenant | undefined, principalId: string): Promise<boolean> {
+export async function isAdmin(deps: ServerDeps, tenant: Tenant | undefined, principalId: string): Promise<boolean> {
   if (!deps.admin || !(await activePrincipal(deps, principalId))) return false;
   if (!tenant) throw new Error("No tenant is bound to this request");
   const status = await deps.admin.adminStatusOf(tenant, { id: principalId, type: "internal" });

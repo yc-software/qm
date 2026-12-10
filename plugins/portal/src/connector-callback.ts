@@ -3,12 +3,7 @@ import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-clien
 import { errChain } from "../../chassis/src/errors.ts";
 import { sendBuffered } from "../../chassis/src/http.ts";
 import { compilePath } from "../../chassis/src/router.ts";
-import {
-  connectErrorHtml,
-  connectImpersonatingHtml,
-  connectOtherWorkspaceHtml,
-  connectWrongAccountHtml,
-} from "./pages.ts";
+import { connectErrorHtml, impersonatingHtml, connectOtherWorkspaceHtml, connectWrongAccountHtml } from "./pages.ts";
 import type { SessionClaims } from "./session.ts";
 import type { WorkspaceLink } from "./tenant-choice.ts";
 
@@ -75,6 +70,7 @@ export function createConnectorCallback(deps: ConnectorCallbackDeps) {
     } catch {
       data = {};
     }
+    if (r.status === 403 && deps.impersonating(req, session)) return deps.page(res, 403, impersonatingHtml());
     if (r.status === 403 && data.error === "wrong_recipient")
       return deps.page(res, 403, connectWrongAccountHtml({ provider, label: data.label }));
     console.warn(`[portal] connector callback rejected (HTTP ${r.status}): ${body}`);
@@ -99,7 +95,6 @@ export function createConnectorCallback(deps: ConnectorCallbackDeps) {
     const params: Record<string, string> = {};
     if (req.method !== "GET" || !CALLBACK.test("GET", url.pathname, params)) return false;
     if (!session) signIn();
-    else if (deps.impersonating(req, session)) deps.page(res, 403, connectImpersonatingHtml());
     else await respond(req, res, url, params.provider ?? "", session);
     return true;
   };

@@ -15,6 +15,7 @@ import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { authBrokerRoutes } from "../src/api/routes/auth-broker.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const SOURCE = "shared-source-auth-secret-for-tests-0001";
 const CAP = "core-only-capability-secret-for-tests-01";
@@ -92,6 +93,31 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
 
   it("rejects (401) a portal identity forged with the source-auth secret (what a surface holds)", async () => {
     assert.equal((await get({ "x-portal-identity": await token("U1", SOURCE) })).status, 401);
+  });
+
+  it("refuses an impersonated portal identity on every signed route and audits the admin and the target", async () => {
+    const hit = async (route: string, imp: string) => {
+      const [method, path] = route.split(" ") as [string, string];
+      const identity = await mintSignedPayload({ p: "U1", imp, exp: Date.now() + 60_000 }, PID);
+      const url = `${base}${path.replace(/:\w+/, "google")}`;
+      return (await fetch(url, { method, headers: { "x-portal-identity": identity } })).status;
+    };
+    const routes = [
+      "GET /v1/connectors/oauth/:provider/start",
+      "GET /v1/connectors/oauth/consent/redeem/:linkId",
+      "GET /v1/connectors/oauth/:provider/callback",
+      "GET /v1/keychain/drops/:id/form",
+      "POST /v1/keychain/drops/:id",
+    ];
+    for (const route of routes) assert.equal(await hit(route, "admin-alice"), 403, route);
+    const org = scopeId("org", "default-org");
+    await built.admin.revokeGrant(testTenant, { id: "admin-alice", type: "internal" }, "admin-bob", org, "org_admin");
+    assert.equal(await hit(routes[1]!, "admin-bob"), 403);
+    const rows = await built.auditLog.tail(testTenant, { limit: 9, action: "impersonate.denied" });
+    assert.deepEqual(rows.map((row) => [row.impersonatedBy, row.principalId, row.resource, row.detail]).reverse(), [
+      ...routes.map((route) => ["admin-alice", "U1", route, "impersonating"]),
+      ["admin-bob", "U1", routes[1], "not_admin"],
+    ]);
   });
 
   it("run event streams require a verified actor and preserve run visibility", async () => {

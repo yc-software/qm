@@ -122,6 +122,14 @@ test("persona deletes, attaches and detaches are audited with the grants they re
     as(impersonating, "POST", { service: "stripe", purpose: "x" }),
   );
   assert.equal(drop.status, 200);
+  const decide = await fetch(
+    `${base}/api/keychain/approvals/x`,
+    as(impersonating, "POST", { principalId: "alice", decision: "once" }),
+  );
+  assert.deepEqual(
+    [decide.status, ((await decide.json()) as { message: string }).message],
+    [403, "Sign in as yourself to decide on credential use."],
+  );
   const rows = async (filter: { scopeLabel: ScopeId }) =>
     (await built.auditLog.tail(testTenant, { limit: 20, ...filter }))
       .map((e) => [e.action, e.resource, e.principalId, e.impersonatedBy ?? "-"].join(" "))

@@ -23,7 +23,7 @@ import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
-import { refuseImpersonated, sendJson, sendRedirect } from "../http.ts";
+import { sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
@@ -150,7 +150,6 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
   const actor = personKey(ctx.actor?.p);
   if (!actor) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
-  if (ctx.actor?.imp) return refuseImpersonated(res);
   const provider = ctx.params.provider!;
   const code = url.searchParams.get("code") ?? "";
   const stateParam = url.searchParams.get("state") ?? "";

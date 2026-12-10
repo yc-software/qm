@@ -10,15 +10,24 @@ let lastWhoamiActor: string | null = null;
 let lastWhoamiSigned = false;
 let lastConsentClicker: string | null = null;
 let lastImpersonateIdentity: string | null = null;
-const principalOf = (header: unknown) =>
-  typeof header === "string" ? verifyPortalIdentity(header, "router-test-core-secret", Date.now())?.p : undefined;
+const identityOf = (header: unknown) =>
+  typeof header === "string" ? verifyPortalIdentity(header, "router-test-core-secret", Date.now()) : undefined;
+const principalOf = (header: unknown) => identityOf(header)?.p;
 let agentApiRequests = 0;
 let flakyLookups = 0;
 const VALID_AGENT_CAPABILITY = "valid.agent.capability";
 let deploymentLayerRequests = 0;
 const VALID_SOURCE_SIGNATURE = "v0=valid-source-signature";
 
+const impersonatedCalls: string[] = [];
+
 const upstream = createServer((req: IncomingMessage, res) => {
+  const identity = identityOf(req.headers["x-portal-identity"]);
+  if (identity?.imp) {
+    impersonatedCalls.push(`${identity.imp} as ${identity.p}: ${req.method} ${req.url?.split("?")[0]}`);
+    res.writeHead(403, { "content-type": "application/json" });
+    return void res.end(JSON.stringify({ error: "forbidden", message: "Unavailable while impersonating." }));
+  }
   if (req.url === "/readyz" || req.url?.startsWith("/slack/events") || req.url?.includes("/export")) {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -437,6 +446,27 @@ test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", 
   assert.equal((await fetch(`${base}/v1/webhooks`, { method: "POST" })).status, 404);
 });
 
+test("connect and drop routes tell core who is impersonating whom and show its refusal", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const impKey = deriveKey("router-test-portal-secret", "portal.impersonate.v1");
+  const claims = { k: "impersonate", actor: "U1", target: "U2", org: "acme", iat: now, exp: now + 600 };
+  const cookie = `${sessionCookie("U1")}; portal_impersonate=${encodeURIComponent(seal(claims, impKey))}`;
+  const pages = {
+    "/connect/redeem/link-1": "GET /v1/connectors/oauth/consent/redeem/link-1",
+    "/connect/google/self-connect": "GET /v1/connectors/oauth/google/start",
+    "/drop/drop-1/form": "GET /v1/keychain/drops/drop-1/form",
+    "/v1/connectors/oauth/google/callback?code=c&state=s": "GET /v1/connectors/oauth/google/callback",
+  };
+  for (const page of Object.keys(pages)) {
+    const r = await fetch(`${base}${page}`, { headers: { cookie }, redirect: "manual" });
+    assert.match(`${r.status} ${await r.text()}`, /^403 .*Exit impersonation/s, page);
+  }
+  const submit = await fetch(`${base}/drop/drop-1`, { method: "POST", headers: { cookie, origin: PUBLIC } });
+  assert.equal(submit.status, 403);
+  const calls = [...Object.values(pages), "POST /v1/keychain/drops/drop-1"].map((call) => `U1 as U2: ${call}`);
+  assert.deepEqual(impersonatedCalls, calls);
+});
+
 test("the provider callback requires a signed-in session and forwards a verified portal identity to core", async () => {
   const noSession = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
   assert.equal(noSession.status, 302);
@@ -449,15 +479,6 @@ test("the provider callback requires a signed-in session and forwards a verified
     redirect: "manual",
   });
   assert.equal(withCap.status, 302);
-  const now = Math.floor(Date.now() / 1000);
-  const impKey = deriveKey("router-test-portal-secret", "portal.impersonate.v1");
-  const impCookie = `portal_impersonate=${encodeURIComponent(seal({ k: "impersonate", actor: "U1", target: "U2", org: "acme", iat: now, exp: now + 600 }, impKey))}`;
-  const imp = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
-    headers: { cookie: `${sessionCookie("U1")}; ${impCookie}` },
-    redirect: "manual",
-  });
-  assert.equal(imp.status, 403);
-  assert.match(await imp.text(), /impersonating/);
   const wrong = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=wrong`, {
     headers: { cookie: sessionCookie("U2") },
     redirect: "manual",

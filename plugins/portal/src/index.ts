@@ -20,6 +20,7 @@ import {
   CARD_SCENE_PATH,
   cardPage,
   connectErrorHtml,
+  impersonatingHtml,
   connectPage,
   connectWrongRecipientHtml,
   LOCK_ICON,
@@ -287,11 +288,11 @@ const ADMIN_PROBE_RETRY_DELAY_MS = 250;
 type AdminProbeRole = "org_admin" | "owner" | "none";
 const adminCache = new LRUCache<string, Map<string, AdminProbeRole>>({ max: 10_000, ttl: ADMIN_TTL_MS });
 
-function portalIdentityHeaders(sub: string, t?: string): Record<string, string> {
+function portalIdentityHeaders(sub: string, t?: string, imp?: string): Record<string, string> {
   return PORTAL_IDENTITY_SECRET
     ? {
         [PORTAL_IDENTITY_HEADER]: mintPortalIdentity(
-          { p: sub, ...(t ? { t } : {}), exp: Date.now() + 60_000 },
+          { p: sub, ...(imp ? { imp } : {}), ...(t ? { t } : {}), exp: Date.now() + 60_000 },
           PORTAL_IDENTITY_SECRET,
         ),
       }
@@ -486,6 +487,19 @@ function storedSession(req: IncomingMessage): SessionClaims | null {
   return openSession(readCookie(req.headers.cookie, "portal_session"), sessionKey, Date.now(), ORG, SESSION_MAX_TTL_S);
 }
 
+function impersonation(req: IncomingMessage, session: SessionClaims): ImpersonationClaims | null {
+  return impersonationFor(session, req.headers.cookie, impersonateKey, Date.now());
+}
+
+function actingIdentityHeaders(
+  req: IncomingMessage,
+  session: SessionClaims,
+  own: Pick<SessionClaims, "sub" | "t"> = session,
+): Record<string, string> {
+  const imp = impersonation(req, session);
+  return imp ? portalIdentityHeaders(imp.target, own.t, session.sub) : portalIdentityHeaders(own.sub, own.t);
+}
+
 async function linkIdentity(
   req: IncomingMessage,
   session: SessionClaims,
@@ -494,15 +508,15 @@ async function linkIdentity(
   const signedIn = currentSession(req) ?? session;
   const workspace = await linkWorkspace(CORE, CORE_SIGNING_SECRET, link, signedIn);
   if (workspace === null) return null;
-  return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
+  return actingIdentityHeaders(req, session, workspace ? { sub: signedIn.sub, t: workspace } : session);
 }
 
 const connectorCallback = createConnectorCallback({
   core: CORE,
   signingSecret: CORE_SIGNING_SECRET,
-  impersonating: (req, session) => impersonationFor(session, req.headers.cookie, impersonateKey, Date.now()) !== null,
+  impersonating: (req, session) => impersonation(req, session) !== null,
   identity: async (req, session, link) =>
-    link ? linkIdentity(req, session, link) : portalIdentityHeaders(session.sub, session.t),
+    link ? linkIdentity(req, session, link) : actingIdentityHeaders(req, session),
   page: (res, status, html) => sendHtml(res, status, html),
 });
 
@@ -520,6 +534,7 @@ async function handleConsentRedeem(
     const r = await fetch(`${CORE}${path}`, {
       headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
     });
+    if (r.status === 403 && impersonation(req, o.session)) return sendHtml(res, 403, impersonatingHtml());
     data = (await r.json().catch(() => ({}))) as typeof data;
   } catch (error) {
     console.warn(`[portal] connect link redeem failed: ${errMessage(error)}`);
@@ -609,6 +624,7 @@ async function handleSecretDrop(
       });
     return sendHtml(res, 502, connectPage({ title: "Service unavailable", body: "Try the link again in a moment." }));
   }
+  if (r.status === 403 && !isPost && impersonation(req, o.session)) return sendHtml(res, 403, impersonatingHtml());
   const bodyText = await r.text();
   const ct = r.headers.get("content-type") ?? (isPost ? "application/json" : "text/html; charset=utf-8");
   const csp = r.headers.get("content-security-policy");
@@ -622,7 +638,11 @@ async function handleSecretDrop(
   return void res.end(bodyText);
 }
 
-async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
+async function handleSelfConnect(
+  req: IncomingMessage,
+  res: ServerResponse,
+  o: { provider: string; session: SessionClaims },
+): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
   const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri });
@@ -634,9 +654,10 @@ async function handleSelfConnect(res: ServerResponse, o: { provider: string; ses
     const r = await fetch(`${CORE}${path}`, {
       headers: {
         ...signedHeaders(CORE_SIGNING_SECRET, "GET", path),
-        ...portalIdentityHeaders(o.session.sub, o.session.t),
+        ...actingIdentityHeaders(req, o.session),
       },
     });
+    if (r.status === 403 && impersonation(req, o.session)) return sendHtml(res, 403, impersonatingHtml());
     const data = (await r.json().catch(() => ({}))) as { authorizeUrl?: string; message?: string };
     if (!r.ok) console.warn(`[portal] self-connect start returned HTTP ${r.status}: ${data.message ?? "no message"}`);
     if (data.authorizeUrl) {
@@ -1044,7 +1065,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const selfConnect = /^\/connect\/([^/]+)\/self-connect$/.exec(pathname);
   if (method === "GET" && selfConnect) {
     if (!session) return consentBounce();
-    return handleSelfConnect(res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
+    return handleSelfConnect(req, res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
   }
 
   const dropForm = /^\/drop\/([^/]+)\/form$/.exec(pathname);

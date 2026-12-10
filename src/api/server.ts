@@ -60,6 +60,7 @@ import {
   appHostRequest,
   browserIdentity,
   browserSessionTenant,
+  isAdmin,
   verifyActivePortalIdentity,
   withRouteActor,
 } from "./browser-session.ts";
@@ -216,10 +217,10 @@ async function gate(
   url: URL,
   raw: string,
   route:
-    | Pick<
+    | (Pick<
         Route,
         "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "streamBody" | "tenant"
-      >
+      > & { path?: string })
     | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
@@ -337,6 +338,21 @@ async function gate(
       }
     }
     if (actor) actor = await verifyActivePortalIdentity(actor, deps.identity);
+    if (!browser && actor?.imp) {
+      if (tenant)
+        deps.auditLog.record(tenant, {
+          at: Date.now(),
+          principalId: actor.p,
+          action: "impersonate.denied",
+          resource: `${method} ${route?.path ?? pathname}`,
+          scopeLabel: actor.p,
+          status: "denied",
+          detail: (await isAdmin(deps, tenant, actor.imp)) ? "impersonating" : "not_admin",
+          impersonatedBy: actor.imp,
+        });
+      refuseImpersonated(res);
+      return null;
+    }
     if (!isPublicRoute && (requirePortalIdentity || browser)) {
       const webTurn =
         method === "POST" &&

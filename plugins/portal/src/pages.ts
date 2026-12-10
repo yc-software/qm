@@ -135,10 +135,10 @@ function selfConnectAction(provider: string, label: string): string {
   return `<a class="btn primary" href="/connect/${encodeURIComponent(provider)}/self-connect">Connect my ${escapeHtml(label)}</a>`;
 }
 
-export function connectImpersonatingHtml(): string {
+export function impersonatingHtml(): string {
   return connectPage({
-    title: "Can't connect while impersonating",
-    body: "Stop impersonating, then connect this account yourself.",
+    title: "Unavailable while impersonating",
+    body: "Stop impersonating, then try again as yourself.",
     action: `<form method="post" action="/auth/impersonate/stop"><button class="btn primary" type="submit">Exit impersonation</button></form>`,
     icon: LOCK_ICON,
   });
