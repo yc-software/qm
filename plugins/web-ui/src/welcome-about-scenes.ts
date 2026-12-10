@@ -121,7 +121,7 @@ function avatar(who: Who, size: number, round = false): TemplateResult {
   >`;
 }
 
-const mention = () => html`<span class="mention">@${brandName().toLowerCase()}</span>`;
+const mention = () => html`<span class="mention">@${brandName().toLowerCase().replaceAll(" ", "")}</span>`;
 const dots = html`<span class="dots"><i></i><i></i><i></i></span>`;
 
 function swap(before: TemplateResult | string, after: TemplateResult | string, at: number): TemplateResult {

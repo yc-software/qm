@@ -472,7 +472,7 @@ function desktopRow(): TemplateResult {
     <div class="settings-row">
       <div class="settings-row-copy">
         <div class="settings-row-title">Desktop app</div>
-        <div class="settings-row-note">For Mac. Requires Apple Silicon and macOS 13 or later.</div>
+        <div class="settings-row-note">${brandName()} for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
       <a
         class="btn settings-row-action"

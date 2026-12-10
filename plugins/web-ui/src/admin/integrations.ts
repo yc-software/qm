@@ -367,7 +367,7 @@ function installationCard() {
           Replacing a connected app changes the bot identity. Invite the new bot to your channels and start a new DM
           with it. The old app stays installed until a workspace admin removes it.
           <span id="slack-hosted-switch" class=${d.installAvailable ? "" : "hidden"}
-            >To switch back to the hosted app, disconnect here first, then choose Add to Slack.</span
+            >To switch back to the ${brandName()} app, disconnect here first, then choose Add to Slack.</span
           >
         </p>
         <button
@@ -587,8 +587,8 @@ function installationTitle(data: Record<string, any>) {
   return data.source === "invalid_environment" ? "Finish connecting your app" : "Connect your workspace";
 }
 function installationDescription(data: Record<string, any>) {
-  if (data.configured) return data.source === "service" ? "Hosted app" : "Custom app";
+  if (data.configured) return data.source === "service" ? `${brandName()} app` : "Custom app";
   return data.installAvailable
-    ? "Add the hosted app or connect your own below."
+    ? `Add the ${brandName()} app or connect your own below.`
     : "Create a Slack app from our manifest, then connect it here.";
 }

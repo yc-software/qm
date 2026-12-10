@@ -2,12 +2,12 @@ import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
 import { SettingState } from "./setting-state.ts";
 import { brandName } from "../ui.ts";
 
-const SLACK_ERRORS: Record<string, string> = {
+const slackErrors = (): Record<string, string> => ({
   slack_install_cancelled:
     "The install was cancelled in Slack. Choose Add to Slack in your conversation when you're ready.",
   workspace_already_connected: "That Slack workspace is already connected to another organization.",
-  workspace_not_enabled: "This app can't be added to that Slack workspace. Choose your own company's workspace.",
-};
+  workspace_not_enabled: `${brandName()} can't be added to that Slack workspace. Choose your own company's workspace.`,
+});
 export type Api = (
   method: string,
   path: string,
@@ -200,7 +200,7 @@ class SlackInstallationState extends Status {
       this.setStatus("Connected. You can return to your conversation.", "ok");
     const failure = params.get("slack_error");
     if (failure && !this.data.configured)
-      this.setStatus(SLACK_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`, "err");
+      this.setStatus(slackErrors()[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`, "err");
   }
   async run(busy: string, work: () => Promise<unknown>, failure?: string) {
     this.busy = busy;
