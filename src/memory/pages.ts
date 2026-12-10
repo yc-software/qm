@@ -1,5 +1,6 @@
 import type { ScopeId } from "../types.ts";
 import { isObj } from "../util/objects.ts";
+import { flatText } from "../util/text.ts";
 import {
   MemoryPageRefused,
   captureProvenance,
@@ -45,14 +46,7 @@ export type PageChange =
 export const changeTexts = (changes: readonly PageChange[]): string[] =>
   changes.flatMap((change) => (change.type === "add" || change.type === "edit" ? [change.text] : []));
 
-export const pageTitle = (title: string): string =>
-  Array.from(title, (char) => (char.trim() ? char : " "))
-    .join("")
-    .split(" ")
-    .filter(Boolean)
-    .join(" ");
-
-const isId = (value: unknown): value is string =>
+export const isId = (value: unknown): value is string =>
   typeof value === "string" && value !== "" && [...value].every((char) => char >= "0" && char <= "9");
 
 const idList = (value: unknown): string[] | undefined => {
@@ -70,7 +64,7 @@ function parseChange(raw: unknown): PageChange | undefined {
   const ids = idList(raw.ids);
   switch (raw.type) {
     case "page": {
-      const title = raw.title === undefined ? undefined : text(raw.title) && pageTitle(String(raw.title));
+      const title = raw.title === undefined ? undefined : text(raw.title) && flatText(String(raw.title));
       const fields = {
         ...(isPageKind(raw.kind) ? { kind: raw.kind } : {}),
         ...(title ? { title } : {}),
@@ -125,6 +119,19 @@ async function applyPageChanges(
   let stale = false;
   const keys = new Map<string, string>();
   const undo: PageChange[] = [];
+  const standing = new Set(pages.keys());
+  const summarized = new Map<string, string>();
+  const settle = new Map<string, string>();
+  const resummarize = (page: MemoryPage, summary: string) => {
+    if (standing.has(page.id) && !summarized.has(page.id)) summarized.set(page.id, page.summary);
+    pages.set(page.id, { ...page, summary });
+  };
+  const vacate = (left: readonly MemoryFact[]) => {
+    for (const id of new Set(left.map((fact) => fact.pageId))) {
+      const page = id ? pages.get(id) : undefined;
+      if (page?.summary) resummarize(page, "");
+    }
+  };
   const pageOf = (ref: string | undefined): string | undefined => {
     if (ref === undefined) return undefined;
     const id = keys.get(ref) ?? ref;
@@ -142,6 +149,7 @@ async function applyPageChanges(
         ids: moving.filter((fact) => fact.pageId === from).map((fact) => fact.id),
         ...(from ? { page: from } : {}),
       });
+    vacate(moving);
     await tx.file(
       moving.map((fact) => fact.id),
       pageId,
@@ -167,10 +175,10 @@ async function applyPageChanges(
           throw new MemoryPageRefused(`A memory page titled "${title}" already exists. Nothing was changed.`);
         if (change.id !== undefined) {
           const page = pages.get(pageOf(change.id)!)!;
+          if (summary !== undefined) settle.set(page.id, summary);
           const patch = {
             ...(kind && kind !== page.kind ? { kind } : {}),
             ...(title && title !== page.title ? { title } : {}),
-            ...(summary !== undefined && summary !== page.summary ? { summary } : {}),
           };
           if (!Object.keys(patch).length) break;
           await tx.updatePage(page.id, patch, at);
@@ -180,7 +188,6 @@ async function applyPageChanges(
             id: page.id,
             ...(patch.kind ? { kind: page.kind } : {}),
             ...(patch.title ? { title: page.title } : {}),
-            ...(patch.summary !== undefined ? { summary: page.summary } : {}),
           });
           break;
         }
@@ -196,6 +203,7 @@ async function applyPageChanges(
         const id = pageOf(change.id)!;
         await tx.removePage(id, at);
         pages.delete(id);
+        settle.delete(id);
         facts = facts.filter((fact) => fact.pageId !== id);
         undo.push({ type: "restorePage", id });
         break;
@@ -247,7 +255,9 @@ async function applyPageChanges(
         await move(resolveIds(facts, change.ids), pageOf(change.page));
         break;
       case "remove": {
-        const ids = resolveIds(facts, change.ids).map((fact) => fact.id);
+        const removed = resolveIds(facts, change.ids);
+        const ids = removed.map((fact) => fact.id);
+        vacate(removed);
         await tx.remove(ids, at);
         facts = facts.filter((fact) => !ids.includes(fact.id));
         undo.push({ type: "restore", ids });
@@ -260,7 +270,17 @@ async function applyPageChanges(
         break;
     }
   }
-  return undo.reverse();
+  if (stale && settle.size) await load();
+  for (const [id, summary] of settle) {
+    const page = pages.get(id);
+    if (!page || page.summary === summary) continue;
+    await tx.updatePage(id, { summary }, at);
+    resummarize(page, summary);
+  }
+  const summaries = [...summarized].flatMap(([id, summary]): PageChange[] =>
+    pages.get(id)?.summary === summary ? [] : [{ type: "page", id, summary }],
+  );
+  return [...undo.reverse(), ...summaries];
 }
 
 export function notebookPages(store: FactStore): Required<Pick<MemoryService, "pages" | "changePages">> {

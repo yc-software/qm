@@ -1,6 +1,6 @@
 import type { MemoryAuthority, MemoryService } from "../../memory/memory-service.ts";
-import { ORGANIZE_REQUEST, PageProposalFailed, proposePageChanges } from "../../memory/page-proposal.ts";
-import { pagedNotebook, parsePageChanges, type PageChange, type PagedNotebook } from "../../memory/pages.ts";
+import { ORGANIZE_REQUEST, organizePass, PageProposalFailed, proposePageChanges } from "../../memory/page-proposal.ts";
+import { isId, pagedNotebook, parsePageChanges, type PageChange } from "../../memory/pages.ts";
 import { atLeast } from "../../personas/persona-schema.ts";
 import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
 import { reportFailure } from "../../util/errors.ts";
@@ -56,7 +56,7 @@ async function respond(
   ctx: ApiCtx,
   access: PageAccess,
   action: "read" | "update",
-  extra: { undo?: PageChange[]; explanation?: string } = {},
+  extra: { undo?: PageChange[]; explanation?: string; next?: string } = {},
 ): Promise<void> {
   audit(ctx, {
     principalId: access.principalId,
@@ -89,21 +89,15 @@ async function changePages(ctx: ApiCtx): Promise<void> {
 async function carryOut(
   ctx: ApiCtx,
   access: PageAccess,
-  request: string,
-  notebook: PagedNotebook,
-  viewing?: string,
+  input: Omit<Parameters<typeof proposePageChanges>[1], "subject">,
+  next?: string,
 ): Promise<void> {
   const model = ctx.deps.memoryPageModel;
   if (!model)
     return sendJson(ctx.res, 503, { error: "model_unavailable", message: "No model is set up to change memory." });
   let proposal;
   try {
-    proposal = await proposePageChanges(model, {
-      subject: access.subject,
-      request,
-      notebook,
-      ...(viewing ? { viewing } : {}),
-    });
+    proposal = await proposePageChanges(model, { subject: access.subject, ...input });
   } catch (error) {
     if (!(error instanceof PageProposalFailed)) throw error;
     reportFailure(`memory pages: proposal for ${access.scope}`, error);
@@ -115,7 +109,7 @@ async function carryOut(
   const undo = proposal.changes.length
     ? await access.memory.changePages!(access.scope, proposal.changes, access.by)
     : [];
-  await respond(ctx, access, "update", { undo, explanation: proposal.explanation });
+  await respond(ctx, access, "update", { undo, explanation: proposal.explanation, ...(next ? { next } : {}) });
 }
 
 async function instructPages(ctx: ApiCtx): Promise<void> {
@@ -125,18 +119,20 @@ async function instructPages(ctx: ApiCtx): Promise<void> {
   if (typeof instruction !== "string" || !instruction.trim())
     return sendJson(ctx.res, 400, { error: "bad_request", message: "instruction required" });
   const notebook = await pagedNotebook(access.memory, access.scope);
-  await carryOut(ctx, access, instruction.trim(), notebook, notebook.pages.find((page) => page.id === pageId)?.title);
+  const viewing = notebook.pages.find((page) => page.id === pageId)?.title;
+  await carryOut(ctx, access, { request: instruction.trim(), notebook, ...(viewing ? { viewing } : {}) });
 }
 
 async function organizePages(ctx: ApiCtx): Promise<void> {
   const access = await pageAccess(ctx, true);
   if (!access) return;
+  const { after } = ctx.body as { after?: unknown };
+  if (after !== undefined && !isId(after))
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "after must be a fact id when present" });
   const notebook = await pagedNotebook(access.memory, access.scope);
-  if (!notebook.unfiled.length) return respond(ctx, access, "read", { undo: [] });
-  await carryOut(ctx, access, ORGANIZE_REQUEST, {
-    pages: notebook.pages.map((page) => ({ ...page, facts: [] })),
-    unfiled: notebook.unfiled,
-  });
+  const { filing, next } = organizePass(notebook.unfiled, after);
+  if (!filing.length) return respond(ctx, access, "read", { undo: [] });
+  await carryOut(ctx, access, { request: ORGANIZE_REQUEST, notebook, filing }, next);
 }
 
 export const memoryPageRoutes: ReadonlyArray<Route<ApiCtx>> = [

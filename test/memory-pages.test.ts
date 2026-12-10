@@ -83,6 +83,27 @@ test("removing a page forgets its facts, and restoring it brings back only the f
   ]);
 });
 
+test("a page that loses a fact loses its summary by any path, and undo brings both back", async () => {
+  const { memory, united, aisle } = await seeded();
+  await memory.changePages!(
+    scope,
+    [
+      { type: "page", key: "t", kind: "topic", title: "Travel", summary: "How Alice flies." },
+      { type: "move", ids: [united, aisle], page: "t" },
+    ],
+    by,
+  );
+  const filed = await outline(memory);
+  const undo = await memory.changePages!(scope, [{ type: "remove", ids: [aisle] }], by);
+  assert.deepEqual((await outline(memory)).pages, [
+    { kind: "topic", title: "Travel", summary: "", facts: ["Flies United"] },
+  ]);
+  await memory.changePages!(scope, undo, by);
+  assert.deepEqual(await outline(memory), filed);
+  await memory.delete!(scope, [united], by);
+  assert.equal((await outline(memory)).pages[0]!.summary, "");
+});
+
 test("a change that cannot apply leaves the whole batch unapplied", async () => {
   const { memory, united } = await seeded();
   await memory.changePages!(scope, [{ type: "page", kind: "topic", title: "Travel", summary: "" }], by);
@@ -193,49 +214,84 @@ test("a viewer who cannot see every fact of a page gets no summary, cannot rewri
   await assert.rejects(view.changePages!(scope, [{ type: "remove", ids: [leaked!] }], by), MemoryFactsMissing);
   await view.changePages!(scope, [{ type: "edit", id: united!, text: "Flies Delta" }], by);
   assert.equal((await outline(view)).pages[0]!.facts[0], "Flies Delta");
+  await base.delete!(scope, [leaked!], by);
+  assert.deepEqual(
+    (await outline(view)).pages[0],
+    { kind: "topic", title: "Mixed", summary: "", facts: ["Flies Delta"] },
+    "a summary written while the page held a hidden fact is not shown once that fact is gone",
+  );
 });
 
-test("a model reply becomes page changes; pages it names without declaring are created, and unknown facts fail the whole proposal", async () => {
+test("a model reply becomes page changes, and a page whose facts change gets a summary written from them", async () => {
   const { memory, united, aisle, billing } = await seeded();
   await memory.changePages!(scope, [{ type: "page", kind: "area", title: "Work", summary: "Old." }], by);
   const notebook = await pagedNotebook(memory, scope);
-  let asked: { request?: string; pages?: unknown[]; unfiled?: unknown[] } = {};
-  const reply = (body: unknown) => async (_system: string, prompt: string) => {
-    asked = JSON.parse(prompt) as typeof asked;
-    return `Here you go:\n${JSON.stringify(body)}`;
+  let asked: Array<{ request?: string; pages: unknown[]; unfiled?: unknown[] }> = [];
+  const model = (body: unknown, summary?: string) => async (_system: string, prompt: string) => {
+    asked.push(JSON.parse(prompt) as (typeof asked)[number]);
+    if (asked.at(-1)!.request) return `Here you go:\n${JSON.stringify(body)}`;
+    return JSON.stringify({ summaries: [{ title: "travel", summary }] });
   };
   const proposal = await proposePageChanges(
-    reply({
-      explanation: "Filed everything.",
-      pages: [{ title: "Billing", was: "work", summary: "Owns billing." }],
-      move: [
-        { page: "Travel", ids: [united, `#${aisle}`] },
-        { page: "Billing", ids: [billing] },
-      ],
-    }),
+    model(
+      {
+        explanation: "Filed everything.",
+        pages: [{ title: "Billing", was: "work", summary: "Owns billing." }],
+        move: [
+          { page: "Travel", ids: [united, `#${aisle}`] },
+          { page: "Billing", ids: [billing] },
+        ],
+      },
+      "How Alice flies.",
+    ),
     { subject: "the person", request: ORGANIZE_REQUEST, notebook },
   );
-  assert.equal(asked.request, ORGANIZE_REQUEST);
-  assert.equal(asked.unfiled?.length, 3);
+  assert.equal(asked[0]!.unfiled?.length, 3);
+  assert.deepEqual(asked[1]!.pages, [
+    { title: "Travel", kind: "topic", facts: ["Flies United", "Prefers aisle seats"] },
+  ]);
   assert.equal(proposal.explanation, "Filed everything.");
   await memory.changePages!(scope, proposal.changes, by);
-  assert.deepEqual(await outline(memory), {
+  const filed = await outline(memory);
+  assert.deepEqual(filed, {
     pages: [
       { kind: "area", title: "Billing", summary: "Owns billing.", facts: ["Owns billing"] },
-      { kind: "topic", title: "Travel", summary: "", facts: ["Flies United", "Prefers aisle seats"] },
+      { kind: "topic", title: "Travel", summary: "How Alice flies.", facts: ["Flies United", "Prefers aisle seats"] },
     ],
     unfiled: [],
   });
+
+  await memory.capture(scope, ["Has TSA PreCheck"], 2, by);
+  const later = await pagedNotebook(memory, scope);
+  asked = [];
+  const organized = await proposePageChanges(
+    model({ move: [{ page: "Travel", ids: [later.unfiled[0]!.id] }] }, "How Alice flies and clears security."),
+    { subject: "the person", request: ORGANIZE_REQUEST, notebook: later, filing: later.unfiled },
+  );
+  assert.deepEqual(
+    asked[0]!.pages.map((page) => (page as { facts: unknown[] }).facts),
+    [[], []],
+  );
+  assert.deepEqual(asked[1]!.pages, [
+    { title: "Travel", kind: "topic", summary: "How Alice flies.", added: ["Has TSA PreCheck"] },
+  ]);
+  const undo = await memory.changePages!(scope, organized.changes, by);
+  assert.equal((await outline(memory)).pages[1]!.summary, "How Alice flies and clears security.");
+  await memory.changePages!(scope, undo, by);
+  assert.deepEqual(await outline(memory), { ...filed, unfiled: ["Has TSA PreCheck"] });
+
+  const request = { subject: "the person", request: "x", notebook };
   await assert.rejects(
-    proposePageChanges(reply({ explanation: "x", remove: ["424242"] }), {
-      subject: "the person",
-      request: "x",
-      notebook,
-    }),
+    proposePageChanges(model({ explanation: "x", remove: ["424242"] }), request),
     PageProposalFailed,
   );
   await assert.rejects(
-    proposePageChanges(async () => "I cannot help with that.", { subject: "the person", request: "x", notebook }),
+    proposePageChanges(model({ move: [{ page: "Work", ids: [united] }] }, ""), request),
+    PageProposalFailed,
+    "a changed page left without a summary fails the proposal",
+  );
+  await assert.rejects(
+    proposePageChanges(async () => "I cannot help with that.", request),
     PageProposalFailed,
   );
 });
