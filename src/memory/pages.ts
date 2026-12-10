@@ -340,7 +340,9 @@ export async function pagedNotebook(memory: MemoryService, scopeId: ScopeId): Pr
         ...page,
         updatedAt: Math.max(page.updatedAt, ...filed.map((fact) => fact.updatedAt)),
         facts: filed,
-        ...(held.every((fact) => readByAll(scopeId, fact)) ? {} : { deletedWhenEmptied: true as const }),
+        ...(page.veiled || !held.every((fact) => readByAll(scopeId, fact))
+          ? { deletedWhenEmptied: true as const }
+          : {}),
       };
     }),
     unfiled: (byPage.get("") ?? []).map(shown),
