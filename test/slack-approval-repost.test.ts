@@ -63,8 +63,13 @@ function fixture() {
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
   const ephemerals: any[] = [];
   const updates: any[] = [];
+  const deletes: any[] = [];
   const client = {
     chat: {
+      delete: async (body: any) => {
+        deletes.push(body);
+        return { ok: true };
+      },
       update: async (body: any) => {
         updates.push(body);
         return { ok: true };
@@ -102,7 +107,7 @@ function fixture() {
       },
     });
   };
-  return { state, submitted, ephemerals, updates, posts, click, rememberStale };
+  return { state, submitted, ephemerals, updates, deletes, posts, click, rememberStale };
 }
 
 test("a click resumes from the stored record, not from whatever the card registry last cached", async () => {
@@ -120,14 +125,15 @@ test("a click resumes from the stored record, not from whatever the card registr
   assert.equal(f.submitted[0].approval.approved, true);
 });
 
-test("a click on a card whose record is already consumed reports expiry instead of submitting a doomed turn", async () => {
+test("a click on a card whose record is already consumed deletes the card and posts nothing", async () => {
   const f = fixture();
   f.state.stored = null;
   f.rememberStale("U1", "please run it");
 
   await f.click("U1");
   assert.equal(f.submitted.length, 0);
-  assert.match(String(f.updates[0]?.text ?? ""), /approval request expired/);
+  assert.equal(f.posts.length + f.ephemerals.length + f.updates.length, 0);
+  assert.deepEqual(f.deletes, [{ channel: "C1", ts: "1.0" }]);
 });
 
 test("a second click while the approved turn is still running says still-working, never expired", async () => {
