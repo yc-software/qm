@@ -8,6 +8,10 @@ import {
   type FileUpload,
 } from "../src/files/file-upload-store.ts";
 import { scopeId } from "../src/types.ts";
+import { createDirectFileUploads } from "../src/files/direct-file-upload.ts";
+import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const url = process.env.DATABASE_URL;
 test(
@@ -150,5 +154,48 @@ test(
     assert.equal(await store.touch(aborted.id, now + 5_000), false);
     assert.deepEqual(await store.active(actorId, now), [{ ...live, lastActivityAt: now + 5_000 }]);
     assert.equal((await store.get(aborted.id))!.lastActivityAt, now);
+  },
+);
+
+test(
+  "publishing an upload atomically completes it; retries stay idempotent after edit and fail cleanly on move or collision",
+  { skip: !url },
+  async () => {
+    const uploads = createPostgresFileUploadStore(url!);
+    const files = createPostgresFileArtifactStore(url!, createMemoryDurableByteStore());
+    const service = createDirectFileUploads({
+      bucket: "b",
+      store: uploads,
+      files,
+      client: { send: async () => ({ ContentLength: 1, ChecksumSHA256: "x", Metadata: {} }) },
+    });
+    const [id, actorId, at] = [randomUUID().replaceAll("-", ""), `upload-test-${randomUUID()}`, Date.now()];
+    const home = scopeId("personal", actorId);
+    const facts = { id, name: "file", mimetype: "text/plain", sizeBytes: 1, createdAt: at };
+    const upload = { ...facts, actorId, scopeId: home, partSize: 1, checksums: ["hash"], uploadId: "u" };
+    await uploads.insert({ ...upload, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
+    const { artifact } = await files.publish({
+      ...facts,
+      ownerScopeId: home,
+      createdBy: actorId,
+      path: `artifacts/${id}/file`,
+      blobKey: `files/uploads/${id}`,
+      sha256: null,
+      direction: "out",
+    });
+    assert.deepEqual([(await uploads.get(id))?.state, await uploads.active(actorId, at)], ["complete", []]);
+    const edited = await files.replaceContent(
+      testTenant,
+      artifact,
+      { kind: "tags", blobKeys: [artifact.blobKey!] },
+      Buffer.from("new"),
+      10,
+      actorId,
+    );
+    assert.equal(edited.status, "ok");
+    assert.equal((await service.complete(id)).blobKey, edited.artifact.blobKey);
+    await files.setOwnerScope(testTenant, id, scopeId("persona", "B1"));
+    await assert.rejects(service.complete(id), (e: unknown) => e instanceof FileUploadError && e.status === 409);
+    assert.deepEqual(await uploads.active(actorId, at), []);
   },
 );

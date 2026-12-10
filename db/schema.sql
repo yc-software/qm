@@ -866,6 +866,35 @@ CREATE FUNCTION public.claim_purged_envelopes(cutoff bigint, lim integer) RETURN
           AND created_at < $1
         RETURNING tenant_id, hash $_$;
 
+CREATE FUNCTION public.claim_reclaimable_file_edit_blobs() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  WITH due AS (
+    SELECT b.tenant_id, b.blob_key
+    FROM (
+      SELECT s.tenant_id FROM public.qm_serving_tenants() AS s(tenant_id) ORDER BY random()
+    ) AS st
+    CROSS JOIN LATERAL (
+      SELECT f.tenant_id, f.blob_key
+      FROM public.file_edit_blobs f
+      WHERE f.tenant_id = st.tenant_id
+        AND f.reclaim_after <= floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+      ORDER BY f.reclaim_after, f.blob_key
+      FOR UPDATE OF f SKIP LOCKED
+      LIMIT 100
+    ) b
+    LIMIT 100
+  )
+  UPDATE public.file_edit_blobs target
+     SET reclaim_after = floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint + 60000,
+         claim_token = gen_random_uuid()
+    FROM due
+   WHERE target.tenant_id = due.tenant_id
+     AND target.blob_key = due.blob_key
+   RETURNING target.tenant_id, target.blob_key || ' ' || target.claim_token::text AS id
+$$;
+
 CREATE FUNCTION public.claim_render_app_storage() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1364,6 +1393,22 @@ CREATE FUNCTION public.claim_webui_model_configs_tenants() RETURNS TABLE(tenant_
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'webui_model_configs'::text FROM webui_model_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.complete_published_file_upload() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE public.file_uploads
+     SET state = 'complete'
+   WHERE tenant_id = NEW.tenant_id
+     AND id = NEW.id
+     AND state = 'completing'
+     AND actor_id = NEW.created_by
+     AND data->>'scopeId' = NEW.owner_scope_id;
+  RETURN NULL;
+END;
+$$;
 
 CREATE FUNCTION public.expire_deliveries(bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -1936,6 +1981,26 @@ CREATE FUNCTION public.qm_tenants_with_slack() RETURNS SETOF uuid
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ BEGIN RETURN QUERY SELECT DISTINCT tenant_id FROM slack_installation WHERE json->>'disabled' IS DISTINCT FROM 'true' AND tenant_id IN (SELECT qm_serving_tenants()); END $$;
+
+CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.blob_key IS NOT NULL
+     AND starts_with(OLD.blob_key, 'files/edits/' || replace(OLD.tenant_id::text, '-', '') || '/')
+     AND (TG_OP = 'DELETE' OR OLD.blob_key IS DISTINCT FROM NEW.blob_key) THEN
+    INSERT INTO public.file_edit_blobs (tenant_id, blob_key, reclaim_after)
+    VALUES (
+      OLD.tenant_id,
+      OLD.blob_key,
+      floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint + 900000
+    )
+    ON CONFLICT (tenant_id, blob_key) DO NOTHING;
+  END IF;
+  RETURN NULL;
+END;
+$$;
 
 CREATE FUNCTION public.session_bot_work(spawn_meta text) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE
@@ -2708,6 +2773,14 @@ CREATE TABLE public.file_artifacts (
     enabled boolean DEFAULT true NOT NULL,
     source text DEFAULT 'live'::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.file_edit_blobs (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    blob_key text NOT NULL,
+    reclaim_after bigint NOT NULL,
+    claim_token uuid,
+    CONSTRAINT file_edit_blobs_key_namespace CHECK ((starts_with(blob_key, (('files/edits/'::text || replace((tenant_id)::text, '-'::text, ''::text)) || '/'::text)) AND (length(blob_key) = 77) AND (ltrim(substr(blob_key, 46), '0123456789abcdef'::text) = ''::text)))
 );
 
 CREATE TABLE public.file_uploads (
@@ -3836,6 +3909,9 @@ ALTER TABLE ONLY public.file_artifact_deletions
 ALTER TABLE ONLY public.file_artifacts
     ADD CONSTRAINT file_artifacts_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.file_edit_blobs
+    ADD CONSTRAINT file_edit_blobs_pkey PRIMARY KEY (tenant_id, blob_key);
+
 ALTER TABLE ONLY public.file_uploads
     ADD CONSTRAINT file_uploads_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4280,11 +4356,15 @@ CREATE INDEX error_events_by_session_ts ON public.error_events USING btree (sess
 
 CREATE INDEX error_events_by_ts ON public.error_events USING btree (ts DESC);
 
+CREATE UNIQUE INDEX file_artifacts_edit_blob_unique ON public.file_artifacts USING btree (tenant_id, blob_key) WHERE starts_with(blob_key, 'files/edits/'::text);
+
 CREATE INDEX file_artifacts_owner_created ON public.file_artifacts USING btree (owner_scope_id, created_at DESC, id DESC);
 
 CREATE INDEX file_artifacts_owner_path ON public.file_artifacts USING btree (owner_scope_id, path);
 
 CREATE INDEX file_artifacts_scope_created ON public.file_artifacts USING btree (created_in_scope, created_at DESC, id DESC) WHERE (enabled = true);
+
+CREATE INDEX file_edit_blobs_reclaim ON public.file_edit_blobs USING btree (tenant_id, reclaim_after, blob_key);
 
 CREATE INDEX file_uploads_actor_state ON public.file_uploads USING btree (actor_id, state);
 
@@ -4530,6 +4610,10 @@ CREATE TRIGGER blobs_immutable BEFORE DELETE OR UPDATE ON public.blobs FOR EACH 
 
 CREATE TRIGGER blobs_no_truncate BEFORE TRUNCATE ON public.blobs FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
+CREATE TRIGGER file_artifacts_complete_upload AFTER INSERT ON public.file_artifacts FOR EACH ROW WHEN ((new.blob_key = ('files/uploads/'::text || new.id))) EXECUTE FUNCTION public.complete_published_file_upload();
+
+CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_key ON public.file_artifacts FOR EACH ROW EXECUTE FUNCTION public.retire_file_edit_blob();
+
 CREATE TRIGGER items_append_only BEFORE UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_direct_delete();
@@ -4765,6 +4849,9 @@ ALTER TABLE ONLY public.file_artifact_deletions
 
 ALTER TABLE ONLY public.file_artifacts
     ADD CONSTRAINT file_artifacts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.file_edit_blobs
+    ADD CONSTRAINT file_edit_blobs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.file_uploads
     ADD CONSTRAINT file_uploads_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5230,6 +5317,8 @@ ALTER TABLE public.file_artifact_deletions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.file_artifacts ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.file_edit_blobs ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.file_uploads ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.fly_deploy_configs ENABLE ROW LEVEL SECURITY;
@@ -5536,6 +5625,8 @@ CREATE POLICY tenant_isolation ON public.file_artifact_deletions USING ((tenant_
 
 CREATE POLICY tenant_isolation ON public.file_artifacts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.file_edit_blobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.file_uploads USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.fly_deploy_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5788,3 +5879,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', 'c5f6557e9a24f58ef9083c2b66b822060e4a377d1fc1d40cd1055911057e402b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-file-edit-blobs', 'b0f25c4c9789bcd5b2e9c5e4d6c91327d4e2d61f87a1008c766df5abf133d78d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');

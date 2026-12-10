@@ -82,6 +82,7 @@ import type { App, AppDeps, ContextSummary, FileListPage, SessionViewer } from "
 import { toFileItem } from "./app-types.ts";
 import { SLACK } from "../surfaces/registry.ts";
 import { personLabel } from "../identity/person-names.ts";
+import type { PersonaRole } from "../personas/persona-schema.ts";
 
 type AppAccess = Pick<PublishedApp, "id" | "ownerScopeId" | "createdBy" | "createdInScope">;
 
@@ -721,6 +722,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     opts?: ListOwnedOptions,
     inScope?: ScopeId,
     capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListPage> {
     const listOptions = { ...opts, ...(inScope ? { createdInScope: inScope } : {}) };
     const listPage = async (
@@ -729,9 +731,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       isOwned: (ownerScopeId: ScopeId) => boolean,
     ): Promise<FileListPage> => {
       const page = await deps.files.listDocuments(scopes, refs, listOptions);
+      const items = page.files.map((f) => toFileItem(f, { withEtag }));
       return {
-        owned: page.files.filter((f) => isOwned(f.ownerScopeId)).map(toFileItem),
-        shared: page.files.filter((f) => !isOwned(f.ownerScopeId)).map(toFileItem),
+        owned: items.filter((f) => isOwned(f.ownerScopeId)),
+        shared: items.filter((f) => !isOwned(f.ownerScopeId)),
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       };
     };
@@ -786,6 +789,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     principalId: string,
     ownScopeBotWork: boolean,
     owner?: ScopeId,
+    canReadScope = principalCanReadScope,
   ): Promise<ScopeId[]> {
     const actor = deps.identity?.classify(principalId);
     if (actor && !deps.identity?.isInternal(actor)) return [];
@@ -798,8 +802,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (
         owner &&
         loadsScopeContext(principalId, owner, ownScopeBotWork) &&
-        (scopes.has(owner) ||
-          (parseScopeId(owner).kind === "persona" && (await principalCanReadScope(principalId, owner))))
+        (scopes.has(owner) || (parseScopeId(owner).kind === "persona" && (await canReadScope(principalId, owner))))
       ) {
         return [owner];
       }
@@ -896,6 +899,25 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   const live = scopeRules(scopeMembershipDeps, (ref) => deps.managedGroups.version(ref));
+
+  function rulesForRequest() {
+    const { personas } = deps;
+    const roles = new Map<string, Promise<PersonaRole | null>>();
+    return scopeRules(
+      {
+        ...scopeMembershipDeps,
+        ...(personas
+          ? {
+              personas: {
+                role: (id: string, persona: string) =>
+                  once(roles, `${id} ${persona}`, () => personas.role(id, persona)),
+              },
+            }
+          : {}),
+      },
+      (ref) => deps.managedGroups.version(ref),
+    );
+  }
   const {
     canReadScope: principalCanReadScope,
     canWriteScope: principalCanWriteScope,
@@ -1414,6 +1436,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     membershipControlsScope,
     authorizesCapabilityScope,
     principalManagesArtifactHome,
+    rulesForRequest,
     artifactAuthor,
     administersScope,
     canManageSkill,
