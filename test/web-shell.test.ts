@@ -114,15 +114,9 @@ test("the app document and signed-in API responses name the live web UI release"
 });
 
 test("a link to one file gets the standalone file page, every other files route the app", async () => {
-  assert.match((await raw("/files/f-1")).body.toString(), /file page/);
-  for (const path of [
-    "/files",
-    "/files/",
-    "/files/f-1/more",
-    "/files?file=f-1",
-    "/files?owner=bot-1",
-    "/files?scope=group:g",
-  ])
+  for (const path of ["/files/f-1", "/files?file=f-1"])
+    assert.match((await raw(path)).body.toString(), /file page/, path);
+  for (const path of ["/files", "/files/", "/files/f-1/more", "/files?owner=bot-1", "/files?scope=group:g"])
     assert.doesNotMatch((await raw(path)).body.toString(), /file page/, path);
 });
 

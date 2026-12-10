@@ -112,9 +112,10 @@ function sharedSessionHtml(template: string, transcript: unknown): string {
   );
 }
 
-function linksOneFile(path: string): boolean {
-  const [, view, id, ...rest] = path.split("/");
-  return view === "files" && Boolean(id) && !rest.length;
+function linksOneFile(url: URL): boolean {
+  const [, view, id, ...rest] = url.pathname.split("/");
+  if (view !== "files" || rest.length) return false;
+  return id === undefined ? url.searchParams.has("file") : id !== "";
 }
 
 function spaCsp(env: NodeJS.ProcessEnv, frameAncestors: string): string {
@@ -243,7 +244,7 @@ export function createWebShell(
       const path = url.pathname;
       if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
-      if (linksOneFile(path)) return document(res, csp, "file.html");
+      if (linksOneFile(url)) return document(res, csp, "file.html");
       const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
       if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
         return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));

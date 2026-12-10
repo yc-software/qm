@@ -25,19 +25,20 @@ async function openFilePage(path: string) {
   return { ...env, requests, document: env.dom.window.document };
 }
 
-test("/files/<id> opens just that file, rendered, and fetches nothing else", async () => {
-  const page = await openFilePage("/files/doc1");
-  try {
-    const shown = () =>
-      page.document.querySelector<HTMLElement & { content?: string }>(".file-viewer qm-markdown")?.content;
-    await settle(() => Boolean(shown()));
-    assert.equal(shown(), "# Housing index");
-    assert.equal(page.document.querySelector(".file-viewer .mv-title strong")?.textContent, "housing index.md");
-    assert.deepEqual(page.requests, ["/api/files/doc1", "/api/files/doc1/content/housing%20index.md"]);
-  } finally {
-    await page.close();
-  }
-});
+for (const path of ["/files/doc1", "/files?file=doc1"])
+  test(`${path} opens just that file, rendered, and fetches nothing else`, async () => {
+    const page = await openFilePage(path);
+    try {
+      const shown = () =>
+        page.document.querySelector<HTMLElement & { content?: string }>(".file-viewer qm-markdown")?.content;
+      await settle(() => Boolean(shown()));
+      assert.equal(shown(), "# Housing index");
+      assert.equal(page.document.querySelector(".file-viewer .mv-title strong")?.textContent, "housing index.md");
+      assert.deepEqual(page.requests, ["/api/files/doc1", "/api/files/doc1/content/housing%20index.md"]);
+    } finally {
+      await page.close();
+    }
+  });
 
 test("a file that doesn't exist says so, with a way into the app", async () => {
   const page = await openFilePage("/files/gone");
