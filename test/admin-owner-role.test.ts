@@ -93,6 +93,12 @@ test("an owner can roll out a feature to a team's current members", async () => 
       assert.equal(await s.built.featureFlags.enabled("external_app_sharing", "team:pilot"), true);
       assert.equal(await s.built.featureFlags.enabled("external_app_sharing", personalScope("rollout-member")), false);
     });
+    const member = personalScope("rollout-member");
+    const other = personalScope("nonmember");
+    assert.deepEqual(
+      await withTenant(tenant.id, () => s.built.featureFlags.enabledScopes("inbox_loops", [member, other, member])),
+      new Set([member]),
+    );
     assert.equal(await eligible("rollout-member"), true);
     assert.equal(await eligible("nonmember"), false);
     assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);

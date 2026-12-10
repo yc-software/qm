@@ -34,7 +34,7 @@ async function world() {
   });
   const fires: string[] = [];
   const deps = {
-    enabledFor: async () => true,
+    eligibleOwners: async (owners: readonly string[]) => new Set(owners),
     sources,
     deliveries,
     loops,
@@ -208,12 +208,19 @@ test("Gmail routes verified mailbox notifications over HTTP and retains cursor a
   const w = await world();
   let cursor: GmailCursor = { email: "alice@example.com", historyId: "10", expiresAt: Date.now() + 100_000 };
   let changes = 0;
+  const checks: string[][] = [];
+  let eligible = true;
+  let revokeOnWatch = false;
   const ingress = createLoopIngress({
     ...w.deps,
+    eligibleOwners: async (owners) => (checks.push([...owners].sort()), new Set(eligible ? owners : [])),
     gmailConfig,
     verifyGoogle: async (auth) => auth === "Bearer trusted",
     gmailClient: {
-      watch: async () => cursor,
+      watch: async () => {
+        if (revokeOnWatch) eligible = false;
+        return cursor;
+      },
       changes: async () => (++changes, "20"),
     },
   });
@@ -224,6 +231,14 @@ test("Gmail routes verified mailbox notifications over HTTP and retains cursor a
   t.after(() => new Promise<void>((r) => server.close(() => r())));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const source = await ingress.create(w.loop, { kind: "gmail" });
+  const secondId = "second-gmail-source";
+  await w.sources.put(secondId, { ...source, id: secondId, loopId: "second-loop" });
+  await w.sources.put("third-gmail-source", {
+    ...source,
+    id: "third-gmail-source",
+    owner: "bravo",
+    loopId: "third-loop",
+  });
   const post = (emailAddress: string, historyId: string, authorization = "Bearer trusted") =>
     fetch(`${base}/v1/loop-ingress/gmail`, {
       method: "POST",
@@ -235,7 +250,13 @@ test("Gmail routes verified mailbox notifications over HTTP and retains cursor a
   assert.equal((await post("alice@example.com", "20", "")).status, 401);
   assert.equal((await post("other@example.com", "20")).status, 202);
   assert.equal((await w.deliveries.all()).length, 0);
+  checks.length = 0;
   assert.equal((await post("alice@example.com", "20")).status, 202);
+  assert.deepEqual(checks, [["alice", "bravo"]]);
+  assert.deepEqual(
+    new Set((await w.deliveries.all()).map((d) => d.ingressId)),
+    new Set([source.id, secondId, "third-gmail-source"]),
+  );
   await w.sources.merge(source.id, { nextWorkAt: 0 });
   await ingress.process(source.id);
   assert.equal(changes, 1);
@@ -245,9 +266,19 @@ test("Gmail routes verified mailbox notifications over HTTP and retains cursor a
   await ingress.process(source.id);
   assert.equal(changes, 1);
   cursor = { ...cursor, historyId: "30" };
-  await w.sources.merge(source.id, { nextWatchAt: 0 });
+  await w.sources.merge(source.id, { nextWatchAt: 0, nextWorkAt: 0 });
+  checks.length = 0;
+  revokeOnWatch = true;
   await ingress.maintain();
+  assert.deepEqual(checks[0], ["alice", "bravo"]);
+  assert.equal(changes, 1);
   assert.equal((await w.sources.get(source.id))?.gmail?.historyId, "20");
+  const beforeRevoke = (await w.deliveries.all()).length;
+  checks.length = 0;
+  assert.equal((await post("alice@example.com", "40")).status, 202);
+  assert.deepEqual(checks, [["alice", "bravo"]]);
+  assert.equal((await w.deliveries.all()).length, beforeRevoke);
+  eligible = true;
   const webhook = await ingress.create(w.loop, { kind: "webhook" });
   const { headers, rawBody: body } = request("webhook", webhook.secret!, { title: "Via HTTP" });
   assert.equal((await fetch(`${base}/v1/loop-ingress/${webhook.id}`, { method: "POST", headers, body })).status, 202);
@@ -454,7 +485,7 @@ test("revoking rollout blocks new deliveries and processing already queued work"
   const source = await w.ingress.create(w.loop, { kind: "webhook" });
   const req = request("webhook", source.secret!, { title: "queued" });
   await w.ingress.receive(source.id, req);
-  const denied = createLoopIngress({ ...w.deps, enabledFor: async () => false });
+  const denied = createLoopIngress({ ...w.deps, eligibleOwners: async () => new Set() });
   assert.equal((await denied.receive(source.id, req)).status, 404);
   await denied.process(source.id);
   await denied.maintain();
@@ -517,7 +548,7 @@ test("conversation changes reopen a known item once the source moves, ignore sta
 
 test("conversation events are not queued for owners outside the rollout", async () => {
   const w = await world();
-  const ingress = createLoopIngress({ ...w.deps, enabledFor: async () => false });
+  const ingress = createLoopIngress({ ...w.deps, eligibleOwners: async () => new Set() });
   assert.equal(
     await ingress.enqueueConversation(w.loop, [
       { loopId: w.loop.id, dedupeKey: "k", sourceAt: 1, merge: true, sourcePayload: {} },

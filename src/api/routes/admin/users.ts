@@ -43,9 +43,9 @@ export async function listUsers(ctx: ApiCtx): Promise<void> {
   audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
   const view = url.searchParams.get("view");
   if (view === "team-picker") {
-    const teams = (await deps.teams?.list(tenantOf(ctx))) ?? [];
+    const teams = (await deps.teams?.namesByIds(tenantOf(ctx))) ?? [];
     return sendJson(res, 200, {
-      teams: teams.map(({ id, name }) => ({ scopeId: makeScopeId("team", id), label: name })),
+      teams: [...teams].map(([id, name]) => ({ scopeId: makeScopeId("team", id), label: name })),
     });
   }
   if (view === "picker") {

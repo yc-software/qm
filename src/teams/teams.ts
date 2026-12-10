@@ -40,8 +40,13 @@ export interface TeamStore {
   forTurn(tenant: Tenant, scope: ScopeId, principalIds: readonly string[]): Promise<TurnTeam[]>;
   isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean>;
   memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>>;
+  membershipsForPrincipals(
+    tenant: Tenant,
+    principalIds: readonly string[],
+    teamIds: readonly string[],
+  ): Promise<Map<string, Set<string>>>;
   memberPrincipalIds(tenant: Tenant, teamIds: readonly string[]): Promise<string[]>;
-  namesByIds(tenant: Tenant, teamIds: readonly string[]): Promise<Map<string, string>>;
+  namesByIds(tenant: Tenant, teamIds?: readonly string[]): Promise<Map<string, string>>;
   apply(tenant: Tenant, change: TeamChange, actorId: string): Promise<void>;
 }
 
@@ -55,15 +60,32 @@ export function createPostgresTeamStore(
 ): TeamStore {
   const pg = createPgPool(connectionString);
   const enabled = () => flags.enabled("team_scopes", orgScope);
-  async function memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>> {
-    if (!teamIds.length || !(await enabled())) return new Set();
+  async function membershipsForPrincipals(tenant: Tenant, principalIds: readonly string[], teamIds: readonly string[]) {
+    if (!principalIds.length || !teamIds.length || !(await enabled())) return new Map<string, Set<string>>();
+    const principalsByKey = new Map<string, Set<string>>();
+    for (const principal of principalIds)
+      for (const key of keysOf(principal)) {
+        const principals = principalsByKey.get(key) ?? new Set<string>();
+        principals.add(principal);
+        principalsByKey.set(key, principals);
+      }
     const rows = await pg
       .forTenant(tenant)
       .q(
-        "SELECT DISTINCT team_id FROM team_members WHERE tenant_id = $1 AND team_id = ANY($2) AND principal_id = ANY($3)",
-        [tenant.id, [...new Set(teamIds)], keysOf(principalId)],
+        "SELECT principal_id, team_id FROM team_members WHERE tenant_id = $1 AND team_id = ANY($2) AND principal_id = ANY($3)",
+        [tenant.id, [...new Set(teamIds)], [...principalsByKey.keys()]],
       );
-    return new Set(rows.map((r) => r.team_id as string));
+    const memberships = new Map<string, Set<string>>();
+    for (const row of rows)
+      for (const principal of principalsByKey.get(row.principal_id as string) ?? []) {
+        const ids = memberships.get(principal) ?? new Set<string>();
+        ids.add(row.team_id as string);
+        memberships.set(principal, ids);
+      }
+    return memberships;
+  }
+  async function memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]) {
+    return (await membershipsForPrincipals(tenant, [principalId], teamIds)).get(principalId) ?? new Set<string>();
   }
 
   return {
@@ -109,6 +131,7 @@ export function createPostgresTeamStore(
       return (await memberTeams(tenant, principalId, [teamId])).has(teamId);
     },
     memberTeams,
+    membershipsForPrincipals,
     async memberPrincipalIds(tenant, teamIds) {
       if (!teamIds.length || !(await enabled())) return [];
       const rows = await pg
@@ -120,13 +143,14 @@ export function createPostgresTeamStore(
       return rows.map((r) => r.principal_id as string);
     },
     async namesByIds(tenant, teamIds) {
-      if (!teamIds.length || !(await enabled())) return new Map();
-      const rows = await pg
-        .forTenant(tenant)
-        .q("SELECT team_id, name FROM teams WHERE tenant_id = $1 AND team_id = ANY($2)", [
-          tenant.id,
-          [...new Set(teamIds)],
-        ]);
+      if (teamIds?.length === 0 || !(await enabled())) return new Map();
+      const db = pg.forTenant(tenant);
+      const rows = teamIds
+        ? await db.q("SELECT team_id, name FROM teams WHERE tenant_id = $1 AND team_id = ANY($2)", [
+            tenant.id,
+            [...new Set(teamIds)],
+          ])
+        : await db.q("SELECT team_id, name FROM teams WHERE tenant_id = $1 ORDER BY name, team_id", [tenant.id]);
       return new Map(rows.map((r) => [r.team_id as string, r.name as string]));
     },
     async apply(tenant, c, actorId) {

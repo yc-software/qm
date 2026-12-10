@@ -30,7 +30,7 @@ test(
       const items = createLoopItemLedger(testMap(), undefined, { lock, accepts: async () => true });
       let worked = false;
       const ingress = createLoopIngress({
-        enabledFor: async () => true,
+        eligibleOwners: async (owners) => new Set(owners),
         sources: testMap<LoopIngress>(),
         deliveries: testMap<IngressDelivery>(),
         loops,
