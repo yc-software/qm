@@ -201,10 +201,10 @@ for (const surface of ["web", "slack"]) {
       if (surface === "web") {
         assert.match(prompt, /Use Markdown/);
         assert.match(prompt, /\[label\]\(url\)/);
-        assert.doesNotMatch(prompt, /Slack-style links/);
+        assert.doesNotMatch(prompt, /with Markdown links/);
       } else {
-        assert.match(prompt, /Use Markdown text; Slack-style links are also supported/);
-        assert.match(prompt, /<https:\/\/example.com\|label>/);
+        assert.match(prompt, /Use Markdown text, with Markdown links/);
+        assert.doesNotMatch(prompt, /<https:\/\/example.com\|label>/);
       }
       assert.equal(countOccurrences(prompt, "Use Markdown"), 1);
       const stablePrompt = prompt.split("\n\n<environment>")[0]!.trim();
