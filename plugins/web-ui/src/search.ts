@@ -9,6 +9,8 @@ import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
+import { mainConversation } from "./conversations";
+import { focusedPaneConversation } from "./split";
 import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
 import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
@@ -20,6 +22,10 @@ import { matchText } from "./search-match";
 import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
 import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
+import { botAvatarTpl } from "./bot-presence";
+import type { PersonaView } from "./bot-types";
+import { viewPersona } from "./personas";
+import { personasState } from "./shell-state";
 
 interface ChatSearchHit {
   sessionId: string;
@@ -51,6 +57,7 @@ type Row =
   | { kind: "chat"; key: string; chat: ChatEntry }
   | { kind: "hit"; key: string; chat: ChatEntry; hit: ChatSearchHit }
   | { kind: "more"; key: string; chat: ChatEntry; count: number }
+  | { kind: "bot"; key: string; bot: PersonaView; ranges: Range[] }
   | { kind: "resource"; key: string; hit: ResourceHit }
   | { kind: "ask"; key: string };
 
@@ -78,6 +85,7 @@ const searchState = {
 };
 
 let host: HTMLDivElement | null = null;
+let opener: Element | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let inflight: AbortController | null = null;
@@ -110,6 +118,7 @@ function clearResults(): void {
 
 export function openChatSearch(): void {
   if (searchState.open) return;
+  opener = document.activeElement;
   searchState.open = true;
   searchState.query = "";
   searchState.previewKey = "";
@@ -131,6 +140,8 @@ function closeChatSearch(): void {
   inflight = null;
   stopPeekLoad();
   draw();
+  if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+  opener = null;
 }
 
 function ensureHost(): HTMLDivElement {
@@ -229,6 +240,19 @@ function chatEntries(): ChatEntry[] {
   return chats.sort((a, b) => Number(a.archived) - Number(b.archived));
 }
 
+function botRows(): Row[] {
+  const q = searchState.query.trim();
+  if (!q) return [];
+  return personasState.list
+    .flatMap((bot) => {
+      const match = matchText(bot.name, q);
+      return match ? [{ bot, match }] : [];
+    })
+    .sort((a, b) => b.match.score - a.match.score)
+    .slice(0, RESOURCES_PER_GROUP)
+    .map(({ bot, match }): Row => ({ kind: "bot", key: `bot:${bot.id}`, bot, ranges: match.ranges }));
+}
+
 function buildRows(): Row[] {
   const chats = chatEntries().flatMap((chat): Row[] => {
     const shown = searchState.unfolded.has(chat.id) ? chat.hits : chat.hits.slice(0, HITS_PER_CHAT);
@@ -241,7 +265,7 @@ function buildRows(): Row[] {
   });
   const resources = resourceHits().map((hit): Row => ({ kind: "resource", key: `resource:${hit.href}`, hit }));
   const ask: Row[] = searchState.query.trim() ? [{ kind: "ask", key: "ask" }] : [];
-  return [...chats, ...resources, ...ask];
+  return [...botRows(), ...chats, ...resources, ...ask];
 }
 
 function selIndex(): number {
@@ -388,6 +412,10 @@ function activate(row: Row): void {
     closeChatSearch();
     return location.assign(row.hit.href);
   }
+  if (row.kind === "bot") {
+    closeChatSearch();
+    return viewPersona(row.bot.id);
+  }
   const id = row.chat.id;
   const previewed = takePeekedPage(id);
   closeChatSearch();
@@ -397,7 +425,7 @@ function activate(row: Row): void {
     () => fetchSessionRow({ id }).catch(swallowAs("web-ui: open search hit", null)),
     "push",
     previewed,
-  );
+  ).then(() => (focusedPaneConversation() ?? mainConversation()).composer.focusComposerEnd());
 }
 
 function askQm(): void {
@@ -479,6 +507,16 @@ function rowTpl(row: Row, i: number): TemplateResult {
       html`<span class="chat-search-who"></span>${row.count} more ${row.count === 1 ? "match" : "matches"} in this chat
         ${icon(ChevronDown, 12)}`,
     );
+  if (row.kind === "bot") {
+    const { bot } = row;
+    return rowButton(
+      i,
+      "resource",
+      html`<span class="row-lead">${botAvatarTpl(bot, 18)}</span>
+        <span class="chat-search-title" dir="auto">${markRanges(bot.name, row.ranges)}</span>
+        <span class="chat-search-desc" dir="auto">${bot.description}</span>`,
+    );
+  }
   if (row.kind === "resource") {
     const { hit } = row;
     return rowButton(
@@ -505,7 +543,8 @@ function listTpl(): TemplateResult {
   let group = "";
   rows.forEach((row, i) => {
     if (row.kind === "ask") return;
-    const next = row.kind === "resource" ? row.hit.group : chatsLabel;
+    let next = row.kind === "bot" ? "Bots" : chatsLabel;
+    if (row.kind === "resource") next = row.hit.group;
     if (next !== group) parts.push(html`<div class="chat-search-group">${next}</div>`);
     group = next;
     parts.push(rowTpl(row, i));
@@ -541,6 +580,10 @@ function previewTpl(): TemplateResult | typeof nothing {
         Starts a new chat where ${brandName()} looks for the matching chat, skill, cron or app and links it.
       </div>`;
   if (row.kind === "more") return nothing;
+  if (row.kind === "bot")
+    return html`<div class="peek-title" dir="auto">${row.bot.name}</div>
+      <div class="peek-meta">Bot</div>
+      <div class="peek-lines"><div class="peek-text" dir="auto">${row.bot.description}</div></div>`;
   if (row.kind === "resource")
     return html`<div class="peek-title">${row.hit.title}</div>
       <div class="peek-meta">${row.hit.group}</div>

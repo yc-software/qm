@@ -379,12 +379,13 @@ test("the list's buttons still work after the chat they opened is archived from 
   assert.equal(button(main, "Chat", "Bo").disabled, false);
 });
 
-test("opening a bot leaves the list at once, before its details arrive", async () => {
+test("opening a bot leaves the list at once, before its details arrive, and lands in its message box", async () => {
   const { main } = await mountPage();
   openBot(main, "Ada");
   assert.equal(main.querySelector('[role="status"]')?.textContent, "Loading…");
   await settle();
   assert.equal(main.querySelector(".bot-head-name")?.textContent?.trim(), "Ada");
+  assert.equal(document.activeElement, main.querySelector(".embedded-composer textarea"));
 });
 
 test("Fork hands off to QM in a new chat instead of copying on the page", async () => {

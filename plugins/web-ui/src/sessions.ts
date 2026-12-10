@@ -2222,6 +2222,7 @@ export async function openSessionInto(
   }
   if (s.id === conv.state.sessionId && !transcriptPrefetch) {
     conv.catchUp();
+    conv.composer.focusComposerEnd();
     return true;
   }
   const meeting = s.meetingId && (await meetingsReady()) ? meetingOf(s) : null;

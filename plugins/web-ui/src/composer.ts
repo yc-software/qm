@@ -289,6 +289,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (agent) ctx.chat.drawActiveChat(agent);
     },
     () => closeMenus(),
+    () => focusComposerEnd(),
   );
 
   function canPickBot(): boolean {

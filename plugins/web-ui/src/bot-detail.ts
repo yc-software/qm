@@ -22,6 +22,7 @@ import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
 import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
+import { focusPaneComposer } from "./pane-focus";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
@@ -121,7 +122,7 @@ export interface PersonaDetailDeps {
 export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: boolean, deps: PersonaDetailDeps): void {
   const { host } = deps;
   if (!host) return;
-  const fresh = !host.hasChildNodes();
+  const fresh = !host.querySelector(".bot-detail");
   deps.syncUrl(persona.id, push);
   deps.clearActionError();
   resetContextModel();
@@ -253,6 +254,5 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     },
     () => persona.crons ?? [],
   );
-  const input = host.querySelector<HTMLTextAreaElement>(".bot-compose .composer-input");
-  if (fresh && input && !isTouch()) input.focus({ preventScroll: true });
+  if (fresh && !isTouch()) focusPaneComposer(host);
 }
