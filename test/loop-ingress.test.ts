@@ -569,28 +569,23 @@ test("Gmail sent mail bumps the known thread instead of creating a card", async 
 
 test("an inbox loop's unchanged queued backlog fires once, not on every ingress pass", async () => {
   const w = await world();
-  const inbox = (await w.loops.update(w.loop.id, { surface: "inbox:slack", sources: ["slack"] } as never))!;
-  const fires: string[] = [];
-  const ingress = createLoopIngress({
-    ...w.deps,
-    fire: { fire: async (loopId: string) => (fires.push(loopId), { status: "ok" as const }) },
+  const { loop: inbox } = await w.loops.create({
+    ...{ owner: "alice", createdBy: "alice", ownerScopeId: personalScope("alice"), name: "Slack", playbook: "-" },
+    ...{ successCondition: "-", surface: "inbox:slack", sources: ["slack"] },
   });
-  const entry = (key: string) => ({
-    loopId: inbox.id,
-    dedupeKey: key,
-    source: "slack",
-    sourceAt: 1,
-    sourcePayload: { title: key },
-  });
+  let fires = 0;
+  const ingress = createLoopIngress({ ...w.deps, fire: { fire: async () => (fires++, { status: "ok" as const }) } });
+  const entry = (dedupeKey: string) => ({ loopId: inbox.id, dedupeKey, source: "slack", sourcePayload: {} });
   await ingress.enqueueConversation(inbox, [entry("D1")]);
+  for (let i = 0; i < 200 && !fires; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   const [source] = (await w.sources.all()).filter((s) => s.kind === "conversation");
-  for (let i = 0; i < 3; i++) {
+  await w.lock.withLock(`loop-ingress:${source!.id}`, async () => {});
+  const counts: number[] = [];
+  for (const key of ["", "D2", ""]) {
+    if (key) await w.items.ingest([entry(key)]);
     await w.sources.merge(source!.id, { nextWorkAt: 0 });
     await ingress.maintain();
+    counts.push(fires);
   }
-  assert.equal(fires.length, 1);
-  await w.items.ingest([entry("D2")]);
-  await w.sources.merge(source!.id, { nextWorkAt: 0 });
-  await ingress.maintain();
-  assert.equal(fires.length, 2);
+  assert.deepEqual(counts, [1, 2, 2]);
 });
