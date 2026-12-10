@@ -55,7 +55,10 @@ class NetworkError extends TypeError {
   }
 }
 
-export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export async function webFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit & { redirectOnUnauthorized?: boolean },
+): Promise<Response> {
   const startMs = Date.now();
   const request = input instanceof Request ? input : null;
   const url = request?.url ?? String(input);
@@ -69,7 +72,7 @@ export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   }
   reportRequestTiming(url, method, startMs, response.status);
   servedRelease = response.headers.get("x-qm-release") ?? servedRelease;
-  if (response.status !== 401) return response;
+  if (response.status !== 401 || init?.redirectOnUnauthorized === false) return response;
   stopBrowserErrors();
   stopAnalytics();
   let body: unknown;

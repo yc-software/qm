@@ -26,6 +26,57 @@ export interface FileArtifact {
   enabled: boolean;
 }
 
+export const fileEtag = (file: Pick<FileArtifact, "blobKey">): string => `"${file.blobKey}"`;
+
+type EditPrecondition = { kind: "any" } | { kind: "tags"; blobKeys: readonly string[] };
+
+type ParsedIfMatch =
+  EditPrecondition | { kind: "missing" } | { kind: "empty" } | { kind: "weak_only" } | { kind: "invalid" };
+
+type ReplaceContentResult<R extends string = never> =
+  | { status: "ok"; artifact: FileArtifact }
+  | { status: "stale" }
+  | { status: "expired" }
+  | { status: "aborted"; reason: R };
+
+export function parseIfMatch(header: string | undefined): ParsedIfMatch {
+  if (header === undefined) return { kind: "missing" };
+  const trimmed = header.trim();
+  if (trimmed === "*") return { kind: "any" };
+  const items: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i]!;
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === "," && !inQuotes) {
+      items.push(header.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return { kind: "invalid" };
+  items.push(header.slice(start).trim());
+  const nonEmpty = items.filter((item) => item.length > 0);
+  if (nonEmpty.length === 0) return { kind: "empty" };
+  const blobKeys: string[] = [];
+  let sawWeak = false;
+  for (const item of nonEmpty) {
+    if (item.startsWith('W/"') && item.endsWith('"') && item.length >= 4 && !item.slice(3, -1).includes('"')) {
+      sawWeak = true;
+    } else if (item.startsWith('"') && item.endsWith('"') && item.length >= 2 && !item.slice(1, -1).includes('"')) {
+      blobKeys.push(item.slice(1, -1));
+    } else {
+      return { kind: "invalid" };
+    }
+  }
+  if (blobKeys.length === 0 && sawWeak) return { kind: "weak_only" };
+  return { kind: "tags", blobKeys };
+}
+
+export function matchesEditPrecondition(blobKey: string, precondition: EditPrecondition): boolean {
+  return precondition.kind === "any" || precondition.blobKeys.includes(blobKey);
+}
+
 export interface PutFileInput {
   id: string;
   ownerScopeId: ScopeId;
@@ -99,7 +150,34 @@ export interface FileArtifactStore {
 
   setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
 
+  replaceContent<R extends string = never>(
+    tenant: Tenant,
+    held: FileArtifact,
+    precondition: EditPrecondition,
+    data: ByteSource,
+    maxBytes: number,
+    editedBy: string,
+    impersonatedBy?: string,
+    beforeCommit?: () => Promise<R | null>,
+  ): Promise<ReplaceContentResult<R>>;
+
+  reclaimBlobs?(): Promise<number>;
+
   delete(id: string): Promise<void>;
+}
+
+export async function openAuthorizedArtifact(
+  files: Pick<FileArtifactStore, "open" | "openArtifact">,
+  artifact: FileArtifact,
+  range?: ByteRange,
+): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null> {
+  const opened = files.openArtifact ? await files.openArtifact(artifact, range) : await files.open(artifact.id, range);
+  if (!opened) return null;
+  if (opened.artifact.ownerScopeId !== artifact.ownerScopeId || opened.artifact.blobKey !== artifact.blobKey) {
+    opened.stream.destroy();
+    return null;
+  }
+  return opened;
 }
 
 export function fileArtifactId(seed: string, direction: FileDirection, batchIndex: number): string {

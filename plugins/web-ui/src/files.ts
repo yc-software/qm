@@ -33,7 +33,7 @@ import {
   uploadTile,
   watchFilePeeks,
 } from "./file-tile";
-import { droppedFiles, uploadFile, type FileUpload } from "./file-upload";
+import { droppedFiles, saveFileText, uploadFile, type FileUpload } from "./file-upload";
 import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
@@ -320,13 +320,23 @@ function fileNote(f: FileRow): string {
 }
 
 function previewOf(f: FileRow): PreviewFile {
-  return {
-    name: f.name,
-    href: fileContentUrl(f.id, f.name),
-    mimetype: f.mimetype,
-    size: f.sizeBytes,
-    detail: `${formatBytes(f.sizeBytes)} · ${fileNote(f)}`,
+  const facts = (row: FileRow) => ({ size: row.sizeBytes, detail: `${formatBytes(row.sizeBytes)} · ${fileNote(row)}` });
+  const preview: PreviewFile = { name: f.name, href: fileContentUrl(f.id, f.name), mimetype: f.mimetype, ...facts(f) };
+  preview.save = async (text, etag) => {
+    const saved = await saveFileText(f.id, text, etag);
+    if (saved.file) {
+      const row = { ...saved.file, source: f.source };
+      Object.assign(preview, facts(row));
+      try {
+        mergeRows([row]);
+        drawFiles();
+      } catch (err) {
+        reportHandledError("web:file_list_refresh", err);
+      }
+    }
+    return saved.etag;
   };
+  return preview;
 }
 
 function returnToTile(id: string | null): void {

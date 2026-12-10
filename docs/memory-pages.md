@@ -22,11 +22,12 @@ pages in the Memory view and in turns, and the pages view replaces the flat list
 - `memory_facts.page_id`: the page a fact is filed on, or NULL.
 
 A page asked for by name is stored at once, empty, and stays until it is deleted. A page
-made to hold facts is stored when the first fact is filed on it. A page that loses its last
-fact, by any route, is marked deleted in the same transaction, and Organize makes no page it
-files nothing on. Removing a page marks the page and the facts on it deleted. A deleted page
-is never brought back: undo makes a new page with the same title, kind and summary and files
-the facts on it.
+made to hold facts is stored when the first fact is filed on it, and Organize makes no page it
+files nothing on. A page whose facts are all moved or removed stays, empty and without a
+summary, unless one of the facts that left it was hidden from some reader of the notebook:
+then it is deleted with its last fact, in the same transaction (see Disclosure). Removing a
+page marks the page and the facts on it deleted. A deleted page is never brought back: undo
+makes a new page with the same title, kind and summary and files the facts on it.
 
 ## Changes
 
@@ -86,7 +87,16 @@ facts the reader may only partly see is listed without its summary. That reader 
 it and change the facts they see; they cannot set its summary, the undo list they are handed
 carries none, and deleting the page removes only the facts they see. A page none of whose
 facts they may see is not listed and cannot be named in a change; a page with no facts at all
-is listed to everyone who can read the notebook. Its title is still taken:
+is listed to everyone who can read the notebook.
+
+Facts leaving a page never make its title visible to a reader who could not see it just
+before. A page's title is access-controlled like its facts, and an empty page is listed to
+every reader, so an emptied page is kept only when every fact that left it in that change was
+one every reader of the notebook can read: a fact whose only source is the notebook itself.
+Then the title was already visible to all of them. If any fact that left was learned somewhere
+else (a channel, another conversation), some reader may not have seen the page, so the page
+is deleted with its last fact, whichever route removed it: a typed request, Forget, the flat
+list, the memory tool or a tidy. Its title is still taken:
 titles are unique in a scope, so a new page with that title is refused as already existing.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see
