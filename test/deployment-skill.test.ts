@@ -114,9 +114,9 @@ test("connector onboarding is governed by the live admin-configured list", () =>
     assert.match(skill, /never switch credentials to evade a denial/i);
     assert.doesNotMatch(skill, /If it says none are enabled, skip|offer none when that list is/);
   }
-  assert.match(connectApps, /^description: Link a user's Slack account or add QM to the company Slack/m);
+  assert.match(connectApps, /^description: Link a user's Slack account or add you to the company Slack/m);
   assert.match(connectApps, /call the `card` tool with kind `link_slack` and reply with one short line/);
-  assert.match(connectApps, /add or install QM in their Slack, call `card` with kind `add_to_slack`/);
+  assert.match(connectApps, /add or install you in their Slack, call `card` with kind `add_to_slack`/);
   assert.match(connectApps, /Show one Slack card per reply/);
   assert.doesNotMatch(connectApps, /::[a-z-]+\{/);
   assert.match(onboarding, /complete allowlist|same allowlist/);

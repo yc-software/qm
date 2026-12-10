@@ -1,11 +1,11 @@
 ---
 name: composio
-description: Show the app connection picker or setup widget when users ask to connect apps, reopen setup, or need an app that isn't connected yet. Use QM’s authenticated backend for app discovery, consent, and execution without exposing project keys.
+description: Show the app connection picker or setup widget when users ask to connect apps, reopen setup, or need an app that isn't connected yet. Use core's authenticated backend for app discovery, consent, and execution without exposing project keys.
 ---
 
 # Composio
 
-Use this skill for app discovery, consent, and execution through QM's authenticated backend. Check availability with `GET /v1/composio/toolkits`; an absent sandbox API key is expected. Never ask regular users to provision a Composio project key.
+Use this skill for app discovery, consent, and execution through core's authenticated backend. Check availability with `GET /v1/composio/toolkits`; an absent sandbox API key is expected. Never ask regular users to provision a Composio project key.
 
 ## Apps with their own skill
 
@@ -31,13 +31,13 @@ Those skills call `POST /v1/composio/proxy`, which forwards one raw request to t
 
 ## Show setup in web chat
 
-When the user asks to connect apps, browse integrations, or show setup again in web chat, call the `card` tool with kind `apps`; the searchable app picker appears with your reply. For the separate Add to Slack action, call `card` with kind `add_to_slack`; call both when the user asks for full setup. The Slack action is for administrators; other users should ask their administrator to install QM. `card` checks the real state first; when it returns an error, no card is shown, so act on the error instead of promising one. Do not repeat the welcome or celebration. Showing a card does not authorize any service; the user chooses an app and completes provider consent. Do not claim accounts are connected without verified status. Outside web chat, use ordinary authorization links; the `card` tool exists only in web chat.
+When the user asks to connect apps, browse integrations, or show setup again in web chat, call the `card` tool with kind `apps`; the searchable app picker appears with your reply. For the separate Add to Slack action, call `card` with kind `add_to_slack`; call both when the user asks for full setup. The Slack action is for administrators; other users should ask their administrator to install you. `card` checks the real state first; when it returns an error, no card is shown, so act on the error instead of promising one. Do not repeat the welcome or celebration. Showing a card does not authorize any service; the user chooses an app and completes provider consent. Do not claim accounts are connected without verified status. Outside web chat, use ordinary authorization links; the `card` tool exists only in web chat.
 
 ## When a task needs an app that isn't connected
 
 Check `connections` before work that depends on an app. If the app is in the catalog but not connected, ask for it in your first reply: do any part that doesn't need the app, show the connect option, and stop. Don't finish a long partial answer first.
 
-- Slack uses its dedicated connection flow even though `toolkits` lists it. In web chat, call `card` with kind `link_slack` for personal Slack access or its connection status, and kind `add_to_slack` for the separate administrator step of installing the workspace bot, which must be completed first. Outside web chat, direct the user to QM web Settings (`/?view=settings`) and **Link your Slack account**, signed into their existing web account. Never use the `apps` card or a generic Slack authorization link for Slack. Linking from the `link_slack` card resumes the task the same way as an app card (next point). The `add_to_slack` card continues the conversation on its own once the install is verified.
+- Slack uses its dedicated connection flow even though `toolkits` lists it. In web chat, call `card` with kind `link_slack` for personal Slack access or its connection status, and kind `add_to_slack` for the separate administrator step of installing the workspace bot, which must be completed first. Outside web chat, direct the user to web app Settings (`/?view=settings`) and **Link your Slack account**, signed into their existing web account. Never use the `apps` card or a generic Slack authorization link for Slack. Linking from the `link_slack` card resumes the task the same way as an app card (next point). The `add_to_slack` card continues the conversation on its own once the install is verified.
 - For other apps in web chat, call `card` with kind `apps` and `toolkit` set to the exact `id` from `toolkits` (for example `notion`). It shows a single connect button for that app. After consent the user returns to this conversation and the account is verified. In their own conversation, if they had no working account for that app when they started, a wake tells you they connected it so you can continue the task. In a shared conversation, or when they re-authorize an app that was still connected, you are sent nothing, so continue when they next write.
 - For other apps outside web chat, mint a link with `authorize` (step 3 below) and say you'll pick the task back up when they reply.
 - If the app isn't in the catalog, say so in one sentence and don't show the picker. Look for the provider's official API or MCP server yourself. If it uses API keys, send a secure keychain drop link instead of asking for the key in chat.
@@ -57,7 +57,7 @@ Each account in `connections` lists `missingScopes`: permissions the app's confi
 
 ## Backend API
 
-Use the authenticated QM API from the computer through `execute` with an explicit `sandbox_id`. The Composio project key stays in QM's backend. Do not request it from the keychain, install the Composio SDK, use old SDK scripts, or call Composio directly. Existing execute approval and command policies still apply.
+Use the authenticated core API from the computer through `execute` with an explicit `sandbox_id`. The Composio project key stays in core's backend. Do not request it from the keychain, install the Composio SDK, use old SDK scripts, or call Composio directly. Existing execute approval and command policies still apply.
 
 ```js
 const base = process.env.AGENT_API_URL;
@@ -74,7 +74,7 @@ async function apps(path, body) {
 }
 ```
 
-1. Discover apps with `apps("toolkits")` and connected accounts with `apps("connections")`. Follow `nextCursor` using the `cursor` query parameter until exhausted. QM derives the account owner from the authenticated run; never supply another user ID.
+1. Discover apps with `apps("toolkits")` and connected accounts with `apps("connections")`. Follow `nextCursor` using the `cursor` query parameter until exhausted. Core derives the account owner from the authenticated run; never supply another user ID.
 2. Discover tools with `apps("tools?" + new URLSearchParams({toolkit: "gmail", query: "search emails"}))`. Use actual discovered slugs, input schemas, and concrete versions. Follow pagination. If several accounts match, ask which to use.
 3. Outside web chat, connect a missing app using `apps("authorize", {toolkit: "gmail"})`. Present the returned `url` to the user; they consent themselves. Poll `connections` afterward and only claim success once the returned account ID is listed. For personal Slack identity linking, use the web linking widget described in connect-apps instead of a generic Slack authorization link.
 4. Execute using `apps("execute", {tool: discovered.slug, accountId: account.id, version: discovered.version, arguments: args})`. No project key, user ID, custom authentication, or tool-router session is accepted, and raw requests go only through `/v1/composio/proxy` for the apps above. Inspect `successful` and `error`, not just the HTTP status. Never automatically retry an uncertain write.
@@ -92,7 +92,7 @@ Have scripts print the HTTP status and body of a failed call instead of folding 
 
 The API checks active account ownership and toolkit on every execution. Personal connections are available only in authorized contexts. Shared conversations require explicit sharing. A denial is not permission to switch credentials, accounts, identities, or access paths.
 
-Do not call Composio's callback completion API from the computer. Callback identity verification belongs to the signed-in browser and trusted QM backend. If verification setup is missing, ask the operator to fix it.
+Do not call Composio's callback completion API from the computer. Callback identity verification belongs to the signed-in browser and trusted core backend. If verification setup is missing, ask the operator to fix it.
 
 Tools don't transfer files: a local filename passed as an argument uploads nothing. The one exception is X images, below. When Composio is unavailable, use direct OAuth only if independently configured and authorized; do not use it to bypass a denial.
 

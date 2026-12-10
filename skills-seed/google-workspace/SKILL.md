@@ -19,7 +19,7 @@ Google reaches you one of two ways; the requests are the same either way.
   `$VAULT_TOKEN_WWW_GOOGLEAPIS_COM` (Calendar and Tasks on `www.googleapis.com`) hold the
   user's Google OAuth token. The `curl` examples below use them as written.
 - **App connection:** with no token, the user connects Gmail, Google Calendar and Google
-  Tasks as apps instead (composio skill). Send the same request through QM — same method,
+  Tasks as apps instead (composio skill). Send the same request through core — same method,
   URL, `query`, headers and JSON `body`, but no Authorization header:
 
   ```bash

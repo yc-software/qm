@@ -57,7 +57,7 @@ The flow, cheapest first:
 
 ## When the upload says the Slack session expired (or there is none)
 
-The uploader adds emoji as a real Slack user, using a browser sign-in QM keeps for that person.
+The uploader adds emoji as a real Slack user, using a browser sign-in core keeps for that person.
 Slack has no emoji API outside Enterprise Grid, so when that sign-in expires the fix is for the
 person you're helping to sign in to Slack once more, and for you to save it. It takes them about
 a minute; you do everything else.

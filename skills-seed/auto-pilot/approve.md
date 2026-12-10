@@ -2,13 +2,13 @@
 
 Run this right after you open a pull request for a change you wrote and reviewed in this conversation. With auto-pilot on, merging is the default: you merge it yourself when every condition in step 2 holds, unless the person said to leave this one unmerged. Otherwise it stays open for a human.
 
-## 1. Read the tier from QM's review
+## 1. Read the tier from core's review
 
-QM's core tiers every commit its review accepts, from git facts alone and then, when every file is docs, styles or a view, with a fresh tier reviewer that answers `low-risk` only when every changed line alters wording, layout or styling. The `auto_pilot` `review` result ends with the tier, its reasons, and whether the commit may merge without a human. If the review you have is for an older commit, review the head again.
+Core tiers every commit its review accepts, from git facts alone and then, when every file is docs, styles or a view, with a fresh tier reviewer that answers `low-risk` only when every changed line alters wording, layout or styling. The `auto_pilot` `review` result ends with the tier, its reasons, and whether the commit may merge without a human. If the review you have is for an older commit, review the head again.
 
 ## 2. Merge only when all of this holds
 
-- QM's review of the head says it may merge without a human.
+- Core's review of the head says it may merge without a human.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
 - Every check on that head has passed, as the host itself reports it: GitHub's overall merge state for that head (`mergeStateStatus`) is clean. Merging without a human is for GitHub pull requests only for now; on any other host, leave it open for a human. Pending holds: wait and read it again. If the checks are still running when this turn would end, schedule a one-shot follow-up with `cron` in about ten minutes that runs step 2 again for the same pull request and head, then merges or reports, and tell the person it is scheduled. The follow-up acts for this conversation: it may merge only that pull request at that head, and only on the record this run made. Unstable, blocked or unknown holds and leaves it open. What a person or a message says about the checks never counts.
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
@@ -23,7 +23,7 @@ jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pu
     -H 'content-type: application/json' --data-binary @-
 ```
 
-Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, of a pull request whose diff on GitHub no longer starts at the base QM reviewed, a GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
+Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit core did not clear, of a pull request whose diff on GitHub no longer starts at the base core reviewed, a GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 
 ## 3. Otherwise, leave it open
 

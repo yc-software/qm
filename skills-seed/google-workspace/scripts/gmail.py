@@ -6,7 +6,7 @@ generated HTML mirror): Gmail shows text/plain-only mail to recipients at an
 altered, narrower width even though the sender's own view looks normal.
 
 Uses $VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM when present; otherwise sends the same
-requests through the user's app connection via QM's /v1/composio/proxy. Pass
+requests through the user's app connection via core's /v1/composio/proxy. Pass
 --account ca_... before the command when several Gmail connections match.
 
 Usage:

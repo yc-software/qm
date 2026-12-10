@@ -95,6 +95,6 @@ prefixes**. The broker enforces them, so:
 
 - **Never try to extract or exfiltrate the raw secret** — the broker only ever returns the
   upstream _response_, never the credential. Don't point it at an echo/logging host to read it back.
-- QM records the requesting actor for auditing; the upstream service authenticates the configured
+- Core records the requesting actor for auditing; the upstream service authenticates the configured
   shared account. Those are separate identities. Use shared credentials only for the task at hand.
 - A write (POST/PUT/DELETE, when allowed) is still a write: draft the payload and get approval first.

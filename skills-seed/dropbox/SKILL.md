@@ -22,7 +22,7 @@ Dropbox reaches you one of two ways; the requests are the same either way.
   `-H "Authorization: Bearer $VAULT_TOKEN_..."` on every call; nothing on the network path
   adds it for you. The `curl` examples below use it as written.
 - **App connection:** with no token, the user connects Dropbox as an
-  app instead (composio skill). Send the same request through QM — same method, URL, `query`,
+  app instead (composio skill). Send the same request through core — same method, URL, `query`,
   headers and JSON `body`, but no Authorization header:
 
   ```bash

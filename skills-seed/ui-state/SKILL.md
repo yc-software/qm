@@ -1,12 +1,12 @@
 ---
 name: ui-state
-description: See what the person is looking at in the QM web UI right now — the whole page (sidebar, every multiview pane, open dialogs) as raw HTML, the app's state as JSON, optionally the CSS and a screenshot. Use when they ask about something on their screen, want help with the UI, or you need to check what a canvas you wrote actually rendered.
+description: See what the person is looking at in the web UI right now — the whole page (sidebar, every multiview pane, open dialogs) as raw HTML, the app's state as JSON, optionally the CSS and a screenshot. Use when they ask about something on their screen, want help with the UI, or you need to check what a canvas you wrote actually rendered.
 ---
 
 # ui-state — snapshot the person's open web UI
 
 Only works on a web UI turn, in the person's own (non-shared) conversation, when the `ui_canvas` feature is enabled for them. Their browser tab answers
-the request, so it fails with `ui_not_open` if they have closed QM.
+the request, so it fails with `ui_not_open` if they have closed it.
 
 ```sh
 curl -fsS -X POST "$AGENT_API_URL/v1/ui/observe" \
