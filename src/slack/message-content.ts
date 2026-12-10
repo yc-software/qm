@@ -1,5 +1,5 @@
 import type { SlackFile } from "./attachments.ts";
-import { escapeSlackText } from "./mrkdwn.ts";
+import { decodeSlackEntities, escapeSlackText } from "./mrkdwn.ts";
 
 type SlackNode = Record<string, unknown>;
 
@@ -32,11 +32,10 @@ function richText(element: SlackNode): string {
   switch (element.type) {
     case "text":
       return styled(escapeSlackText(str(element.text)), element.style);
-    case "link":
-      return styled(
-        str(element.text) ? `<${str(element.url)}|${escapeSlackText(str(element.text))}>` : `<${str(element.url)}>`,
-        element.style,
-      );
+    case "link": {
+      const url = escapeSlackText(decodeSlackEntities(str(element.url)));
+      return styled(str(element.text) ? `<${url}|${escapeSlackText(str(element.text))}>` : `<${url}>`, element.style);
+    }
     case "user":
       return `<@${str(element.user_id)}>`;
     case "channel":

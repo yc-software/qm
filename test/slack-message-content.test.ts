@@ -148,8 +148,9 @@ test("slackMessageContent prefers rendered blocks, including rich_text, over fal
         elements: [
           { type: "text", text: "Please review ", style: { bold: true } },
           { type: "user", user_id: "U2" },
-          { type: "link", url: "https://example.com/pr", text: "the PR" },
+          { type: "link", url: "https://example.com/pr?a=1&b=2", text: "the PR" },
           { type: "text", text: " & ship\n" },
+          { type: "link", url: "https://example.com/?x=1&amp;y=2" },
         ],
       },
       {
@@ -164,7 +165,7 @@ test("slackMessageContent prefers rendered blocks, including rich_text, over fal
   const footer = { type: "context", elements: [{ type: "mrkdwn", text: "sent via bot" }] };
   assert.equal(
     slackMessageContent({ text: "fallback", blocks: [request, footer] }).text,
-    "*Please review* <@U2><https://example.com/pr|the PR> &amp; ship\n1. tests\n&gt; a&lt;b\n```npm test```\nsent via bot",
+    "*Please review* <@U2><https://example.com/pr?a=1&amp;b=2|the PR> &amp; ship\n<https://example.com/?x=1&amp;y=2>\n1. tests\n&gt; a&lt;b\n```npm test```\nsent via bot",
   );
 });
 
