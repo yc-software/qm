@@ -901,7 +901,7 @@ test("quiet channel threads are re-read once per sweep window, and a rate limit 
   );
 });
 
-test("a never-read Slack backlog drains a few conversations per fire, behind conversations the mirror saw move", async () => {
+test("a never-read Slack backlog drains a few reads per fire behind moved threads, and a cut search hit holds the window", async () => {
   const items = createLoopItemLedger(testMap());
   const clock = Date.now();
   const dms = Array.from({ length: 30 }, (_, i) => ({
@@ -952,8 +952,12 @@ test("a never-read Slack backlog drains a few conversations per fire, behind con
         conversation: { source: "slack", label: "DM", messages: [message(9, false, "hi")], participants: [] },
       };
     },
-    discover: async () => [...dms, { ...thread("6.1"), sourceAt: clock - 2000 }],
+    discover: async () => [
+      ...dms.map((dm) => ({ ...dm, sourceAt: hits })),
+      { ...thread("6.1"), sourceAt: clock - 2000 },
+    ],
   });
+  let hits = 0;
   const fires: number[] = [];
   for (let fire = 0; fire < 4; fire++)
     fires.push((await pass({ ...loop, lastScanAt: clock }, { discover: true })).checked);
@@ -961,28 +965,7 @@ test("a never-read Slack backlog drains a few conversations per fire, behind con
   assert.deepEqual([reads[0], reads[1], reads[2]], ["C1:5.1", "D29", "D28"]);
   assert.equal(new Set(reads).size, reads.length);
   assert.ok(!reads.includes("C1:6.1"));
-});
-
-test("search hits the read budget cut keep the scan window open for the next fire", async () => {
-  const items = createLoopItemLedger(testMap());
-  const clock = Date.now();
-  const dms = Array.from({ length: 13 }, (_, i) => ({
-    loopId: loop.id,
-    dedupeKey: `D${i}`,
-    source: "slack",
-    sourceAt: clock - 5000,
-    sourcePayload: { title: "DM", slack: { channelId: `D${i}`, ts: "1.1", isDirectMessage: true, channelLabel: "DM" } },
-  }));
-  await items.ingest(dms);
-  const verdict = { state: "resolved" as const, reason: "seen", waitingTs: null, lastSeenTs: "1.1", at: 1 };
-  for (const item of await items.byLoop(loop.id))
-    await items.recordVerdict(item.id, { verdict, sourcePayload: item.sourcePayload!, sourceAt: clock - 5000 });
-  const pass = createInboxPass({
-    items,
-    model: scriptedModel([]).model,
-    fetch: async () => ({ kind: "skipped", reason: "not_connected" }),
-    discover: async () => dms.map((entry) => ({ ...entry, sourceAt: clock })),
-  });
-  const cut = await pass(loop, { discover: true });
+  hits = clock;
+  const cut = await pass({ ...loop, lastScanAt: clock }, { discover: true });
   assert.deepEqual([cut.checked, cut.scanned], [12, false]);
 });
