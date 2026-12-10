@@ -57,7 +57,7 @@ export interface PersonaAccessEntry {
 
 export class PersonaAccessInvalid extends Error {}
 
-export class PersonaChannelPinned extends PersonaAccessInvalid {
+class PersonaChannelPinned extends PersonaAccessInvalid {
   constructor(channel: ScopeId, cause?: unknown) {
     super(`${channel} already has another persona pinned; unpin it there first`, { cause });
   }
@@ -153,7 +153,7 @@ function toVersion(r: Rows[number]): PersonaVersion {
   };
 }
 
-export class PersonaOwnerRequired extends PersonaAccessInvalid {
+class PersonaOwnerRequired extends PersonaAccessInvalid {
   constructor() {
     super("a persona needs at least one owner");
   }
