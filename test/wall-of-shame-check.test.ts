@@ -8,8 +8,8 @@ const spec =
 const head = "a".repeat(40);
 const body = (sha: string, rows: string[]) =>
   `Summary\n\n## Wall of shame review report\n\nReviewed commit: \`${sha}\`.\n\n| Lens | Reviewer | Verdict | Score | Assessment | Status |\n| --- | --- | --- | --- | --- | --- |\n${rows.join("\n")}\n`;
-const row = (lens: string, verdict = "Accept", assessment = "Fine.") =>
-  `| ${lens} | R1 | ${verdict} | 90/100 | ${assessment} | ${verdict === "Accept" ? "✅" : verdict === "Request changes" ? "❌" : ""} |`;
+const row = (lens: string, verdict = "Accept", assessment = "Fine.", status = "") =>
+  `| ${lens} | R1 | ${verdict} | 90/100 | ${assessment} | ${status} |`;
 const reviewed = ["Overengineering", "Regex", "Honorable mentions"];
 const problems = (description: string, numstat = "", against = spec) =>
   wallOfShameProblems(against, description, head, numstat);
@@ -20,12 +20,12 @@ test("lenses come from the spec's Wall of shame headings", () => {
   assert.deepEqual(wallOfShameLenses(spec), ["Overengineering", "Regex", "Over-testing", "Honorable mentions"]);
 });
 
-test("a complete accepted report for the head commit passes", () => {
+test("a complete accepted report with a status column passes", () => {
   assert.deepEqual(
     problems(
       body(
         head,
-        reviewed.map((lens) => row(lens)),
+        reviewed.map((lens) => row(lens, "Accept", "Fine.", "✅")),
       ),
     ),
     [],
@@ -33,15 +33,13 @@ test("a complete accepted report for the head commit passes", () => {
 });
 
 test("missing, rejected, and stale reviews fail", () => {
-  assert.deepEqual(
-    problems(body("b".repeat(40), [row("Overengineering", "Request changes"), row("Regex"), row("Regex")])),
-    [
-      `Reviewed commit is ${"b".repeat(40)}, but the PR head is ${head}.`,
-      "Overengineering: verdict is Request changes, not Accept, Waived or Not relevant.",
-      "Regex: 2 review rows; keep one.",
-      "Honorable mentions: no review row.",
-    ],
-  );
+  const rejected = row("Overengineering", "Request changes", "Needs work.", "❌");
+  assert.deepEqual(problems(body("b".repeat(40), [rejected, row("Regex"), row("Regex")])), [
+    `Reviewed commit is ${"b".repeat(40)}, but the PR head is ${head}.`,
+    "Overengineering: verdict is Request changes, not Accept, Waived or Not relevant.",
+    "Regex: 2 review rows; keep one.",
+    "Honorable mentions: no review row.",
+  ]);
   assert.equal(problems("no report").length, 1);
 });
 
