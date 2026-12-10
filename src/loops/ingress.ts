@@ -259,13 +259,14 @@ export function createLoopIngress(deps: LoopIngressDeps) {
             nextWatchAt: Date.now() + 86_400_000,
             lastError: undefined,
           });
-          await enqueue(source, `reconcile:${Date.now()}`, { historyId: watch.historyId });
+          if (await enabledFor(current.owner))
+            await enqueue(current, `reconcile:${Date.now()}`, { historyId: watch.historyId });
         } catch (error) {
           await deps.sources.merge(source.id, { lastError: errMessage(error), nextWatchAt: Date.now() + 300_000 });
         }
       });
     }
-    if (source.kind === "gmail" && (source.nextReconcileAt ?? 0) <= Date.now()) {
+    if (source.kind === "gmail" && (source.nextReconcileAt ?? 0) <= Date.now() && (await enabledFor(source.owner))) {
       await enqueue(source, `reconcile:${Math.floor(Date.now() / 600_000)}`, {});
       await deps.sources.merge(source.id, { nextReconcileAt: Date.now() + 600_000 });
     }

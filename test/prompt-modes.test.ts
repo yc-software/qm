@@ -263,6 +263,7 @@ test("the live-subagents note rides wake turns and the first turn after a compac
       list: async () => [],
       get: async () => null,
       enabled: async () => true,
+      enabledScopes: async (_feature, scopes) => new Set(scopes),
       enabledFor: async () => new Set(FEATURE_NAMES),
       setEnabled: async () => {
         throw new Error("unused");

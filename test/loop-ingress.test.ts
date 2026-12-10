@@ -266,14 +266,16 @@ test("Gmail routes verified mailbox notifications over HTTP and retains cursor a
   await ingress.process(source.id);
   assert.equal(changes, 1);
   cursor = { ...cursor, historyId: "30" };
-  await w.sources.merge(source.id, { nextWatchAt: 0, nextWorkAt: 0 });
+  assert.equal((await post("alice@example.com", "30")).status, 202);
+  const beforeRevoke = (await w.deliveries.all()).length;
+  await w.sources.merge(source.id, { nextWatchAt: 0, nextReconcileAt: 0, nextWorkAt: 0 });
   checks.length = 0;
   revokeOnWatch = true;
   await ingress.maintain();
   assert.deepEqual(checks[0], ["alice", "bravo"]);
   assert.equal(changes, 1);
   assert.equal((await w.sources.get(source.id))?.gmail?.historyId, "20");
-  const beforeRevoke = (await w.deliveries.all()).length;
+  assert.equal((await w.deliveries.all()).length, beforeRevoke);
   checks.length = 0;
   assert.equal((await post("alice@example.com", "40")).status, 202);
   assert.deepEqual(checks, [["alice", "bravo"]]);

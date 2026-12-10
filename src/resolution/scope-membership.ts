@@ -76,7 +76,7 @@ async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId
   return (await deps.teams.memberTeams(teamMembershipTenant(), principalId, [teamId])).has(teamId);
 }
 
-function activePrincipal(deps: ScopeMembershipDeps, principalId: string): boolean {
+function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
 }
