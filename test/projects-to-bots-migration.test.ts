@@ -63,6 +63,10 @@ const MIGRATION_0036_UPGRADE = readFileSync(
   new URL("../db/migrations/0036-upgrade-project-computers.sql", import.meta.url),
   "utf8",
 );
+const MIGRATION_0036_ROUTES = readFileSync(
+  new URL("../db/migrations/0036-upgrade-project-routes.sql", import.meta.url),
+  "utf8",
+);
 const MIGRATION_0037 = readFileSync(
   new URL("../db/migrations/0037-migrate-projects-to-bots.sql", import.meta.url),
   "utf8",
@@ -1162,23 +1166,41 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     }
   });
 
-  it("moves a project whose routing row names a backend with no body while its real computer is adopted", async () => {
+  it("adopts a routed backend whose legacy ID already holds another backend's computer", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
-    const sc = ps("stale");
-    const [modalId, spritesId] = [legacySandboxId(sc, "modal"), legacySandboxId(sc, "sprites")];
+    const [taken, unrecorded] = [ps("taken"), ps("unrecorded")];
+    const held = legacySandboxId(taken, "sprites");
+    const adopt = async () =>
+      withPgTransaction(await h.owner.pool(), async (c) => {
+        await c.query(MIGRATION_0036_UPGRADE);
+        await c.query(MIGRATION_0036_ROUTES);
+      });
     try {
       await t.tx(
-        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('stale','${projJ("stale", A, [A])}'); INSERT INTO public.modal_sandbox_bodies(id,json) VALUES ('${sc}','{"sandboxId":"sb-m"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${sc}','{"backend":"sprites"}');`,
+        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('taken','${projJ("taken", A, [A])}'); INSERT INTO public.modal_sandbox_bodies(id,json) VALUES ('${taken}','{"sandboxId":"sb-m"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${taken}','{"backend":"sprites"}');`,
       );
-      await t.kv("sandbox_resources", modalId, sb(modalId, "modal", sc, true));
-      await t.kv("sandbox_defaults", sc, { sandboxId: modalId });
-      await assert.rejects(h.migrate(), { code: "P0001" });
-      await withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
+      await t.kv("sandbox_resources", held, sb(held, "modal", taken));
+      await t.kv("sandbox_defaults", taken, { sandboxId: held });
+      await t.kv("sandbox_resources", "other", sb("other", "modal", unrecorded));
+      await t.tx(
+        `INSERT INTO public.projects(id,json) VALUES ('unrecorded','${projJ("unrecorded", A, [A])}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${unrecorded}','{"backend":"sprites"}');`,
+      );
+      await withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_ROUTES));
+      await assert.rejects(
+        h.migrate(),
+        (e: Error) => !e.message.includes("/taken") && e.message.includes("/unrecorded"),
+      );
+      await t.q("DELETE FROM public.projects WHERE tenant_id=$1 AND id='unrecorded'");
+      await adopt();
+      await adopt();
+      const route = (
+        await t.col("SELECT id FROM public.sandbox_resources WHERE tenant_id=$1 AND id NOT IN ($2,'other')", [held])
+      )[0]!;
       await h.migrate();
       await t.assertSql(`
-        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 ORDER BY id => ${[`${modalId}:persona:stale:${sb(modalId, "modal", sc, true).state}`, `${spritesId}:persona:stale:unverified`].sort().join(" | ")}
-        SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:stale:${modalId}
+        SELECT id||':'||(json->>'backend')||':'||(json->>'ownerScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 AND id<>'other' => ${held}:modal:persona:taken:ready | ${route}:sprites:persona:taken:unverified
+        SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:taken:${held}
       `);
     } finally {
       await h.close();
