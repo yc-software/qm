@@ -271,6 +271,11 @@ export function relTime(ms: number): string {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+export function listWhen(ms: number): string {
+  if (Date.now() - ms < 6 * 86_400_000) return relTime(ms);
+  return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
