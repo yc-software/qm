@@ -15,6 +15,8 @@ export interface LiveStep {
   label: string;
 }
 
+export const THINKING_STEP: LiveStep = { icon: Brain, label: "Thinking" };
+
 const STEP_FADE_MS = 420;
 
 export function preStepWork(work: WorkBlock | null | undefined): work is WorkBlock {

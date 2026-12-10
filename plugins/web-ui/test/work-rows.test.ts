@@ -27,6 +27,14 @@ function wake(seq: number, start: number, reply = "", body: object = {}) {
   ];
 }
 
+const post = { createdAt: at + hour, turnId: "p", tool: "web", callId: "p", body: { action: "post", text: "Up." } };
+const log = { workStartedAt: at + hour, workFinishedAt: at + hour + 10_000 };
+const posted = [
+  ...opening,
+  item("ToolCall", { seq: 3, ...post }),
+  item("ToolResult", { seq: 4, ...post }),
+  item("AgentMessage", { seq: 5, createdAt: at + hour, turnId: "p", text: "Logged.", body: log }),
+];
 const startedAt = Date.now() - 5000;
 const step = item("ToolCall", { seq: 40, createdAt: startedAt, tool: "execute", callId: "c", body: {} });
 const running = { shown: ".work-working", live: { startedAt, activity: [{ item: step }] } };
@@ -108,10 +116,19 @@ test("work with nothing shown in between is one block that counts each wake's ow
       (await workBlocks(wakes, view)).map((block) => block.tools),
       [5],
     );
+  for (const [stop, head] of [
+    [false, "Thinking"],
+    [true, "Stopping"],
+  ] as const)
+    assert.deepEqual(
+      (await workBlocks(wakes, { ...running, live: { startedAt }, stop })).map((block) => block.label.slice(0, 8)),
+      [head],
+    );
   assert.deepEqual(
-    (await workBlocks(wakes, { ...running, live: { startedAt }, stop: true })).map((block) => block.label),
-    ["Stopping…"],
+    (await workBlocks([...posted, ...wake(10, at + 2 * hour)])).map((block) => block.label),
+    ["Worked for 10s"],
   );
+  await workBlocks(posted, { live: { startedAt }, shown: ".work-prestep" });
   const stopped = [...wakes.slice(0, -8), ...wake(20, at + 2 * hour, "", { stopped: true })];
   assert.deepEqual(await workBlocks(stopped, { shown: ".stopped-work" }), [
     { open: false, label: "You stopped after 20s", tools: 5, reply: undefined },
@@ -126,12 +143,15 @@ test("where a reply's work is drawn under its text, later work joins it there", 
   assert.deepEqual(await workBlocks(thread, { session }), [
     { open: false, label: "Worked for 30s", tools: 6, reply: "First half is up." },
   ]);
-  const said = item("AgentMessage", { seq: 2, createdAt: at + hour, turnId: "t2", text: "No work yet." });
+  const said = [
+    item("SteeringMessage", { seq: 2, createdAt: at + hour, turnId: "t2", text: "Tests too." }),
+    item("AgentMessage", { seq: 3, createdAt: at + hour, turnId: "t2", text: "No steps." }),
+  ];
   assert.deepEqual(
-    (await workBlocks([...opening, said], { session, live: { startedAt }, shown: ".work-prestep" })).map(
+    (await workBlocks([...opening, ...said], { session, live: { startedAt }, shown: ".work-prestep" })).map(
       (block) => block.reply,
     ),
-    ["No work yet."],
+    ["No steps."],
   );
   const bot = { personaId: undefined };
   const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];

@@ -194,7 +194,7 @@ import { animateDetailsToggle } from "./details-motion";
 import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
-import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork } from "./live-step";
+import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
@@ -2290,14 +2290,15 @@ export function createChatSurface(
           tail.streamingBaseline ?? "",
         );
       }
+      const liveWork = tail.work;
       const preStep =
         isStreaming &&
         !showWork &&
         runSlot.stopGeneration !== runSlot.generation &&
-        (chatState.liveWork ?? work) === work &&
-        preStepWork(work) &&
+        (chatState.liveWork ?? liveWork) === liveWork &&
+        preStepWork(liveWork) &&
         !assistantDisplayText(messageText(tail)).trim();
-      if (preStep) workView = preStepHead(work);
+      if (preStep) workView = preStepHead(liveWork);
       if (msg.stopReason === "aborted") {
         workView = work ? workBlock(work, false, "", "", true) : html`<div class="stopped-head">You stopped</div>`;
       }
@@ -2533,17 +2534,18 @@ export function createChatSurface(
     if (hiddenMessage(message) || slackReactions.reactionRows.has(message) || rendersInsideWork(message))
       return "nothing";
     const row = message as AssistantWork & { approvalDecision?: string };
-    if (versions.absorbed.has(message)) return row.work ? "work" : "nothing";
+    const live = message === liveRow;
+    const work = (): RowShows => ((live ? row.work : shouldShowWork(row.work, "")) ? "work" : "nothing");
+    if (versions.absorbed.has(message)) return work();
     if (row.role !== "assistant" || row.approvalDecision) return "other";
     if (row.retryableSend) return "nothing";
     if (row.stopReason === "aborted") return "work then reply";
-    const live = message === liveRow;
     const text = versions.superseded.has(message)
       ? ""
       : replyText(messageText(row), row.work, live, live && shouldShowWork(row.work, "")).trim();
     if (text || row.deliveredFiles?.length || row.continuing || row.stopReason === "error")
       return workBelowReply() ? "reply then work" : "work then reply";
-    return row.work ? "work" : "nothing";
+    return work();
   }
 
   function assistantDisplayText(text: string): string {
@@ -3349,7 +3351,7 @@ export function createChatSurface(
   }
 
   function preStepHead(work: WorkBlock): TemplateResult {
-    const step = { icon: Brain, label: "Thinking" };
+    const step = THINKING_STEP;
     liveStepLine.track(step);
     return html`<details class="work work-fold work-${work.status} work-prestep">
       <summary class="work-head">${liveStepLine.line(step, step.label, true, liveWorkDuration(work))}</summary>
@@ -3392,10 +3394,11 @@ export function createChatSurface(
       const animating = active && last && !stopping;
       const live = active && last && !work.stale && !work.pendingApprovals?.length;
       const oneStep = live && !stopping;
-      const step = oneStep
-        ? (currentStep(timeline, work, (tool, payload) => TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL) ??
-          checkedReplyStep(segments[index - 1]?.[0]))
-        : null;
+      let step = oneStep && preStepWork(chatState.liveWork) ? THINKING_STEP : null;
+      if (oneStep && !step)
+        step =
+          currentStep(timeline, work, (tool, payload) => TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL) ??
+          checkedReplyStep(segments[index - 1]?.[0]);
       let label = last ? workLabel(work) : "Worked";
       if (step) label = step.label;
       if (stopping && last) label = "Stopping…";
