@@ -20,6 +20,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
     memberIds: ["U_ONE"],
     failMembers: false,
     failUser: false,
+    failGroupPersist: false,
     writes: 0,
     groupRosters: [] as Array<{ groupId: string; principalIds: string[] }>,
   };
@@ -34,7 +35,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
     users: {
       info: async ({ user }: { user: string }) => {
         if (state.failUser) throw Error("unavailable");
-        return { user: { id: user, team_id: "T_TEST" } };
+        return { user: { id: user, team_id: "T_TEST", ...(user === "U_GUEST" ? { is_ultra_restricted: true } : {}) } };
       },
     },
   };
@@ -55,6 +56,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
         );
       },
       registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
+        if (state.failGroupPersist) throw new Error("core unreachable");
         state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
         return store.upsertGroup(groupId, principalIds, "slack", at);
       },
@@ -72,7 +74,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
   const observe = (
     info: import("../src/slack/identity.ts").ChannelMeta | undefined = { name: "room", is_private: true },
   ) => directory.channelMembership(client, "C_ONE", { externalId: "U_ONE" }, "U_ONE", info, Date.now());
-  return { store, state, observe };
+  return { store, state, observe, directory, client };
 }
 
 test("verified channel membership persists before admission without deleting another room", async () => {
@@ -147,6 +149,68 @@ test("a rejected group observation is not published", async () => {
   const { store, observe } = fixture();
   await store.upsertGroup("C_ONE", undefined, "slack", Date.now() + 1000);
   await assert.rejects(observe({ is_mpim: true }), /not persisted/);
+});
+
+test("mirror room gate and bot-authored MPIM turns persist negative group rosters", async () => {
+  const { store, state, directory, client } = fixture();
+  await store.upsertGroup("G_MPIM", ["U_ONE"], "slack", 10);
+  state.memberIds = ["U_ONE", "U_GUEST"];
+  state.failGroupPersist = true;
+  assert.equal(await directory.isAllInternalRoom!(client, "G_MPIM", { info: { is_mpim: true } }), false);
+  assert.equal(await store.rosterCoversAudience("G_MPIM", "group"), true);
+  state.failGroupPersist = false;
+  assert.equal(await directory.isAllInternalRoom!(client, "G_MPIM", { info: { is_mpim: true } }), false);
+  assert.equal(await store.rosterCoversAudience("G_MPIM", "group"), false);
+  assert.deepEqual(await store.rosterPrincipalIds("group", "G_MPIM"), []);
+
+  const botMpim = (at: number) =>
+    directory.channelMembership(
+      client,
+      "G_BOT",
+      { externalId: "B_OTHER", isBot: true },
+      undefined,
+      { is_mpim: true },
+      at,
+    );
+  await store.upsertGroup("G_BOT", ["U_ONE"], "slack", 10);
+  assert.equal((await botMpim(Date.now())).publishMembers, undefined);
+  assert.equal(await store.rosterCoversAudience("G_BOT", "group"), false);
+  state.memberIds = ["U_ONE"];
+  await store.upsertGroup("G_BOT", ["U_ONE"], "slack", Date.now() + 10);
+  assert.ok((await botMpim(Date.now() + 20)).publishMembers);
+  assert.deepEqual(await store.rosterPrincipalIds("group", "G_BOT"), ["U_ONE"]);
+
+  let okCalls = 0;
+  const counted = {
+    ...client,
+    async *paginate(method: string, args: { channel?: string }) {
+      if (method === "conversations.members" && args?.channel === "G_OK") okCalls++;
+      yield* client.paginate(method);
+    },
+  };
+  await Promise.all([
+    directory.isAllInternalRoom!(counted, "G_OK", { info: { is_mpim: true } }),
+    directory.isAllInternalRoom!(counted, "G_EXT", { info: { is_mpim: true, is_ext_shared: true } }),
+  ]);
+  await directory.isAllInternalRoom!(counted, "G_OK", { info: { is_mpim: true } });
+  assert.equal(okCalls, 1);
+
+  const extInfo = { name: "shared-ext", is_private: true, is_ext_shared: true };
+  await store.replaceChannels(
+    [{ channelId: "C_EXT", name: "shared-ext", isPrivate: true, isExternal: true }],
+    [{ channelId: "C_EXT", principalId: "U_ONE" }],
+    10,
+  );
+  assert.equal(await directory.isAllInternalRoom!(client, "C_EXT", { info: extInfo }), false);
+  await directory.channelMembership(
+    client,
+    "C_EXT",
+    { externalId: "U_BOT", isBot: true },
+    "U_BOT",
+    extInfo,
+    Date.now() + 200,
+  );
+  assert.equal(await store.channelMembership("C_EXT", "U_ONE"), true);
 });
 
 test("a privacy change without a membership observation clears the previous roster", async () => {

@@ -20,7 +20,7 @@ import {
   sleep,
 } from "./lib.ts";
 import { forEachConcurrent } from "../util/async.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailureAs, swallowAs } from "../util/errors.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 
 export interface BotIdentity {
@@ -641,52 +641,77 @@ export function createDirectory(deps: {
   });
 
   const roomGateCache = new Map<string, { memberIds: string[] | null; at: number }>();
-  const roomGateInFlight = new Map<string, Promise<string[] | null>>();
-  let roomGateVersion = 0;
+  const roomGateInFlight = new Map<string, { promise: Promise<string[] | null>; external: boolean }>();
+
+  function persistNegativeMpimRoster(
+    channel: string,
+    info: ChannelMeta | undefined,
+    observedAt: number,
+  ): Promise<boolean> {
+    if (!CORE_SINGLETON || deps.externalAccess || !info?.is_mpim) return Promise.resolve(true);
+    return core
+      .registerGroupRoster(channel, undefined, observedAt)
+      .catch(reportFailureAs("slack: persist negative group roster", false));
+  }
 
   async function checkInternalChannelMembers(
     client: any,
     channel: string,
     opts: RoomGateOptions = {},
   ): Promise<string[] | null> {
-    if (isExternallyShared(opts.info)) {
-      roomGateVersion++;
-      roomGateCache.set(channel, { memberIds: null, at: Date.now() });
-      roomGateInFlight.delete(channel);
-      return null;
-    }
+    const external = isExternallyShared(opts.info);
     const cached = roomGateCache.get(channel);
-    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.memberIds;
-    const inflight = roomGateInFlight.get(channel);
-    if (inflight) return inflight;
-    const version = roomGateVersion;
-    const promise = internalRoomMembersUncached(
-      getChannelInfo,
-      async (c, ch, info, authz) => {
-        const classified = await allClassifiedRosters(c, [{ id: ch, info }], {
-          plural: "rooms",
-          authz,
-          item: "room",
-          requireComplete: true,
-          stopOnExternal: true,
-        });
-        const roster = classified.get(ch);
-        if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
-        return roster.memberIds;
-      },
-      client,
-      channel,
-      opts,
-    )
-      .then((memberIds) => {
-        if (roomGateVersion === version) roomGateCache.set(channel, { memberIds, at: Date.now() });
-        return memberIds;
-      })
-      .finally(() => {
-        if (roomGateInFlight.get(channel) === promise) roomGateInFlight.delete(channel);
-      });
-    roomGateInFlight.set(channel, promise);
-    return promise;
+    if (external) {
+      if (cached && cached.memberIds === null && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return null;
+      roomGateCache.delete(channel);
+      const inflight = roomGateInFlight.get(channel);
+      if (inflight?.external) return inflight.promise;
+      roomGateInFlight.delete(channel);
+    } else {
+      if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.memberIds;
+      const inflight = roomGateInFlight.get(channel);
+      if (inflight) return inflight.promise;
+    }
+    const observedAt = Date.now();
+    let resolvedInfo = opts.info;
+    const entry: { promise: Promise<string[] | null>; external: boolean } = {
+      external,
+      promise: (external
+        ? Promise.resolve(null)
+        : internalRoomMembersUncached(
+            async (c, ch) => (resolvedInfo = await getChannelInfo(c, ch)),
+            async (c, ch, info, authz) => {
+              resolvedInfo = info;
+              const classified = await allClassifiedRosters(c, [{ id: ch, info }], {
+                plural: "rooms",
+                authz,
+                item: "room",
+                requireComplete: true,
+                stopOnExternal: true,
+              });
+              const roster = classified.get(ch);
+              if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
+              return roster.memberIds;
+            },
+            client,
+            channel,
+            opts,
+          )
+      )
+        .then(async (memberIds) => {
+          const persisted = memberIds !== null || (await persistNegativeMpimRoster(channel, resolvedInfo, observedAt));
+          if (roomGateInFlight.get(channel) === entry) {
+            if (persisted) roomGateCache.set(channel, { memberIds, at: Date.now() });
+            else roomGateCache.delete(channel);
+          }
+          return memberIds;
+        })
+        .finally(() => {
+          if (roomGateInFlight.get(channel) === entry) roomGateInFlight.delete(channel);
+        }),
+    };
+    roomGateInFlight.set(channel, entry);
+    return entry.promise;
   }
 
   async function checkAllInternalRoom(client: any, channel: string, opts: RoomGateOptions = {}): Promise<boolean> {
@@ -698,7 +723,6 @@ export function createDirectory(deps: {
     invalidateChannelId?: string,
     invalidatePrincipalId?: string,
   ): Promise<void> {
-    roomGateVersion++;
     if (invalidateChannelId) {
       roomGateCache.delete(invalidateChannelId);
       roomGateInFlight.delete(invalidateChannelId);
@@ -771,6 +795,7 @@ export function createDirectory(deps: {
   }> {
     const groupObservedAt = observedAt ?? Date.now();
     let membership: Awaited<ReturnType<typeof resolveChannelMembership>>;
+    let fetchFailed = false;
     try {
       const memberIds = await fetchChannelMemberIds(client, channel);
       membership = await resolveChannelMembership({
@@ -781,33 +806,43 @@ export function createDirectory(deps: {
         classify: (id) => classifyRosterMember(client, id),
       });
     } catch {
+      fetchFailed = true;
       membership = { audience: [actor, externalMarker()] };
     }
-    if (CORE_SINGLETON && !deps.externalAccess && !actor.isBot) {
-      if (info?.is_mpim) {
-        if (
-          !(await core.registerGroupRoster(
-            channel,
-            membership.publishMembers?.map((member) => member.externalId),
-            groupObservedAt,
-          ))
-        )
-          throw new Error("Slack group membership was not persisted before admission");
-        return membership;
+    if (!membership.publishMembers) {
+      roomGateCache.delete(channel);
+      roomGateInFlight.delete(channel);
+    }
+    if (CORE_SINGLETON && !deps.externalAccess) {
+      if (actor.isBot) {
+        if (info?.is_mpim && !membership.publishMembers && !fetchFailed) {
+          const persisted = await persistNegativeMpimRoster(channel, info, groupObservedAt);
+          if (!persisted) return { audience: [actor, externalMarker()] };
+        }
+      } else if (info?.is_mpim) {
+        const applied = await core.registerGroupRoster(
+          channel,
+          membership.publishMembers?.map((member) => member.externalId),
+          groupObservedAt,
+        );
+        if (!applied) throw new Error("Slack group membership was not persisted before admission");
+      } else {
+        if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
+          return { audience: [actor, externalMarker()] };
+        const applied = await core.pushDirectory({
+          channels: [
+            { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
+          ],
+          channelMembers: (membership.directoryMemberIds ?? []).map((principalId) => ({
+            channelId: channel,
+            principalId,
+          })),
+          channelRosterIds: membership.directoryMemberIds ? [channel] : [],
+          channelsSyncedAt: observedAt,
+          partialChannels: true,
+        });
+        if (!applied) throw new Error("Slack channel membership was not persisted before admission");
       }
-      if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
-        return { audience: [actor, externalMarker()] };
-      const memberIds = membership.directoryMemberIds;
-      const applied = await core.pushDirectory({
-        channels: [
-          { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
-        ],
-        channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
-        channelRosterIds: memberIds ? [channel] : [],
-        channelsSyncedAt: observedAt,
-        partialChannels: true,
-      });
-      if (!applied) throw new Error("Slack channel membership was not persisted before admission");
     }
     return membership;
   }

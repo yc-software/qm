@@ -17,6 +17,7 @@ import { withTenant, withoutTenant } from "../src/tenants/context.ts";
 import { foundingUserId } from "../src/directory/person-refs.ts";
 import { orgId } from "../src/config.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { sessionTools } from "../src/agent/agent-tools/sessions.ts";
 import { ownerUrl, testTenant } from "./support/test-tenant.ts";
 
@@ -372,4 +373,34 @@ test("listScopePinsBatch holds constant Postgres query count across 1 vs 3 disti
   assert.ok(one.count > 0);
   assert.equal(threeDistinct.count, one.count, `expected O(1) queries (1=${one.count}, 3=${threeDistinct.count})`);
   assert.equal(repeated.count, one.count, `expected O(1) queries with repeats (1=${one.count}, rep=${repeated.count})`);
+});
+
+test("managed-group scope pins verify room system actors via resolveScopeActor", async () => {
+  const { built } = setup();
+  const chatRef = "web:alice:00000000-0000-4000-8000-000000000099";
+  const chatScope = sharedChatScope(chatRef);
+  const chat = await built.sessions.getOrCreateByThread(chatRef, "group", chatScope, undefined, "web");
+  for (const id of [ALICE, BOB]) await built.sessions.addParticipant(chat.id, id);
+  const pinned = await built.sessions.getOrCreateByThread("shared:pin-check", "group", chatScope, undefined, "slack");
+  await built.sessions.updateTitle(pinned.id, "Pinned shared");
+  for (const id of [ALICE, BOB, `system:${chatScope}`]) await built.sessions.addParticipant(pinned.id, id);
+  assert.equal((await built.app.pinScopeSession(testTenant, chatScope, pinned.id, { actorId: ALICE })).status, "ok");
+  const sysViewer = {
+    actorId: `system:${chatScope}`,
+    scopeId: chatScope,
+    audienceScopeId: chatScope,
+    internalAudience: true,
+    members: [
+      { id: ALICE, type: "internal" as const },
+      { id: BOB, type: "internal" as const },
+    ],
+    scopeVersion: (await built.managedGroups.version(chatRef))!,
+    exp: Date.now() + 60_000,
+  };
+  assert.deepEqual(
+    (await built.app.listScopePins(testTenant, chatScope, sysViewer))?.sessions.map((s) => s.id),
+    [pinned.id],
+  );
+  await built.identity.deactivate(BOB);
+  assert.equal(await built.app.listScopePins(testTenant, chatScope, sysViewer), null);
 });

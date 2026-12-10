@@ -54,6 +54,7 @@ import {
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
   createMembershipControlsScope,
+  resolveScopeActor,
   scopeMembershipSnapshot,
   type ScopeMembershipDeps,
 } from "../resolution/scope-membership.ts";
@@ -364,9 +365,23 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const internal = deps.identity.isInternal(deps.identity.classify(principalId));
     const rosters = internal ? await deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined;
     return new Map<ScopeId, boolean>(
-      [...chatScopes].map(
-        ([scope, ref]) =>
-          [scope, rosters?.get(ref)?.members.some((id) => samePerson(id, principalId)) === true] as const,
+      await Promise.all(
+        [...chatScopes].map(async ([scope, ref]) => {
+          const members = rosters?.get(ref)?.members;
+          if (!members?.length) return [scope, false] as const;
+          if (actsAsScope(principalId, scope))
+            return [
+              scope,
+              (
+                await resolveScopeActor(
+                  { identity: deps.identity, managedGroups: { recognizes: () => true, members: async () => members } },
+                  "group",
+                  ref,
+                )
+              ).allowed,
+            ] as const;
+          return [scope, members.some((id) => samePerson(id, principalId))] as const;
+        }),
       ),
     );
   }
@@ -895,6 +910,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ownerReaches,
       appPermission,
       managedVersion,
+      resolveScopeActor: (kind: "channel" | "group", ref: string) => resolveScopeActor(membership, kind, ref),
     };
   }
 
@@ -963,6 +979,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
+    if ((kind === "channel" || kind === "group") && actsAsScope(claims.actorId, claims.scopeId)) {
+      if (!(await rules.resolveScopeActor(kind, ref)).allowed) return false;
+      return kind !== "group" || !deps.managedGroups.recognizes(ref)
+        ? true
+        : claims.scopeVersion === (await rules.managedVersion(ref));
+    }
     const privateChannel =
       kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true;
     const capabilityMembership = privateChannel
@@ -977,7 +999,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (
       (kind === "channel" &&
         !(
-          actsAsScope(claims.actorId, claims.scopeId) ||
           attestedBot ||
           (capabilityMembership ?? (await rules.canAccessCurrentScope(claims.actorId, claims.scopeId)))
         )) ||

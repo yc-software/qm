@@ -81,3 +81,49 @@ test("channel capabilities bridge legacy public rosters but still honor deactiva
   await built.identity.deactivate("member");
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-public" }), false);
 });
+
+test("room-owned system principals verify live members through resolveScopeActor", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-system-")) }));
+  const check = (actorId: string, scopeId: string) => built.app.authorizesCapabilityScope({ actorId, scopeId });
+  await built.directory.replaceGroups([{ groupId: "G1", principalId: "member" }], 1);
+  await built.directory.replaceChannels(
+    [{ channelId: "C1", name: "priv", isPrivate: true }],
+    [{ channelId: "C1", principalId: "member" }],
+    1,
+  );
+  assert.deepEqual(
+    [await check("system:group:G1", "group:G1"), await check("system:channel:C1", "channel:C1")],
+    [false, false],
+  );
+  await built.app.upsertDirectory([{ principalId: "member", displayName: "Member", type: "internal" }]);
+  assert.deepEqual(
+    [await check("system:group:G1", "group:G1"), await check("system:channel:C1", "channel:C1")],
+    [true, true],
+  );
+  await built.identity.deactivate("member");
+  assert.deepEqual(
+    [await check("system:group:G1", "group:G1"), await check("system:channel:C1", "channel:C1")],
+    [false, false],
+  );
+  await built.identity.reactivate("member");
+  const { currentSharedScopesOf, rosterAdmits } = await import("../src/resolution/scope-membership.ts");
+  assert.deepEqual(
+    await currentSharedScopesOf({ directory: built.directory, identity: built.identity }, "system:group:G1", [
+      "group:G1",
+    ]),
+    ["group:G1"],
+  );
+  await built.directory.upsertGroup("G1", undefined, "slack", 2);
+  await built.directory.replaceChannels([{ channelId: "C1", name: "priv", isPrivate: true, isExternal: true }], [], 2);
+  assert.deepEqual(
+    [await check("system:group:G1", "group:G1"), await check("system:channel:C1", "channel:C1")],
+    [false, false],
+  );
+  assert.equal(rosterAdmits([], "system:group:G1", "group:G1"), false);
+  assert.deepEqual(
+    await currentSharedScopesOf({ directory: built.directory, identity: built.identity }, "system:group:G1", [
+      "group:G1",
+    ]),
+    [],
+  );
+});
