@@ -90,6 +90,14 @@ refuses to render or deploy until `infra/` carries the current scaffold.
 Preserve local Terraform and tfvars customizations, then replace
 `infra/main.tf` and `infra/variables.tf` with the current scaffold.
 
+When upgrading a CloudFront stack to the managed policies
+(`Managed-CachingDisabled` and `Managed-AllViewerExceptHostHeader`), upgrade the
+CLI before applying the updated `infra/main.tf` template, and keep that upgraded
+CLI for rollbacks. Older CLIs reject distributions that set a `CachePolicyId`,
+whereas the upgraded CLI accepts both legacy zero-TTL distributions (before
+`terraform apply`) and `Managed-CachingDisabled` distributions (after
+`terraform apply`).
+
 A stack created before core served the web UI and sign-in itself runs separate
 `web-ui` and `portal` ECS services, with portal behind the ALB's `/*` rule.
 `qm up` deploys only once the ALB already sends `/*` to core, and Terraform
