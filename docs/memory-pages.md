@@ -82,13 +82,14 @@ by it, so it is either true of the page or empty.
 ## Disclosure
 
 A reader sees a page's facts under the same per-fact rules as everywhere else. A page whose
-facts the reader may only partly see is listed without its summary. That reader may retitle
-it and change the facts they see; they cannot set its summary, the undo list they are handed
-carries none, and deleting the page removes only the facts they see. A page none of whose
-facts they may see is not listed and cannot be named in a change; a page with no facts at all
-is listed to everyone who can read the notebook, with its title and kind only: an empty page
-has no summary (see Summaries), so a summary written from facts some reader cannot see does
-not reach them through an empty page.
+facts the reader may only partly see is listed without its summary. That reader may retitle it
+and change the facts they see; they cannot set its summary, the undo list they are handed
+carries none, and deleting the page removes only the facts they see. A page none of whose facts
+they may see is not listed and cannot be named in a change, though its title is still taken:
+titles are unique in a scope, so a new page with that title is refused as already existing. A
+page with no facts at all is listed to everyone who can read the notebook, with its title and
+kind only: an empty page has no summary (see Summaries), so a summary written from facts some
+reader cannot see does not reach them through an empty page.
 
 Facts leaving a page never make its title visible to a reader who could not see it just
 before. A page's title is access-controlled like its facts, and an empty page is listed to
@@ -102,8 +103,8 @@ chat after a room note was recalled there, which carries that room as a source. 
 deliberately stricter than the disclosure policy for these: some of them every reader of the
 notebook can in fact read, and their page is deleted all the same, because the test runs at
 write time, without a reader. A page that holds such a fact is marked for the model
-(`deleted_when_emptied`), so a reply that empties it says the page goes. Its title is still taken:
-titles are unique in a scope, so a new page with that title is refused as already existing.
+(`deleted_when_emptied`), so a reply that empties it says the page goes. Once it is deleted its
+title is free: a new page of that title can be made.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see
 every fact it brings back.
