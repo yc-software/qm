@@ -82,9 +82,12 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
     });
   let merged: BrokerResult | undefined;
-  await deps.idempotency.once(`chat-merge:${capability.runId}`, async () => {
-    merged = await call(true);
-  });
+  await deps.idempotency.once(
+    `chat-merge:${capability.runId}:${target.owner}/${target.repo}#${target.number}`,
+    async () => {
+      merged = await call(true);
+    },
+  );
   if (!merged)
     return sendJson(res, 409, {
       error: "consent_used",

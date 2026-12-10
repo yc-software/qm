@@ -3,6 +3,7 @@ import type { MergeTarget } from "./merge-gate.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { Item } from "../sessions/items.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
@@ -29,6 +30,8 @@ async function judgeMergeConsent(
   return { consent: consent === true, reason: typeof reason === "string" ? reason : "" };
 }
 
+const CHAT_PAGE = 20;
+
 async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   threadRef: string,
@@ -39,8 +42,15 @@ async function chatBefore(
   const turn = await sessions.getItems(session.id, { turnId: runId, messagesOnly: true });
   const reply = turn.find((item) => item.kind === "UserMessage");
   if (!reply) return undefined;
-  const before = await sessions.getItems(session.id, { beforeSeq: reply.seq, messagesOnly: true, limit: 6 });
-  return before.map((item) => `${item.kind === "AgentMessage" ? "QM" : "Person"}: ${item.text ?? ""}`).join("\n\n");
+  const since: Item[] = [];
+  for (let beforeSeq = reply.seq; ;) {
+    const page = await sessions.getItems(session.id, { beforeSeq, messagesOnly: true, limit: CHAT_PAGE });
+    const asked = page.findLastIndex((item) => item.kind === "AgentMessage");
+    since.unshift(...page.slice(Math.max(asked, 0)));
+    if (asked >= 0 || page.length < CHAT_PAGE) break;
+    beforeSeq = page[0]!.seq;
+  }
+  return since.map((item) => `${item.kind === "AgentMessage" ? "QM" : "Person"}: ${item.text ?? ""}`).join("\n\n");
 }
 
 export async function chatMergeConsent(

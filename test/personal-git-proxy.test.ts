@@ -185,10 +185,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const held = await run();
   assert.equal(held.status, 403);
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.match(
-    judged[0]!,
-    /<chat_before>\nPerson: fix the flaky test\n\nQM: CI is green\. Merge acme\/repo#1\?\n<\/chat_before>/,
-  );
+  assert.match(judged[0]!, /<chat_before>\nQM: CI is green\. Merge acme\/repo#1\?\n<\/chat_before>/);
   request.text = "ship it";
   const { chatReply: _, ...unspoken } = claims;
   assert.equal((await run(input, unspoken)).status, 403);
