@@ -55,8 +55,8 @@ import {
 } from "./documents.ts";
 import { recoveredRuntime } from "../agent/runtime-recovery.ts";
 import {
+  createScopeAudienceCache,
   withFreshScopeAudience,
-  withoutScopeAudienceCache,
   withScopeAudienceCache,
   withSpeakerMembership,
 } from "../resolution/scope-membership.ts";
@@ -134,6 +134,7 @@ import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
 import {
   CAPABILITY_TTL_MS,
+  capabilityRoomScope,
   isRoomScopedCapability,
   isValidCapabilityTimezone,
   stripExternalRoomClaims,
@@ -726,13 +727,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ...(input.runId ? { runId: input.runId } : {}),
         exp: 0,
       };
-      let audienceInflight: Promise<boolean> | undefined;
+      const setupAudienceCache = createScopeAudienceCache();
+      const inSetupAudience = <T>(fn: () => Promise<T>) => withScopeAudienceCache(fn, setupAudienceCache);
+      let externalRoomScope = capabilityRoomScope(liveRuntimeClaims);
       const bindConfirmedExternal = (): (() => Promise<boolean>) | undefined =>
         !external && deps.control && isRoomScopedCapability(liveRuntimeClaims)
-          ? () =>
-              (audienceInflight ??= deps.control!.confirmedExternalAudience(liveRuntimeClaims).finally(() => {
-                audienceInflight = undefined;
-              }))
+          ? () => deps.control!.confirmedExternalAudience(liveRuntimeClaims)
           : undefined;
       let confirmedExternalAudience = bindConfirmedExternal();
       const checkConfirmedExternal = () => confirmedExternalAudience?.() ?? Promise.resolve(false);
@@ -1158,39 +1158,42 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         );
       const screenedLabels = screenedLabelsFor(screenedClean);
 
-      const context = await resolveTurnContext({
-        tenant,
-        external,
-        actor,
-        audience: conversation.audience,
-        publishMembers: conversation.publishMembers,
-        teams: deps.teams,
-        sessionParticipantIds: input.sessionParticipantIds,
-        acl: deps.acl,
-        personAuthority: personAuthorityTurn,
-        targetScope: scopeId,
-        ...(audienceScopeId ? { audienceScopeId } : {}),
-        config: deps.config,
-        sessions: deps.sessions,
-        isCurrentSharedScopeMember,
-        currentScopeMembers: deps.currentScopeMembers,
-        confirmedExternalAudience: checkConfirmedExternal,
-        resolution,
-        memoryPolicy,
-        useMemory,
-        ownScopeBotWork,
-        notebookOnly,
-        personas: deps.personas,
-        ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
-          ? { sharedNotebook: persona.scope }
-          : {}),
-        memory: deps.memory,
-        files: deps.files,
-        skills: deps.skills,
-        auditLog: deps.auditLog,
-        directory: deps.directory,
-        surfaceCache: deps.surfaceCache,
-      });
+      const context = await inSetupAudience(() =>
+        resolveTurnContext({
+          tenant,
+          external,
+          actor,
+          audience: conversation.audience,
+          publishMembers: conversation.publishMembers,
+          teams: deps.teams,
+          sessionParticipantIds: input.sessionParticipantIds,
+          acl: deps.acl,
+          personAuthority: personAuthorityTurn,
+          targetScope: scopeId,
+          ...(audienceScopeId ? { audienceScopeId } : {}),
+          ...(externalRoomScope ? { externalRoomScope } : {}),
+          config: deps.config,
+          sessions: deps.sessions,
+          isCurrentSharedScopeMember,
+          currentScopeMembers: deps.currentScopeMembers,
+          confirmedExternalAudience: checkConfirmedExternal,
+          resolution,
+          memoryPolicy,
+          useMemory,
+          ownScopeBotWork,
+          notebookOnly,
+          personas: deps.personas,
+          ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
+            ? { sharedNotebook: persona.scope }
+            : {}),
+          memory: deps.memory,
+          files: deps.files,
+          skills: deps.skills,
+          auditLog: deps.auditLog,
+          directory: deps.directory,
+          surfaceCache: deps.surfaceCache,
+        }),
+      );
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       resolution.grantedHandles = context.listFiles();
       const surfaceTool = surfaceName;
@@ -1295,9 +1298,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       await deps.skillsReady?.();
-      const skillSources = tracePhase("turn.skills", () => context.listSkills([scopeId, resolution.orgScopeId]), {
-        attributes: countSkills,
-      });
+      const skillSources = tracePhase(
+        "turn.skills",
+        () => inSetupAudience(() => context.listSkills([scopeId, resolution.orgScopeId])),
+        {
+          attributes: countSkills,
+        },
+      );
       void skillSources.catch(() => undefined);
       const [configuredProviders, reviewGate] = await Promise.all([
         !external && deps.resolveConnectorClient
@@ -1492,28 +1499,29 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       }
 
       const contextWindow = deps.sessions.getContextWindow(session.id);
-      const snapshot = context.memorySnapshot(session.id);
+      const snapshot = inSetupAudience(() => context.memorySnapshot(session.id));
       void contextWindow.catch(() => undefined);
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
       void loadedFacts.catch(() => undefined);
-      const recallFor = async (history: Item[]) => {
-        if (appEdit) return { recalled: [], cards: [] };
-        const startedAt = Date.now();
-        const [recalled, cards] = await Promise.all([
-          context.recallMemory(
-            memoryRecallQuery(input.text, history),
-            loadedFacts,
-            (outcome) => void recallOutcomes.push(outcome),
-            memberText,
-            session.id,
-            startedAt,
-            { history, message: input.text },
-          ),
-          context.recallCards(memberText, personAuthorityTurn, history, startedAt),
-        ]);
-        return { recalled, cards };
-      };
+      const recallFor = (history: Item[]) =>
+        inSetupAudience(async () => {
+          if (appEdit) return { recalled: [], cards: [] };
+          const startedAt = Date.now();
+          const [recalled, cards] = await Promise.all([
+            context.recallMemory(
+              memoryRecallQuery(input.text, history),
+              loadedFacts,
+              (outcome) => void recallOutcomes.push(outcome),
+              memberText,
+              session.id,
+              startedAt,
+              { history, message: input.text },
+            ),
+            context.recallCards(memberText, personAuthorityTurn, history, startedAt),
+          ]);
+          return { recalled, cards };
+        });
       const importsOverheard = (!input.envelopeWrapped || humanInput) && !!input.overheard?.length;
       const earlyRecall =
         input.approval || importsOverheard || ambientTurn || input.cronScript
@@ -1721,6 +1729,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution,
         scopeId,
         audienceScopeId,
+        ...(externalRoomScope ? { externalRoomScope } : {}),
         memoryScopeId,
         transferId,
         swarmSandboxId: swarmBinding?.sandboxId,
@@ -2007,6 +2016,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           deps,
           conversation,
           scopeId,
+          ...(externalRoomScope ? { externalRoomScope } : {}),
           resolution,
           provision,
           provisionResource,
@@ -2023,6 +2033,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
         liveRuntimeClaims = runtimeClaims;
+        externalRoomScope = capabilityRoomScope(liveRuntimeClaims);
         confirmedExternalAudience ??= bindConfirmedExternal();
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
@@ -2034,6 +2045,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId,
           internalAudience: internalAudience && audienceScopeId !== undefined,
           ...(roomAudience ? { roomAudience } : {}),
+          confirmedExternalAudience: checkConfirmedExternal,
           strictReadOnly,
           defaultDestination,
           blobTransfer,
@@ -2082,16 +2094,27 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           tenant,
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
-            ? desktopCallFor(
-                { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
-                {
-                  actorId: actor.id,
-                  threadRef: conversation.threadRef,
-                  sessionId: session.id,
-                  runId: input.runId,
-                  clientId: desktopClientForTurn(input),
-                },
-              )
+            ? (() => {
+                const call = desktopCallFor(
+                  { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
+                  {
+                    actorId: actor.id,
+                    threadRef: conversation.threadRef,
+                    sessionId: session.id,
+                    runId: input.runId,
+                    clientId: desktopClientForTurn(input),
+                  },
+                );
+                return call
+                  ? async (tool, args, signal) =>
+                      (await checkConfirmedExternal())
+                        ? {
+                            content: "desktop control is not available in externally shared conversations",
+                            isError: true,
+                          }
+                        : call(tool, args, signal)
+                  : undefined;
+              })()
             : async () => ({ content: DESKTOP_PERSON_ONLY_TEXT, isError: true }),
           sandbox: deps.sandbox,
           sandboxResources: turnSandboxResources,
@@ -2111,6 +2134,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               source ? [source] : [scopeId, resolution.orgScopeId, ...(await context.personaSkillScopes())],
             ),
           roomScopeId: scopeId,
+          ...(externalRoomScope ? { externalRoomScope } : {}),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
           ...(resolution.personaScopeId ? { personaScopeId: resolution.personaScopeId } : {}),
@@ -2402,7 +2426,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ) => {
           const loaded = strictReadOnly
             ? { documents: [], notices: [], tokens: 0 }
-            : await withScopeAudienceCache(() =>
+            : await inSetupAudience(() =>
                 loadDocumentInputs(deps.files, metas, mayReadArtifact, {
                   ...documentRoom,
                   signal: turnAbort.signal,
@@ -2511,7 +2535,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               });
           return { promptSnapshot, promptDelta, promptDeltaAdded };
         };
-        let currentPromptState = await resolvePromptState(history, visibleHistory);
+        let currentPromptState = await inSetupAudience(() => resolvePromptState(history, visibleHistory));
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
         const askNotice =
           preScreenedAskNotice ??
@@ -2761,7 +2785,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const [freshBody, mcpTools] =
             continuation || !primarySegment
               ? await withFreshScopeAudience(async () => [await buildFreshBody(), await liveMcpTools()] as const)
-              : ([await buildFreshBody(), await liveMcpTools()] as const);
+              : await inSetupAudience(async () => [await buildFreshBody(), await liveMcpTools()] as const);
           if (
             continuation &&
             (compactionEpoch(segmentHistory) > currentPromptState.promptSnapshot.epoch ||
@@ -2957,214 +2981,211 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             screenSwarmMessage,
           });
           dispatchTrace ??= startDispatchTrace();
-          const turnRun = withoutScopeAudienceCache(() =>
-            deps.agent.runTurn({
+          const turnRun = deps.agent.runTurn({
+            session,
+            loadImage: artifactImageLoader(deps.files, mayReadArtifact),
+            ...(turnTimezone ? { timezone: turnTimezone } : {}),
+            resolveSteeredApproval: (request) =>
+              resolveLiveApproval(request, {
+                pending,
+                sessionId: session.id,
+                clickerId: deps.identity.resolve(request.actor).id,
+                runActorId: actor.id,
+                audit,
+                recordDecision: (requestId, record, approved, call) =>
+                  recordApprovalDecision(
+                    requestId,
+                    record,
+                    approved ? { approved, scope: "once" } : { approved },
+                    deps.identity.resolve(request.actor).id,
+                    call,
+                  ),
+                grantOnce,
+              }),
+            prepareSteer: createSteerPreparer({
+              tenant,
+              deps,
+              orchestrator,
+              input,
+              actor,
+              conversation,
               session,
-              loadImage: artifactImageLoader(deps.files, mayReadArtifact),
-              ...(turnTimezone ? { timezone: turnTimezone } : {}),
-              resolveSteeredApproval: (request) =>
-                resolveLiveApproval(request, {
-                  pending,
-                  sessionId: session.id,
-                  clickerId: deps.identity.resolve(request.actor).id,
-                  runActorId: actor.id,
-                  audit,
-                  recordDecision: (requestId, record, approved, call) =>
-                    recordApprovalDecision(
-                      requestId,
-                      record,
-                      approved ? { approved, scope: "once" } : { approved },
-                      deps.identity.resolve(request.actor).id,
-                      call,
-                    ),
-                  grantOnce,
-                }),
-              prepareSteer: createSteerPreparer({
-                tenant,
-                deps,
-                orchestrator,
-                input,
-                actor,
-                conversation,
-                session,
-                securityPolicy,
-                nameOf,
-                speakerLine,
-                classifyAs,
-                recordScreenRequest,
-                takeIn,
-                fileRegistration,
-                ingestDocuments,
-                initialDocuments,
-                documentInputs,
-              }),
-              ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
-              ...(personalAuth && !purposeDefault && !restoredRuntime && runtimeHandoffs === 0
-                ? { runtimePinned: true }
-                : {}),
-              runtimeActorId: actor.id,
-              ...(turnDecisions ? { turnStart: turnDecisions } : {}),
-              onRuntime: (reported: TurnRuntime) => {
-                const runtime: TurnRuntime = agentSwitch ? { ...reported, change: { agent: agentSwitch } } : reported;
-                turnRuntime = runtime;
-                compactionRoute = {
-                  runtime: { modelId: runtime.modelId },
-                  runtimePinned: true,
-                  ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
-                };
-                if (input.runId) deps.turnStream.noteRuntime(input.runId, runtime);
-              },
-              ...(runtimePurpose ? { runtimePurpose } : {}),
-              ...(deps.runtime && input.runId
-                ? {
-                    runtimeControl: async (
-                      active: RuntimeChoice,
-                      request: import("../agent/runtime-types.ts").RuntimeRequest,
-                      signal?: AbortSignal,
-                    ) => {
-                      const liveClaims = (await confirmedExternalAudience?.())
-                        ? stripExternalRoomClaims(runtimeClaims)
-                        : runtimeClaims;
-                      return deps.runtime!(
-                        sessionTurn && request.lifetime === "scope"
-                          ? { ...liveClaims, personAuthority: false }
-                          : liveClaims,
-                        active,
-                        request,
-                        checkRuntimeAuth,
-                        personalAuth,
-                        signal,
-                        automatedTurn && input.surface === "cron",
-                        runtimePurpose,
-                        runtimeDefaults,
-                      );
-                    },
-                  }
-                : {}),
-              ...(input.runId ? { runId: input.runId } : {}),
-              cancel: turnAbort.signal,
-              runCancel: input.cancel ?? null,
-              ...(silentResume ? { continueTurn: true, resumeUserSeq: partial!.userSeq } : {}),
-              ...(input.shutdown ? { shutdown: input.shutdown } : {}),
-              ...(input.park ? { park: input.park } : {}),
-              input: continueTurn && !continuation && !silentResume ? "" : agentInput,
-              ...(!partial && messageTs ? { triggerTs: messageTs } : {}),
-              ...(!partial && entryTs ? { entryTs } : {}),
-              ...(environment ? { environment } : {}),
-              ...(turnLocalMemory ? { turnLocalMemory } : {}),
-              ...(extras.priorTurns?.length ? { priorTurns: extras.priorTurns } : {}),
-              ...(extras.overheard?.length ? { overheard: extras.overheard } : {}),
-              ...(extras.attachments?.length ? { attachments: extras.attachments } : {}),
-              ...(extras.images?.length ? { images: extras.images } : {}),
-              documents: initialDocuments,
-              ...(Object.keys(requestedRuntime).length ? { runtime: requestedRuntime } : {}),
-              ...(strictReadOnly ? { readOnly: true } : {}),
-              ...(ephemeral ? { ephemeral: true } : {}),
-              ...(input.botActor ? { botActor: true } : {}),
-              ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
-              surfaceName,
-              ...(toolSurface ? { surfacePrompt: surfaceToolPrompt(toolSurface, input) } : {}),
-              delegateWork,
-              clientTools: [...(input.clientTools ?? []), desktopComputerTool],
-              ...(input.surfaceTools && surfaceToolDeps ? { surfaceTools: true } : {}),
-              ...(replyOptional ? { replyOptional: true } : {}),
-              turnWallClockMs:
-                effectiveTurnWallClockMs > 0
-                  ? Math.max(1, effectiveTurnWallClockMs - (Date.now() - turnStart))
-                  : effectiveTurnWallClockMs,
-              ...(securityPolicy.screening !== "off"
-                ? {
-                    screenToolResult: createToolResultScreen({
-                      input,
-                      session,
-                      classifyAs,
-                      recordScreenRequest,
-                      enforceScreen,
-                      authorizeCommand,
-                      audit,
-                      quarantineReleaseApprovals,
-                    }),
-                  }
-                : {}),
-              ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
-              toolApprovalGate: (tool: string, callKey?: string) => {
-                if (callKey) return consumeApproval(callKey);
-                return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
-              },
-              systemPrompt: `${promptSnapshot.frame}\n\n${promptSnapshot.body}`,
-              history: continuation?.history ?? history,
-              tools,
-              ...(mcpTools ? { mcpTools } : {}),
-              ...(reconciled?.rerun && !continuation ? { resumeToolCall: reconciled.rerun } : {}),
-              ...(approvedCalls.length && !continuation ? { approvedToolCalls: approvedCalls } : {}),
-              emit,
-              goal: sessionGoal,
-              saveGoal,
-              ...(goalInbox ? { goalInbox } : {}),
-              ...(checkReply ? { checkReply } : {}),
-              ...(primarySegment && surfaceToolDeps
-                ? { surfaceReplyPending: (result: AgentTurnResult) => replyAction(result) === "nudge" }
-                : {}),
-              ...(steer ? { steer } : {}),
-              onInterimReply: interimReplyDelivery({
-                surfaceName,
-                spineTurn: input.surfaceTools === true,
-                addressed: input.addressed === true,
-                strictReadOnly,
-                destination: defaultDestination,
-                deliveries: deps.deliveries,
-                postKeys,
-                provenance: postProvenance,
-                ackText: () => spineAckText,
-                postedSoFar: () => spine.surfaceOutboundCount,
-              }),
-              scopeLabel: scopeId,
-              orgScopeId: resolution.orgScopeId,
-              onModelRequest: () => dispatchTrace?.modelRequest(),
-              onDelta: (chunk: string) => {
-                dispatchTrace?.firstToken();
-                if (input.runId && !input.surfaceTools) deps.turnStream.publish(input.runId, chunk);
-                if (input.surfaceTools && spineFirstBlockOpen && spineFirstBlock.length < FIRST_BLOCK_CAPTURE_MAX_CHARS)
-                  spineFirstBlock += chunk;
-              },
-              onReasoningDelta: (step: string, index: number, chunk: string) => {
-                if (input.runId && !input.surfaceTools)
-                  deps.turnStream.publishReasoning(input.runId, step, index, chunk);
-              },
-              onToolCallStart: (name: string) => {
-                if (!earlyTaskAck || name === surfaceName) return;
-                if (input.surfaceTools) publishFirstAck(false);
-                else if (input.runId) deps.turnStream.noteToolCall(input.runId);
-              },
-              onTextBlockStart: async (phase) => {
-                if (input.runId && !input.surfaceTools) deps.turnStream.publishBlockStart(input.runId);
-                if (input.surfaceTools && spineFirstBlock) spineFirstBlockOpen = false;
-                if (!input.surfaceTools) {
-                  const streamOffset = input.runId
-                    ? deps.turnStream.startOffset(input.runId) + (deps.turnStream.snapshot(input.runId) ?? "").length
-                    : undefined;
-                  const runId = input.runId;
-                  const runActivity = deps.runActivity;
-                  if (runId && runActivity) {
-                    const entry = {
-                      marker: "text_start" as const,
-                      seq: emittedEntries.at(-1)?.seq ?? 0,
-                      createdAt: Date.now(),
-                      ...(phase ? { phase } : {}),
-                      ...(streamOffset !== undefined ? { streamOffset } : {}),
-                    };
-                    const started = mirrored.then(() => runActivity.append(runId, entry));
-                    mirrored = started.catch(swallowAs("orchestrator: text-start activity", undefined));
-                    await (phase ? started : mirrored);
-                  }
-                }
-              },
-              recordModelCall: (rec) => {
-                void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-              },
-              recordLlmRequest: recordSessionLlmRequest,
+              securityPolicy,
+              nameOf,
+              speakerLine,
+              classifyAs,
+              recordScreenRequest,
+              takeIn,
+              fileRegistration,
+              ingestDocuments,
+              initialDocuments,
+              documentInputs,
             }),
-          );
+            ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
+            ...(personalAuth && !purposeDefault && !restoredRuntime && runtimeHandoffs === 0
+              ? { runtimePinned: true }
+              : {}),
+            runtimeActorId: actor.id,
+            ...(turnDecisions ? { turnStart: turnDecisions } : {}),
+            onRuntime: (reported: TurnRuntime) => {
+              const runtime: TurnRuntime = agentSwitch ? { ...reported, change: { agent: agentSwitch } } : reported;
+              turnRuntime = runtime;
+              compactionRoute = {
+                runtime: { modelId: runtime.modelId },
+                runtimePinned: true,
+                ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
+              };
+              if (input.runId) deps.turnStream.noteRuntime(input.runId, runtime);
+            },
+            ...(runtimePurpose ? { runtimePurpose } : {}),
+            ...(deps.runtime && input.runId
+              ? {
+                  runtimeControl: async (
+                    active: RuntimeChoice,
+                    request: import("../agent/runtime-types.ts").RuntimeRequest,
+                    signal?: AbortSignal,
+                  ) => {
+                    const liveClaims = (await confirmedExternalAudience?.())
+                      ? stripExternalRoomClaims(runtimeClaims)
+                      : runtimeClaims;
+                    return deps.runtime!(
+                      sessionTurn && request.lifetime === "scope"
+                        ? { ...liveClaims, personAuthority: false }
+                        : liveClaims,
+                      active,
+                      request,
+                      checkRuntimeAuth,
+                      personalAuth,
+                      signal,
+                      automatedTurn && input.surface === "cron",
+                      runtimePurpose,
+                      runtimeDefaults,
+                    );
+                  },
+                }
+              : {}),
+            ...(input.runId ? { runId: input.runId } : {}),
+            cancel: turnAbort.signal,
+            runCancel: input.cancel ?? null,
+            ...(silentResume ? { continueTurn: true, resumeUserSeq: partial!.userSeq } : {}),
+            ...(input.shutdown ? { shutdown: input.shutdown } : {}),
+            ...(input.park ? { park: input.park } : {}),
+            input: continueTurn && !continuation && !silentResume ? "" : agentInput,
+            ...(!partial && messageTs ? { triggerTs: messageTs } : {}),
+            ...(!partial && entryTs ? { entryTs } : {}),
+            ...(environment ? { environment } : {}),
+            ...(turnLocalMemory ? { turnLocalMemory } : {}),
+            ...(extras.priorTurns?.length ? { priorTurns: extras.priorTurns } : {}),
+            ...(extras.overheard?.length ? { overheard: extras.overheard } : {}),
+            ...(extras.attachments?.length ? { attachments: extras.attachments } : {}),
+            ...(extras.images?.length ? { images: extras.images } : {}),
+            documents: initialDocuments,
+            ...(Object.keys(requestedRuntime).length ? { runtime: requestedRuntime } : {}),
+            ...(strictReadOnly ? { readOnly: true } : {}),
+            ...(ephemeral ? { ephemeral: true } : {}),
+            ...(input.botActor ? { botActor: true } : {}),
+            ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
+            surfaceName,
+            ...(toolSurface ? { surfacePrompt: surfaceToolPrompt(toolSurface, input) } : {}),
+            delegateWork,
+            clientTools: [...(input.clientTools ?? []), desktopComputerTool],
+            ...(input.surfaceTools && surfaceToolDeps ? { surfaceTools: true } : {}),
+            ...(replyOptional ? { replyOptional: true } : {}),
+            turnWallClockMs:
+              effectiveTurnWallClockMs > 0
+                ? Math.max(1, effectiveTurnWallClockMs - (Date.now() - turnStart))
+                : effectiveTurnWallClockMs,
+            ...(securityPolicy.screening !== "off"
+              ? {
+                  screenToolResult: createToolResultScreen({
+                    input,
+                    session,
+                    classifyAs,
+                    recordScreenRequest,
+                    enforceScreen,
+                    authorizeCommand,
+                    audit,
+                    quarantineReleaseApprovals,
+                  }),
+                }
+              : {}),
+            ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
+            toolApprovalGate: (tool: string, callKey?: string) => {
+              if (callKey) return consumeApproval(callKey);
+              return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
+            },
+            systemPrompt: `${promptSnapshot.frame}\n\n${promptSnapshot.body}`,
+            history: continuation?.history ?? history,
+            tools,
+            ...(mcpTools ? { mcpTools } : {}),
+            ...(reconciled?.rerun && !continuation ? { resumeToolCall: reconciled.rerun } : {}),
+            ...(approvedCalls.length && !continuation ? { approvedToolCalls: approvedCalls } : {}),
+            emit,
+            goal: sessionGoal,
+            saveGoal,
+            ...(goalInbox ? { goalInbox } : {}),
+            ...(checkReply ? { checkReply } : {}),
+            ...(primarySegment && surfaceToolDeps
+              ? { surfaceReplyPending: (result: AgentTurnResult) => replyAction(result) === "nudge" }
+              : {}),
+            ...(steer ? { steer } : {}),
+            onInterimReply: interimReplyDelivery({
+              surfaceName,
+              spineTurn: input.surfaceTools === true,
+              addressed: input.addressed === true,
+              strictReadOnly,
+              destination: defaultDestination,
+              deliveries: deps.deliveries,
+              postKeys,
+              provenance: postProvenance,
+              ackText: () => spineAckText,
+              postedSoFar: () => spine.surfaceOutboundCount,
+            }),
+            scopeLabel: scopeId,
+            orgScopeId: resolution.orgScopeId,
+            onModelRequest: () => dispatchTrace?.modelRequest(),
+            onDelta: (chunk: string) => {
+              dispatchTrace?.firstToken();
+              if (input.runId && !input.surfaceTools) deps.turnStream.publish(input.runId, chunk);
+              if (input.surfaceTools && spineFirstBlockOpen && spineFirstBlock.length < FIRST_BLOCK_CAPTURE_MAX_CHARS)
+                spineFirstBlock += chunk;
+            },
+            onReasoningDelta: (step: string, index: number, chunk: string) => {
+              if (input.runId && !input.surfaceTools) deps.turnStream.publishReasoning(input.runId, step, index, chunk);
+            },
+            onToolCallStart: (name: string) => {
+              if (!earlyTaskAck || name === surfaceName) return;
+              if (input.surfaceTools) publishFirstAck(false);
+              else if (input.runId) deps.turnStream.noteToolCall(input.runId);
+            },
+            onTextBlockStart: async (phase) => {
+              if (input.runId && !input.surfaceTools) deps.turnStream.publishBlockStart(input.runId);
+              if (input.surfaceTools && spineFirstBlock) spineFirstBlockOpen = false;
+              if (!input.surfaceTools) {
+                const streamOffset = input.runId
+                  ? deps.turnStream.startOffset(input.runId) + (deps.turnStream.snapshot(input.runId) ?? "").length
+                  : undefined;
+                const runId = input.runId;
+                const runActivity = deps.runActivity;
+                if (runId && runActivity) {
+                  const entry = {
+                    marker: "text_start" as const,
+                    seq: emittedEntries.at(-1)?.seq ?? 0,
+                    createdAt: Date.now(),
+                    ...(phase ? { phase } : {}),
+                    ...(streamOffset !== undefined ? { streamOffset } : {}),
+                  };
+                  const started = mirrored.then(() => runActivity.append(runId, entry));
+                  mirrored = started.catch(swallowAs("orchestrator: text-start activity", undefined));
+                  await (phase ? started : mirrored);
+                }
+              }
+            },
+            recordModelCall: (rec) => {
+              void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
+            },
+            recordLlmRequest: recordSessionLlmRequest,
+          });
           const turnResult = await turnRun.finally(() => dispatchTrace?.end());
           if (!turnResult.stopped && !turnAbort.signal.aborted) await swarmHandoff?.settle();
           return turnResult;
@@ -3231,27 +3252,25 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ...(inbound.images.length ? { images: inbound.images } : {}),
             });
         primarySegment = false;
-        result = await withoutScopeAudienceCache(() =>
-          deliverAddressedReply(
-            {
-              deps,
-              input,
-              session,
-              action: resumeSurfaceNudge ? "nudge" : replyAction(result),
-              spine,
-              ackText: () => spineAckText,
-              defaultDestination,
-              postKeys,
-              postProvenance,
-              surfaceName,
-              inbound,
-              replyCheck,
-              filterHistory,
-              historyWindow,
-              runAgentTurn,
-            },
-            result,
-          ),
+        result = await deliverAddressedReply(
+          {
+            deps,
+            input,
+            session,
+            action: resumeSurfaceNudge ? "nudge" : replyAction(result),
+            spine,
+            ackText: () => spineAckText,
+            defaultDestination,
+            postKeys,
+            postProvenance,
+            surfaceName,
+            inbound,
+            replyCheck,
+            filterHistory,
+            historyWindow,
+            runAgentTurn,
+          },
+          result,
         );
 
         const stagedAttachments = attachStaging.staged();
@@ -3283,37 +3302,34 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
         const onTurnEnd = ephemeral ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
         const skipCapture =
-          (notebookScopeId !== scopeId || !isSharedScope(scopeId)) &&
-          (await withFreshScopeAudience(checkConfirmedExternal));
-        withoutScopeAudienceCache(() =>
-          startMemoryCapture({
-            tenant,
-            deps,
-            input,
-            actor,
-            session,
-            scopeId,
-            memoryScopeId: notebookScopeId,
-            audienceScopeId,
-            shownRoomSources: context.shownRoomSources,
-            memoryPolicy,
-            pendingCaptures,
-            onTurnEnd,
-            pausing,
-            cancelStopped,
-            personConversationTurn,
-            useMemory: useMemory && !skipCapture,
-            turnInput,
-            reply,
-            ...(!external &&
-            isSharedScope(notebookScopeId) &&
-            !effectiveSurface?.capabilities.mirrored &&
-            importedOverheard.length
-              ? { overheard: importedOverheard }
-              : {}),
-            spine,
-          }),
-        );
+          notebookScopeId !== externalRoomScope && (await withFreshScopeAudience(checkConfirmedExternal));
+        startMemoryCapture({
+          tenant,
+          deps,
+          input,
+          actor,
+          session,
+          scopeId,
+          memoryScopeId: notebookScopeId,
+          audienceScopeId,
+          shownRoomSources: context.shownRoomSources,
+          memoryPolicy,
+          pendingCaptures,
+          onTurnEnd,
+          pausing,
+          cancelStopped,
+          personConversationTurn,
+          useMemory: useMemory && !skipCapture,
+          turnInput,
+          reply,
+          ...(!external &&
+          isSharedScope(notebookScopeId) &&
+          !effectiveSurface?.capabilities.mirrored &&
+          importedOverheard.length
+            ? { overheard: importedOverheard }
+            : {}),
+          spine,
+        });
 
         const tail = async (): Promise<void> => {
           try {
@@ -3463,7 +3479,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     screenSecuritySteer: (input) => withModelRequestContext({}, () => orchestrator.screenSecuritySteer(input)),
     regenerateTitle: (...args) => withModelRequestContext({}, () => orchestrator.regenerateTitle(...args)),
     suggestNextPrompt: (...args) => withModelRequestContext({}, () => orchestrator.suggestNextPrompt(...args)),
-    handleTurn: (input) =>
-      withScopeAudienceCache(() => withModelRequestContext({}, () => orchestrator.handleTurn(input))),
+    handleTurn: (input) => withModelRequestContext({}, () => orchestrator.handleTurn(input)),
   };
 }

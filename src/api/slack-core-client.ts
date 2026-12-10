@@ -371,8 +371,6 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
             body.groupObservedIds,
             body.groupExternalIds,
           )) && applied;
-      } else if (body.groupExternalIds?.length) {
-        applied = (await deps.app.markGroupsExternal(body.groupExternalIds, body.groupsSyncedAt)) && applied;
       }
       return applied;
     },

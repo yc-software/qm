@@ -79,6 +79,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   auditLog?: AuditLog;
   currentScopeMembers?: CurrentScopeMembers;
   confirmedExternalAudience?: () => Promise<boolean>;
+  externalRoomScope?: ScopeId;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
 };
@@ -193,9 +194,9 @@ export async function resolveTurnContext(input: ContextInput) {
   };
   const externalNow = async (): Promise<boolean> =>
     input.external === true || (await input.confirmedExternalAudience?.()) === true;
-  const externalRoomScope = [input.targetScope, input.audienceScopeId].find((scope): scope is ScopeId =>
-    isSharedScope(scope),
-  );
+  const externalRoomScope =
+    input.externalRoomScope ??
+    [input.audienceScopeId, input.targetScope].find((scope): scope is ScopeId => isSharedScope(scope));
   const externalReadScopes = () => (externalRoomScope ? read.filter((scope) => scope === externalRoomScope) : []);
   const memory = disclosedMemory(input.memory, disclosure);
   const forRooms = (rooms: () => Promise<RecallRooms>) =>

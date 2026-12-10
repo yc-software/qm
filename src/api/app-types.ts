@@ -757,7 +757,6 @@ export interface App {
     observedAt: number,
     confirmedExternal?: boolean,
   ): Promise<boolean>;
-  markGroupsExternal(groupIds: readonly string[], observedAt?: number): Promise<boolean>;
   setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;

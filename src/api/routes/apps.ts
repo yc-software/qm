@@ -33,6 +33,7 @@ import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf, isPublicApp } from "../../deploy/deploy-store.ts";
+import { withFreshScopeAudience } from "../../resolution/scope-membership.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { ICON_HINT, validIcon } from "../../util/icon.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
@@ -1285,7 +1286,9 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       if (Date.now() >= access.exp) return gitAuthError("app git token expired");
       if (
         access.principalId &&
-        !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
+        !(await withFreshScopeAudience(() =>
+          ctx.app.authorizesAppGitAccess(parts.id, access.principalId!, permission, access),
+        ))
       ) {
         const message =
           permission === "write" ? "app git write access has been revoked" : "app git access has been revoked";

@@ -17,6 +17,7 @@ import { MIME_BY_EXT, fileContentRequest } from "./documents.ts";
 import { hashId } from "../util/crypto.ts";
 import type { SecurityScreenVerdict } from "../security/security-posture.ts";
 import { downscaleVisionImage } from "./image-downscale.ts";
+import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 
 export function turnFileId(runId?: string, attempt = 1, now = Date.now()): string {
   return `${now.toString(36)}-${hashId([runId ?? randomUUID(), String(attempt)], 24)}`;
@@ -376,89 +377,91 @@ export async function collectNamedOutbound(
   oversized: string[];
   createdArtifactIds: Set<string>;
 }> {
-  const parsed = parseOutboundFiles(paths);
-  if (!parsed.ok) throw new Error(parsed.message);
-  const attachments: OutgoingAttachment[] = [];
-  const missing: string[] = [];
-  const empty: string[] = [];
-  const oversized: string[] = [];
-  const usedNames = new Set<string>(reservedNames);
-  const doomed = () => missing.length > 0 || empty.length > 0 || oversized.length > 0;
-  const createdArtifactIds = new Set<string>();
-  const rollback = async () => {
-    await Promise.all(attachments.map((a) => discardOutbound(a, transfer, register, createdArtifactIds)));
-    attachments.length = 0;
-    createdArtifactIds.clear();
-  };
-  let target: SandboxHandle | undefined;
-  try {
-    for (const [i, file] of parsed.files.entries()) {
-      const storedId = typeof file === "string" ? undefined : file.file_id;
-      const label = typeof file === "string" ? file : file.file_id;
-      let bytes: Uint8Array | undefined;
-      let stored: Awaited<ReturnType<OpenStoredFile>> = null;
-      if (typeof file === "string") {
-        if (!sandbox) throw new Error("sandbox file access is not available");
-        target ??= typeof handle === "function" ? await handle() : handle;
-        bytes = (await sandbox.readFileBytes(target, file)) ?? undefined;
-      } else {
-        stored = (await openStored?.(file.file_id)) ?? null;
+  return withScopeAudienceCache(async () => {
+    const parsed = parseOutboundFiles(paths);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const attachments: OutgoingAttachment[] = [];
+    const missing: string[] = [];
+    const empty: string[] = [];
+    const oversized: string[] = [];
+    const usedNames = new Set<string>(reservedNames);
+    const doomed = () => missing.length > 0 || empty.length > 0 || oversized.length > 0;
+    const createdArtifactIds = new Set<string>();
+    const rollback = async () => {
+      await Promise.all(attachments.map((a) => discardOutbound(a, transfer, register, createdArtifactIds)));
+      attachments.length = 0;
+      createdArtifactIds.clear();
+    };
+    let target: SandboxHandle | undefined;
+    try {
+      for (const [i, file] of parsed.files.entries()) {
+        const storedId = typeof file === "string" ? undefined : file.file_id;
+        const label = typeof file === "string" ? file : file.file_id;
+        let bytes: Uint8Array | undefined;
+        let stored: Awaited<ReturnType<OpenStoredFile>> = null;
+        if (typeof file === "string") {
+          if (!sandbox) throw new Error("sandbox file access is not available");
+          target ??= typeof handle === "function" ? await handle() : handle;
+          bytes = (await sandbox.readFileBytes(target, file)) ?? undefined;
+        } else {
+          stored = (await openStored?.(file.file_id)) ?? null;
+        }
+        if (!bytes && !stored) {
+          missing.push(label);
+          continue;
+        }
+        const sizeBytes = stored?.sizeBytes ?? bytes!.length;
+        if (sizeBytes === 0) empty.push(label);
+        if (sizeBytes > MAX_ATTACHMENT_BYTES) oversized.push(label);
+        if (doomed()) {
+          stored?.stream.destroy();
+          continue;
+        }
+        const { name } = uniqueName(safeAttachmentName(stored?.name ?? label), usedNames);
+        usedNames.add(name);
+        const mimetype = stored?.mimetype || mimeFromName(name);
+        let blob;
+        try {
+          blob = await transfer.put(stored?.stream ?? bytes!, { maxBytes: MAX_ATTACHMENT_BYTES });
+        } catch (error) {
+          if (!(error instanceof BlobTooLargeError)) throw error;
+          oversized.push(label);
+          continue;
+        } finally {
+          stored?.stream.destroy();
+        }
+        const attachment: OutgoingAttachment = { name, mimetype, sizeBytes: blob.sizeBytes, blobId: blob.blobId };
+        attachments.push(attachment);
+        if (blob.sizeBytes === 0) {
+          empty.push(label);
+          continue;
+        }
+        let artifact;
+        if (storedId) artifact = { id: storedId, created: false };
+        else if (register) {
+          const digest = blob.sha256 || createHash("sha256").update(bytes!).digest("hex");
+          artifact = await registerArtifact(
+            { ...register, seed: `${register.seed}:${digest}` },
+            "out",
+            i,
+            name,
+            mimetype,
+            bytes!,
+          );
+        }
+        if (artifact?.created) createdArtifactIds.add(artifact.id);
+        if (artifact) {
+          attachment.artifactId = artifact.id;
+          if (register) attachment.artifactViewerId = register.createdBy;
+        }
       }
-      if (!bytes && !stored) {
-        missing.push(label);
-        continue;
-      }
-      const sizeBytes = stored?.sizeBytes ?? bytes!.length;
-      if (sizeBytes === 0) empty.push(label);
-      if (sizeBytes > MAX_ATTACHMENT_BYTES) oversized.push(label);
-      if (doomed()) {
-        stored?.stream.destroy();
-        continue;
-      }
-      const { name } = uniqueName(safeAttachmentName(stored?.name ?? label), usedNames);
-      usedNames.add(name);
-      const mimetype = stored?.mimetype || mimeFromName(name);
-      let blob;
-      try {
-        blob = await transfer.put(stored?.stream ?? bytes!, { maxBytes: MAX_ATTACHMENT_BYTES });
-      } catch (error) {
-        if (!(error instanceof BlobTooLargeError)) throw error;
-        oversized.push(label);
-        continue;
-      } finally {
-        stored?.stream.destroy();
-      }
-      const attachment: OutgoingAttachment = { name, mimetype, sizeBytes: blob.sizeBytes, blobId: blob.blobId };
-      attachments.push(attachment);
-      if (blob.sizeBytes === 0) {
-        empty.push(label);
-        continue;
-      }
-      let artifact;
-      if (storedId) artifact = { id: storedId, created: false };
-      else if (register) {
-        const digest = blob.sha256 || createHash("sha256").update(bytes!).digest("hex");
-        artifact = await registerArtifact(
-          { ...register, seed: `${register.seed}:${digest}` },
-          "out",
-          i,
-          name,
-          mimetype,
-          bytes!,
-        );
-      }
-      if (artifact?.created) createdArtifactIds.add(artifact.id);
-      if (artifact) {
-        attachment.artifactId = artifact.id;
-        if (register) attachment.artifactViewerId = register.createdBy;
-      }
+      if (doomed()) await rollback();
+      return { attachments, missing, empty, oversized, createdArtifactIds };
+    } catch (error) {
+      await rollback();
+      throw error;
     }
-    if (doomed()) await rollback();
-    return { attachments, missing, empty, oversized, createdArtifactIds };
-  } catch (error) {
-    await rollback();
-    throw error;
-  }
+  });
 }
 
 export async function discardOutbound(

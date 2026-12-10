@@ -1,4 +1,4 @@
-import { hydrateCapabilityMembers, isRoomScopedCapability } from "../../auth/capability-token.ts";
+import { capabilityRoomScope, hydrateCapabilityMembers, isRoomScopedCapability } from "../../auth/capability-token.ts";
 import { disclosedMemory } from "../../memory/disclosure.ts";
 import type { MemoryService } from "../../memory/memory-service.ts";
 import { parseScopeId, personalScope, type Principal } from "../../types.ts";
@@ -15,7 +15,8 @@ export async function memoryForRequest(
   const id = capability?.actorId ?? ctx.actor?.p ?? sourcePrincipal;
   if (!id) return undefined;
   const actor: Principal = ctx.deps.identity.classify(id) ?? { id, type: "internal" };
-  const targetScope = capability?.scopeId ?? personalScope(id);
+  const targetScope =
+    (capability ? capabilityRoomScope(capability) : undefined) ?? capability?.scopeId ?? personalScope(id);
   const claimed = capability
     ? [...(capability.memory?.read ?? []), capability.memory?.write, capability.memory?.orgWrite].filter(
         (scope): scope is string => !!scope,

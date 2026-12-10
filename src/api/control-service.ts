@@ -230,7 +230,9 @@ export interface ControlService {
     patch: WebhookPatch,
     claims: CapabilityClaims,
   ): Promise<ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request">>;
-  readSoul(claims: CapabilityClaims): { effectiveSoul: string; soul: string | null; soulVersion: number };
+  readSoul(
+    claims: CapabilityClaims,
+  ): Promise<{ effectiveSoul: string; soul: string | null; soulVersion: number } | null>;
   writeSoul(
     content: string,
     claims: CapabilityClaims,
@@ -473,8 +475,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
-  const confirmedExternalAudience = async (capability: CapabilityClaims) =>
-    (await app.roomAudience(capability)).confirmedExternal === true;
+  const confirmedExternalAudience = async (capability: CapabilityClaims) => {
+    const audience = await app.roomAudience(capability);
+    return audience.confirmedExternal === true || audience.lookupError === true;
+  };
   const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
     if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
       return {
@@ -943,7 +947,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       return applyWebhookEdit(app, auth.webhook, patch, capability);
     },
 
-    readSoul(capability) {
+    async readSoul(capability) {
+      if (await confirmedExternalAudience(capability)) return null;
       const { effectiveSoul, soul, soulVersion } = app.getSoul(capability.scopeId, {
         actorId: capability.actorId,
         ownScopeBotWork: isOwnScopeBotWork(capability),
@@ -952,6 +957,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async writeSoul(content, capability, expectedVersion) {
+      if (await confirmedExternalAudience(capability)) {
+        return {
+          ok: false,
+          code: "soul_update_denied",
+          message: "guidance cannot be updated in externally shared conversations",
+        };
+      }
       try {
         const version = await app.updateSoul(capability.scopeId, content, capability.actorId, {
           allowSharedScope: capability.botActor !== true,

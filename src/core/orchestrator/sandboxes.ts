@@ -63,6 +63,7 @@ export interface TurnSandboxContext {
   resolution: Resolution;
   scopeId: ScopeId;
   audienceScopeId: ScopeId | undefined;
+  externalRoomScope?: ScopeId;
   memoryScopeId: ScopeId;
   transferId: string;
   swarmSandboxId: string | undefined;
@@ -233,6 +234,9 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
     prepareTurnFiles,
     finishProcess,
   } = t;
+  const externalRoom = t.ctx.externalRoomScope ?? (isSharedScope(scopeId) ? scopeId : undefined);
+  if (resolution.writableScopeId !== externalRoom && (await t.ctx.confirmedExternalAudience?.()) === true)
+    throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
   if (isolation?.sandboxId)
     await ensureChildSandbox(deps.sandboxResources, {
       id: isolation.sandboxId,
@@ -242,11 +246,6 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
       backendScopeId: memoryScopeId,
       personUsed: !input.botActor,
     });
-  if (
-    (resolution.writableScopeId !== scopeId || !isSharedScope(scopeId)) &&
-    (await t.ctx.confirmedExternalAudience?.()) === true
-  )
-    throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
   if (boundSandboxId) await assertDefaultUsable();
   const resource = boundSandboxId ? undefined : await (eager ? turnDefault() : firstDefault());
   if (input.surfaceOrigin?.audience === "external" && resource && resource.ownerScopeId !== scopeId)
@@ -468,18 +467,25 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
       handle,
       processId,
     );
+  const externalRoom = ctx.externalRoomScope ?? (isSharedScope(scopeId) ? scopeId : undefined);
   const provision = async (eager = false): Promise<SandboxHandle> => {
-    if (resolution.writableScopeId !== scopeId && (await confirmedExternalAudience?.()) === true)
-      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
-    if (!eager) scopedUsed = true;
     const opening = pool.get(SCOPED)?.opening;
-    const handle = opening
-      ? await opening
-      : await openSlot(pool, SCOPED, (slot) =>
-          tracePhase("sandbox.provision", () => openScoped(turnPool, slot, eager)),
+    if (opening) {
+      if (
+        confirmedExternalAudience &&
+        resolution.writableScopeId !== externalRoom &&
+        (await confirmedExternalAudience())
+      )
+        throw new SandboxAccessError(
+          "shared environment computers are not available in externally shared conversations",
         );
-    if (opening) await assertDefaultUsable(handle.resourceId ?? boundSandboxId);
-    return handle;
+      if (!eager) scopedUsed = true;
+      const handle = await opening;
+      await assertDefaultUsable(handle.resourceId ?? boundSandboxId);
+      return handle;
+    }
+    if (!eager) scopedUsed = true;
+    return openSlot(pool, SCOPED, (slot) => tracePhase("sandbox.provision", () => openScoped(turnPool, slot, eager)));
   };
   const writableScopeId = resolution.writableScopeId;
   const { accessResource, usableResources, jobComputerPlan } = createTurnSandboxAccess({
@@ -488,12 +494,13 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     resolution,
     scopeId,
     audienceScopeId: ctx.audienceScopeId,
+    ...(externalRoom ? { externalRoomScope: externalRoom } : {}),
     openResourceAccess,
     confirmedExternalAudience,
     botMayUse,
   });
   const provisionJobComputer = async (): Promise<SandboxHandle> => {
-    if ((memoryScopeId !== scopeId || !isSharedScope(scopeId)) && (await confirmedExternalAudience?.()) === true)
+    if (memoryScopeId !== externalRoom && (await confirmedExternalAudience?.()) === true)
       throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
     const resources = deps.sandboxResources!;
     const backend = await preferredBackend(resources, memoryScopeId);

@@ -24,9 +24,7 @@ import {
 } from "../auth/source-auth.ts";
 import {
   CONTROL_PLANE_AUD,
-  hasExternalStrippableClaims,
   isRoomScopedCapability,
-  SANDBOX_MODEL_AUD,
   scopeAuthorizationClaims,
   stripExternalRoomClaims,
   type CapabilityClaims,
@@ -139,6 +137,42 @@ declare module "fastify" {
 
 const rawBodies = new WeakMap<IncomingMessage, string>();
 
+function confirmedExternalRouteAllowed(capability: CapabilityClaims, method: string, pathname: string): boolean {
+  if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) return false;
+  if (method === "GET") {
+    return (
+      pathname === "/v1/memory/self" ||
+      pathname === "/v1/skills" ||
+      pathname.startsWith("/v1/skills/") ||
+      pathname === "/v1/files" ||
+      pathname.startsWith("/v1/files/") ||
+      pathname === "/v1/conversations" ||
+      pathname.startsWith("/v1/conversations/") ||
+      pathname === "/v1/pins"
+    );
+  }
+  if (method === "POST") {
+    return (
+      pathname === "/v1/memory/facts" ||
+      pathname === "/v1/memory/search" ||
+      pathname === "/v1/files/uploads" ||
+      pathname.startsWith("/v1/files/uploads/") ||
+      pathname.startsWith("/v1/conversations/") ||
+      pathname === "/v1/surface-context" ||
+      pathname === "/v1/surface-file"
+    );
+  }
+  if (method === "PATCH") return pathname === "/v1/memory/facts";
+  if (method === "DELETE") {
+    return (
+      pathname === "/v1/memory/facts" ||
+      pathname.startsWith("/v1/files/uploads/") ||
+      pathname.startsWith("/v1/conversations/")
+    );
+  }
+  return false;
+}
+
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
@@ -147,7 +181,6 @@ async function verifyCapability(
   pathname: string,
   required: { aud: string; bearer?: true } | null,
   tenant: Tenant | undefined,
-  denyExternal = false,
 ): Promise<CapabilityClaims | null> {
   const requiredAud = required?.aud ?? null;
   const capToken = capabilityToken(req, required?.bearer === true);
@@ -212,27 +245,16 @@ async function verifyCapability(
     });
     return null;
   }
-  if (
-    !capability.externalSlack &&
-    capability.deployment === undefined &&
-    isRoomScopedCapability(capability) &&
-    (capability.aud === SANDBOX_MODEL_AUD || denyExternal || hasExternalStrippableClaims(capability))
-  ) {
+  if (!capability.externalSlack && capability.deployment === undefined && isRoomScopedCapability(capability)) {
     const audience = await app.roomAudience?.(capability);
     if (audience?.lookupError) {
       sendJson(res, 503, { error: "service_unavailable", message: "unable to verify conversation audience" });
       return null;
     }
     if (audience?.confirmedExternal === true) {
-      if (capability.aud === SANDBOX_MODEL_AUD) {
+      if (!confirmedExternalRouteAllowed(capability, method, pathname)) {
         sendJson(res, 403, {
-          error: { message: "model requests are not available in externally shared conversations" },
-        });
-        return null;
-      }
-      if (denyExternal) {
-        sendJson(res, 403, {
-          error: "forbidden",
+          error: "internal_audience_required",
           message: "this operation is not available in externally shared conversations",
         });
         return null;
@@ -275,16 +297,7 @@ async function gate(
   if (isPublicRoute) {
     void isPublicRoute;
   } else if (requiredAud || capToken) {
-    capability = await verifyCapability(
-      req,
-      res,
-      wiring,
-      method,
-      pathname,
-      requiredAuth,
-      tenant,
-      route?.internalAudience === "deny-external",
-    );
+    capability = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant);
     if (!capability) return null;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
@@ -339,7 +352,7 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (capability && route.internalAudience === true && !(await wiring.app.roomAudience(capability)).internalRoom) {
+  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
     sendJson(res, 403, {
       error: "internal_audience_required",
       message: "this operation requires an all-internal conversation",
@@ -646,9 +659,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       request.raw,
       requestTenants.get(request.raw)?.tenant ? wiring.deps.identity : undefined,
     );
-    const base = baseCtx(request.raw, reply.raw, wiring, url);
     const ctx: ApiCtx = {
-      ...base,
+      ...baseCtx(request.raw, reply.raw, wiring, url),
       body: g.body,
       capability: g.capability,
       actor: g.actor,
@@ -802,18 +814,8 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (raw) {
       const routeAuth = raw.route.auth;
       if (typeof routeAuth === "object") {
-        const capability = await verifyCapability(
-          req,
-          res,
-          wiring,
-          base.method,
-          base.pathname,
-          routeAuth,
-          base.tenant,
-          raw.route.internalAudience === "deny-external",
-        );
-        if (!capability) return void req.resume();
-        base.capability = capability;
+        base.capability = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
+        if (!base.capability) return void req.resume();
       }
       await run(raw.route, raw.params, base);
       return;

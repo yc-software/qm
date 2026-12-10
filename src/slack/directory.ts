@@ -65,7 +65,7 @@ type RosterKind = {
   item: string;
   limit?: number;
   requireComplete?: boolean;
-  stopOnExternal?: boolean;
+  stopOnExternal?: boolean | "confirmed";
 };
 
 type RoomGateOptions = {
@@ -327,7 +327,12 @@ export function createDirectory(deps: {
           if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
           complete = false;
         }
-        if (kind.stopOnExternal && actor.isExternalGuest) break;
+        if (
+          kind.stopOnExternal === "confirmed"
+            ? ok && actor.isExternalGuest
+            : kind.stopOnExternal && actor.isExternalGuest
+        )
+          break;
       }
       rosters.set(ref.id, { actors, memberIds, complete, confirmedExternal });
     });
@@ -393,16 +398,18 @@ export function createDirectory(deps: {
     const groupMembers: GroupMembershipRow[] = [];
     const groupRosterIds: string[] = [];
     const groupExternalIds: string[] = [];
-    const rosters = await allClassifiedRosters(client, groups, {
+    const eligible: Array<{ id: string; info: ChannelMeta }> = [];
+    for (const group of groups) {
+      if (isExternallyShared(group.info)) groupExternalIds.push(group.id);
+      else eligible.push(group);
+    }
+    const rosters = await allClassifiedRosters(client, eligible, {
       plural: "group DMs",
       authz: "group-DM-send",
       item: "group DM",
+      stopOnExternal: "confirmed",
     });
-    for (const group of groups) {
-      if (isExternallyShared(group.info)) {
-        groupExternalIds.push(group.id);
-        continue;
-      }
+    for (const group of eligible) {
       const roster = rosters.get(group.id);
       if (!roster) continue;
       if (roster.confirmedExternal) {

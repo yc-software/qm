@@ -721,24 +721,24 @@ test("webhook create waits on a sign-off, then surfaces the inbound url + the se
 
 test("soul read returns the effective SOUL; write replaces this scope's SOUL and bumps the version", async () => {
   const { control } = setup();
-  const before = control.readSoul(claims("U1"));
-  assert.equal(before.soul, null);
+  const before = await control.readSoul(claims("U1"));
+  assert.equal(before?.soul, null);
 
   const w = await control.writeSoul("Always greet in Spanish.", claims("U1"));
   assert.ok(w.ok, JSON.stringify(w));
   assert.equal(w.version, 1);
 
-  const after = control.readSoul(claims("U1"));
-  assert.equal(after.soul, "Always greet in Spanish.");
-  assert.match(after.effectiveSoul, /Always greet in Spanish\./);
+  const after = await control.readSoul(claims("U1"));
+  assert.equal(after?.soul, "Always greet in Spanish.");
+  assert.match(after?.effectiveSoul ?? "", /Always greet in Spanish\./);
 });
 
 test("soul write in a shared (channel) scope is allowed (allowSharedScope, like the agent route)", async () => {
   const { control } = setup();
   const w = await control.writeSoul("Channel standing note.", claims("U1", scopeId("channel", "C9")));
   assert.ok(w.ok, JSON.stringify(w));
-  const after = control.readSoul(claims("U1", scopeId("channel", "C9")));
-  assert.equal(after.soul, "Channel standing note.");
+  const after = await control.readSoul(claims("U1", scopeId("channel", "C9")));
+  assert.equal(after?.soul, "Channel standing note.");
 });
 
 test("a Slack bot's turn can't rewrite a channel's standing instructions", async () => {
@@ -749,7 +749,7 @@ test("a Slack bot's turn can't rewrite a channel's standing instructions", async
     claims("release-bot", channel, { botActor: true, personAuthority: true }),
   );
   assert.equal(w.ok ? "" : w.code, "soul_update_denied");
-  assert.equal(control.readSoul(claims("U1", channel)).soul, null);
+  assert.equal((await control.readSoul(claims("U1", channel)))?.soul, null);
 });
 
 test("soul write separates a refused scope from a failed write", async () => {

@@ -229,7 +229,11 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       members: rosterRows.map((row) =>
         row.principal_id
           ? memberRow(row)
-          : { principalId: row.roster_principal_id as string, displayName: row.roster_principal_id as string, type: "internal" },
+          : {
+              principalId: row.roster_principal_id as string,
+              displayName: row.roster_principal_id as string,
+              type: "internal",
+            },
       ),
       isPrivate: rows[0]!.is_private === true,
     };
@@ -380,7 +384,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
         const key = rosterCoverageKey(row.surface as string, row.id as string);
         const kind = row.kind as "channel" | "group";
         const covers = rosterCoversAudience(row);
-        const isExternal = row.is_external === true;
+        const isExternal = row.is_external === true || row.has_confirmed_external === true;
         const observed = row.observed_at != null;
         const prev = out.get(key);
         if (!prev) {

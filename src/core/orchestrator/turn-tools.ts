@@ -169,6 +169,7 @@ export function createArtifactAccess(turn: {
   deps: OrchestratorDeps;
   conversation: OrchestratorInput["conversation"];
   scopeId: ScopeId;
+  externalRoomScope?: ScopeId;
   resolution: TurnResolution;
   provision: TurnSandboxes["provision"];
   provisionResource: TurnSandboxes["provisionResource"];
@@ -186,10 +187,11 @@ export function createArtifactAccess(turn: {
     ownScopeBotWork,
     confirmedExternalAudience,
   } = turn;
+  const externalRoom = turn.externalRoomScope ?? (isSharedScope(scopeId) ? scopeId : undefined);
   let readableHandles: Awaited<ReturnType<typeof deps.acl.handlesForAudience>> | undefined;
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
     if ((await confirmedExternalAudience?.()) === true)
-      return isSharedScope(scopeId) && artifact.ownerScopeId === scopeId;
+      return externalRoom !== undefined && artifact.ownerScopeId === externalRoom;
     const libraryReach = storedById && ownScopeBotWork;
     if (
       conversation.audience.every((principal) =>

@@ -51,11 +51,11 @@ until the token expires, except that when the directory or identity store confir
 or non-internal participant in a shared room mid-turn, internal room claims (`personAuthority`,
 `members`, `keychainMembers`, `credentials`, `actAsActor`, `ownerConnections`,
 `internalAudience`, `browserModel`, `browserAccount`, and non-room `memory`) are stripped on
-subsequent requests, confirmed-external rooms are denied on internal-only control routes
-(`/v1/swarm`, `/v1/reach`, `/v1/environments*`, `/v1/directory/resolve`, `/v1/directory/teams`,
-`/v1/soul`), and transient audience-lookup failures return `503` until the room is confirmed
-all-internal again. Steps that need the
-person's sign-off raise an approval card instead of reading the token.
+subsequent requests, confirmed-external room tokens are restricted to room-scoped memory,
+read-only skill/file/conversation/pin reads, file uploads, and surface context routes (all other
+HTTP routes return `403`), and transient audience-lookup failures fail closed (HTTP `503` and
+in-process external-room restriction) until the room is confirmed all-internal again. Steps that
+need the person's sign-off raise an approval card instead of reading the token.
 
 Deploy the updated verifier to every core and worker, and any separately deployed
 egress proxy, before enabling no expiry. Older verifiers reject `exp: 0`.

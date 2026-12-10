@@ -6,7 +6,6 @@ import { conversationScope } from "../resolution/resolution-service.ts";
 import { ambientActorId } from "../resolution/ambient-wake.ts";
 import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import { isRoomScopedCapability, stripExternalRoomClaims, type CapabilityClaims } from "../auth/capability-token.ts";
-import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
@@ -415,7 +414,7 @@ export interface SessionSyscallDeps {
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   roomAudience: (
     capability: CapabilityClaims,
-  ) => Promise<{ internalRoom: boolean; members: Principal[]; confirmedExternal?: boolean }>;
+  ) => Promise<{ internalRoom: boolean; members: Principal[]; confirmedExternal?: boolean; lookupError?: boolean }>;
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
@@ -796,10 +795,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       async function confirmedExternal(): Promise<boolean> {
         if (binding.request.surfaceOrigin?.audience === "external") return false;
         if (binding.confirmedExternalAudience) return (await binding.confirmedExternalAudience()) === true;
-        return (
-          isRoomScopedCapability(binding.capability) &&
-          (await deps.roomAudience(binding.capability)).confirmedExternal === true
-        );
+        if (!isRoomScopedCapability(binding.capability)) return false;
+        const audience = await deps.roomAudience(binding.capability);
+        return audience.confirmedExternal === true || audience.lookupError === true;
       }
 
       async function liveCapability(): Promise<CapabilityClaims> {
@@ -810,30 +808,28 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         action: "pin" | "unpin",
         input: { target?: string; scope?: ScopeId },
       ): Promise<SessionPinActionResult> {
-        return withScopeAudienceCache(async () => {
-          try {
-            await currentCaller();
-          } catch (error) {
-            return { ok: false, message: errMessage(error) };
-          }
-          const conversations = deps.conversations;
-          const fn = action === "pin" ? conversations?.pin : conversations?.unpin;
-          if (!fn || !binding.tenant) return { ok: false, message: "scope pins aren't available on this deployment." };
-          const refusal = sidebarRefusal();
-          if (refusal) return { ok: false, message: refusal };
-          if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot pin or unpin sessions." };
-          if (binding.request.botActor)
-            return { ok: false, message: "a turn doing a Slack bot's work cannot pin or unpin sessions." };
-          const sessionId = input.target?.trim() || binding.session.id;
-          const scope = (input.scope?.trim() || binding.scopeId) as ScopeId;
-          const result = await fn(binding.tenant, scope, sessionId, await liveCapability());
-          if (result.status === "ok")
-            return { ok: true, scopeId: result.scopeId, sessionId: result.sessionId, pinned: result.pinned };
-          if (result.status === "invalid") return { ok: false, message: result.message };
-          if (result.status === "forbidden")
-            return { ok: false, message: `you don't have permission to ${action} sessions on ${scope}.` };
-          return { ok: false, message: `scope ${scope} or session ${sessionId} was not found or is not accessible.` };
-        });
+        try {
+          await currentCaller();
+        } catch (error) {
+          return { ok: false, message: errMessage(error) };
+        }
+        const conversations = deps.conversations;
+        const fn = action === "pin" ? conversations?.pin : conversations?.unpin;
+        if (!fn || !binding.tenant) return { ok: false, message: "scope pins aren't available on this deployment." };
+        const refusal = sidebarRefusal();
+        if (refusal) return { ok: false, message: refusal };
+        if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot pin or unpin sessions." };
+        if (binding.request.botActor)
+          return { ok: false, message: "a turn doing a Slack bot's work cannot pin or unpin sessions." };
+        const sessionId = input.target?.trim() || binding.session.id;
+        const scope = (input.scope?.trim() || binding.scopeId) as ScopeId;
+        const result = await fn(binding.tenant, scope, sessionId, await liveCapability());
+        if (result.status === "ok")
+          return { ok: true, scopeId: result.scopeId, sessionId: result.sessionId, pinned: result.pinned };
+        if (result.status === "invalid") return { ok: false, message: result.message };
+        if (result.status === "forbidden")
+          return { ok: false, message: `you don't have permission to ${action} sessions on ${scope}.` };
+        return { ok: false, message: `scope ${scope} or session ${sessionId} was not found or is not accessible.` };
       }
 
       function peerRefusal(target: Session): string | null {
@@ -1207,6 +1203,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             .withLock("session-tree-admission", async (): Promise<SessionWriteResult> => {
               if (binding.request.swarm || binding.session.threadRef.startsWith("swarm:"))
                 throw new Error("swarm workers coordinate through the swarm API");
+              if (await confirmedExternal())
+                return {
+                  ok: false,
+                  message: "session messaging is not available in externally shared conversations.",
+                };
               const { request: caller, current } = await resolveCaller();
               const target = await resolveTarget(input.target, !input.interrupt, current);
               if (typeof target === "string") return { ok: false, message: target };
@@ -1498,103 +1499,99 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           return liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle);
         },
         async search(input) {
-          return withScopeAudienceCache(async () => {
-            const caller = await currentCaller();
-            const refusal = sidebarRefusal();
-            if (refusal) throw new Error(refusal);
-            const search = deps.conversations?.search;
-            if (!search) throw new Error("session search isn't available on this deployment.");
-            if (caller.conversation.kind !== "dm" && !caller.conversation.publishMembers?.length)
-              throw new Error("search requires the complete principal set for a shared conversation");
-            const audience = await liveAudience();
-            const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
-            const combined = [
-              ...(audience?.members ?? []),
-              caller.actor,
-              ...caller.conversation.audience,
-              ...(caller.conversation.publishMembers ?? []),
-            ];
-            const principals = uniquePrincipals(combined);
-            if (
-              !audience ||
-              caller.surfaceOrigin?.audience === "external" ||
-              combined.some((p) => p.type !== "internal") ||
-              !principals.length ||
-              (destination !== undefined &&
-                destination.audienceScopeId !== binding.scopeId &&
-                !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
-            )
-              throw new Error("search requires an all-internal conversation");
-            if (!input.query.trim()) throw new Error("search requires a query");
-            return search({
-              query: input.query,
-              principals,
-              ...(input.limit !== undefined ? { limit: input.limit } : {}),
-              botActor: caller.botActor,
-              capability: await liveCapability(),
-            });
+          const caller = await currentCaller();
+          const refusal = sidebarRefusal();
+          if (refusal) throw new Error(refusal);
+          const search = deps.conversations?.search;
+          if (!search) throw new Error("session search isn't available on this deployment.");
+          if (caller.conversation.kind !== "dm" && !caller.conversation.publishMembers?.length)
+            throw new Error("search requires the complete principal set for a shared conversation");
+          const audience = await liveAudience();
+          const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
+          const combined = [
+            ...(audience?.members ?? []),
+            caller.actor,
+            ...caller.conversation.audience,
+            ...(caller.conversation.publishMembers ?? []),
+          ];
+          const principals = uniquePrincipals(combined);
+          if (
+            !audience ||
+            caller.surfaceOrigin?.audience === "external" ||
+            combined.some((p) => p.type !== "internal") ||
+            !principals.length ||
+            (destination !== undefined &&
+              destination.audienceScopeId !== binding.scopeId &&
+              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+          )
+            throw new Error("search requires an all-internal conversation");
+          if (!input.query.trim()) throw new Error("search requires a query");
+          return search({
+            query: input.query,
+            principals,
+            ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            botActor: caller.botActor,
+            capability: await liveCapability(),
           });
         },
         async list(input) {
-          return withScopeAudienceCache(async () => {
-            await currentCaller();
-            const conversations = deps.conversations;
-            if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
-            const refusal = sidebarRefusal();
-            if (refusal) return { ok: false, message: refusal };
-            const requestedScope = input?.scope?.trim();
-            const capability = await liveCapability();
-            if (requestedScope) {
-              if (!conversations.listPins || !binding.tenant)
-                return { ok: false, message: "scope pins aren't available on this deployment." };
-              const view = await conversations.listPins(binding.tenant, requestedScope as ScopeId, capability, {
-                limit: SESSION_LIST_LIMIT,
-              });
-              if (!view) return { ok: false, message: `scope "${requestedScope}" was not found or is not accessible.` };
-              const shown = view.sessions;
-              const active = await deps.runs.activeForThreads(shown.map((session) => session.threadRef));
-              return {
-                ok: true,
-                sessions: shown.map((session) => ({
-                  sessionId: session.id,
-                  title: session.title?.trim() || "Untitled",
-                  status: runState(active.get(session.threadRef)),
-                  current: session.id === binding.session.id,
-                  pinned: true,
-                })),
-              };
-            }
-            const audience = await liveAudience();
-            if (!audience) return { ok: true, sessions: [] };
-            const pinScopes: ScopeId[] = [
-              binding.scopeId,
-              ...(binding.request.personaId ? [`persona:${binding.request.personaId}` as ScopeId] : []),
-            ];
-            const tenant = binding.tenant;
-            const [allListed, pinViews] = await Promise.all([
-              conversations.list(capability),
-              conversations.listPins && tenant
-                ? Promise.all(pinScopes.map((scope) => conversations.listPins!(tenant, scope, capability)))
-                : Promise.resolve([]),
-            ]);
-            const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
-            const candidates = allListed.filter(
-              (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
-            );
-            const visible = await filterByParticipants(candidates, audience.members);
-            const recent = visible
-              .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
-              .slice(0, SESSION_LIST_LIMIT);
-            const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
-            const sessions: SessionSummary[] = recent.map((session) => ({
-              sessionId: session.id,
-              title: session.title?.trim() || "Untitled",
-              status: runState(active.get(session.threadRef)),
-              current: session.id === binding.session.id,
-              ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
-            }));
-            return { ok: true, sessions };
-          });
+          await currentCaller();
+          const conversations = deps.conversations;
+          if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
+          const refusal = sidebarRefusal();
+          if (refusal) return { ok: false, message: refusal };
+          const requestedScope = input?.scope?.trim();
+          const capability = await liveCapability();
+          if (requestedScope) {
+            if (!conversations.listPins || !binding.tenant)
+              return { ok: false, message: "scope pins aren't available on this deployment." };
+            const view = await conversations.listPins(binding.tenant, requestedScope as ScopeId, capability, {
+              limit: SESSION_LIST_LIMIT,
+            });
+            if (!view) return { ok: false, message: `scope "${requestedScope}" was not found or is not accessible.` };
+            const shown = view.sessions;
+            const active = await deps.runs.activeForThreads(shown.map((session) => session.threadRef));
+            return {
+              ok: true,
+              sessions: shown.map((session) => ({
+                sessionId: session.id,
+                title: session.title?.trim() || "Untitled",
+                status: runState(active.get(session.threadRef)),
+                current: session.id === binding.session.id,
+                pinned: true,
+              })),
+            };
+          }
+          const audience = await liveAudience();
+          if (!audience) return { ok: true, sessions: [] };
+          const pinScopes: ScopeId[] = [
+            binding.scopeId,
+            ...(binding.request.personaId ? [`persona:${binding.request.personaId}` as ScopeId] : []),
+          ];
+          const tenant = binding.tenant;
+          const [allListed, pinViews] = await Promise.all([
+            conversations.list(capability),
+            conversations.listPins && tenant
+              ? Promise.all(pinScopes.map((scope) => conversations.listPins!(tenant, scope, capability)))
+              : Promise.resolve([]),
+          ]);
+          const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
+          const candidates = allListed.filter(
+            (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
+          );
+          const visible = await filterByParticipants(candidates, audience.members);
+          const recent = visible
+            .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
+            .slice(0, SESSION_LIST_LIMIT);
+          const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
+          const sessions: SessionSummary[] = recent.map((session) => ({
+            sessionId: session.id,
+            title: session.title?.trim() || "Untitled",
+            status: runState(active.get(session.threadRef)),
+            current: session.id === binding.session.id,
+            ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
+          }));
+          return { ok: true, sessions };
         },
         async pin(input) {
           return mutatePin("pin", input);
@@ -1603,47 +1600,45 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           return mutatePin("unpin", input);
         },
         async start(input) {
-          return withScopeAudienceCache(async () => {
-            try {
-              await currentCaller();
-            } catch (error) {
-              return { ok: false, message: errMessage(error) };
-            }
-            if (await confirmedExternal())
-              return {
-                ok: false,
-                message: "sessions cannot be created after an external participant joins this conversation.",
-              };
-            const conversations = deps.conversations;
-            if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
-            const refusal = sidebarRefusal();
-            if (refusal) return { ok: false, message: refusal };
-            if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot create sessions." };
-            if (binding.request.botActor)
-              return { ok: false, message: "a turn doing a Slack bot's work cannot create sessions." };
-            const text = input.text?.trim();
-            if (!input.fork && !text)
-              return { ok: false, message: "new requires `text`: the new session's first message." };
-            if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
-            const out = await conversations
-              .start(binding.request.actor.id, {
-                scopeId: binding.scopeId,
-                origin: binding.request.origin,
-                sessionSenderId: binding.session.id,
-                ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
-                ...(input.fork ? { forkOf: binding.session.id } : {}),
-                ...(text ? { text } : {}),
-                ...(input.title?.trim() ? { title: input.title.trim() } : {}),
-              })
-              .catch((error: unknown) => ({ error: errMessage(error) }));
-            if ("error" in out) return { ok: false, message: out.error };
+          try {
+            await currentCaller();
+          } catch (error) {
+            return { ok: false, message: errMessage(error) };
+          }
+          if (await confirmedExternal())
             return {
-              ok: true,
-              sessionId: out.session.id,
-              title: out.session.title?.trim() || "Untitled",
-              ...(out.refused ? { refused: out.refused } : {}),
+              ok: false,
+              message: "sessions cannot be created after an external participant joins this conversation.",
             };
-          });
+          const conversations = deps.conversations;
+          if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
+          const refusal = sidebarRefusal();
+          if (refusal) return { ok: false, message: refusal };
+          if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot create sessions." };
+          if (binding.request.botActor)
+            return { ok: false, message: "a turn doing a Slack bot's work cannot create sessions." };
+          const text = input.text?.trim();
+          if (!input.fork && !text)
+            return { ok: false, message: "new requires `text`: the new session's first message." };
+          if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const out = await conversations
+            .start(binding.request.actor.id, {
+              scopeId: binding.scopeId,
+              origin: binding.request.origin,
+              sessionSenderId: binding.session.id,
+              ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
+              ...(input.fork ? { forkOf: binding.session.id } : {}),
+              ...(text ? { text } : {}),
+              ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+            })
+            .catch((error: unknown) => ({ error: errMessage(error) }));
+          if ("error" in out) return { ok: false, message: out.error };
+          return {
+            ok: true,
+            sessionId: out.session.id,
+            title: out.session.title?.trim() || "Untitled",
+            ...(out.refused ? { refused: out.refused } : {}),
+          };
         },
       };
     },

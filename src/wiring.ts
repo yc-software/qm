@@ -1735,7 +1735,9 @@ export function buildApp(
             );
           },
           confirmedExternal: (claims) =>
-            app.roomAudience(claims).then((audience) => audience.confirmedExternal === true),
+            app
+              .roomAudience(claims)
+              .then((audience) => audience.confirmedExternal === true || audience.lookupError === true),
         })
       : undefined;
 

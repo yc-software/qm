@@ -3,6 +3,7 @@ import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
+import { withScopeAudienceCache } from "../../resolution/scope-membership.ts";
 import { errMessage, reportFailure, swallow, swallowAs } from "../../util/errors.ts";
 import { redactCommand } from "../../sandbox/exec-process-session.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
@@ -283,7 +284,9 @@ export function withToolSpan(tool: ToolDefinition, ref: ToolContextRef): ToolDef
   return {
     ...tool,
     execute: (...args: Parameters<ToolDefinition["execute"]>) =>
-      tracePhase("step.tool", () => tool.execute(...args), { name: tool.name, parent: ref.stepPhase }),
+      withScopeAudienceCache(() =>
+        tracePhase("step.tool", () => tool.execute(...args), { name: tool.name, parent: ref.stepPhase }),
+      ),
   } as ToolDefinition;
 }
 

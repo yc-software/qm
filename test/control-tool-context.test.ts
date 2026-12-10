@@ -190,14 +190,18 @@ for (const scope of ["conversation", "channel"] as const) {
       /changed/,
     );
     const current =
-      scope === "conversation" ? control.readSoul(claims("U1")).soul : (await channelPolicy.get("C1"))!.orders;
+      scope === "conversation"
+        ? (await control.readSoul(claims("U1")))!.soul!
+        : (await channelPolicy.get("C1"))!.orders;
     assert.ok(current === "First updated. Second rule." || current === "First rule. Second updated.");
     const retry = current.includes("First updated.")
       ? await edit("Second rule.", "Second updated.")
       : await edit("First rule.", "First updated.");
     assert.doesNotMatch(retry, /\[error\]/);
     const final =
-      scope === "conversation" ? control.readSoul(claims("U1")).soul : (await channelPolicy.get("C1"))!.orders;
+      scope === "conversation"
+        ? (await control.readSoul(claims("U1")))!.soul!
+        : (await channelPolicy.get("C1"))!.orders;
     assert.equal(final, "First updated. Second updated.");
   });
 }

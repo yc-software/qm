@@ -30,15 +30,15 @@ export interface MemoryDisclosure {
 
 export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   const decisions = new Map<string, Promise<boolean>>();
-  const once = (key: string, read: () => Promise<boolean>) => {
+  const once = (key: string, read: () => Promise<boolean>, fallback = false) => {
     let decision = decisions.get(key);
     if (!decision) {
-      decision = read().catch(swallowAs(`memory disclosure: ${key}`, false));
+      decision = read().catch(swallowAs(`memory disclosure: ${key}`, fallback));
       decisions.set(key, decision);
     }
     return decision;
   };
-  const externalNow = () => once("external", async () => (await input.confirmedExternalAudience?.()) === true);
+  const externalNow = () => once("external", async () => (await input.confirmedExternalAudience?.()) === true, true);
   let currentAudience: Promise<readonly Principal[]> | undefined;
   let memberRooms: Promise<ReadonlyMap<ScopeId, unknown>> | undefined;
   const audience = async () =>

@@ -116,7 +116,7 @@ export async function hydrateCapabilityMembers<
   return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
-function capabilityRoomScope(
+export function capabilityRoomScope(
   claims: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "destination">,
 ): ScopeId | undefined {
   const audience = claims.audienceScopeId ?? claims.destination?.audienceScopeId;
@@ -140,24 +140,6 @@ export function stripExternalMemoryAccess<T extends NonNullable<CapabilityClaims
     read: roomScope ? read.filter((scope) => scope === roomScope) : [],
     ...(roomScope && write === roomScope ? { write } : {}),
   };
-}
-
-export function hasExternalStrippableClaims(claims: CapabilityClaims): boolean {
-  const roomScope = capabilityRoomScope(claims);
-  return (
-    claims.memory?.orgWrite !== undefined ||
-    (claims.memory?.write !== undefined && claims.memory.write !== roomScope) ||
-    (claims.memory?.read?.some((scope) => scope !== roomScope) ?? false) ||
-    claims.members !== undefined ||
-    claims.keychainMembers !== undefined ||
-    claims.credentials !== undefined ||
-    claims.actAsActor !== undefined ||
-    claims.personAuthority !== undefined ||
-    claims.ownerConnections !== undefined ||
-    claims.internalAudience !== undefined ||
-    claims.browserModel !== undefined ||
-    claims.browserAccount !== undefined
-  );
 }
 
 export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityClaims {

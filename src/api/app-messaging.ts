@@ -125,7 +125,6 @@ export function createMessagingMethods(
   | "upsertChannels"
   | "upsertGroups"
   | "registerGroupRoster"
-  | "markGroupsExternal"
   | "setDirectoryWorkspace"
   | "directoryMeta"
   | "channelMember"
@@ -540,9 +539,6 @@ export function createMessagingMethods(
     },
     registerGroupRoster(groupId, principalIds, observedAt, confirmedExternal) {
       return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt, confirmedExternal);
-    },
-    markGroupsExternal(groupIds, observedAt) {
-      return deps.directory.markGroupsExternal(groupIds, SLACK, observedAt);
     },
     async setDirectoryWorkspace(meta) {
       await deps.directory.setWorkspace(meta);

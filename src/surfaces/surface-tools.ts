@@ -127,6 +127,7 @@ export interface SurfaceToolsContext {
   scopeId: ScopeId;
   internalAudience?: boolean;
   roomAudience?: () => Promise<ResolvedRoomAudience>;
+  confirmedExternalAudience?: () => Promise<boolean>;
   strictReadOnly: boolean;
   defaultDestination: Destination | undefined;
   blobTransfer: BlobTransferStore;
@@ -445,6 +446,9 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     ) {
       return { ok: true, destination: { ...currentDestination, target: conversation.channelRef } };
     }
+    if (await ctx.confirmedExternalAudience?.()) {
+      return { ok: false, message: "reaching other conversations is not available in externally shared conversations" };
+    }
     const r: ReachResolution = await resolveReachTarget(
       {
         resolveRecipient: (q) => deps.directory.resolve(q),
@@ -612,6 +616,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       };
     },
     reach: async (postText, target, files, sandboxId) => {
+      if (await ctx.confirmedExternalAudience?.())
+        return { ok: false, message: "reach is not available in externally shared conversations" };
       const seq = postKeys.take();
       if (spine.crossConversationPosts >= 5) return { ok: false, message: "outbound limit reached for this turn" };
       const selectors = [
@@ -867,6 +873,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (conversation.kind === "dm" || !conversation.channelRef)
         return { ok: false, message: "standing orders are per-channel — you can only set one from inside a channel." };
       if (input.botActor) return { ok: false, message: "a Slack bot's turn cannot change this channel's guidance" };
+      if (await ctx.confirmedExternalAudience?.())
+        return { ok: false, message: "standing orders cannot be changed in externally shared conversations" };
       let parsedBots: Record<string, TriggerBot> | undefined;
       if (bots !== undefined) {
         const [current, seen] = await Promise.all([

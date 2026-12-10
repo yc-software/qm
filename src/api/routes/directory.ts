@@ -77,12 +77,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     partialChannels?: unknown;
     groupsSyncedAt?: unknown;
   };
-  if (
-    !Array.isArray(b.members) &&
-    !Array.isArray(b.channels) &&
-    !Array.isArray(b.groupMembers) &&
-    !Array.isArray(b.groupExternalIds)
-  ) {
+  if (!Array.isArray(b.members) && !Array.isArray(b.channels) && !Array.isArray(b.groupMembers)) {
     return sendJson(res, 400, {
       error: "bad_request",
       message: "members[], channels[], and/or groupMembers[] required",
@@ -197,10 +192,6 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       groupExternalIds,
     );
     groupMemberCount = groupMembers.length;
-  } else if (Array.isArray(b.groupExternalIds)) {
-    const groupExternalIds = b.groupExternalIds.filter((id): id is string => typeof id === "string" && id.length > 0);
-    await app.markGroupsExternal(groupExternalIds, numOrUndef(b.groupsSyncedAt));
-    groupMemberCount = 0;
   }
   return sendJson(res, 200, {
     ok: true,
@@ -405,7 +396,6 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "query.principalId",
     auth: "either",
-    internalAudience: "deny-external",
     handle: teamsFor,
   },
   {
@@ -421,7 +411,6 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "either",
-    internalAudience: "deny-external",
     handle: resolveDirectory,
   },
   {
