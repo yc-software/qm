@@ -223,11 +223,8 @@
 .meeting-transcript-actions .btn {
   font-size: inherit;
 }
-.meeting-transcript-actions [role="status"] {
-  color: var(--muted-foreground);
-}
-.meeting-transcript-actions .meeting-copy-error[role="status"] {
-  color: var(--destructive);
+.meeting-transcript-actions .meeting-copy {
+  min-width: 66px;
 }
 .meeting-lines {
   flex: 1;

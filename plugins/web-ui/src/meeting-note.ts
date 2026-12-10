@@ -261,11 +261,13 @@ export function mountMeetingNote(
   let sharing = false;
   let shareError: string | null = null;
   let tidy: MeetingLine[] | null = null;
+  let showTidy = false;
   let copyStatus: "" | "Copied" | "Couldn't copy" = "";
   let copyGeneration = 0;
   const toggleTidy = () => {
     if (!note) return;
-    tidy = tidy === null ? tidyMeetingTranscript(note.transcript) : null;
+    showTidy = !showTidy;
+    if (showTidy) tidy ??= tidyMeetingTranscript(note.transcript);
     copyGeneration++;
     copyStatus = "";
     draw();
@@ -313,7 +315,7 @@ export function mountMeetingNote(
         <p class="meeting-empty">${failed ? `Couldn't load this meeting: ${failed}` : "Loading…"}</p>
       </div>`;
     const n = note;
-    const rows = transcriptRows(tidy ?? n.transcript, n.flags);
+    const rows = n.transcript.length ? transcriptRows((showTidy ? tidy : null) ?? n.transcript, n.flags) : [];
     const stopping = recorder.recording && recorder.stopping;
     const day = new Date(n.startedAt).toLocaleDateString([], { month: "short", day: "numeric" });
     let writeup: TemplateResult | typeof nothing = nothing;
@@ -425,29 +427,29 @@ export function mountMeetingNote(
       </article>
       <aside class="meeting-transcript" aria-label="Transcript">
         <header>
-          <span>${tidy ? "Tidied transcript" : "Transcript"}</span>
+          <span>${showTidy ? "Tidied transcript" : "Transcript"}</span>
           ${
-            n.endedAt !== null && (rows.length || n.transcript.length)
+            n.endedAt !== null && n.transcript.length
               ? html`<div class="meeting-transcript-actions">
-                  ${
-                    n.transcript.length
-                      ? html`<button type="button" class="btn" @click=${toggleTidy}>
-                          ${tidy ? "Show original" : "Tidy transcript"}
-                        </button>`
-                      : nothing
-                  }
-                  <button type="button" class="btn" ?disabled=${!rows.length} @click=${() => void copyTranscript(rows)}>
-                    Copy
+                  <button type="button" class="btn" @click=${toggleTidy}>
+                    ${showTidy ? "Show original" : "Tidy transcript"}
                   </button>
-                  <span class=${copyStatus === "Couldn't copy" ? "meeting-copy-error" : ""} role="status"
-                    >${copyStatus}</span
+                  <button
+                    type="button"
+                    class="btn meeting-copy"
+                    ?disabled=${!rows.length}
+                    @click=${() => void copyTranscript(rows)}
                   >
+                    <span role="status" aria-label=${copyStatus || "Copy"}
+                      >${copyStatus === "Couldn't copy" ? "Retry" : copyStatus || "Copy"}</span
+                    >
+                  </button>
                 </div>`
               : nothing
           }
         </header>
         <div class="meeting-lines">
-          ${rows.length ? transcriptView(rows) : html`<p class="meeting-empty">${tidy ? "No speech left after tidying." : "Nothing heard yet."}</p>`}
+          ${rows.length ? transcriptView(rows) : html`<p class="meeting-empty">${showTidy ? "No speech left after tidying." : "Nothing heard yet."}</p>`}
         </div>
       </aside>
     </div>`;
@@ -471,7 +473,7 @@ export function mountMeetingNote(
       const after = note?.transcript.at(-1)?.seq ?? -1;
       const next = await api<Note>(`/api/meetings/${encodeURIComponent(id)}?after=${after}`);
       note = { ...next, transcript: [...(note?.transcript ?? []), ...next.transcript] };
-      if (tidy && next.transcript.length) tidy = tidyMeetingTranscript(note.transcript);
+      if (tidy && next.transcript.length) tidy = [...tidy, ...tidyMeetingTranscript(next.transcript)];
       failed = null;
     } catch (error) {
       failed = problem(error);
