@@ -2296,7 +2296,7 @@ export function createChatSurface(
         runSlot.stopGeneration !== runSlot.generation &&
         (chatState.liveWork ?? work) === work &&
         preStepWork(work) &&
-        !text.trim();
+        !assistantDisplayText(messageText(tail)).trim();
       if (preStep) workView = preStepHead(work);
       if (msg.stopReason === "aborted") {
         workView = work ? workBlock(work, false, "", "", true) : html`<div class="stopped-head">You stopped</div>`;
@@ -3236,16 +3236,22 @@ export function createChatSurface(
     </article>`;
   }
 
+  function drawnWork(work: WorkBlock): WorkBlock {
+    for (const [shown, tail] of workRows.tails)
+      if ((tail as AssistantWork).work === work) return workRows.folded.get(shown)?.work ?? work;
+    return work;
+  }
+
   function liveWorkStatus(agent: Agent): TemplateResult | typeof nothing {
     if (!agent.state.isStreaming && chatState.resolvingApprovals.size === 0) return nothing;
     const work = chatState.liveWork ?? { status: "thinking", activity: [] };
     const streaming = agent.state.streamingMessage as AssistantWork | undefined;
     if (runSlot.stopGeneration === runSlot.generation)
-      return shouldShowWork(streaming?.work ?? work, "")
+      return shouldShowWork(drawnWork(streaming?.work ?? work), "")
         ? nothing
         : html`<div class="stopped-head" role="status">Stopping…</div>`;
     if (work.status !== "thinking" && work.status !== "working") return nothing;
-    if (currentTextPhase(work)?.phase === "final_answer" || shouldShowWork(work, "")) return nothing;
+    if (currentTextPhase(work)?.phase === "final_answer" || shouldShowWork(drawnWork(work), "")) return nothing;
     if (streaming && streaming.work === work && preStepWork(work)) return nothing;
     const summary = liveWorkSummary(work);
     const expandable = Boolean(summary?.detail);

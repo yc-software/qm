@@ -38,11 +38,12 @@ type View = {
   approvals?: unknown[];
   session?: CoreSession;
   later?: unknown[];
+  stop?: boolean;
 };
 
 async function workBlocks(loaded: unknown[], view: View = {}) {
   const items = [...loaded];
-  const { shown = "details.work", live, ends, approvals = [], session, later = [] } = view;
+  const { shown = "details.work", live, ends, approvals = [], session, later = [], stop } = view;
   const run = { status: "running", alive: true, attempt: 1, result: null, ...live };
   const h = await harness({
     path: `/s/${SESSION.id}`,
@@ -54,6 +55,7 @@ async function workBlocks(loaded: unknown[], view: View = {}) {
       if (!live) return undefined;
       if (path.includes("/api/runs/active")) return Response.json({ runId: "r1", run, queued: [] });
       if (path.startsWith("/api/runs/r1/events")) throw new TypeError("no sse");
+      if (path === "/api/runs/r1/signal") return Response.json({ ok: true });
       return path === "/api/runs/r1" ? Response.json(run) : undefined;
     },
   });
@@ -66,16 +68,19 @@ async function workBlocks(loaded: unknown[], view: View = {}) {
   items.push(...later);
   Object.assign(run, ends);
   if (later.length) h.visibleConversation().onDelivery(SESSION.threadRef);
-  const settled = () => (ends ? document.querySelector(".composer-error") : first?.textContent!.includes("30s"));
-  for (let i = 0; (ends || later.length) && i < 600 && !settled(); i++)
+  if (stop) await h.visibleConversation().stopLiveRun();
+  const drawn = () => first?.textContent!.includes(stop ? "Stopping" : "30s");
+  const settled = () => (ends ? document.querySelector(".composer-error") : drawn());
+  for (let i = 0; (ends || later.length || stop) && i < 600 && !settled(); i++)
     await new Promise((resolve) => setTimeout(resolve, 10));
   const kept = first?.isConnected;
-  const blocks = [...document.querySelectorAll<HTMLDetailsElement>("details.work, .stopped-work")].map((block) => {
-    const row = block.closest(".assistant-row")!;
+  const indicators = "details.work, .stopped-work, .stopped-head[role=status]";
+  const blocks = [...document.querySelectorAll<HTMLDetailsElement>(indicators)].map((block) => {
+    const row = block.closest(".assistant-row") ?? block;
     const said = [...row.querySelectorAll<Element & { content?: string }>(".streaming-text qm-markdown")];
     return {
       open: block.open,
-      label: block.querySelector("summary")!.textContent!.trim(),
+      label: (block.querySelector("summary") ?? block).textContent!.trim(),
       tools: block.querySelectorAll(".tool-expandable").length,
       reply: said.map((text) => text.content).join(" ") || undefined,
     };
@@ -103,6 +108,10 @@ test("work with nothing shown in between is one block that counts each wake's ow
       (await workBlocks(wakes, view)).map((block) => block.tools),
       [5],
     );
+  assert.deepEqual(
+    (await workBlocks(wakes, { ...running, live: { startedAt }, stop: true })).map((block) => block.label),
+    ["Stopping…"],
+  );
   const stopped = [...wakes.slice(0, -8), ...wake(20, at + 2 * hour, "", { stopped: true })];
   assert.deepEqual(await workBlocks(stopped, { shown: ".stopped-work" }), [
     { open: false, label: "You stopped after 20s", tools: 5, reply: undefined },
@@ -117,6 +126,13 @@ test("where a reply's work is drawn under its text, later work joins it there", 
   assert.deepEqual(await workBlocks(thread, { session }), [
     { open: false, label: "Worked for 30s", tools: 6, reply: "First half is up." },
   ]);
+  const said = item("AgentMessage", { seq: 2, createdAt: at + hour, turnId: "t2", text: "No work yet." });
+  assert.deepEqual(
+    (await workBlocks([...opening, said], { session, live: { startedAt }, shown: ".work-prestep" })).map(
+      (block) => block.reply,
+    ),
+    ["No work yet."],
+  );
   const bot = { personaId: undefined };
   const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];
   const typing = { ...running.live, partial: "Second half next." };
