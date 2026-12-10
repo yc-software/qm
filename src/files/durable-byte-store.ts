@@ -46,6 +46,7 @@ export interface DurableByteStore {
   put(source: ByteSource, opts?: PutBytesOptions): Promise<PutBytesResult>;
   open(blobKey: string, range?: ByteRange): Promise<OpenBytes | null>;
   delete(blobKey: string): Promise<void>;
+  abortAbandonedEdits?(claimedKeys: ReadonlySet<string>, olderThanMs: number): Promise<number>;
 }
 
 export class ByteSourceTooLargeError extends Error {
@@ -63,15 +64,8 @@ export function editBlobKey(tenantId: string): string {
   return `${EDIT_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${randomBytes(16).toString("hex")}`;
 }
 
-export function isEditBlobKey(blobKey: string, tenantId?: string): boolean {
-  if (!blobKey.startsWith(EDIT_BLOB_PREFIX) || !BLOB_KEY.test(blobKey)) return false;
-  return tenantId === undefined || blobKey.startsWith(`${EDIT_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/`);
-}
-
-function resolvePutBlobKey(sha256: string, explicit?: string): string {
-  if (explicit === undefined) return keyFor(sha256);
-  if (!isEditBlobKey(explicit)) throw new Error(`invalid edit blob key: ${explicit}`);
-  return explicit;
+export function isEditBlobKey(blobKey: string): boolean {
+  return blobKey.startsWith(EDIT_BLOB_PREFIX) && BLOB_KEY.test(blobKey);
 }
 
 function collect(source: ByteSource, maxBytes?: number): Promise<{ data: Buffer; sha256: string }> {
@@ -85,8 +79,10 @@ export function createMemoryDurableByteStore(): DurableByteStore {
   const blobs = new Map<string, Buffer>();
   return {
     async put(source, opts) {
+      if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
+        throw new Error(`invalid edit blob key: ${opts.blobKey}`);
       const { data, sha256 } = await collect(source, opts?.maxBytes);
-      const blobKey = resolvePutBlobKey(sha256, opts?.blobKey);
+      const blobKey = opts?.blobKey ?? keyFor(sha256);
       if (!blobs.has(blobKey)) blobs.set(blobKey, data);
       return { blobKey, sizeBytes: data.length, sha256 };
     },
@@ -117,7 +113,7 @@ export function createLocalDurableByteStore(dir: string): DurableByteStore {
       const partPath = explicitPath ? `${explicitPath}.part` : join(targetDir, `${randomUUID()}.part`);
       try {
         const { sha256, sizeBytes } = await spoolBytes(source, partPath, opts?.maxBytes);
-        const blobKey = resolvePutBlobKey(sha256, opts?.blobKey);
+        const blobKey = opts?.blobKey ?? keyFor(sha256);
         await rename(partPath, join(base, blobKey.slice("files/".length)));
         return { blobKey, sizeBytes, sha256 };
       } finally {
@@ -171,7 +167,7 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
         if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
           throw new Error(`invalid edit blob key: ${opts.blobKey}`);
         const { sha256, sizeBytes } = await spoolBytes(source, path, opts?.maxBytes);
-        const blobKey = resolvePutBlobKey(sha256, opts?.blobKey);
+        const blobKey = opts?.blobKey ?? keyFor(sha256);
         Key = s3Key(blobKey);
         if (sizeBytes === 0) {
           await client.send(new PutObjectCommand({ Bucket: bucket, Key, Body: Buffer.alloc(0) }));
@@ -246,32 +242,42 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
 
     async delete(blobKey) {
       if (!BLOB_KEY.test(blobKey)) return;
-      const Key = s3Key(blobKey);
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key }));
-      if (!isEditBlobKey(blobKey)) return;
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: s3Key(blobKey) }));
+    },
+
+    async abortAbandonedEdits(claimedKeys, olderThanMs) {
+      const cutoff = Date.now() - olderThanMs;
       let keyMarker: string | undefined;
       let uploadMarker: string | undefined;
+      let remaining = 0;
       do {
         const page = (await client.send(
           new ListMultipartUploadsCommand({
             Bucket: bucket,
-            Prefix: Key,
             ...(keyMarker ? { KeyMarker: keyMarker } : {}),
             ...(uploadMarker ? { UploadIdMarker: uploadMarker } : {}),
           }),
         )) as {
-          Uploads?: Array<{ Key?: string; UploadId?: string }>;
+          Uploads?: Array<{ Key?: string; UploadId?: string; Initiated?: Date }>;
           IsTruncated?: boolean;
           NextKeyMarker?: string;
           NextUploadIdMarker?: string;
         };
         for (const upload of page.Uploads ?? []) {
-          if (upload.Key !== Key || !upload.UploadId) continue;
-          await client.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key, UploadId: upload.UploadId }));
+          if (!upload.Key || !upload.UploadId || !upload.Key.startsWith(prefix)) continue;
+          const blobKey = upload.Key.slice(prefix.length);
+          if (!isEditBlobKey(blobKey)) continue;
+          const stale = upload.Initiated instanceof Date && upload.Initiated.getTime() <= cutoff;
+          if (claimedKeys.has(blobKey) || stale)
+            await client.send(
+              new AbortMultipartUploadCommand({ Bucket: bucket, Key: upload.Key, UploadId: upload.UploadId }),
+            );
+          else remaining++;
         }
         keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
         uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
       } while (keyMarker || uploadMarker);
+      return remaining;
     },
   };
 }

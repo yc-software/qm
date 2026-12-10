@@ -877,8 +877,9 @@ export function createSessionMethods(
       const parsed = parseIfMatch(ifMatch);
       const admit = async (recheckIdentity = false) => {
         if (recheckIdentity) {
-          if (verifySession && !(await verifySession())) return "unauthorized";
-          if (deps.identity) {
+          if (verifySession) {
+            if (!(await verifySession())) return "unauthorized";
+          } else if (deps.identity) {
             await deps.identity.refresh?.(true);
             if (!deps.identity.isInternal(deps.identity.classify(principalId))) return "unauthorized";
           }
@@ -899,6 +900,7 @@ export function createSessionMethods(
       return async (data) => {
         const art = await admit(true);
         if (typeof art === "string") return art;
+        if (art.ownerScopeId !== admitted.ownerScopeId) return "stale";
         const edited = await deps.files.replaceContent(
           tenant,
           art,
@@ -909,7 +911,8 @@ export function createSessionMethods(
           impersonatedBy,
           async () => {
             const rechecked = await admit(true);
-            return typeof rechecked === "string" ? rechecked : null;
+            if (typeof rechecked === "string") return rechecked;
+            return rechecked.ownerScopeId !== admitted.ownerScopeId ? "stale" : null;
           },
         );
         if (edited.status === "aborted") return edited.reason;

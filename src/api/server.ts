@@ -216,7 +216,11 @@ async function gate(
   url: URL,
   raw: string,
   route:
-    Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "tenant"> | undefined,
+    | Pick<
+        Route,
+        "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "streamBody" | "tenant"
+      >
+    | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
   boot: string | undefined,
@@ -368,7 +372,7 @@ async function gate(
     }
   }
   const recheckBrowserSession =
-    browser && actor
+    route?.streamBody && browser && actor
       ? async () => {
           const signedIn = await browserIdentity(req, method, deps, route?.browser === "embed", tenant);
           if ("status" in signedIn) return signedIn;

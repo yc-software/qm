@@ -161,16 +161,11 @@ async function getBlob(ctx: BaseCtx): Promise<void> {
   return;
 }
 
-async function recheckBrowserSession(
-  ctx: ApiCtx,
-): Promise<{ status: 401 | 403 | 503; error: string; message: string } | null> {
-  return ctx.recheckBrowserSession ? ctx.recheckBrowserSession() : null;
-}
-
 async function withStagedFile<T>(
   ctx: ApiCtx,
   admit: () => Promise<T | undefined>,
   use: (data: Readable, admitted: T) => Promise<void>,
+  recheckSession = true,
 ): Promise<void> {
   const { req, res, deps } = ctx;
   const sha256 = browserUploadSha(ctx);
@@ -181,7 +176,7 @@ async function withStagedFile<T>(
   if (!staged) return;
   return withCleanup(
     async () => {
-      const denied = await recheckBrowserSession(ctx);
+      const denied = recheckSession ? ((await ctx.recheckBrowserSession?.()) ?? null) : null;
       if (denied) return sendJson(res, denied.status, { error: denied.error, message: denied.message });
       const opened = await deps.blobTransfer.open(staged.blobId);
       if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
@@ -240,6 +235,9 @@ function editFile(ctx: ApiCtx): Promise<void> {
     const [status, message] = EDIT_REFUSALS[why];
     sendJson(res, status, { error: why, message });
   };
+  const verifySession = ctx.recheckBrowserSession
+    ? async () => (await ctx.recheckBrowserSession!()) === null
+    : undefined;
   return withStagedFile(
     ctx,
     async () => {
@@ -249,7 +247,7 @@ function editFile(ctx: ApiCtx): Promise<void> {
         ctx.actor!.p,
         headerValue(req, "if-match"),
         ctx.actor!.imp,
-        async () => (await recheckBrowserSession(ctx)) === null,
+        verifySession,
       );
       return typeof save === "string" ? refuse(save) : save;
     },
@@ -260,6 +258,7 @@ function editFile(ctx: ApiCtx): Promise<void> {
       res.setHeader("cache-control", "private, no-store, no-transform");
       return sendJson(res, 200, { file: edited.file });
     },
+    false,
   );
 }
 

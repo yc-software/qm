@@ -252,13 +252,25 @@ test("a text file is saved in place only from the version that was opened", asyn
   );
   assert.equal(imgPut.status, 415);
   let active = true;
+  let forcedRefreshes = 0;
   const authBase = await frontDoor(t, {
     identity: {
-      refresh: async () => undefined,
+      refresh: async (force?: boolean) => {
+        if (force) forcedRefreshes++;
+      },
       classify: (id: string) => ({ id, type: active ? "internal" : "external" }),
       isInternal: (p: { type: string }) => p.type === "internal",
     } as unknown as ServerDeps["identity"],
   });
+  const okAuth = await fetch(
+    `${authBase}/api/files/${ids.notes}/content?sha=${createHash("sha256").update("third").digest("hex")}`,
+    {
+      method: "PUT",
+      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": item.etag! },
+      body: "third",
+    },
+  );
+  assert.deepEqual([okAuth.status, forcedRefreshes], [200, 2]);
   const body = "mid-deactivation";
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -273,13 +285,13 @@ test("a text file is saved in place only from the version that was opened", asyn
     `${authBase}/api/files/${ids.notes}/content?sha=${createHash("sha256").update(body).digest("hex")}`,
     {
       method: "PUT",
-      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": item.etag! },
+      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": okAuth.headers.get("etag")! },
       body: stream,
       duplex: "half",
     } as RequestInit,
   );
   assert.equal(deactivated.status, 401);
-  assert.equal(await (await fetch(url, asAlice)).text(), "second");
+  assert.equal(await (await fetch(url, asAlice)).text(), "third");
 });
 
 test("playground content is same-origin frameable but isolated from network and parent origin", async (t) => {

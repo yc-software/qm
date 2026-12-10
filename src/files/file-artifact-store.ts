@@ -177,12 +177,7 @@ export async function latestOwnedFile(
 ): Promise<{ artifact: FileArtifact; text: string } | undefined> {
   const [artifact] = (await files.listOwnedByScopes([owner], { name, limit: 1 })).files;
   const opened = artifact ? await files.open(artifact.id) : null;
-  if (!opened) return undefined;
-  if (opened.artifact.ownerScopeId !== owner) {
-    opened.stream.destroy();
-    return undefined;
-  }
-  return { artifact: opened.artifact, text: (await text(opened.stream)).trim() };
+  return opened ? { artifact: opened.artifact, text: (await text(opened.stream)).trim() } : undefined;
 }
 
 export function artifactPath(id: string, name: string): string {

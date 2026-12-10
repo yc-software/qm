@@ -29,13 +29,20 @@ export async function saveFileText(
   text: string,
   etag: string,
 ): Promise<{ file: FileItem | null; etag: string }> {
-  const r = await sendFile("PUT", fileContentUrl(id), new URLSearchParams(), new Blob([text]), { "if-match": etag });
+  const r = await sendFile(
+    "PUT",
+    fileContentUrl(id),
+    new URLSearchParams(),
+    new Blob([text]),
+    { "if-match": etag },
+    false,
+  );
   const saved = r.headers.get("etag") ?? "";
   const file = await (r.json() as Promise<{ file: FileItem }>).then(
     (body) => body.file,
     (err: unknown) => (reportHandledError("web:file_save_reply", err), null),
   );
-  return { file, etag: saved };
+  return { file, etag: saved || file?.etag || "" };
 }
 
 async function sendFile(
@@ -44,12 +51,14 @@ async function sendFile(
   q: URLSearchParams,
   file: Blob,
   headers: Record<string, string> = {},
+  redirectOnUnauthorized = true,
 ): Promise<Response> {
   q.set("sha", await fileSha256(file));
   const r = await webFetch(`${url}?${q.toString()}`, {
     method,
     headers: { "content-type": file.type || "application/octet-stream", ...headers },
     body: file,
+    redirectOnUnauthorized,
   });
   if (r.ok) return r;
   const text = await r.text().catch((cause: unknown) => {

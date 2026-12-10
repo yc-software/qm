@@ -218,7 +218,8 @@ export function createPostgresFileArtifactStore(
       const r = await getRow(id);
       if (!r || !r.enabled || !r.blobKey) return null;
       const bytes = await byteStore.open(r.blobKey, range);
-      return bytes ? { artifact: r, sizeBytes: bytes.sizeBytes, stream: bytes.stream } : null;
+      if (!bytes) return null;
+      return { artifact: r, sizeBytes: bytes.sizeBytes, stream: bytes.stream };
     },
 
     listOwnedByScopes: (scopes, opts) => listFiles(scopes, opts),
@@ -255,9 +256,11 @@ export function createPostgresFileArtifactStore(
       const expedite = () =>
         dbTenant
           .query(
-            `UPDATE file_edit_blobs
-                SET reclaim_after = LEAST(reclaim_after, ${PG_NOW_MS})
-              WHERE tenant_id = $1 AND blob_key = $2 AND claim_token IS NULL`,
+            `INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after, claim_token)
+             VALUES ($1, $2, ${PG_NOW_MS}, NULL)
+             ON CONFLICT (tenant_id, blob_key) DO UPDATE
+               SET reclaim_after = LEAST(file_edit_blobs.reclaim_after, EXCLUDED.reclaim_after),
+                   claim_token = NULL`,
             [tenant.id, blobKey],
           )
           .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
@@ -289,8 +292,10 @@ export function createPostgresFileArtifactStore(
       }
       const matchAny = precondition.kind === "any";
       const matchKeys = precondition.kind === "tags" ? [...precondition.blobKeys] : [];
-      const rows = await dbTenant.q(
-        `WITH intent AS (
+      let rows;
+      try {
+        rows = await dbTenant.q(
+          `WITH intent AS (
            SELECT blob_key
              FROM file_edit_blobs
             WHERE tenant_id = $1 AND blob_key = $3 AND claim_token IS NULL
@@ -328,19 +333,23 @@ export function createPostgresFileArtifactStore(
          SELECT EXISTS (SELECT 1 FROM intent) AS had_intent, e.*
            FROM (SELECT 1) one
            LEFT JOIN edited e ON TRUE`,
-        [
-          tenant.id,
-          held.id,
-          blobKey,
-          sha256,
-          sizeBytes,
-          held.ownerScopeId,
-          matchAny,
-          matchKeys,
-          editedBy,
-          impersonatedBy ?? null,
-        ],
-      );
+          [
+            tenant.id,
+            held.id,
+            blobKey,
+            sha256,
+            sizeBytes,
+            held.ownerScopeId,
+            matchAny,
+            matchKeys,
+            editedBy,
+            impersonatedBy ?? null,
+          ],
+        );
+      } catch (err) {
+        await expedite();
+        throw err;
+      }
       const row = rows[0];
       if (row?.id != null) return { status: "ok", artifact: rowToArtifact(row) };
       return row?.had_intent ? { status: "stale" } : { status: "expired" };
@@ -351,11 +360,13 @@ export function createPostgresFileArtifactStore(
       let reclaimed = 0;
       let failed = 0;
       let firstError: unknown;
+      let checkMultipart = Boolean(byteStore.abortAbandonedEdits);
       while (Date.now() - startedAt < RECLAIM_TICK_BUDGET_MS) {
         const claimed = await claimRows({ q }, "claim_reclaimable_file_edit_blobs");
         if (claimed.length === 0) break;
         let batchFailed = 0;
         const deletedByTenant = new Map<string, { keys: string[]; tokens: string[] }>();
+        const deletedKeys = new Set<string>();
         await forEachConcurrent(claimed, RECLAIM_DELETE_CONCURRENCY, async ({ tenantId, id }) => {
           const sep = id.indexOf(" ");
           if (sep <= 0) return;
@@ -370,12 +381,24 @@ export function createPostgresFileArtifactStore(
             }
             bucket.keys.push(blobKey);
             bucket.tokens.push(claimToken);
+            deletedKeys.add(blobKey);
           } catch (err) {
             firstError ??= err;
             failed++;
             batchFailed++;
           }
         });
+        if (checkMultipart && deletedKeys.size > 0) {
+          try {
+            const remaining = await byteStore.abortAbandonedEdits!(deletedKeys, EDIT_STAGE_LEASE_MS);
+            if (remaining === 0) checkMultipart = false;
+          } catch (err) {
+            firstError ??= err;
+            failed += deletedKeys.size;
+            batchFailed += deletedKeys.size;
+            deletedByTenant.clear();
+          }
+        }
         for (const [tenantId, { keys, tokens }] of deletedByTenant) {
           try {
             const deleted = await inTenant(tenantId, async (tenant) => {

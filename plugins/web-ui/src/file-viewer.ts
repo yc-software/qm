@@ -103,6 +103,7 @@ async function tableBody(text: string, kind: "csv" | "tsv"): Promise<Pick<Readin
 }
 
 function strictText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -312,9 +313,26 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
         edit: (editing) => {
           if (editing === (reading.draft !== null) || (!editing && keepsDraft())) return;
           if (reading.stale) return reload();
+          const live = request.signal;
           const text = reading.text ?? "";
           Object.assign(reading, { draft: editing ? () => text : null, saved: unsaved, changed: false, error: "" });
-          void present().then(draw);
+          void present().then(
+            () => {
+              if (!live.aborted) draw();
+            },
+            (err) => {
+              reportHandledError("web:file_viewer_edit", err);
+              if (live.aborted) return;
+              Object.assign(reading, {
+                draft: null,
+                saved: unsaved,
+                changed: false,
+                error: `Couldn't open the editor: ${errMessage(err, "try again.")}`,
+              });
+              render(reading.body ?? nothing, content);
+              draw();
+            },
+          );
         },
         save: () => void save(),
         close,
@@ -367,7 +385,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     try {
       const etag = await source.save(source.bom + draft, source.etag);
       if (live.aborted) return;
-      Object.assign(reading, { text: draft, source: { ...source, etag }, copied: false });
+      Object.assign(reading, { text: draft, source: etag ? { ...source, etag } : null, copied: false });
     } catch (err) {
       if (live.aborted || (err instanceof Error && err.cause)) reportHandledError("web:file_viewer_save", err);
       if (live.aborted) return;

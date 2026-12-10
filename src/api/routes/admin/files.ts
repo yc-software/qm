@@ -22,12 +22,8 @@ export async function readAdminFile(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, art.ownerScopeId);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "file.read", resource: art.path, scopeLabel: art.ownerScopeId });
-  const opened = deps.files.openArtifact ? await deps.files.openArtifact(art) : await deps.files.open(id);
+  const opened = await deps.files.open(id);
   if (!opened) return sendJson(res, 404, { error: "not_found" });
-  if (opened.artifact.ownerScopeId !== art.ownerScopeId) {
-    opened.stream.destroy();
-    return sendJson(res, 404, { error: "not_found" });
-  }
   const chunks: Buffer[] = [];
   let total = 0;
   let truncated = false;
@@ -70,12 +66,8 @@ export async function downloadAdminFile(ctx: ApiCtx): Promise<void> {
     resource: art.path,
     scopeLabel: art.ownerScopeId,
   });
-  const opened = deps.files.openArtifact ? await deps.files.openArtifact(art) : await deps.files.open(id);
+  const opened = await deps.files.open(id);
   if (!opened) return sendJson(res, 404, { error: "not_found" });
-  if (opened.artifact.ownerScopeId !== art.ownerScopeId) {
-    opened.stream.destroy();
-    return sendJson(res, 404, { error: "not_found" });
-  }
   res.writeHead(200, {
     "content-type": inline ? contentTypeWithUtf8Charset(art.mimetype) : "application/octet-stream",
     "content-length": String(opened.sizeBytes),

@@ -418,6 +418,11 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   );
   await files.setOwnerScope(tenant, file!.id, bot);
   assert.deepEqual([moved, (await listed("U2")).sizeBytes], ["not_found", 5]);
+  const saveStaged = await app.editFileForViewer(tenant, file!.id, "U1", edited.etag);
+  assert.ok(typeof saveStaged === "function");
+  await files.setOwnerScope(tenant, file!.id, scopeId("personal", "U1"));
+  assert.equal(await saveStaged(chunks(Buffer.from("cross-audience"))), "stale");
+  await files.setOwnerScope(tenant, file!.id, bot);
 
   await grant(scopeId("personal", "U1"), mine!.id);
   await grant(bot, file!.id);

@@ -50,7 +50,11 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
 test("an editable text file saves its edit with the byte order mark and line endings it had", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {
-    const bodies: Record<string, BodyInit> = { plan: "\ufeffa,1\r\n", latin: new Uint8Array([0x63, 0xe9]) };
+    const bodies: Record<string, BodyInit> = {
+      plan: "\ufeffa,1\r\n",
+      latin: new Uint8Array([0x63, 0xe9]),
+      utf16: new Uint8Array([0x41, 0x00, 0x42, 0x00, 0x0a, 0x00]),
+    };
     globalThis.fetch = async (input) => {
       const id = String(input).split("/").at(-2)!;
       const headers = {
@@ -85,6 +89,7 @@ test("an editable text file saves its edit with the byte order mark and line end
       { name: "plan.csv", href: "/api/files/plan/content", save },
       { name: "latin.csv", href: "/api/files/latin/content", save },
       { name: "iso.csv", href: "/api/files/iso/content", save },
+      { name: "utf16.csv", href: "/api/files/utf16/content", save },
       { name: "fixed.csv", href: "/api/files/fixed/content", save },
     ]);
     const dialog = document.querySelector("dialog")!;
@@ -120,7 +125,7 @@ test("an editable text file saves its edit with the byte order mark and line end
     editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
     await until(() => button("Save")!.disabled);
     dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight" }));
-    for (const name of ["latin.csv", "iso.csv", "fixed.csv"]) {
+    for (const name of ["latin.csv", "iso.csv", "utf16.csv", "fixed.csv"]) {
       await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
       assert.deepEqual([saved, asked], [[["\ufeffa,1\r\nb,2\r\n", '"v1"']], 2]);
       assert.equal(button("Edit"), undefined);
@@ -144,6 +149,30 @@ test("HTML files render in a sandboxed frame instead of showing their source", a
     assert.equal(frame.getAttribute("src"), "/api/files/report/content");
     assert.doesNotMatch(frame.getAttribute("sandbox")!, /allow-same-origin/);
     assert.equal(document.querySelector(".cm-editor"), null);
+    const { saveFileText } = await vite.ssrLoadModule("/src/file-upload.ts");
+    const { ApiError } = await vite.ssrLoadModule("/src/core-bridge.ts");
+    const { SIGNIN_REQUIRED_EVENT } = await vite.ssrLoadModule("/src/signin-return.ts");
+    let redirected = "";
+    let signinRequired = 0;
+    const prevWindow = globalThis.window;
+    const fakeWin = Object.assign(new EventTarget(), {
+      location: { origin: "https://qm.test", href: "https://qm.test/files", assign: (u: string) => (redirected = u) },
+    });
+    fakeWin.addEventListener(SIGNIN_REQUIRED_EVENT, () => signinRequired++);
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: fakeWin });
+    try {
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ loginUrl: "/login", message: "sign in" }), { status: 401 });
+      await assert.rejects(
+        saveFileText("f1", "draft", '"v1"'),
+        (err: unknown) => err instanceof ApiError && err.status === 401,
+      );
+      assert.deepEqual([redirected, signinRequired], ["", 0]);
+    } finally {
+      Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: prevWindow });
+    }
+    globalThis.fetch = async () => new Response(JSON.stringify({ file: { id: "f1", etag: '"v2"' } }), { status: 200 });
+    assert.equal((await saveFileText("f1", "draft", '"v1"')).etag, '"v2"');
   } finally {
     await close();
   }
