@@ -663,6 +663,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
     if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
       throw new Error("command credentials cannot be copied to another scope's computer");
+    if (access.resource.actsAsCreator && requested.length)
+      throw new Error("this computer already holds its creator's own credentials; run without credentials");
   };
 
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {

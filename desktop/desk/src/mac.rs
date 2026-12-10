@@ -291,7 +291,7 @@ struct Snapshot {
     text: HashMap<u32, text::ObservedText>,
     markers: HashMap<u32, (El, String)>,
     ancestry: HashMap<u32, Vec<El>>,
-    lines: HashMap<Key, String>,
+    lines: Vec<(Key, String)>,
     ids: tree::Ids<El>,
     selected: Option<u32>,
 }
@@ -307,7 +307,7 @@ impl Snapshot {
             text: HashMap::new(),
             markers: HashMap::new(),
             ancestry: HashMap::new(),
-            lines: HashMap::new(),
+            lines: vec![],
             ids: tree::Ids::default(),
             selected,
         }
@@ -1783,7 +1783,7 @@ impl Desk {
             (None, None)
         };
         let moved: HashSet<u32> = moved.into_values().collect();
-        let rendered = tree::render(&lines, prev.as_ref().filter(|_| diff).map(|p| &p.lines), &moved);
+        let rendered = tree::render(&lines, prev.as_ref().filter(|_| diff).map(|p| p.lines.as_slice()), &moved);
         let obs = Observation {
             app: app.name.clone(),
             bundle_id: app.bundle.clone(),
@@ -1799,7 +1799,7 @@ impl Desk {
             screenshot,
             screenshot_error,
         };
-        let lines: HashMap<_, _> = lines.into_iter().collect();
+        let shown: HashSet<Key> = lines.iter().map(|(k, _)| *k).collect();
         self.cache.insert(
             app.pid,
             Snapshot {
@@ -1808,9 +1808,9 @@ impl Desk {
                 frame: f,
                 elements: walk.elements,
                 popups: walk.popups,
-                text: walk.text.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                markers: walk.markers.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                ancestry: walk.ancestry.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
+                text: walk.text.into_iter().filter(|(id, _)| shown.contains(&Key::Element(*id))).collect(),
+                markers: walk.markers.into_iter().filter(|(id, _)| shown.contains(&Key::Element(*id))).collect(),
+                ancestry: walk.ancestry.into_iter().filter(|(id, _)| shown.contains(&Key::Element(*id))).collect(),
                 lines,
                 ids: walk.ids.carry(),
                 selected,
@@ -2541,7 +2541,7 @@ mod tests {
             text: HashMap::new(),
             markers: HashMap::new(),
             ancestry: HashMap::new(),
-            lines: HashMap::new(),
+            lines: vec![],
             ids: tree::Ids::default(),
             selected: None,
         };

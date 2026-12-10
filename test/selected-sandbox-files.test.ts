@@ -147,3 +147,13 @@ test("an absolute path outside the workspace reads nothing and says so", async (
   await assert.rejects(h.ctx.write("/etc/notes.md", "x", "sb1"), /not in the computer's workspace/);
   assert.equal(h.disks.get("selected")!.has("etc/notes.md"), false);
 });
+
+test("a computer that acts as its creator refuses command credentials", async () => {
+  const access = plan("sb1", conversation);
+  access.resource.actsAsCreator = true;
+  const h = agent({ access, extra: { commandCredentials: [{ handle: "token", env: [] }] } });
+  await assert.rejects(
+    h.ctx.execute("true", { sandboxId: "sb1", credentials: ["token"] }),
+    /already holds its creator's own credentials; run without credentials/,
+  );
+});
