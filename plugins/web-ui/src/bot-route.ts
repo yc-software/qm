@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { live } from "lit/directives/live.js";
 import { Bot, Check, MessageSquare, X } from "lucide";
 import { botAvatarTpl } from "./bot-presence";
 import type { PersonaView } from "./bot-types";
@@ -32,9 +33,10 @@ interface BotChoice {
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
-export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolean): BotRoute {
+export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolean, focusDraft: () => void): BotRoute {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = "";
+  let query = "";
   let request = 0;
   let nominated: string | null = null;
   let chosen: string | null | undefined;
@@ -83,20 +85,52 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     personaById((chosen === undefined ? nominated : chosen) ?? undefined) ?? null;
 
   function choose(botId: string | null, e: Event): void {
-    const trigger = (e.currentTarget as HTMLElement).closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
+    const from = e.currentTarget as HTMLElement;
+    const trigger = from.closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
     const suggested = chosen === undefined ? target() : null;
     declined = botId === null && suggested ? suggested.name : null;
     chosen = botId;
     stop();
     closeFormMenus();
     redraw();
-    if ((e as MouseEvent).detail === 0) trigger?.focus();
+    if (from.closest(".route-menu")) focusDraft();
+    else if ((e as MouseEvent).detail === 0) trigger?.focus();
+  }
+
+  function shown(): (PersonaView | null)[] {
+    const q = query.trim().toLocaleLowerCase();
+    if (!q) return [null, ...personasState.list];
+    return personasState.list.filter((bot) => bot.name.toLocaleLowerCase().includes(q));
+  }
+
+  function opening(): void {
+    const searched = query !== "";
+    query = "";
+    if (closeOtherMenus() || searched) redraw();
   }
 
   function keys(e: KeyboardEvent): void {
-    formMenuKeys(e, () => {
-      if (closeOtherMenus()) redraw();
-    });
+    formMenuKeys(e, opening);
+  }
+
+  function search(): TemplateResult {
+    return html`<label class="loadout-search"
+      ><span class="sr-only">Search bots</span
+      ><input
+        type="search"
+        placeholder="Search bots…"
+        .value=${live(query)}
+        @input=${(e: InputEvent) => {
+          query = (e.currentTarget as HTMLInputElement).value;
+          redraw();
+        }}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          const [top] = shown();
+          if (top !== undefined) choose(top?.id ?? null, e);
+        }}
+    /></label>`;
   }
 
   function option(bot: PersonaView | null): TemplateResult {
@@ -137,6 +171,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     target,
     button() {
       const bot = target();
+      const list = shown();
       const label = bot ? `Sending to ${bot.name}. Choose another bot` : "Send to a bot";
       return html`<div class="route-pick form-menu-control" data-align="right" @keydown=${keys}>
         <button
@@ -150,8 +185,12 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
           @mousedown=${keepFocus}
           @click=${(e: Event) => {
             hideTooltip();
-            if (closeOtherMenus()) redraw();
+            opening();
             toggleFormMenu(e);
+            (e.currentTarget as HTMLElement)
+              .closest(".route-pick")
+              ?.querySelector<HTMLInputElement>(".route-menu:not([hidden]) input")
+              ?.focus();
           }}
         >
           ${bot ? botAvatarTpl(bot, 34) : icon(Bot, 17)}
@@ -171,7 +210,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
         }
         <div class="menu-popover route-menu" role="menu" hidden>
           <div class="route-menu-head" role="presentation">Send to</div>
-          ${option(null)} ${personasState.list.map(option)}
+          ${search()} ${list.length ? list.map(option) : html`<div class="loadout-empty">No bots found</div>`}
         </div>
       </div>`;
     },

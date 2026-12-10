@@ -289,6 +289,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (agent) ctx.chat.drawActiveChat(agent);
     },
     () => closeMenus(),
+    focusDraft,
   );
 
   function canPickBot(): boolean {
@@ -446,13 +447,16 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     });
   }
 
+  function focusDraft(): void {
+    requestAnimationFrame(() =>
+      ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true }),
+    );
+  }
+
   const voice = composerVoice({
     redraw: () => ctx.chat.drawActiveChat(),
     insert: insertDictation,
-    focus: () =>
-      requestAnimationFrame(() =>
-        ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true }),
-      ),
+    focus: focusDraft,
     restingHeight: () => {
       const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
         const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();

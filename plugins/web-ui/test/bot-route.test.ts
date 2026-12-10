@@ -26,7 +26,11 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   personasState.list = [{ id: "p1", name: "Atlas", description: "Books travel", icon: { kind: "emoji", value: "🧭" } }];
   const host = dom.window.document.createElement("div");
   const draw = (): void => render(html`${route.button()}${route.notice()}`, host);
-  const route = createBotRoute(draw, () => false);
+  const route = createBotRoute(
+    draw,
+    () => false,
+    () => {},
+  );
   const pick = (name: string): void => {
     host.querySelector<HTMLButtonElement>(".route-bot")!.click();
     assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, false);
@@ -98,4 +102,42 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   pick("Atlas");
   route.restore(stale);
   assert.equal(route.target()?.name, "Atlas", "a late failure never overrides a newer choice");
+});
+
+test("typing in the bot menu narrows it, and Enter sends to the top match", async () => {
+  const { createBotRoute } = await vite.ssrLoadModule("/src/bot-route.ts");
+  const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  const { render } = await vite.ssrLoadModule("lit");
+  const icon = { kind: "emoji", value: "🧭" };
+  personasState.list = ["Atlas", "Ledger"].map((name) => ({ id: name, name, description: "", icon }));
+  const host = dom.window.document.createElement("div");
+  dom.window.document.body.append(host);
+  let drafted = 0;
+  const route = createBotRoute(
+    () => render(route.button(), host),
+    () => false,
+    () => drafted++,
+  );
+  render(route.button(), host);
+  const shown = () => [...host.querySelectorAll(".route-menu .menu-option-label")].map((label) => label.textContent);
+  const type = (text: string): void => {
+    const input = host.querySelector<HTMLInputElement>(".route-menu input")!;
+    assert.equal(dom.window.document.activeElement, input, "the open menu has the cursor in its search");
+    input.value = text;
+    input.dispatchEvent(new dom.window.Event("input"));
+  };
+
+  host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  type("LED");
+  assert.deepEqual(shown(), ["Ledger"]);
+  type("zz");
+  assert.match(host.textContent ?? "", /No bots found/);
+  type("at");
+  const enter = { key: "Enter", bubbles: true, cancelable: true };
+  host.querySelector(".route-menu input")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", enter));
+  assert.equal(route.target()?.name, "Atlas");
+  assert.equal(drafted, 1, "a pick puts the cursor back in the message");
+
+  host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  assert.deepEqual(shown(), ["No bot", "Atlas", "Ledger"], "reopening starts a fresh search");
 });
