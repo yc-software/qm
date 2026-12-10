@@ -251,6 +251,7 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
   if (input.surfaceOrigin?.audience === "external" && resource && resource.ownerScopeId !== scopeId)
     throw new Error("External Slack requires its own sandbox.");
   const sandboxId = boundSandboxId ?? resource?.id;
+  if (!boundSandboxId) await assertDefaultUsable(sandboxId);
   const handle = await deps.sandbox.provision(resolution.writableScopeId, {
     ...(sandboxId ? { sandboxId } : {}),
     ...turnAccess,
@@ -516,7 +517,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     botMayUse,
   });
   const provisionJobComputer = async (): Promise<SandboxHandle> => {
-    if (memoryScopeId !== externalRoom && (await confirmedExternalAudience?.()) === true)
+    if ((await confirmedExternalAudience?.()) === true)
       throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
     const resources = deps.sandboxResources!;
     const backend = await preferredBackend(resources, memoryScopeId);

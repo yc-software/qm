@@ -1294,6 +1294,35 @@ describe("mid-turn stripping of external-room capability claims", () => {
     await roomSb.assertDefaultUsable("sb-room");
     await assert.rejects(() => roomSb.assertDefaultUsable("sb-personal"), SandboxAccessError);
     await assert.rejects(() => roomSb.assertDefaultUsable("sb-jobonly"), SandboxAccessError);
+    let coldProvisioned = false;
+    const coldSb = createTurnSandboxes({
+      tenant: testTenant,
+      deps: {
+        sandbox: {
+          profile: { backend: "sprites" },
+          provision: async () => ((coldProvisioned = true), { id: "h1", backend: "sprites" }),
+        },
+        sandboxResources: {
+          resolve: async () => ({ id: "sb-personal", ownerScopeId: personalScope("U1"), jobOnly: false }),
+          get: async (id: string) => ({ id, ownerScopeId: personalScope("U1"), jobOnly: false }),
+          create: async () => assert.fail("must not persist orphaned jobOnly record"),
+        },
+      } as never,
+      input: { surface: "slack" } as never,
+      actor: { id: "U1", type: "internal" },
+      session: { id: "s1", threadRef: "slack:C-STRIP:1" } as never,
+      resolution: { writableScopeId: ROOM, egress: undefined } as never,
+      scopeId: ROOM,
+      externalRoomScope: ROOM,
+      memoryScopeId: ROOM,
+      transferId: "t3",
+      turnSessionKey: "k3",
+      connectorEnv: {},
+      confirmedExternalAudience: async () => true,
+    } as never);
+    await assert.rejects(() => coldSb.provision(), SandboxAccessError);
+    assert.equal(coldProvisioned, false);
+    await assert.rejects(() => coldSb.provisionJobComputer(), SandboxAccessError);
     const roomAccess = createTurnSandboxAccess({
       actor: { id: "U1", type: "internal" },
       scopeId: ROOM,
