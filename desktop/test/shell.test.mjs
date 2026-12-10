@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import * as childProcess from "node:child_process";
 import os from "node:os";
@@ -43,7 +44,7 @@ test("local commands run unsandboxed in the folder without the app's tokens", as
   const { file, args, options } = spawned.at(-1);
   assert.equal(file, os.userInfo().shell);
   assert.equal(args[0], "-lc");
-  assert.equal(result.stdout, `|${os.homedir()}\n/tmp\n`);
+  assert.equal(result.stdout, `|${os.homedir()}\n${realpathSync("/tmp")}\n`);
   assert.equal(options.detached, true);
 });
 
