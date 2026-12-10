@@ -20,6 +20,7 @@ import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { personNamer } from "./common.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
+import { STOP_RUN_WAIT_MS, stopThreadsRuns, waitForNoRunningRuns, type Run } from "../../../runs/run-store.ts";
 
 const EXTERNAL_ROLE_BY_GRANT =
   "this call does not grant or remove an admin role for the agent — invite them without a role, then grant it with /v1/admin/grants. If they hold a role, revoke it there first";
@@ -35,11 +36,35 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
 
 export async function listUsers(ctx: ApiCtx): Promise<void> {
-  const { res, deps } = ctx;
+  const { res, deps, url } = ctx;
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
+  const view = url.searchParams.get("view");
+  if (view === "team-picker") {
+    const teams = (await deps.teams?.namesByIds(tenantOf(ctx))) ?? [];
+    return sendJson(res, 200, {
+      teams: [...teams].map(([id, name]) => ({ scopeId: makeScopeId("team", id), label: name })),
+    });
+  }
+  if (view === "picker") {
+    const people = (await deps.admin.users.list()).filter(
+      (user) => user.kind === "person" && !user.offboardedAt && !deps.identity.deactivationSource(user.principalId),
+    );
+    const nameOf = await personNamer(
+      ctx.app,
+      deps,
+      people.map((user) => user.principalId),
+    );
+    return sendJson(res, 200, {
+      users: people.map(({ id, principalId, displayName }) => ({
+        scopeId: makeScopeId("personal", id),
+        principalId,
+        label: displayName || nameOf(principalId) || principalId,
+      })),
+    });
+  }
   const [roster, activity, grants] = await Promise.all([
     deps.admin.users.list(),
     deps.admin.users.activity(tenantOf(ctx), { days: false }),
@@ -523,18 +548,48 @@ export async function resetUserToBrandNew(ctx: ApiCtx): Promise<void> {
   const { res, deps, params } = ctx;
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
-  const { principalId } = await resolveAdminUser(deps, params.principalId!);
+  const { principalId, user } = await resolveAdminUser(deps, params.principalId!);
   const personal = makeScopeId("personal", principalId);
-  const today = new Date().toISOString().slice(0, 10);
-  await setOnboardingStatus(deps.memory, personal, "not_started", today, { actorId: actor.id, context: "admin" });
-  let deletedSessions = 0;
-  if (deps.sessions) {
-    const own = await deps.sessions.listByScope(personal);
-    for (const s of own) {
-      await deps.sessions.deleteSession(s.id);
-      deletedSessions++;
+  const tenant = tenantOf(ctx);
+  let own = deps.sessions ? await deps.sessions.listByScope(personal, { includeEphemeral: true }) : [];
+  if (deps.sessions && deps.runs) {
+    const actorIds = [...new Set([principalId, params.principalId!, ...(user?.aliases ?? [])])];
+    const [activeOwn, inFlightActor] = await Promise.all([
+      own.length ? deps.runs.activeForThreads(own.map((s) => s.threadRef)) : new Map<string, Run>(),
+      deps.runs.inFlight(tenant, actorIds),
+    ]);
+    const threads = new Set<string>(activeOwn.keys());
+    for (const run of inFlightActor) if (run.request.conversation.kind === "dm") threads.add(run.sessionId);
+    if (threads.size) {
+      const targetThreads = [...threads];
+      await stopThreadsRuns(tenant, deps.runs, deps.signals, targetThreads, "user_reset");
+      await waitForNoRunningRuns(tenant, deps.runs, targetThreads, STOP_RUN_WAIT_MS);
+      own = await deps.sessions.listByScope(personal, { includeEphemeral: true });
+      const remaining = [...new Set([...targetThreads, ...own.map((s) => s.threadRef)])];
+      if ((await deps.runs.activeForThreads(remaining)).size) {
+        return sendJson(res, 409, {
+          error: "in_flight",
+          message: "User has runs still stopping; retry reset shortly.",
+        });
+      }
     }
   }
+  let deletedSessions = 0;
+  if (deps.sessions && own.length) {
+    const resDel = await deps.sessions.deleteSessions(
+      own.map((s) => s.id),
+      { scopeId: personal },
+    );
+    if (resDel.outcome === "in_flight") {
+      return sendJson(res, 409, {
+        error: "in_flight",
+        message: "User has runs still stopping; retry reset shortly.",
+      });
+    }
+    deletedSessions = resDel.deleted;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  await setOnboardingStatus(deps.memory, personal, "not_started", today, { actorId: actor.id, context: "admin" });
   audit(ctx, {
     principalId: actor.id,
     action: "user.reset",

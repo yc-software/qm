@@ -799,7 +799,7 @@ function attachmentBytes(a: PiAttachment): Uint8Array {
   return base64ToBytes(a.content);
 }
 
-function toHex(buf: ArrayBuffer): string {
+export function toHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -1099,12 +1099,14 @@ export function hasLiveRun(slot: RunSlot): boolean {
   return slot.runId !== null;
 }
 
-export type SignalOutcome = { ok: true } | { ok: false; reason: string; why?: string; replayed?: boolean };
+export type SignalOutcome =
+  { ok: true; queuedRunId?: string } | { ok: false; reason: string; why?: string; replayed?: boolean };
 
 export interface SteerContext {
   threadRef: string | null;
   scopeId?: string | null;
   channelName?: string | null;
+  remark?: boolean;
 }
 
 export async function signalLiveRun(
@@ -1122,10 +1124,11 @@ export async function signalLiveRun(
           threadRef: context.threadRef,
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
+          ...(context.remark ? { remark: true } : {}),
         }
       : {};
   try {
-    await api(runPath(run.runId, "/signal"), {
+    const accepted = await api<{ queuedRunId?: unknown }>(runPath(run.runId, "/signal"), {
       method: "POST",
       signal: kind === "abort" ? AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) : undefined,
       body: JSON.stringify({
@@ -1135,7 +1138,7 @@ export async function signalLiveRun(
         ...(queuedRunId ? { queuedRunId } : {}),
       }),
     });
-    return { ok: true };
+    return typeof accepted.queuedRunId === "string" ? { ok: true, queuedRunId: accepted.queuedRunId } : { ok: true };
   } catch (err) {
     if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
       const body = (err.body ?? {}) as { reason?: string; why?: string; replayed?: boolean };
@@ -1394,6 +1397,15 @@ function turnRequestBody(
   };
 }
 
+export function submitTurn<T>(
+  threadRef: string,
+  text: string,
+  options: TurnOptions,
+  idempotencyKey: string,
+): Promise<T> {
+  return postTurn<T>(turnRequestBody(threadRef, text, undefined, () => options, { idempotencyKey }));
+}
+
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
   const { model, thinkingLevel, fastMode, attachments } = selection;
   const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
@@ -1602,6 +1614,37 @@ export interface Acc {
   acc: string;
   lastProgressAt: number;
   staleSince?: number;
+  onRun?: (run: RunPoll) => void;
+}
+
+export async function watchRun(
+  runId: string,
+  onRun: (run: RunPoll) => void,
+  signal?: AbortSignal,
+): Promise<{ run: RunPoll; reply: string } | null> {
+  let latest: RunPoll | null = null;
+  const partial: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "" }],
+    api: "unknown",
+    provider: "unknown",
+    model: "unknown",
+    usage: zeroUsage(),
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+  const st: Acc = {
+    acc: "",
+    startOffset: 0,
+    lastProgressAt: now(),
+    onRun: (run) => {
+      latest = run;
+      onRun(run);
+    },
+  };
+  await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
+  const settled: RunPoll | null = latest;
+  return settled && runIsTerminal(settled) ? { run: settled, reply: st.acc } : null;
 }
 
 function isRenderableThinking(item: Item): boolean {
@@ -1672,6 +1715,7 @@ function applyRun(
   run: RunPoll,
   notify?: () => void,
 ): "open" | "terminal" {
+  st.onRun?.(run);
   const work = (partial as AssistantWork).work;
   const beforeActivity = work?.activity.length ?? 0;
   if (mergeWork(work, run)) {
@@ -1805,6 +1849,17 @@ export interface InboxItemEvent {
   op: string;
 }
 
+const sessionStateWatchers = new Set<(event: SessionStateEvent | null) => void>();
+
+export function watchSessionState(watcher: (event: SessionStateEvent | null) => void): () => void {
+  sessionStateWatchers.add(watcher);
+  return () => sessionStateWatchers.delete(watcher);
+}
+
+function tellSessionStateWatchers(event: SessionStateEvent | null): void {
+  for (const watcher of sessionStateWatchers) watcher(event);
+}
+
 export function subscribeDeliveries(
   onThread: (threadRef: string) => void,
   onSessionState?: (event: SessionStateEvent) => void,
@@ -1830,15 +1885,22 @@ export function subscribeDeliveries(
       if (everOpened) {
         onResync?.();
         onInboxResync?.();
+        tellSessionStateWatchers(null);
       }
       everOpened = true;
     };
-    es.addEventListener("session_state_resync", () => onResync?.());
+    es.addEventListener("session_state_resync", () => {
+      onResync?.();
+      tellSessionStateWatchers(null);
+    });
     es.addEventListener("inbox_resync", () => onInboxResync?.());
     es.addEventListener("session_state", (e: MessageEvent) => {
       try {
         const ev = JSON.parse(e.data) as SessionStateEvent;
-        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") onSessionState?.(ev);
+        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") {
+          onSessionState?.(ev);
+          tellSessionStateWatchers(ev);
+        }
       } catch (err) {
         swallow("web-ui: handle session-state frame", err);
       }

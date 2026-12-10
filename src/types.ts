@@ -597,6 +597,7 @@ export interface TurnRuntime {
   modelId: string;
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
+  settingModelId?: string;
 }
 
 export type StopScope = "run" | "session" | "tree" | "ancestor";

@@ -197,6 +197,7 @@ import {
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
   currentSharedScopesOf,
+  currentTeamMemberships,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -333,7 +334,13 @@ import { EPHEMERAL_SESSION_TTL_MS, LLM_CAPTURE_RETENTION_MS, type SessionStore }
 import { keychainCompanyChatGPTAuth, type CompanyChatGPTAuth } from "./model/company-chatgpt-auth.ts";
 import { keychainEnvCredential } from "./credentials/keychain-env-credential.ts";
 import { createAgent, agentConfigOptions, oneShot } from "./agent/agent-run.ts";
-import { withResolvedRuntime, resolveRuntimeChoice } from "./agent/runtime-choice.ts";
+import {
+  effectiveChatSetting,
+  hydrateRuntimeCandidates,
+  readChatRuntimeSettings,
+  resolveRuntimeChoice,
+  withResolvedRuntime,
+} from "./agent/runtime-choice.ts";
 import { selectableModelCatalog } from "./model/model-catalog.ts";
 import type { Agent, RuntimeChoice, SessionRoute } from "./agent/agent.ts";
 import { createSecurityScreenProxy, type SecurityScreener } from "./security/security-screener.ts";
@@ -724,8 +731,14 @@ export function buildApp(
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
-  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"));
-  const teams = createPostgresTeamStore(databaseUrl, featureFlags, scopeId("org", config.orgId));
+  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"), {
+    memberTeams: (person, ids) => currentTeamMemberships({ identity, teams }, person, ids),
+  });
+  const teams: ReturnType<typeof createPostgresTeamStore> = createPostgresTeamStore(
+    databaseUrl,
+    featureFlags,
+    scopeId("org", config.orgId),
+  );
   const decisions = createPostgresDecisionStore(databaseUrl);
   const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
   const slackInstallation = createSlackInstallationStore(
@@ -1598,7 +1611,7 @@ export function buildApp(
       requested,
       hydrateModelCatalog,
       route.runtimePurpose,
-      route.session?.runtime?.modelId,
+      route.session,
     );
   const resolveSessionRuntime = async (route: SessionRoute): Promise<RuntimeChoice> => {
     if (!route.runtimePinned || !route.runtime?.modelId) return resolveRequestedRuntime(route, route.runtime);
@@ -1935,6 +1948,11 @@ export function buildApp(
     memberOf: (principalId, scopes) =>
       currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
     config: configStore,
+    settingModelId: async (scope) => {
+      const settings = await readChatRuntimeSettings(configStore, runtimeOrgScope, scope, fallback);
+      await hydrateRuntimeCandidates(settings.catalogModelIds, hydrateModelCatalog);
+      return effectiveChatSetting(settings, fallback).settingModelId;
+    },
     ...(keychain ? { keychain } : {}),
     ...(agent.oneShot
       ? {
@@ -2497,7 +2515,6 @@ export function buildApp(
     turnStream,
     runStreamEvents,
     runActivity,
-    promptSnapshots,
     signals: runSignals,
     modelCredentials,
     userModelCredentials,

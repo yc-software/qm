@@ -1,29 +1,42 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { X } from "lucide";
+import { Bot, Check, MessageSquare, X } from "lucide";
 import { botAvatarTpl } from "./bot-presence";
 import type { PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
 import { api, setBotRouting } from "./core-bridge";
 import { icon } from "./icons";
 import { personaById } from "./personas";
+import { personasState } from "./shell-state";
+import { hideTooltip, tip } from "./tooltip";
+import { closeFormMenus, formMenuKeys, toggleFormMenu } from "./ui";
 
 const TYPING_PAUSE_MS = 400;
 
 interface BotRoute {
   consider(draft: string, eligible: boolean): boolean;
   target(): PersonaView | null;
-  button(): TemplateResult | typeof nothing;
+  button(): TemplateResult;
   notice(): TemplateResult | typeof nothing;
   reset(): void;
+  choice(): BotChoice;
+  restore(choice: BotChoice): void;
+}
+
+interface BotChoice {
+  asked: string;
+  nominated: string | null;
+  chosen: string | null | undefined;
+  declined: string | null;
 }
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
-export function createBotRoute(redraw: () => void): BotRoute {
+export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolean): BotRoute {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = "";
   let request = 0;
   let nominated: string | null = null;
+  let chosen: string | null | undefined;
   let declined: string | null = null;
   let switchedOff = false;
   let inflight: AbortController | undefined;
@@ -65,12 +78,42 @@ export function createBotRoute(redraw: () => void): BotRoute {
     redraw();
   }
 
-  const target = (): PersonaView | null => personaById(nominated ?? undefined) ?? null;
+  const target = (): PersonaView | null =>
+    personaById((chosen === undefined ? nominated : chosen) ?? undefined) ?? null;
 
-  function decline(): void {
-    declined = target()?.name ?? null;
+  function choose(botId: string | null, e: Event): void {
+    const trigger = (e.currentTarget as HTMLElement).closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
+    const suggested = chosen === undefined ? target() : null;
+    declined = botId === null && suggested ? suggested.name : null;
+    chosen = botId;
     stop();
+    closeFormMenus();
     redraw();
+    if ((e as MouseEvent).detail === 0) trigger?.focus();
+  }
+
+  function keys(e: KeyboardEvent): void {
+    formMenuKeys(e, () => {
+      if (closeOtherMenus()) redraw();
+    });
+  }
+
+  function option(bot: PersonaView | null): TemplateResult {
+    const active = (bot?.id ?? null) === (target()?.id ?? null);
+    return html`<button
+      class="menu-option ${active ? "active" : ""}"
+      type="button"
+      role="menuitemradio"
+      aria-checked=${active ? "true" : "false"}
+      @mousedown=${keepFocus}
+      @click=${(e: Event) => choose(bot?.id ?? null, e)}
+    >
+      <span class="route-menu-icon" aria-hidden="true">${bot ? botAvatarTpl(bot, 20) : icon(MessageSquare, 15)}</span>
+      <span class="menu-option-copy"
+        ><span class="menu-option-label" dir="auto">${bot ? bot.name : "No bot"}</span></span
+      >
+      ${active ? icon(Check, 15) : nothing}
+    </button>`;
   }
 
   function switchOff(): void {
@@ -82,7 +125,8 @@ export function createBotRoute(redraw: () => void): BotRoute {
   return {
     consider(draft, eligible) {
       const text = draft.trim();
-      if (!eligible || !text || declined !== null) return stop();
+      if (chosen && !personaById(chosen)) chosen = undefined;
+      if (!eligible || !text || chosen !== undefined) return stop();
       if (text === asked) return false;
       asked = text;
       const mine = cancel();
@@ -92,23 +136,52 @@ export function createBotRoute(redraw: () => void): BotRoute {
     target,
     button() {
       const bot = target();
-      if (!bot) return nothing;
-      return html`<button
-        class="route-bot"
-        type="button"
-        aria-label=${`Start a plain session instead of sending to ${bot.name}`}
-        @mousedown=${keepFocus}
-        @click=${decline}
-      >
-        ${botAvatarTpl(bot, 34)}<span class="route-bot-x" aria-hidden="true">${icon(X, 10)}</span>
-      </button>`;
+      const label = bot ? `Sending to ${bot.name}. Choose another bot` : "Send to a bot";
+      return html`<div class="route-pick form-menu-control" data-align="right" @keydown=${keys}>
+        <button
+          class="route-bot"
+          type="button"
+          data-picked=${bot ? "true" : "false"}
+          aria-label=${label}
+          aria-haspopup="menu"
+          aria-expanded="false"
+          ${tip(bot ? "" : label)}
+          @mousedown=${keepFocus}
+          @click=${(e: Event) => {
+            hideTooltip();
+            if (closeOtherMenus()) redraw();
+            toggleFormMenu(e);
+          }}
+        >
+          ${bot ? botAvatarTpl(bot, 34) : icon(Bot, 17)}
+        </button>
+        ${
+          bot
+            ? html`<button
+                class="route-bot-x"
+                type="button"
+                aria-label=${`Start a plain session instead of sending to ${bot.name}`}
+                @mousedown=${keepFocus}
+                @click=${(e: Event) => choose(null, e)}
+              >
+                ${icon(X, 10)}
+              </button>`
+            : nothing
+        }
+        <div class="menu-popover route-menu" role="menu" hidden>
+          <div class="route-menu-head" role="presentation">Send to</div>
+          ${option(null)} ${personasState.list.map(option)}
+        </div>
+      </div>`;
     },
     notice() {
+      const bot = target();
+      if (bot) {
+        const undo = chosen === undefined ? " Click X to start a plain session instead." : "";
+        return html`<div class="route-note">Sending to ${bot.name}.${undo}</div>`;
+      }
       if (switchedOff)
         return html`<div class="route-note">Bot suggestions are off. Turn them back on in Settings.</div>`;
-      const bot = target();
-      if (bot)
-        return html`<div class="route-note">Sending to ${bot.name}. Click X to start a plain session instead.</div>`;
       if (declined === null) return nothing;
       return html`<div class="route-note">
         <span>Not sending to ${declined}.</span>
@@ -119,8 +192,16 @@ export function createBotRoute(redraw: () => void): BotRoute {
     },
     reset() {
       stop();
+      chosen = undefined;
       declined = null;
       switchedOff = false;
+    },
+    choice: () => ({ asked, nominated, chosen, declined }),
+    restore(choice) {
+      if (chosen !== undefined || declined !== null) return;
+      if (!choice.nominated && choice.chosen === undefined && choice.declined === null) return;
+      cancel();
+      ({ asked, nominated, chosen, declined } = choice);
     },
   };
 }

@@ -166,7 +166,7 @@ export async function webTurnBase(
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
-  linkedWebContinuation?: TurnRequest["linkedWebContinuation"],
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
 ): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
@@ -175,7 +175,7 @@ function submitTurn(
       elapsedMs: Math.round(performance.now() - startedAt),
     });
   });
-  return postTurn({ ...ctx, body: turn, url: new URL("/v1/turns?async=1", ctx.url) }, linkedWebContinuation);
+  return postTurn({ ...ctx, body: turn, url: new URL("/v1/turns?async=1", ctx.url) }, trusted);
 }
 
 function attachmentsOf(raw: unknown): NonNullable<TurnRequest["attachments"]> {
@@ -267,7 +267,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
         ...modelOptions,
         ...(p.declinePendingApprovals === true ? { declinePendingApprovals: true } : {}),
       },
-      true,
+      { linkedWebContinuation: true },
     );
   }
   const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
@@ -356,8 +356,8 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const linked =
     p.approved && replay.linkedWebContinuation && (await maySendToLinkedChat(ctx, user, threadRef))
-      ? replay.linkedWebContinuation
-      : undefined;
+      ? { linkedWebContinuation: replay.linkedWebContinuation }
+      : {};
   return submitTurn(
     ctx,
     {
@@ -366,7 +366,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
       clientSurface: clientSurfaceOf(ctx.req.headers),
       ...(idempotencyKey ? { idempotencyKey } : {}),
     },
-    linked,
+    { ...linked, ...(replay.surfaceOrigin ? { surfaceOrigin: replay.surfaceOrigin } : {}) },
   );
 }
 

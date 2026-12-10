@@ -4107,7 +4107,7 @@ qm-draft .draft-card-body {
 .composer-right {
   flex: none;
 }
-.composer-attach {
+:is(.composer-attach, .composer-voice-btn) {
   flex: none;
   transform: scale(0.81);
 }
@@ -11483,10 +11483,10 @@ body.app-edit-embed .main {
 .split-canvas:not(.single-pane) .composer-wrap .composer-toolbar :is(.icon-btn, .send-btn, .stop-btn) {
   width: var(--composer-control-size);
 }
-.split-canvas:not(.single-pane) .composer-wrap .composer-attach {
+.split-canvas:not(.single-pane) .composer-wrap :is(.composer-attach, .composer-voice-btn) {
   transform: none;
 }
-.split-canvas:not(.single-pane) .composer-wrap .composer-attach svg {
+.split-canvas:not(.single-pane) .composer-wrap :is(.composer-attach, .composer-voice-btn) svg {
   width: 12px;
   height: 12px;
 }
