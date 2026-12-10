@@ -302,6 +302,15 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     ],
     unfiled: [],
   });
+  assert.deepEqual(
+    (await pagedNotebook(view, scope)).pages.map((page) => [page.title, page.deletedWhenEmptied]),
+    [
+      ["Mixed", true],
+      ["Open", undefined],
+      ["Bare", undefined],
+    ],
+    "a partly hidden page is marked for the viewer though the fact they see is the notebook's own",
+  );
   await assert.rejects(view.changePages!(scope, [{ type: "remove", ids: [leaked!] }], by), MemoryFactsMissing);
   const echoed = await view.changePages!(
     scope,
