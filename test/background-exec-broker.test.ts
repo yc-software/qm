@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { testTenant } from "./support/test-tenant.ts";
-import { createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
+import { BACKGROUND_LIST_LIMIT, createBackgroundBroker } from "../src/connectors/background-exec-broker.ts";
 import { redactCommand } from "../src/sandbox/exec-process-session.ts";
 import type { ProcessSandbox, ProcessSession, SandboxHandle, StartProcessOptions } from "../src/sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../src/sandbox/exec-process-session.ts";
@@ -468,6 +468,33 @@ test("start stamps the conversation's sessionRef on the registry row", async () 
   const bare = createBackgroundBroker({ sandbox: fake.sandbox, registry, scopeId: SCOPE, pollMs: 20 });
   const { processId: p2 } = await bare.start(handle, "sleep 61", "Run background tests");
   assert.equal((await registry.get(p2))?.sessionRef, undefined);
+});
+
+test("list returns running jobs, then this conversation's finished ones, capped", async () => {
+  const registry = createPostgresProcessRegistry(testDatabaseUrl());
+  const scopeId = personalScope("U-list-bound");
+  const mine = Array.from({ length: BACKGROUND_LIST_LIMIT + 10 }, (_, i) => [`mine-${i}`, "web:U1:here"]);
+  for (const [command, sessionRef] of [...mine, ["other-done", "elsewhere"], ["other-live", "elsewhere"]]) {
+    await registry.register({
+      processId: command!,
+      scopeId,
+      sandboxId: "s",
+      kind: "background",
+      command: command!,
+      ttlMs: 60_000,
+      sessionRef,
+    });
+    if (command !== "other-live") await registry.markStatus(command!, "reaped");
+  }
+  const broker = createBackgroundBroker({
+    sandbox: fakeSandbox().sandbox,
+    registry,
+    scopeId,
+    sessionRef: "web:U1:here",
+  });
+  const jobs = await broker.list();
+  assert.deepEqual([jobs.length, jobs[0]!.command], [BACKGROUND_LIST_LIMIT, "other-live"]);
+  assert.ok(jobs.slice(1).every((j) => j.command.startsWith("mine-")));
 });
 
 test("background jobs retain sandbox identity across default changes and reattach only on that sandbox", async () => {

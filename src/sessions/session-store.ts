@@ -275,6 +275,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 }
 
 export const ENTRY_STRING_BUDGET = 2_000;
+export const ENTRY_BYTE_BUDGET = 16_000;
 
 export type TranscriptItem = Item & { truncated?: true };
 
@@ -300,30 +301,48 @@ const MODEL_ONLY_FIELDS: Partial<Record<Item["kind"], ReadonlySet<string>>> = {
 };
 const WALK_DEPTH = 8;
 
-function shortenStrings(value: unknown, depth: number): { value: unknown; truncated: boolean } {
+function shortenStrings(
+  value: unknown,
+  depth: number,
+  budget: { left: number },
+): { value: unknown; truncated: boolean } {
   if (typeof value === "string") {
-    return value.length > ENTRY_STRING_BUDGET
-      ? { value: value.slice(0, ENTRY_STRING_BUDGET), truncated: true }
-      : { value, truncated: false };
+    const keep = Math.max(0, Math.min(ENTRY_STRING_BUDGET, budget.left));
+    budget.left -= Math.min(value.length, keep) + 2;
+    return value.length > keep ? { value: value.slice(0, keep), truncated: true } : { value, truncated: false };
   }
-  if (value === null || typeof value !== "object") return { value, truncated: false };
+  if (value === null || typeof value !== "object") {
+    budget.left -= 8;
+    return { value, truncated: false };
+  }
   if (depth >= WALK_DEPTH) {
-    return payloadBytes(value, depth) > ENTRY_STRING_BUDGET
-      ? { value: null, truncated: true }
-      : { value, truncated: false };
+    const bytes = payloadBytes(value, depth);
+    if (bytes > Math.min(ENTRY_STRING_BUDGET, budget.left)) return { value: null, truncated: true };
+    budget.left -= bytes;
+    return { value, truncated: false };
   }
   let truncated = false;
   if (Array.isArray(value)) {
-    const next = value.map((item) => {
-      const walked = shortenStrings(item, depth + 1);
+    const next: unknown[] = [];
+    for (const item of value) {
+      if (budget.left <= 0) {
+        truncated = true;
+        break;
+      }
+      const walked = shortenStrings(item, depth + 1, budget);
       truncated ||= walked.truncated;
-      return walked.value;
-    });
+      next.push(walked.value);
+    }
     return truncated ? { value: next, truncated } : { value, truncated };
   }
   const next: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    const walked = shortenStrings(item, depth + 1);
+    if (budget.left <= 0) {
+      truncated = true;
+      break;
+    }
+    budget.left -= key.length + 4;
+    const walked = shortenStrings(item, depth + 1, budget);
     truncated ||= walked.truncated;
     next[key] = walked.value;
   }
@@ -347,8 +366,9 @@ function projectItem(item: Item): TranscriptItem {
     (base.kind === "ToolCall" && base.body.action === "post")
   )
     return base;
-  const body = shortenStrings(base.body, 0);
-  const text = shortenStrings(base.text, 0);
+  const budget = { left: ENTRY_BYTE_BUDGET };
+  const text = shortenStrings(base.text, 0, budget);
+  const body = shortenStrings(base.body, 0, budget);
   if (!body.truncated && !text.truncated) return base;
   return { ...base, body: body.value as Record<string, unknown>, text: text.value as string | null, truncated: true };
 }

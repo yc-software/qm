@@ -13,6 +13,7 @@ import { computerVerdict } from "../../sandbox/sandbox.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
+import { BACKGROUND_LIST_LIMIT } from "../../connectors/background-exec-broker.ts";
 
 const POLL_SLICE_SECONDS = 60;
 
@@ -407,7 +408,8 @@ export function computerTools(kit: ToolKit) {
     label: "background",
     description:
       "Manage a job started with execute background:true; it keeps running across turns. " +
-      "poll: new output and running/exited state (pass the last cursor as since_cursor; ~64KB per read). send_input: write to stdin. stop: terminate it. list: your jobs. " +
+      "poll: new output and running/exited state (pass the last cursor as since_cursor; ~64KB per read). send_input: write to stdin. stop: terminate it. " +
+      `list: running jobs, then this conversation's newest finished ones (${BACKGROUND_LIST_LIMIT} max). ` +
       "watch: wake this conversation as a new turn on new output (optionally only lines matching `pattern`) and once on exit, to keep the user posted on long work; pass since_cursor and `instructions` for your future self. unwatch: disarm by monitor_id. " +
       `Jobs stop after a hard TTL (default ${bgTtlMin} min, max ${bgTtlMaxMin}); anything that finishes within ${execCeilingSec}s should just use execute. ` +
       "To wait for a job, poll with wait_seconds (it returns on new output or exit) or watch it and end your turn; never sleep in execute. " +

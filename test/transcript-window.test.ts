@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
-import { ENTRY_STRING_BUDGET, windowedTranscript } from "../src/sessions/session-store.ts";
+import { ENTRY_BYTE_BUDGET, ENTRY_STRING_BUDGET, windowedTranscript } from "../src/sessions/session-store.ts";
 import { isUserItem, itemFields, storedItem, visibleBody, type Item, type NewItem } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 
@@ -274,6 +274,22 @@ test("windowedTranscript: a deeply nested payload cannot smuggle bytes past the 
     shipped < 7 * 2 * ENTRY_STRING_BUDGET,
     `a nested subtree must be charged its real size, shipped ${shipped}`,
   );
+});
+
+test("windowedTranscript: thousands of short strings in one tool payload are bounded as a whole", () => {
+  const jobs = Array.from({ length: 20_000 }, (_, i) => ({ processId: `p-${i}`, registryStatus: "reaped" }));
+  const log = [
+    user(0),
+    at(1, { kind: "ToolResult", tool: "background", callId: "c1", body: { action: "list", jobs } }),
+  ];
+  for (const window of [undefined, { tailTurns: 1 }, { sinceSeq: 1 }]) {
+    const shown = windowedTranscript(log, window).items.at(-1)!;
+    assert.ok(JSON.stringify(shown).length < 2 * ENTRY_BYTE_BUDGET, "one entry cannot ship megabytes");
+    assert.deepEqual(
+      [shown.truncated, shown.body.action, (shown.body.jobs as unknown[]).length > 0],
+      [true, "list", true],
+    );
+  }
 });
 
 test("windowedTranscript: a sinceSeq re-read is never trimmed — it refreshes what the client already holds", () => {
