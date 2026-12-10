@@ -532,7 +532,7 @@ struct ChatView: View {
     let showSpeakers =
       model.conversation.isShared
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-    return VStack(alignment: .leading, spacing: 16) {
+    return LazyVStack(alignment: .leading, spacing: 16) {
       Group {
         pinsSection
         forkOrigin
