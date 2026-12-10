@@ -1,4 +1,5 @@
 import { isSystemActor, personaSlackAccount } from "../types.ts";
+import { isMergeConsentMessage } from "../auto-pilot/merge-consent.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
@@ -601,6 +602,12 @@ export function createTurnMethods(
       const queuedBefore = req.idempotencyKey && dedupKey && !replay ? await deps.runs.getByDedupKey(dedupKey) : null;
       if (queuedBefore && queuedBefore.sessionId !== conversation.threadRef)
         return { status: "refused", reason: "idempotency key already used in another conversation" };
+      const typedMerge =
+        req.surface === "web" &&
+        origin.kind === "human" &&
+        !req.botActor &&
+        !isSessionTurn(input) &&
+        isMergeConsentMessage(req.text);
       const incoming: Incoming = {
         origin: origin.kind,
         person: spokenByPerson(origin),
@@ -610,7 +617,7 @@ export function createTurnMethods(
         actorId: actor.id,
         modelAccount,
         ...(dedupKey ? { dedupKey } : {}),
-        routed: Boolean(req.approval || req.spawned || replay),
+        routed: Boolean(req.approval || req.spawned || replay || typedMerge),
         ...(req.botActor ? { bot: true } : {}),
       };
       const notShared = approvedRequest

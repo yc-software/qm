@@ -380,7 +380,14 @@ export async function registerServiceCredentials(
         {
           ...scopeAttestation,
           aud: CREDENTIAL_BROKER_AUD,
-          ...(reviewGate ? { autoPilot: true as const } : {}),
+          ...(reviewGate
+            ? {
+                autoPilot: true as const,
+                threadRef: conversation.threadRef,
+                runId: input.runId,
+                runLeaseToken: input.runLeaseToken,
+              }
+            : {}),
           ...(external
             ? {
                 runId: input.runId,

@@ -86,6 +86,20 @@ test("spine ON: a mid-turn DM message STEERS the live run instead of forking a s
   assert.equal(runs.filter((r) => r.sessionId === `dm:${channel}`).length, 1, "no second run enqueued for the DM");
 });
 
+test("typed merge consent starts its own run instead of steering the live one", async () => {
+  const built = freshApp();
+  const consent = `merge acme/repo#17 at ${"a".repeat(40)} using squash`;
+  const thread = "web:U1:merge";
+  const first = await built.app.turn(web("check the pull request", thread, "steer"));
+  assert.equal(first.status, "queued");
+  const second = await built.app.turn(web(consent, thread, "steer"));
+  assert.equal(second.status, "queued");
+  assert.notEqual(second.runId, first.runId);
+  const stored = await built.runs.get(second.runId!);
+  assert.equal(stored?.request.text, consent);
+  assert.equal((await built.signals.pending(first.runId!)).length, 0);
+});
+
 test("a mid-turn message from a DIFFERENT person carries its author and is durably recorded", async () => {
   const built = freshApp();
   const channel = "C_FOREIGN";

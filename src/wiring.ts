@@ -163,7 +163,11 @@ import { signInMembers, withSignInMembers } from "./directory/sign-in-members.ts
 import { withOffChatRecipients } from "./delivery/off-chat-delivery.ts";
 import { createPostgresDirectoryStore } from "./directory/postgres-directory-store.ts";
 import { createPostgresEnvironmentStore } from "./environments/environment-store.ts";
-import { createIdempotencyStore, type IdempotencyRecord } from "./idempotency/idempotency-store.ts";
+import {
+  createIdempotencyStore,
+  type IdempotencyRecord,
+  type IdempotencyStore,
+} from "./idempotency/idempotency-store.ts";
 import { createScheduler, type Scheduler } from "./cron/scheduler.ts";
 import { createPgBossCronQueue } from "./cron/job-queue.ts";
 import { createWebhookStore, type WebhookHistory } from "./webhooks/webhook-store.ts";
@@ -523,6 +527,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loopIngress: LoopIngressService;
   budget: BudgetTracker | undefined;
   credentialUsage: CredentialUsageSink;
+  idempotency: IdempotencyStore;
   egressAudit: EgressAuditSink;
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
@@ -3399,6 +3404,7 @@ export function buildApp(
     oauthFlows,
     secretDrops,
     autoPilotReviews,
+    idempotency,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,
     budget,
