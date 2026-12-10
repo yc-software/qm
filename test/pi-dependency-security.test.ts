@@ -48,7 +48,7 @@ test("Pi and MCP security overrides are materialized by the root lockfile", () =
   assert.deepEqual(lockedVersions(packages, "brace-expansion"), ["5.0.12"]);
   assert.deepEqual(lockedVersions(packages, "fast-uri").sort(), ["3.1.9", "4.2.3"]);
   assert.deepEqual(lockedVersions(packages, "hono"), ["4.13.18"]);
-  assert.deepEqual(lockedVersions(packages, "protobufjs"), ["7.6.5"]);
+  assert.deepEqual(lockedVersions(packages, "protobufjs"), ["7.6.6"]);
   assert.deepEqual(lockedVersions(packages, "undici"), ["8.12.3"]);
   assert.equal(
     packages["node_modules/undici8"]?.version,
@@ -65,7 +65,7 @@ test("Pi and MCP security overrides are materialized by the root lockfile", () =
     );
   }
   assert.equal(dependencyVersion(piManifest, "undici"), "8.12.3");
-  assert.equal(dependencyVersion(piManifest, "protobufjs"), "7.6.5");
+  assert.equal(dependencyVersion(piManifest, "protobufjs"), "7.6.6");
   assert.equal(installedVersion("@hono/node-server"), "2.1.6");
   assert.match(
     readFileSync(new URL("../node_modules/@earendil-works/pi-coding-agent/LICENSE", import.meta.url), "utf8"),
