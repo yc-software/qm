@@ -67,6 +67,7 @@ export interface BackgroundCredentials {
   secrets: readonly string[];
   files?: ProcessCredentialFiles;
   release?: () => Promise<void>;
+  verifyUsable?: () => Promise<void>;
 }
 
 export interface BackgroundExecBroker {
@@ -201,23 +202,32 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
           launched = true;
           await register(processId);
         }
-        try {
-          if (deps.assertComputerUsable) await withFreshScopeAudience(() => deps.assertComputerUsable!(sandboxId));
-        } catch (error) {
-          const startedProcessId = processId;
-          return withCleanup(
-            () => Promise.reject(error),
-            async () => {
-              await deps.sandbox.signalProcess(handle, startedProcessId, "KILL");
-              await exited(handle, startedProcessId, "reaped");
-            },
-          );
-        }
+        const verifyStarted = async (exitedAlready: boolean): Promise<void> => {
+          if (!deps.assertComputerUsable && !credentials?.verifyUsable) return;
+          try {
+            await withFreshScopeAudience(async () => {
+              await deps.assertComputerUsable?.(sandboxId);
+              await credentials?.verifyUsable?.();
+            });
+          } catch (error) {
+            if (exitedAlready) throw error;
+            const startedProcessId = processId!;
+            await withCleanup(
+              () => Promise.reject(error),
+              async () => {
+                await deps.sandbox.signalProcess(handle, startedProcessId, "KILL");
+                await exited(handle, startedProcessId, "reaped");
+              },
+            );
+          }
+        };
+        await verifyStarted(false);
 
         const { output, cursor, status } = await pollProcess(deps.sandbox, handle, processId, {
           deadlineMs: POLL_MS,
         });
         if (status.state === "exited") await exited(handle, processId);
+        await verifyStarted(status.state === "exited");
         return { processId, output: mask(output), cursor, status, reattached: false };
       } catch (error) {
         return withCleanup(

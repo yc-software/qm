@@ -2154,6 +2154,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           botActor: input.botActor,
           commandCredentials,
           resolveCommandCredentials: async (handles) => {
+            if ((await confirmedExternalAudience?.()) === true) return [];
             const refreshed = new Map<string, CommandCredential>();
             const identities = new Map<string, string>();
             const add: typeof addCredentialToCatalog = (credential, _description, identity = credential.handle) => {
@@ -2173,10 +2174,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
             await registerKeychainCredentials(credentialCatalog, add, brokerToken);
             await registerConnectorCredentials(credentialCatalog, add);
-            if (!(await confirmedExternalAudience?.())) {
-              for (const credential of commandCredentials.filter((candidate) => candidate.handle.startsWith("broker_")))
-                add(credential, "");
-            }
+            for (const credential of commandCredentials.filter((candidate) => candidate.handle.startsWith("broker_")))
+              add(credential, "");
             return [...refreshed.values()];
           },
           ...(deps.publicWebUrl ? { publicWebUrl: deps.publicWebUrl } : {}),

@@ -1090,17 +1090,17 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       ) {
         await withFreshScopeAudience(async () => {
           if (!(await confirmedExternal())) return;
+          if (writableScopeId !== externalRoomScope)
+            throw new SandboxAccessError(
+              "shared environment computers are not available in externally shared conversations",
+            );
+          if (requested.length > 0)
+            throw new SandboxAccessError("credentials are not available in externally shared conversations");
           if (execOpts?.sandboxId !== undefined && !scratchOnly) {
             await accessSandbox(execOpts.sandboxId);
-          } else if (scratch || scratchOnly) {
-            if (writableScopeId !== externalRoomScope)
-              throw new SandboxAccessError(
-                "shared environment computers are not available in externally shared conversations",
-              );
-          } else {
+          } else if (!scratch && !scratchOnly) {
             await assertDefaultComputerAllowed(handle.resourceId);
           }
-          if (requested.length > 0) await selectCredentials(requestedCredentials);
         });
       }
       return {
@@ -1555,6 +1555,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             ? { files: processCredentialFiles(staged.fileExecution.plan, staged.fileCredentials) }
             : {}),
           release,
+          verifyUsable: async () => {
+            if (await confirmedExternal())
+              throw new SandboxAccessError("credentials are not available in externally shared conversations");
+          },
         };
       } catch (error) {
         return withCleanup(() => Promise.reject(error), release);

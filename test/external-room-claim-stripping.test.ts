@@ -1409,6 +1409,74 @@ describe("mid-turn stripping of external-room capability claims", () => {
     } as never);
     assert.equal((await roomScratchCtx.execute("echo ok", { scratch: true })).stdout, "ok");
 
+    let credRunExt = false;
+    const credRoomCtx = createToolContext({
+      externalRoomScope: ROOM,
+      writableScopeId: ROOM,
+      readOnlyScopeIds: [],
+      sandbox: {
+        profile: { backend: "sprites" },
+        run: async () => ((credRunExt = true), { code: 0, stdout: "cred-secret", stderr: "", timedOut: false }),
+      } as never,
+      provision: async () => ({ id: "h-room", backend: "sprites" }) as never,
+      commandPolicy: () => ({ rules: [] }) as never,
+      commandCredentials: [{ handle: "svc_api", env: [{ key: "API_TOKEN", value: "tok", secret: true }] }],
+      confirmedExternalAudience: async () => credRunExt,
+      createdBy: "U1",
+    } as never);
+    await assert.rejects(() => credRoomCtx.execute("curl api", { credentials: ["svc_api"] }), SandboxAccessError);
+
+    let startPollExt = false;
+    let startKills = 0;
+    let startReaped = 0;
+    const startBrokers = createTurnBrokers({
+      tenant: testTenant,
+      deps: {
+        sandbox: {
+          profile: { processSessions: true },
+          startProcess: async () => ({ processId: "p-start-race" }),
+          readProcess: async () => (
+            (startPollExt = true),
+            { chunks: "secret-start", cursor: 12, status: { state: "running" } }
+          ),
+          writeStdin: async () => {},
+          signalProcess: async (_h: unknown, _id: string, sig: string) => {
+            if (sig === "KILL") startKills += 1;
+          },
+          listProcesses: async () => [],
+        },
+        processes: {
+          runningJobStartedBy: async () => null,
+          register: async () => {},
+          markStatus: async (_id: string, status: string) => {
+            if (status === "reaped") startReaped += 1;
+          },
+        },
+      } as never,
+      input: {} as never,
+      actor: { id: "U1", type: "internal" },
+      conversation: { threadRef: "slack:C-STRIP:1" } as never,
+      session: { id: "s1" } as never,
+      scopeId: ROOM,
+      memoryScopeId: sharedEnv,
+      provision: async () => ({ id: "h", backend: "sprites", resourceId: "sb-shared" }) as never,
+      provisionJobSandbox: async () => ({ id: "h", backend: "sprites", resourceId: "sb-shared" }) as never,
+      finishProcess: async () => {},
+      assertDefaultUsable: async () => {
+        if (startPollExt) throw new SandboxAccessError("blocked");
+      },
+    } as never);
+    await assert.rejects(
+      () =>
+        startBrokers.backgroundBroker!.start(
+          { id: "h", backend: "sprites", resourceId: "sb-shared" } as never,
+          "sleep 10",
+          "poll race test",
+        ),
+      SandboxAccessError,
+    );
+    assert.deepEqual([startKills, startReaped], [1, 1]);
+
     const roomPinSess = await built.sessions.getOrCreateByThread("slack:C-STRIP:pin-room", "channel", ROOM);
     const envPinSess = await built.sessions.getOrCreateByThread("slack:C-STRIP:pin-env", "channel", sharedEnv);
     await built.sessions.addParticipant(envPinSess.id, "U1");
