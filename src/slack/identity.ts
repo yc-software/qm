@@ -32,6 +32,7 @@ export interface UserCache {
 export interface CachedUser {
   actor: ActorAssertion;
   restricted?: boolean;
+  confirmedExternal?: boolean;
   timezone?: string;
   avatarUrl?: string;
 }
@@ -68,6 +69,13 @@ export function classifyUser(
     ...(user.is_bot ? { isBot: true } : {}),
     ...(displayName ? { displayName } : {}),
   };
+}
+
+export function isConfirmedExternalSlackUser(u: SlackUser | undefined, ownTeamId: string): boolean {
+  if (!u || u.deleted) return false;
+  return Boolean(
+    u.is_restricted || u.is_ultra_restricted || u.is_stranger || (u.team_id && ownTeamId && u.team_id !== ownTeamId),
+  );
 }
 
 export function slackUserTimezone(u: SlackUser | undefined): string | undefined {
@@ -216,7 +224,7 @@ export async function resolveChannelMembership(opts: {
   actor: ActorAssertion;
   actorSlackId: string | undefined;
   info: ChannelMeta | undefined;
-  classify(id: string): Promise<{ actor: ActorAssertion; ok: boolean }>;
+  classify(id: string): Promise<{ actor: ActorAssertion; ok: boolean; confirmedExternal?: boolean }>;
 }): Promise<{
   audience: ActorAssertion[];
   publishMembers?: ActorAssertion[];
@@ -233,9 +241,9 @@ export async function resolveChannelMembership(opts: {
   let complete = true;
   let confirmedExternal = false;
   for (const id of memberIds) {
-    const { actor: member, ok } = await opts.classify(id);
+    const { actor: member, ok, confirmedExternal: memberExternal } = await opts.classify(id);
     members.push(member);
-    if (ok && member.isExternalGuest) confirmedExternal = true;
+    if (ok && (memberExternal ?? member.isExternalGuest)) confirmedExternal = true;
     if (member.externalId && !member.isExternalGuest) slackIdsByPrincipal.set(member.externalId, id);
     if (!ok) complete = false;
   }

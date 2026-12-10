@@ -1080,6 +1080,29 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (credentialNote) console.warn(`${credentialNote} The command itself failed.`);
         throw error;
       });
+      if (
+        (requested.length > 0 ||
+          execOpts?.sandboxId !== undefined ||
+          scratch ||
+          scratchOnly ||
+          writableScopeId !== externalRoomScope ||
+          handle.resourceId !== undefined) &&
+        (await withFreshScopeAudience(confirmedExternal))
+      ) {
+        await withScopeAudienceCache(async () => {
+          if (execOpts?.sandboxId !== undefined && !scratchOnly) {
+            await accessSandbox(execOpts.sandboxId);
+          } else if (scratch || scratchOnly) {
+            if (writableScopeId !== externalRoomScope || deps.memoryScopeId !== externalRoomScope)
+              throw new SandboxAccessError(
+                "shared environment computers are not available in externally shared conversations",
+              );
+          } else {
+            await assertDefaultComputerAllowed(handle.resourceId);
+          }
+          if (requested.length > 0) await selectCredentials(requestedCredentials);
+        });
+      }
       return {
         ...r,
         ...(credentialNote ? { stderr: r.stderr ? `${r.stderr}\n${credentialNote}` : credentialNote } : {}),

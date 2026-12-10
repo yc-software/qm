@@ -284,13 +284,18 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
   return handle;
 }
 
-function openScratch(t: TurnPool): Promise<SandboxHandle> {
-  const { deps, memoryScopeId } = t.ctx;
+async function openScratch(t: TurnPool): Promise<SandboxHandle> {
+  const { deps, resolution, scopeId, memoryScopeId } = t.ctx;
   const { pool, turnAccess, audit, scratchKey, armGate } = t;
+  const externalRoom = t.ctx.externalRoomScope ?? (isSharedScope(scopeId) ? scopeId : undefined);
+  if (
+    (resolution.writableScopeId !== externalRoom || memoryScopeId !== externalRoom) &&
+    (await t.ctx.confirmedExternalAudience?.()) === true
+  )
+    throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
   const cached = pool.get(SCRATCH);
   if (cached?.opening) return cached.opening;
-  if (cached?.handles.length)
-    return Promise.reject(new Error("Disposable sandbox initialization cleanup is still pending"));
+  if (cached?.handles.length) throw new Error("Disposable sandbox initialization cleanup is still pending");
   audit("scratch.provision_started");
   return openSlot(
     pool,
@@ -479,8 +484,8 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
   };
   const holdResource = async (handle: SandboxHandle): Promise<void> => {
     if (!handle.resourceId) return;
-    if (deps.runs && input.runId) await deps.sandboxResources?.hold(handle.resourceId, input.runId);
     await assertDefaultUsable(handle.resourceId);
+    if (deps.runs && input.runId) await deps.sandboxResources?.hold(handle.resourceId, input.runId);
   };
   const finishProcess = (handle: SandboxHandle, processId: string): Promise<void> =>
     finishProcessCredentials(

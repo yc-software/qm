@@ -21,6 +21,7 @@ export {
   type CachedUser,
   createUserCache,
   classifyUser,
+  isConfirmedExternalSlackUser,
   slackUserTimezone,
   externalMarker,
   probeIdentityMode,

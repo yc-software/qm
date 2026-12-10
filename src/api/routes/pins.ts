@@ -1,3 +1,4 @@
+import { capabilityRoomScope } from "../../auth/capability-token.ts";
 import { isSidebarSession, isSubagentThreadRef, sessionTreeRoot } from "../../sessions/session-syscalls.ts";
 import { sessionVisibleTo } from "../../sessions/session-rows.ts";
 import { sendJson } from "../http.ts";
@@ -15,10 +16,15 @@ export async function conversationRef(ctx: ApiCtx): Promise<string | null> {
     return null;
   }
   const topLevel = !isSubagentThreadRef(capability.threadRef);
-  if (topLevel && capability.botActor !== true) return capability.threadRef;
+  if (topLevel && capability.botActor !== true && capability.confirmedExternal !== true) return capability.threadRef;
   const sessions = ctx.deps.sessions;
   const session = await sessions?.getByThread(capability.threadRef);
   if (topLevel) {
+    const externalScope = capability.confirmedExternal === true ? capabilityRoomScope(capability) : undefined;
+    if (externalScope && session && session.scopeId !== externalScope) {
+      sendJson(res, 403, { error: "forbidden", message: "this conversation is no longer accessible" });
+      return null;
+    }
     if (!session || !isSidebarSession(session) || sessionVisibleTo(capability, session)) return capability.threadRef;
     sendJson(res, 403, { error: "forbidden", message: "this conversation is no longer accessible" });
     return null;

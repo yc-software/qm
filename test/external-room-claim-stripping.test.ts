@@ -22,7 +22,7 @@ import { createTurnSandboxAccess, SandboxAccessError } from "../src/sandbox/sand
 import { createTurnSandboxes } from "../src/core/orchestrator/sandboxes.ts";
 import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
 import { createDirectory } from "../src/slack/directory.ts";
-import { resolveChannelMembership } from "../src/slack/identity.ts";
+import { isConfirmedExternalSlackUser, resolveChannelMembership } from "../src/slack/identity.ts";
 import { resolveTurnContext } from "../src/resolution/turn-context.ts";
 import { createScopeAudience, withScopeAudienceCache } from "../src/resolution/scope-membership.ts";
 import { createSlackCoreClient } from "../src/api/slack-core-client.ts";
@@ -1352,5 +1352,129 @@ describe("mid-turn stripping of external-room capability claims", () => {
       () => roomAccess.jobComputerPlan({ id: "sb-jobonly", ownerScopeId: ROOM, jobOnly: true } as never),
       SandboxAccessError,
     );
+    await assert.rejects(() => omittedRoomSb.provisionScratch(), SandboxAccessError);
+
+    let runExt = false;
+    const execCtx = createToolContext({
+      externalRoomScope: ROOM,
+      writableScopeId: sharedEnv,
+      readOnlyScopeIds: [],
+      sandbox: {
+        profile: { backend: "sprites" },
+        run: async () => ((runExt = true), { code: 0, stdout: "secret", stderr: "", timedOut: false }),
+      } as never,
+      provision: async () => ({ id: "h-shared", backend: "sprites" }) as never,
+      commandPolicy: () => ({ rules: [] }) as never,
+      confirmedExternalAudience: async () => runExt,
+      createdBy: "U1",
+    } as never);
+    await assert.rejects(() => execCtx.execute("cat secret"), SandboxAccessError);
+
+    let pollExt = false;
+    let pollFinished = 0;
+    const pollBrokers = createTurnBrokers({
+      tenant: testTenant,
+      deps: {
+        sandbox: {
+          profile: { processSessions: true },
+          startProcess: async () => ({ processId: "p" }),
+          readProcess: async () => (
+            (pollExt = true),
+            { chunks: [{ stream: "stdout", text: "secret" }], cursor: 1, status: { state: "exited", code: 0 } }
+          ),
+          writeStdin: async () => {},
+          signalProcess: async () => {},
+          listProcesses: async () => [],
+        },
+        processes: { get: async () => procRec, markStatus: async () => {} },
+      } as never,
+      input: {} as never,
+      actor: { id: "U1", type: "internal" },
+      conversation: { threadRef: "slack:C-STRIP:1" } as never,
+      session: { id: "s1" } as never,
+      scopeId: ROOM,
+      memoryScopeId: sharedEnv,
+      provision: async () => ({ id: "h", backend: "sprites", resourceId: "sb-shared" }) as never,
+      provisionJobSandbox: async () => ({ id: "h", backend: "sprites", resourceId: "sb-shared" }) as never,
+      finishProcess: async () => {
+        pollFinished++;
+      },
+      assertDefaultUsable: async () => {
+        if (pollExt) throw new SandboxAccessError("blocked");
+      },
+    } as never);
+    await assert.rejects(
+      () =>
+        pollBrokers.backgroundBroker!.poll(
+          { id: "h", backend: "sprites", resourceId: "sb-shared" } as never,
+          procRec.processId,
+          { waitMs: 50 },
+        ),
+      SandboxAccessError,
+    );
+    assert.equal(pollFinished, 1);
+
+    assert.equal(isConfirmedExternalSlackUser({ id: "U_DEL", team_id: "T1", deleted: true }, "T1"), false);
+    assert.equal(
+      isConfirmedExternalSlackUser({ id: "U_DEL_G", team_id: "T1", deleted: true, is_restricted: true }, "T1"),
+      false,
+    );
+    assert.equal(isConfirmedExternalSlackUser({ id: "U_NOEMAIL", team_id: "T1" }, "T1"), false);
+    assert.equal(isConfirmedExternalSlackUser({ id: "U_GUEST", team_id: "T1", is_restricted: true }, "T1"), true);
+    assert.equal(isConfirmedExternalSlackUser({ id: "U_OTHER", team_id: "T2" }, "T1"), true);
+
+    const pushedChannels: Array<Array<{ channelId: string; hasConfirmedExternal?: boolean }>> = [];
+    const dir = createDirectory({
+      core: {
+        pushDirectory: async (p: { channels: Array<{ channelId: string; hasConfirmedExternal?: boolean }> }) => (
+          pushedChannels.push(p.channels),
+          true
+        ),
+        registerGroupRoster: async () => true,
+      } as never,
+      ids: {
+        ownTeamId: "T1",
+        ownWorkspaceUrl: "https://acme.slack.com",
+        botUserId: "UBOT",
+        ownBotId: "B1",
+        botHandle: "qm",
+        identityMode: "email",
+      },
+    });
+    const fakeSlack = {
+      paginate: async function* (method: string, opts?: { channel?: string }) {
+        if (method === "users.list") {
+          yield {
+            members: [
+              { id: "U1", team_id: "T1", profile: { email: "a@acme.com" } },
+              { id: "U_DEL", team_id: "T1", deleted: true, profile: { email: "ex@acme.com" } },
+              { id: "U_NOEMAIL", team_id: "T1", profile: {} },
+              { id: "U_GUEST", team_id: "T1", is_restricted: true, profile: { email: "g@ext.com" } },
+            ],
+          };
+          return;
+        }
+        yield { members: opts?.channel === "C_OLD" ? ["U1", "U_DEL", "U_NOEMAIL"] : ["U1", "U_GUEST"] };
+      },
+      users: { info: async () => ({ user: undefined }) },
+    };
+    await dir.channelMembership(
+      fakeSlack,
+      "C_OLD",
+      { externalId: "a@acme.com", isExternalGuest: false },
+      "U1",
+      { id: "C_OLD", name: "general", is_private: false, is_member: true },
+      Date.now(),
+    );
+    await dir.channelMembership(
+      fakeSlack,
+      "C_EXT",
+      { externalId: "a@acme.com", isExternalGuest: false },
+      "U1",
+      { id: "C_EXT", name: "partner", is_private: false, is_member: true },
+      Date.now(),
+    );
+    assert.equal(pushedChannels[0]?.[0]?.hasConfirmedExternal, undefined);
+    assert.equal(pushedChannels[1]?.[0]?.hasConfirmedExternal, true);
   });
 });

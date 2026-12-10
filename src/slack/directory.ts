@@ -9,6 +9,7 @@ import {
   directoryChannelMembers,
   classifyUser,
   createRefreshCoalescer,
+  isConfirmedExternalSlackUser,
   createUserCache,
   externalMarker,
   isExternallyShared,
@@ -172,11 +173,24 @@ export function createDirectory(deps: {
     const actor = deps.externalAccess
       ? companySlackActor(user, deps.externalAccess)
       : classifyUser(user, ids.ownTeamId, ids.identityMode, core.invitedExternal);
+    const confirmedExternal = deps.externalAccess
+      ? Boolean(
+          user &&
+          !user.deleted &&
+          !user.is_bot &&
+          (user.is_restricted ||
+            user.is_ultra_restricted ||
+            user.is_stranger ||
+            (user.team_id && !deps.externalAccess.companyTeamIds?.includes(user.team_id)) ||
+            ((user.profile?.email ?? "").includes("@") && actor.isExternalGuest)),
+        )
+      : isConfirmedExternalSlackUser(user, ids.ownTeamId);
     const timezone = slackUserTimezone(user);
     const avatarUrl = user?.profile?.image_72;
     return {
       actor,
       ...(user?.is_restricted || user?.is_ultra_restricted ? { restricted: true } : {}),
+      ...(confirmedExternal ? { confirmedExternal: true } : {}),
       ...(timezone ? { timezone } : {}),
       ...(avatarUrl ? { avatarUrl } : {}),
     };
@@ -320,18 +334,15 @@ export function createDirectory(deps: {
       let complete = true;
       let confirmedExternal = false;
       for (const id of memberIds) {
-        const { actor, ok } = await classifyRosterMember(client, id);
+        const { actor, ok, confirmedExternal: memberExternal } = await classifyRosterMember(client, id);
         actors.push(actor);
-        if (ok && actor.isExternalGuest) confirmedExternal = true;
+        const isConfirmedExternal = ok && memberExternal;
+        if (isConfirmedExternal) confirmedExternal = true;
         if (!ok) {
           if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
           complete = false;
         }
-        if (
-          kind.stopOnExternal === "confirmed"
-            ? ok && actor.isExternalGuest
-            : kind.stopOnExternal && actor.isExternalGuest
-        )
+        if (kind.stopOnExternal === "confirmed" ? isConfirmedExternal : kind.stopOnExternal && actor.isExternalGuest)
           break;
       }
       rosters.set(ref.id, { actors, memberIds, complete, confirmedExternal });
@@ -760,20 +771,23 @@ export function createDirectory(deps: {
     void forceDirectorySync(client).catch(swallowAs("slack: unseen group-DM directory sync", undefined));
   }
 
-  async function classifyUserCached(client: any, userId: string | undefined): Promise<CachedUser & { ok: boolean }> {
+  async function classifyUserCached(
+    client: any,
+    userId: string | undefined,
+  ): Promise<CachedUser & { ok: boolean; confirmedExternal: boolean }> {
     const cached = userId === undefined ? undefined : userCache.get(userId);
-    if (!userSnapshot && cached) return { ...cached, ok: true };
+    if (!userSnapshot && cached) return { ...cached, ok: true, confirmedExternal: Boolean(cached.confirmedExternal) };
     const snapshot = await getUserSnapshot(client);
     const fromSnapshot = userId === undefined ? undefined : snapshot?.byId.get(userId);
-    if (fromSnapshot) return { ...fromSnapshot, ok: true };
-    if (cached) return { ...cached, ok: true };
+    if (fromSnapshot) return { ...fromSnapshot, ok: true, confirmedExternal: Boolean(fromSnapshot.confirmedExternal) };
+    if (cached) return { ...cached, ok: true, confirmedExternal: Boolean(cached.confirmedExternal) };
     try {
       const user = (await client.users.info({ user: userId })).user as SlackUser | undefined;
       const classified = classify(user);
       if (ids.ownTeamId && userId !== undefined) userCache.set(userId, classified);
-      return { ...classified, ok: true };
+      return { ...classified, ok: true, confirmedExternal: Boolean(classified.confirmedExternal) };
     } catch {
-      return { actor: { externalId: userId ?? "", isExternalGuest: true }, ok: false };
+      return { actor: { externalId: userId ?? "", isExternalGuest: true }, ok: false, confirmedExternal: false };
     }
   }
 
@@ -783,7 +797,7 @@ export function createDirectory(deps: {
 
   async function classifyRosterMember(client: any, id: string) {
     const member = await classifyUserCached(client, id);
-    return member.restricted ? { actor: { ...member.actor, isExternalGuest: true }, ok: member.ok } : member;
+    return member.restricted ? { ...member, actor: { ...member.actor, isExternalGuest: true } } : member;
   }
 
   async function getChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined> {

@@ -244,9 +244,9 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         maxBytes: opts?.maxBytes ?? DEFAULT_MAX_BYTES,
         waitMs: opts?.waitMs ?? 0,
       });
+      if (read.status.state === "exited") await exited(handle, processId);
       if ((opts?.waitMs ?? 0) > 0 && deps.assertComputerUsable)
         await withFreshScopeAudience(() => deps.assertComputerUsable!(rec.sandboxId));
-      if (read.status.state === "exited") await exited(handle, processId);
       return { processId, chunks: read.chunks, cursor: read.cursor, status: read.status };
     },
 
