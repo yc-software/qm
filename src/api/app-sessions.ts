@@ -1357,7 +1357,7 @@ export function createSessionMethods(
       });
       const stored = (await deps.sessions.get(forked.id)) ?? forked;
       const session = { ...stored, canContinue: await canContinueOnWeb(principalId, stored) };
-      return { session, items: windowedTranscript((await transcripts.forRender(forked.id)).items).items };
+      return { session, items: (await transcripts.forRender(forked.id)).items };
     },
 
     async spawnSession(principalId, opts) {
