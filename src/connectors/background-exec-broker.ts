@@ -234,6 +234,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
       if (!rec || rec.scopeId !== deps.scopeId || rec.kind !== "background") {
         throw new Error("no such background job");
       }
+      await deps.assertComputerUsable?.(rec.sandboxId);
       if (rec.sandboxId && rec.sandboxId !== handle.resourceId) {
         if (!deps.provisionSandbox) throw new Error("background job sandbox is unavailable");
         handle = await deps.provisionSandbox(rec.sandboxId);
@@ -243,6 +244,8 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         maxBytes: opts?.maxBytes ?? DEFAULT_MAX_BYTES,
         waitMs: opts?.waitMs ?? 0,
       });
+      if ((opts?.waitMs ?? 0) > 0 && deps.assertComputerUsable)
+        await withFreshScopeAudience(() => deps.assertComputerUsable!(rec.sandboxId));
       if (read.status.state === "exited") await exited(handle, processId);
       return { processId, chunks: read.chunks, cursor: read.cursor, status: read.status };
     },
@@ -253,6 +256,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         throw new Error("no such background job");
       }
       await assertSteerable(rec);
+      await deps.assertComputerUsable?.(rec.sandboxId);
       if (rec.sandboxId && rec.sandboxId !== handle.resourceId) {
         if (!deps.provisionSandbox) throw new Error("background job sandbox is unavailable");
         handle = await deps.provisionSandbox(rec.sandboxId);
@@ -269,6 +273,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         throw new Error("no such background job");
       }
       await assertSteerable(rec);
+      await deps.assertComputerUsable?.(rec.sandboxId);
       if (rec.sandboxId && rec.sandboxId !== handle.resourceId) {
         if (!deps.provisionSandbox) throw new Error("background job sandbox is unavailable");
         handle = await deps.provisionSandbox(rec.sandboxId);

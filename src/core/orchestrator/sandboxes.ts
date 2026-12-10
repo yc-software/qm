@@ -329,7 +329,10 @@ async function openResource(
   }
   authorize?.(access);
   const policy = JSON.stringify({ egress, credentialScopeId });
-  if (cached?.ready && cached.policy === policy) return cached.ready;
+  if (cached?.ready && cached.policy === policy) {
+    await holdResource(cached.ready);
+    return cached.ready;
+  }
   return openSlot(
     pool,
     key,
