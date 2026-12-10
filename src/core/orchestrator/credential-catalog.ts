@@ -24,7 +24,6 @@ import type { CommandCredential } from "../../tools/primitives.ts";
 import { personalScope, type ScopeId } from "../../types.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Tenant } from "../../tenants/context.ts";
-import { answersPersonInChat } from "../turn-origin.ts";
 
 export interface CredentialCatalogTurn {
   tenant: Tenant;
@@ -49,6 +48,7 @@ export interface CredentialCatalogTurn {
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
   reviewGate: boolean;
+  chatReplyRunId: string | undefined;
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
@@ -341,6 +341,7 @@ export async function registerServiceCredentials(
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
     reviewGate,
+    chatReplyRunId,
   } = catalog;
   const { scopeAttestation, sandboxTokenExpiry } = capability;
   if (strictReadOnly || !deps.serviceCreds) return undefined;
@@ -387,9 +388,7 @@ export async function registerServiceCredentials(
                 threadRef: conversation.threadRef,
                 runId: input.runId,
                 runLeaseToken: input.runLeaseToken,
-                ...(scopeAttestation.personAuthority && !external && answersPersonInChat(input, conversation.kind)
-                  ? { chatReply: true as const }
-                  : {}),
+                ...(scopeAttestation.personAuthority && !external && chatReplyRunId ? { chatReplyRunId } : {}),
               }
             : {}),
           ...(external

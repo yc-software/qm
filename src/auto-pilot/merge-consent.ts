@@ -42,6 +42,8 @@ async function chatBefore(
   const turn = await sessions.getItems(session.id, { turnId: runId, messagesOnly: true });
   const reply = turn.find((item) => item.kind === "UserMessage");
   if (!reply) return undefined;
+  const later = await sessions.getItems(session.id, { sinceSeq: reply.seq, messagesOnly: true });
+  if (later.some((item) => item.kind === "UserMessage" && item.seq > reply.seq)) return undefined;
   const since: Item[] = [];
   for (let beforeSeq = reply.seq; ;) {
     const page = await sessions.getItems(session.id, { beforeSeq, messagesOnly: true, limit: CHAT_PAGE });
@@ -59,7 +61,7 @@ export async function chatMergeConsent(
     sessions: Pick<SessionStore, "getByThread" | "getItems">;
     ask?: AskReviewer;
   },
-  claims: Pick<CapabilityClaims, "chatReply" | "runId" | "runLeaseToken" | "threadRef">,
+  claims: Pick<CapabilityClaims, "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef">,
   target: MergeTarget,
 ): Promise<{ consent: true } | { refusal: Record<string, string> }> {
   const refuse = (reason?: string) => ({
@@ -72,7 +74,7 @@ export async function chatMergeConsent(
   });
   const run = claims.runId ? await deps.runs.get(claims.runId) : undefined;
   if (
-    !claims.chatReply ||
+    !claims.chatReplyRunId ||
     !deps.ask ||
     !run ||
     run.sessionId !== claims.threadRef ||
@@ -82,7 +84,10 @@ export async function chatMergeConsent(
     (run.leaseExpiresAt ?? 0) <= Date.now()
   )
     return refuse();
-  const chat = await chatBefore(deps.sessions, run.sessionId, run.id);
-  const judged = await judgeMergeConsent(deps.ask, target, chat, run.request.text);
+  const replied = claims.chatReplyRunId === run.id ? run : await deps.runs.get(claims.chatReplyRunId);
+  if (!replied || replied.request.actor.id !== run.request.actor.id) return refuse();
+  const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
+  if (chat === undefined) return refuse();
+  const judged = await judgeMergeConsent(deps.ask, target, chat, replied.request.text);
   return judged.consent ? { consent: true } : refuse(judged.reason);
 }

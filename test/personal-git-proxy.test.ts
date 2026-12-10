@@ -91,7 +91,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     actorId,
     scopeId: scopeId("personal", actorId),
     personAuthority: true,
-    chatReply: true,
+    chatReplyRunId: "reply",
     autoPilot: true,
     credentials: [github],
     threadRef: "dm:U1:git",
@@ -127,8 +127,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     idempotency: built.idempotency,
     brokerFetch: upstream,
     runs: {
-      get: async () => ({
-        id: `r${turn}`,
+      get: async (id: string) => ({
+        id,
         sessionId: "dm:U1:git",
         status: "running",
         leaseToken: "lease",
@@ -139,13 +139,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     config: { resolveSharingPostureDurable: async () => "closed" },
     sessions: {
       getByThread: async () => ({ id: "s1" }),
-      getItems: async (_: string, opts: { turnId?: string }) =>
-        opts.turnId
-          ? [{ kind: "UserMessage", seq: 9, text: request.text }]
-          : [
-              { kind: "UserMessage", seq: 7, text: "fix the flaky test" },
-              { kind: "AgentMessage", seq: 8, text: "CI is green. Merge acme/repo#1?" },
-            ],
+      getItems: async (_: string, opts: { turnId?: string; sinceSeq?: number }) => {
+        if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text }];
+        if (opts.sinceSeq) return later;
+        return [
+          { kind: "UserMessage", seq: 7, text: "fix the flaky test" },
+          { kind: "AgentMessage", seq: 8, text: "CI is green. Merge acme/repo#1?" },
+        ];
+      },
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
@@ -160,14 +161,19 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       }),
     },
   };
-  async function run(body = input, capability: CapabilityClaims = claims) {
+  let later: { kind: string; seq: number; text: string }[] = [];
+  async function run(body = input, capability: CapabilityClaims = claims, replyRun?: string) {
     let status = 0;
     let response: unknown;
     await initial.handle({
       method: "POST",
       url: new URL("https://core.test/v1/credentials/broker"),
       body,
-      capability: { ...capability, runId: `r${turn}` },
+      capability: {
+        ...capability,
+        runId: `r${turn}`,
+        ...(capability.chatReplyRunId ? { chatReplyRunId: replyRun ?? `r${turn}` } : {}),
+      },
       deps,
       tenant: testTenant,
       req: { headers: {} },
@@ -187,7 +193,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
   assert.match(judged[0]!, /<chat_before>\nQM: CI is green\. Merge acme\/repo#1\?\n<\/chat_before>/);
   request.text = "ship it";
-  const { chatReply: _, ...unspoken } = claims;
+  const { chatReplyRunId: _, ...unspoken } = claims;
   assert.equal((await run(input, unspoken)).status, 403);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/2/") })).status, 403);
   assert.equal((await run(input, { ...claims, runLeaseToken: "stale" })).status, 403);
@@ -199,6 +205,9 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run()).status, 403);
   assert.equal(writes.length, 0);
   currentBase = reviewedBase;
+  later = [{ kind: "UserMessage", seq: 10, text: "actually wait" }];
+  assert.equal((await run()).status, 403);
+  later = [];
   mergeAnswer = { status: 409, body: { message: "Head branch was modified." } };
   assert.equal((await run()).status, 409);
   mergeAnswer = { status: 200, body: { merged: true } };
@@ -207,8 +216,9 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   turn++;
   request.surface = "slack";
-  assert.equal((await run()).status, 200);
-  assert.deepEqual(await run(), {
+  assert.equal((await run(input, claims, "slack-reply")).status, 200);
+  turn++;
+  assert.deepEqual(await run(input, claims, "slack-reply"), {
     status: 409,
     response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
   });
@@ -261,12 +271,11 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(env.GITHUB_TOKEN, undefined);
   const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.equal(claims.autoPilot, true);
-  assert.equal(claims.chatReply, undefined);
+  assert.equal(claims.chatReplyRunId, undefined);
   const fromChat = await execute(github, "web");
-  assert.equal(
-    (await verifyCapabilityToken(fromChat.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!.chatReply,
-    true,
-  );
+  const chatClaims = (await verifyCapabilityToken(fromChat.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.ok(chatClaims.runId);
+  assert.equal(chatClaims.chatReplyRunId, chatClaims.runId);
   assert.ok(claims.runId && claims.runLeaseToken);
   const storedRun = await built.runs?.get(claims.runId);
   assert.ok(storedRun);

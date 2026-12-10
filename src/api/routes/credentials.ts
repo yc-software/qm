@@ -84,7 +84,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     });
   let merged: BrokerResult | undefined;
   await deps.idempotency.once(
-    `chat-merge:${capability.runId}:${target.owner}/${target.repo}#${target.number}`,
+    `chat-merge:${capability.chatReplyRunId}:${target.owner}/${target.repo}#${target.number}`,
     async () => {
       merged = await call(true);
     },
