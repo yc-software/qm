@@ -197,33 +197,47 @@ describe("runTrigger home-scope gate for group homes", () => {
 });
 
 describe("runTrigger and destinationVisible gate room-owned triggers on live rosters", () => {
-  it("refuses invalidated, missing, external, and empty rooms while allowing valid internal rooms", async () => {
+  it("refuses invalidated, missing, external, mixed, and empty rooms while allowing valid internal rooms", async () => {
     const identity = createIdentityService(testMap(), { externalMembers: testMap() });
     await identity.deactivate("ext@partner.com");
-    const priv: Record<string, boolean> = { pub: false, priv: true, deact: true };
-    const covers: Record<string, boolean> = { pub: true, priv: true, deact: true, inv: false, gok: true, ginv: false };
-    const rosters: Record<string, string[]> = { priv: [OWNER], gok: [OWNER], deact: ["ext@partner.com"] };
+    const mem = (principalId: string, type: "internal" | "guest" = "internal") => ({
+      principalId,
+      displayName: principalId,
+      type,
+    });
+    const priv: Record<string, boolean> = { pub: false, priv: true, deact: true, mixed: true };
+    const rosters: Record<string, ReturnType<typeof mem>[]> = {
+      "channel:pub": [mem(OWNER)],
+      "channel:priv": [mem(OWNER)],
+      "channel:deact": [mem("ext@partner.com")],
+      "channel:mixed": [mem(OWNER), mem("ext@partner.com")],
+      "channel:empty": [],
+      "group:gok": [mem(OWNER)],
+      "group:gdeact": [mem("ext@partner.com")],
+    };
     const chats: Record<string, string[]> = { "web:ok": [OWNER], "web:ext": [OWNER, "ext@partner.com"] };
+    let queries = 0;
     const dir = {
       ...unknownChannelDirectory(),
       channelPrivacy: async (id = "") => priv[id],
-      rosterCoversAudience: async (id: string) => covers[id],
-      rosterPrincipalIds: async (_k?: "channel" | "group", id = "") => rosters[id] ?? [],
+      conversationMembers: async (k: "channel" | "group", id: string) => (queries++, rosters[`${k}:${id}`]),
     };
     const managedGroups = {
       recognizes: (ref: string) => ref.startsWith("web:"),
       membership: async (ref: string, id: string) => chats[ref]?.includes(id) ?? false,
-      members: async (ref: string) => chats[ref] ?? [],
+      members: async (ref: string) => (queries++, chats[ref] ?? []),
     };
     const currentScopeMembers = createCurrentScopeMembers({ directory: dir, managedGroups, identity });
     const dm: Destination = { type: "principal", target: OWNER };
     const cases: Array<["channel" | "group", string, Destination["type"], boolean]> = [
       ["channel", "inv", "slack", false],
-      ["channel", "miss", "slack", false],
+      ["channel", "empty", "slack", false],
+      ["channel", "deact", "slack", false],
+      ["channel", "mixed", "slack", false],
       ["group", "ginv", "group", false],
+      ["group", "gdeact", "group", false],
       ["group", "web:empty", "web", false],
       ["group", "web:ext", "web", false],
-      ["channel", "deact", "slack", false],
       ["channel", "pub", "slack", true],
       ["channel", "priv", "slack", true],
       ["group", "gok", "group", true],
@@ -236,7 +250,9 @@ describe("runTrigger and destinationVisible gate room-owned triggers on live ros
       const dest: Destination = { type, target: ref };
       const d: TriggerDeps = { ...deps(dir, { onRun: () => ran++ }), identity, managedGroups, currentScopeMembers };
       const base = { owner: actor, ownerScopeId: scope, surface: "cron", destination: dest };
+      queries = 0;
       const out = await runTrigger(d, { ...base, input: "digest", fireKey: `${ref}:t`, errorNotice: (r) => r });
+      assert.equal(queries, 1, `single lookup for ${ref}`);
       const msg = await runTrigger(d, { ...base, input: "", message: "ping", fireKey: `${ref}:m` });
       const want = allow ? "ok" : "refused";
       const sent = (await d.deliveries.pending(type)).length;
@@ -250,6 +266,21 @@ describe("runTrigger and destinationVisible gate room-owned triggers on live ros
         [allow, allow],
         ref,
       );
+      queries = 0;
+      assert.equal(await destinationVisible(d, actor, { type: "slack", target: "C-other" }), false, ref);
+      assert.equal(queries, 0, `sync reject non-home for ${ref}`);
     }
+    const minDir = {
+      ...unknownChannelDirectory(),
+      rosterCoversAudience: async (id: string, k?: string) => k === "group" && id === "gok",
+    };
+    assert.equal(
+      await destinationVisible(deps(minDir), scopeActor(scopeId("group", "gok")), { type: "group", target: "gok" }),
+      true,
+    );
+    assert.equal(
+      await destinationVisible(deps(minDir), scopeActor(scopeId("channel", "gok")), { type: "slack", target: "gok" }),
+      false,
+    );
   });
 });
