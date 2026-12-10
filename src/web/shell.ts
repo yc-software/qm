@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
+import { linkedFileId } from "../../plugins/chassis/src/file-link.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
 import { readWebBundleLayout } from "../../cli/src/web-release.ts";
 import type { Config } from "../config.ts";
@@ -110,12 +111,6 @@ function sharedSessionHtml(template: string, transcript: unknown): string {
     /<script id="shared-transcript" type="application\/json">\s*null\s*<\/script>/,
     () => `<script id="shared-transcript" type="application/json">${data}</script>`,
   );
-}
-
-function linksOneFile(url: URL): boolean {
-  const [, view, id, ...rest] = url.pathname.split("/");
-  if (view !== "files" || rest.length) return false;
-  return id === undefined ? url.searchParams.has("file") : id !== "";
 }
 
 function spaCsp(env: NodeJS.ProcessEnv, frameAncestors: string): string {
@@ -244,7 +239,7 @@ export function createWebShell(
       const path = url.pathname;
       if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
-      if (linksOneFile(url)) return document(res, csp, "file.html");
+      if (linkedFileId(path.split("/").slice(1), url.searchParams)) return document(res, csp, "file.html");
       const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
       if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
         return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));
