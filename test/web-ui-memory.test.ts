@@ -174,6 +174,25 @@ test("a signed-in user organizes their facts into pages, asks for a change in wo
 
   const undone = await pages("dana", "", { changes: asked.book.undo });
   assert.deepEqual(outline(undone.book), outline(organized.book));
+
+  modelReply = {
+    explanation: "Moved everything to Trips.",
+    pages: [{ title: "Trips", kind: "topic", summary: "How Dana travels." }],
+    add: [
+      { page: "Trips", text: "Likes window seats" },
+      { page: "Trips", text: "Books early" },
+    ],
+    move: [{ page: "Trips", ids: travel.facts.map((fact) => fact.id) }],
+    remove_pages: ["Travel"],
+  };
+  const merged = await pages("dana", "/instruct", { instruction: "Merge Travel into Trips", pageId: travel.id });
+  assert.deepEqual(
+    merged.book.pages.map((page) => [page.title, page.facts.length]),
+    [["Trips", 4]],
+    "one reply can name its new page more than once and merge another page into it",
+  );
+  const unmerged = await pages("dana", "", { changes: merged.book.undo });
+  assert.deepEqual(outline(unmerged.book), outline(organized.book), "and its undo makes the merged page again");
   const spoofed = await pages("bob", "", { principalId: "dana", changes: [{ type: "removePage", id: travel.id }] });
   assert.equal(spoofed.status, 403, "a browser naming another person is refused");
 });

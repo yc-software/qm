@@ -289,7 +289,8 @@ export interface FactStoreTx {
   insertPage(page: Pick<MemoryPage, "kind" | "title" | "summary">, at: number): Promise<string>;
   updatePage(id: string, patch: Partial<Pick<MemoryPage, "kind" | "title" | "summary">>, at: number): Promise<void>;
   removePage(id: string, at: number): Promise<void>;
-  restorePage(id: string, at: number): Promise<MemoryPage | undefined>;
+  dropEmptyPages(at: number): Promise<string[]>;
+  vacated: ReadonlySet<string>;
 }
 
 export interface FactStore {
@@ -364,10 +365,12 @@ export function createNotebookMemory(store: FactStore): MemoryService {
     async delete(scopeId, ids) {
       await store.transact(scopeId, async (tx) => {
         const targets = resolveIds(await tx.list(), ids);
+        const at = Date.now();
         await tx.remove(
           targets.map((fact) => fact.id),
-          Date.now(),
+          at,
         );
+        await tx.dropEmptyPages(at);
       });
     },
 
