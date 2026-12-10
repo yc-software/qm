@@ -1,6 +1,10 @@
 .memory-body {
   padding-bottom: 24px;
 }
+.memory-body > .context-back {
+  display: flex;
+  width: fit-content;
+}
 .memory-unfiled {
   width: min(960px, 100%);
   margin: 10px auto 12px;
