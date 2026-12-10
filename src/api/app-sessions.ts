@@ -1,6 +1,6 @@
 import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
-import { isStrippedExternalClaims, type CapabilityClaims } from "../auth/capability-token.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
@@ -235,8 +235,12 @@ export function createSessionMethods(
   ): Promise<boolean> => {
     const { actorId } = viewer;
     if ("scopeId" in viewer) {
-      if (viewer.botActor === true || isStrippedExternalClaims(viewer)) return false;
-      if (!carriesPersonAuthority(viewer) && !actsAsScope(actorId, scope)) return false;
+      if (viewer.botActor === true || viewer.confirmedExternal === true) return false;
+      if (
+        !carriesPersonAuthority(viewer) &&
+        (!actsAsScope(actorId, scope) || !selfReadAudience(viewer, actorId).inOwnPrivate)
+      )
+        return false;
     }
     if (actsAsScope(actorId, scope)) return true;
     const { kind } = parseScopeId(scope);

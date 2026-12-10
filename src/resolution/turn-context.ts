@@ -464,6 +464,7 @@ export async function resolveTurnContext(input: ContextInput) {
       };
     },
     readFile: async (path: string) => {
+      if (!handles.some((grant) => grant.handlePath === path)) return null;
       if (await externalNow()) return null;
       return readContextFile(path, handles, input.files, (grant) => {
         if (grant.carried) recordRead(grant.ownerScopeId, grant.fileId);

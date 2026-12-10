@@ -18,7 +18,8 @@ import {
 import { createMcpServerStore } from "../src/mcp/mcp-server-store.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { setPublicOAuthClients } from "../src/connectors/oauth.ts";
-import { createTurnSandboxAccess } from "../src/sandbox/sandbox-resources.ts";
+import { createTurnSandboxAccess, SandboxAccessError } from "../src/sandbox/sandbox-resources.ts";
+import { createTurnSandboxes } from "../src/core/orchestrator/sandboxes.ts";
 import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
 import { createDirectory } from "../src/slack/directory.ts";
 import { resolveChannelMembership } from "../src/slack/identity.ts";
@@ -26,7 +27,7 @@ import { resolveTurnContext } from "../src/resolution/turn-context.ts";
 import { createScopeAudience, withScopeAudienceCache } from "../src/resolution/scope-membership.ts";
 import { createSlackCoreClient } from "../src/api/slack-core-client.ts";
 import { mintTurnCapabilities } from "../src/core/orchestrator/capability-tokens.ts";
-import { createArtifactAccess } from "../src/core/orchestrator/turn-tools.ts";
+import { createArtifactAccess, createTurnBrokers } from "../src/core/orchestrator/turn-tools.ts";
 import { createSurfaceToolDeps } from "../src/surfaces/surface-tools.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { scopeId, personalScope, type Principal } from "../src/types.ts";
@@ -1166,5 +1167,64 @@ describe("mid-turn stripping of external-room capability claims", () => {
     assert.equal((await extSurf.reach("hi", { recipient: "U2" })).ok, false);
     assert.equal((await extSurf.react({ channel: "C-OTHER", ts: "1", emoji: "eyes" })).ok, false);
     assert.equal((await extSurf.setStandingOrder("hijack")).ok, false);
+
+    let bgExternal = false;
+    const sharedEnv = scopeId("channel", "C-ENV-SHARED");
+    const { assertDefaultUsable } = createTurnSandboxes({
+      tenant: testTenant,
+      deps: { sandbox: { profile: { backend: "sprites" } } } as never,
+      input: { surface: "slack" } as never,
+      actor: { id: "U1", type: "internal" },
+      session: { id: "s1", threadRef: "slack:C-STRIP:1" } as never,
+      resolution: { writableScopeId: sharedEnv, egress: undefined } as never,
+      scopeId: ROOM,
+      externalRoomScope: ROOM,
+      memoryScopeId: sharedEnv,
+      transferId: "t1",
+      turnSessionKey: "k1",
+      connectorEnv: {},
+      confirmedExternalAudience: async () => bgExternal,
+    } as never);
+    const procRec = {
+      processId: "proc-shared-1",
+      scopeId: sharedEnv,
+      sandboxId: "sb-shared",
+      kind: "background",
+      status: "running",
+      command: "cat secret",
+      startedAt: Date.now(),
+    };
+    const { backgroundBroker, monitorBroker } = createTurnBrokers({
+      tenant: testTenant,
+      deps: {
+        sandbox: {
+          profile: { processSessions: true },
+          startProcess: async () => ({ processId: "p" }),
+          readProcess: async () => ({}),
+          writeStdin: async () => {},
+          signalProcess: async () => {},
+          listProcesses: async () => [],
+        },
+        processes: {
+          backgroundJobsFor: async () => [procRec],
+          get: async (id: string) => (id === procRec.processId ? procRec : null),
+        },
+        monitors: { create: async () => assert.fail("must not persist monitor") },
+      } as never,
+      input: {} as never,
+      actor: { id: "U1", type: "internal" },
+      conversation: { threadRef: "slack:C-STRIP:1" } as never,
+      session: { id: "s1" } as never,
+      scopeId: ROOM,
+      memoryScopeId: sharedEnv,
+      provision: async () => assert.fail("must not provision") as never,
+      provisionJobSandbox: async () => assert.fail("must not provision") as never,
+      finishProcess: async () => {},
+      assertDefaultUsable,
+    } as never);
+    assert.equal((await backgroundBroker!.list()).length, 1);
+    bgExternal = true;
+    assert.deepEqual(await backgroundBroker!.list(), []);
+    await assert.rejects(() => monitorBroker!.watch(procRec.processId), SandboxAccessError);
   });
 });

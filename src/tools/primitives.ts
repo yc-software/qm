@@ -1116,7 +1116,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       let sharedFile: Awaited<ReturnType<typeof readContextFile>> = null;
       if (deps.context) {
         sharedFile = await withAbort(() => deps.context!.readFile(path), signal);
-      } else if (!(await confirmedExternal())) {
+      } else if (deps.grantedHandles.some((grant) => grant.handlePath === path) && !(await confirmedExternal())) {
         sharedFile = await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
       }
       if (sharedFile && "error" in sharedFile) return { content: sharedFile.error, sourceScopeId: null };
@@ -1579,10 +1579,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.backgroundBroker!.write(handle, processId, data);
     },
 
-    async backgroundList(): Promise<BackgroundJobSummary[]> {
-      if (!deps.backgroundBroker) return [];
-      return deps.backgroundBroker.list();
-    },
+    backgroundList: (): Promise<BackgroundJobSummary[]> =>
+      deps.backgroundBroker ? withScopeAudienceCache(() => deps.backgroundBroker!.list()) : Promise.resolve([]),
 
     async backgroundWatch(processId, opts) {
       if (!deps.monitorBroker) throw new Error(WATCH_UNAVAILABLE_MESSAGE);

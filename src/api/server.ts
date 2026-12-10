@@ -217,17 +217,27 @@ async function verifyCapability(
       return null;
     }
     if (audience?.confirmedExternal === true) {
+      const stripped = stripExternalRoomClaims(capability);
       if (
         (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) ||
-        (route?.allowedInExternalRoom !== true && !(route?.admin && route.admin.agent !== "anyone"))
+        route?.allowedInExternalRoom !== true
       ) {
-        sendJson(res, 403, {
-          error: "internal_audience_required",
-          message: "this operation is not available in externally shared conversations",
-        });
+        const adminMessage = route?.admin
+          ? await capabilityAdminDenied(route.admin, {}, new URL("http://localhost"), stripped, deps.config)
+          : null;
+        sendJson(
+          res,
+          403,
+          adminMessage
+            ? { error: "forbidden", message: adminMessage }
+            : {
+                error: "internal_audience_required",
+                message: "this operation is not available in externally shared conversations",
+              },
+        );
         return null;
       }
-      return stripExternalRoomClaims(capability);
+      return stripped;
     }
   }
   return capability;

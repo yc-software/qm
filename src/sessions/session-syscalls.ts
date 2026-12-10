@@ -940,10 +940,14 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         );
       }
 
-      async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
+      async function unsolicitedAmbientOwnTree(
+        current: Session,
+        target: Session,
+        skipExternalCheck = false,
+      ): Promise<boolean> {
         return (
           isUnsolicitedAmbient() &&
-          !(await confirmedExternal()) &&
+          (skipExternalCheck || !(await confirmedExternal())) &&
           (await sameTree(current, target)) &&
           (!deps.reaches || (await deps.reaches(target, binding.request, binding.session)))
         );
@@ -953,9 +957,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         if (!children.length) return [];
         const audience = await liveAudience();
         if (audience) return filterByParticipants(children, audience.members);
-        if (!isUnsolicitedAmbient()) return [];
+        if (!isUnsolicitedAmbient() || (await confirmedExternal())) return [];
         const allowed = await Promise.all(
-          children.map(async (child) => ((await unsolicitedAmbientOwnTree(current, child)) ? child : null)),
+          children.map(async (child) => ((await unsolicitedAmbientOwnTree(current, child, true)) ? child : null)),
         );
         return allowed.filter((child): child is Session => child !== null);
       }

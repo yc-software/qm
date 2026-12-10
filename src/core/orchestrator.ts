@@ -2545,7 +2545,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return { promptSnapshot, promptDelta, promptDeltaAdded };
         };
         let currentPromptState = await inSetupAudience(() => resolvePromptState(history, visibleHistory));
-        const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
+        const initialLiveNote =
+          sessionTurn || automatedTurn || compactedSinceLastTurn(history)
+            ? await inSetupAudience(() => liveNote())
+            : "";
         const askNotice =
           preScreenedAskNotice ??
           (enforceScreen

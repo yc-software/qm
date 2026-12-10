@@ -38,7 +38,6 @@ import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts
 import type { Skill } from "../skills/skill-store.ts";
 import {
   hydrateCapabilityMembers,
-  isStrippedExternalClaims,
   scopeAuthorizationClaims,
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
@@ -490,7 +489,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     });
     const isNonInternal = (member: Principal) =>
       member.type !== "internal" || !deps.identity.isInternal(deps.identity.classify(member.id));
-    if (isStrippedExternalClaims(rawCapability)) return deny(true);
+    if (rawCapability.confirmedExternal === true) return deny(true);
     try {
       await deps.identity.refresh?.();
       const capability = await hydrateCapabilityMembers(rawCapability, cachedRuns);

@@ -383,11 +383,20 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
   if (reviewGate) Object.assign(connectorEnv, REVIEW_GATE_ENV);
   const isolation = session.spawnMeta?.isolation;
   const boundSandboxId = swarmSandboxId ?? isolation?.sandboxId;
+  const externalRoom = ctx.externalRoomScope ?? (isSharedScope(scopeId) ? scopeId : undefined);
   const botMayUse = input.botActor
     ? botMayUseComputers(deps.swarms, { actorId: actor.id, threadRef: session.threadRef, sessionId: session.id })
     : undefined;
-  const assertDefaultUsable = (sandboxId = boundSandboxId): Promise<void> =>
-    assertBotMayUseComputer(deps.sandboxResources, resolution.writableScopeId, sandboxId, botMayUse);
+  const assertDefaultUsable = async (sandboxId = boundSandboxId): Promise<void> => {
+    if (
+      externalRoom &&
+      (resolution.writableScopeId !== externalRoom || memoryScopeId !== externalRoom) &&
+      (await confirmedExternalAudience?.()) === true
+    ) {
+      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
+    }
+    return assertBotMayUseComputer(deps.sandboxResources, resolution.writableScopeId, sandboxId, botMayUse);
+  };
   const turnDefault = () => defaultComputer(deps.sandboxResources, resolution.writableScopeId, botMayUse);
   const createDefault = async (): Promise<SandboxResource> => {
     const resources = deps.sandboxResources!;
@@ -467,7 +476,6 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
       handle,
       processId,
     );
-  const externalRoom = ctx.externalRoomScope ?? (isSharedScope(scopeId) ? scopeId : undefined);
   const provision = async (eager = false): Promise<SandboxHandle> => {
     const opening = pool.get(SCOPED)?.opening;
     if (opening) {

@@ -142,12 +142,6 @@ export function stripExternalMemoryAccess<T extends NonNullable<CapabilityClaims
   };
 }
 
-const strippedExternalClaims = new WeakSet<CapabilityClaims>();
-
-export function isStrippedExternalClaims(claims: CapabilityClaims): boolean {
-  return strippedExternalClaims.has(claims);
-}
-
 export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityClaims {
   const {
     members: _members,
@@ -162,11 +156,11 @@ export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityCla
     memory,
     ...rest
   } = claims;
-  const stripped: CapabilityClaims = memory
-    ? { ...rest, memory: stripExternalMemoryAccess(memory, capabilityRoomScope(claims)) }
-    : { ...rest };
-  strippedExternalClaims.add(stripped);
-  return stripped;
+  return {
+    ...rest,
+    confirmedExternal: true,
+    ...(memory ? { memory: stripExternalMemoryAccess(memory, capabilityRoomScope(claims)) } : {}),
+  };
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
@@ -175,6 +169,7 @@ export interface CapabilityClaims {
   orgId?: string;
   tenant?: string;
   externalSlack?: true;
+  confirmedExternal?: true;
   actorId: string;
   browserModel?: string;
   browserAccount?: "company" | "personal" | "openai" | "anthropic";
@@ -299,6 +294,7 @@ export async function verifyCapabilityToken(
   if (claims.keychainMembers !== undefined && !Array.isArray(claims.keychainMembers)) return null;
   if (claims.memory !== undefined && !Array.isArray(claims.memory?.read)) return null;
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
+  if (claims.confirmedExternal !== undefined && claims.confirmedExternal !== true) return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
   if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
