@@ -340,42 +340,38 @@ test("listScopePinsBatch holds constant Postgres query count across 1 vs 3 disti
     assert.equal((await built.app.pinScopeSession(testTenant, scope, chat.id, { actorId: ALICE })).status, "ok");
     personas.push({ scope, sessionId: chat.id });
   }
-  const countQueries = async (scopes: ScopeId[]) => {
-    let count = 0;
-    const orig = pg.Client.prototype.query;
-    pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof orig>) {
-      const sql = typeof args[0] === "string" ? args[0] : ((args[0] as { text?: string } | undefined)?.text ?? "");
-      const head = sql.trimStart().toUpperCase();
-      if (
-        !head.startsWith("BEGIN") &&
-        !head.startsWith("COMMIT") &&
-        !head.startsWith("ROLLBACK") &&
-        !head.startsWith("SELECT SET_CONFIG")
-      ) {
-        count++;
-      }
-      return orig.apply(this, args);
-    } as typeof orig;
-    try {
-      const map = await built.app.listScopePinsBatch(testTenant, scopes, { actorId: ALICE });
-      return { count, map };
-    } finally {
-      pg.Client.prototype.query = orig;
-    }
-  };
+  const countQueries = (scopes: ScopeId[]) =>
+    countPgQueries(() => built.app.listScopePinsBatch(testTenant, scopes, { actorId: ALICE }));
   await built.app.listScopePinsBatch(testTenant, [personas[0]!.scope], { actorId: ALICE });
   const one = await countQueries([personas[0]!.scope]);
   const threeDistinct = await countQueries(personas.map((p) => p.scope));
   const repeated = await countQueries([personas[0]!.scope, personas[1]!.scope, personas[0]!.scope, personas[2]!.scope]);
-  assert.equal(one.map.get(personas[0]!.scope)?.[0]?.id, personas[0]!.sessionId);
-  assert.equal(threeDistinct.map.size, 3);
-  assert.equal(repeated.map.size, 3);
+  assert.equal(one.result.get(personas[0]!.scope)?.[0]?.id, personas[0]!.sessionId);
+  assert.equal(threeDistinct.result.size, 3);
+  assert.equal(repeated.result.size, 3);
   assert.ok(one.count > 0);
   assert.equal(threeDistinct.count, one.count, `expected O(1) queries (1=${one.count}, 3=${threeDistinct.count})`);
   assert.equal(repeated.count, one.count, `expected O(1) queries with repeats (1=${one.count}, rep=${repeated.count})`);
 });
 
-test("managed-group scope pins verify room system actors via resolveScopeActor", async () => {
+async function countPgQueries<T>(fn: () => Promise<T>): Promise<{ count: number; result: T }> {
+  let count = 0;
+  const orig = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof orig>) {
+    const sql = typeof args[0] === "string" ? args[0] : ((args[0] as { text?: string } | undefined)?.text ?? "");
+    const head = sql.trimStart().toUpperCase();
+    if (!["BEGIN", "COMMIT", "ROLLBACK", "SELECT SET_CONFIG"].some((p) => head.startsWith(p))) count++;
+    return orig.apply(this, args);
+  } as typeof orig;
+  try {
+    const result = await fn();
+    return { count, result };
+  } finally {
+    pg.Client.prototype.query = orig;
+  }
+}
+
+test("managed-group scope pins and manageableSkills verify room system actors in O(1) queries", async () => {
   const { built } = setup();
   const ref = "web:alice:00000000-0000-4000-8000-000000000099";
   const scope = sharedChatScope(ref);
@@ -397,6 +393,15 @@ test("managed-group scope pins verify room system actors via resolveScopeActor",
     exp: Date.now() + 6e4,
   } as CapabilityClaims;
   assert.equal((await built.app.listScopePins(testTenant, scope, v))?.sessions[0]?.id, pin.id);
+  const skills = ["s1", "s2", "s3"].map((id) => ({ id, scopeId: scope, createdBy: ALICE })) as never;
+  const run = (s: typeof skills) =>
+    countPgQueries(() => built.app.manageableSkills(testTenant, s, `system:${scope}`, false));
+  const [oneSkill, threeSkills] = [await run((skills as unknown[]).slice(0, 1) as never), await run(skills)];
+  assert.equal(threeSkills.result.size, 3);
+  assert.ok(oneSkill.count > 0 && threeSkills.count === oneSkill.count);
   await built.identity.deactivate(BOB);
   assert.equal(await built.app.listScopePins(testTenant, scope, v), null);
+  assert.equal((await built.app.pinScopeSession(testTenant, scope, pin.id, v)).status, "forbidden");
+  await built.identity.deactivate(ALICE);
+  assert.equal((await built.app.manageableSkills(testTenant, skills, `system:${scope}`, false)).size, 0);
 });

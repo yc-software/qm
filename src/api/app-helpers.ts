@@ -940,7 +940,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     canManageScope: principalCanManageScope,
     managesArtifactHome: principalManagesArtifactHome,
     canAccessCurrentScope: principalCanAccessCurrentScope,
-    canUseWriteGrant: principalCanUseWriteGrant,
   } = live;
 
   async function mayWriteSession(
@@ -1044,11 +1043,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     principalId: string,
     botWork: boolean,
     grants?: readonly Grant[],
+    rules = live,
   ): Promise<boolean> {
     if (!loadsScopeContext(principalId, skill.scopeId, botWork)) return false;
-    if (await principalManagesArtifactHome(skill.scopeId, skill.createdBy, principalId)) return true;
+    if (await rules.managesArtifactHome(skill.scopeId, skill.createdBy, principalId)) return true;
     const ref = encodeRef(skillRef(skill.id));
-    return (await artifactGrantPermission(skill.scopeId, ref, principalId, grants)) === "write";
+    return (await artifactGrantPermission(skill.scopeId, ref, principalId, grants, rules)) === "write";
   }
 
   async function manageableSkills(
@@ -1057,13 +1057,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     principalId: string,
     botWork: boolean,
   ): Promise<Set<string>> {
+    if (!skills.length) return new Set();
     const resources = skills.map((s) => ({ ownerScopeId: s.scopeId, ref: encodeRef(skillRef(s.id)) }));
-    const grants = resources.length
-      ? ((await deps.acl?.find(tenant, { resources }).catch(reportFailureAs("skill grants", []))) ?? [])
-      : [];
+    const grants = (await deps.acl?.find(tenant, { resources }).catch(reportFailureAs("skill grants", []))) ?? [];
+    const rules = await snapshotRules(tenant, principalId, [
+      ...skills.map((s) => s.scopeId),
+      ...grants.map((g) => g.granteeScopeId),
+    ]);
     const of = (s: Pick<Skill, "id" | "scopeId">) =>
       grants.filter((g) => g.ownerScopeId === s.scopeId && g.ref === encodeRef(skillRef(s.id)));
-    const ok = await Promise.all(skills.map((s) => canManageSkill(s, principalId, botWork, of(s))));
+    const ok = await Promise.all(skills.map((s) => canManageSkill(s, principalId, botWork, of(s), rules)));
     return new Set(skills.filter((_, i) => ok[i]).map((s) => s.id));
   }
 
@@ -1087,6 +1090,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     ref: string,
     principalId: string,
     preloaded?: readonly Grant[],
+    rules = live,
   ): Promise<Permission | null> {
     let best: Permission | null = null;
     const grants =
@@ -1099,8 +1103,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         best = "read";
         continue;
       }
-      if (!(await principalCanAccessCurrentScope(principalId, g.granteeScopeId))) continue;
-      if (g.permission === "write" && (await principalCanUseWriteGrant(principalId, g.granteeScopeId))) return "write";
+      if (!(await rules.canAccessCurrentScope(principalId, g.granteeScopeId))) continue;
+      if (g.permission === "write" && (await rules.canUseWriteGrant(principalId, g.granteeScopeId))) return "write";
       best = "read";
     }
     return best;
