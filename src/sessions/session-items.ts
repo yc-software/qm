@@ -2,7 +2,7 @@ import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import { isSharedScope } from "../types.ts";
+import { isRecallRoom } from "../types.ts";
 import type {
   GetItemsOptions,
   ScreenedLabels,
@@ -407,7 +407,7 @@ export function createSessionItems(deps: {
         ...new Set(
           rows.flatMap(({ sources }) =>
             Array.isArray(sources)
-              ? sources.filter((source): source is string => typeof source === "string" && isSharedScope(source))
+              ? sources.filter((source): source is string => typeof source === "string" && isRecallRoom(source))
               : [],
           ),
         ),

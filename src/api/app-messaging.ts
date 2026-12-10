@@ -10,7 +10,7 @@ import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
-import { adminCronHistoryUrl } from "../util/admin-links.ts";
+import { cronDetailUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
@@ -576,7 +576,7 @@ export function createMessagingMethods(
       return samePersonMatcher(deps.directory, actorId);
     },
     cronAdminUrl(cron) {
-      return adminBase ? adminCronHistoryUrl(adminBase, cron.ownerScopeId, cron.id) : undefined;
+      return adminBase ? cronDetailUrl(adminBase, cron.id) : undefined;
     },
     async channelName(channelId) {
       const chan = (await deps.directory.listChannels()).find((c) => c.channelId === channelId);

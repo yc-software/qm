@@ -19,6 +19,7 @@ import { createDirectorySync } from "./directory-sync.ts";
 import { createMemberRecallRooms } from "./member-recall-rooms.ts";
 import { withTenant } from "../tenants/context.ts";
 import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 
 function memberRow(r: Record<string, unknown>): DirectoryMember {
   return {
@@ -186,7 +187,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const rosters = new Map<string, DirectoryMember[]>();
     if (!groupIds.length) return rosters;
     const rows = await q(
-      `SELECT group_row.group_id, roster.principal_id AS roster_principal_id,
+      `SELECT group_row.group_id, group_row.surface, roster.principal_id AS roster_principal_id,
               member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
        FROM directory_groups group_row
        JOIN directory_group_members roster
@@ -200,8 +201,17 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const incomplete = new Set<string>();
     for (const row of rows) {
       const groupId = row.group_id as string;
-      if (!row.principal_id) incomplete.add(groupId);
-      else rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
+      if (row.principal_id) {
+        rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
+      } else if (row.surface === GENERIC_CHAT) {
+        const principalId = row.roster_principal_id as string;
+        rosters.set(groupId, [
+          ...(rosters.get(groupId) ?? []),
+          { principalId, displayName: principalId, type: "internal" },
+        ]);
+      } else {
+        incomplete.add(groupId);
+      }
     }
     for (const groupId of incomplete) rosters.delete(groupId);
     return rosters;

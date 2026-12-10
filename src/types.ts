@@ -135,6 +135,10 @@ export function isSharedScope(id: ScopeId | undefined): boolean {
   return kind === "channel" || kind === "group";
 }
 
+export function isRecallRoom(id: ScopeId): boolean {
+  return isSharedScope(id) || parseScopeId(id).kind === "persona";
+}
+
 export type ConversationKind = "dm" | "channel" | "group";
 
 export interface Conversation {
@@ -175,6 +179,7 @@ export interface ChildIsolation {
 }
 
 export interface SpawnMeta {
+  personaVia?: string[];
   surfaceOrigin?: TurnSurfaceOrigin;
   personaId?: string;
   surfaceTools?: boolean;
