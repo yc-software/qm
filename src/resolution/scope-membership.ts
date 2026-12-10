@@ -30,7 +30,7 @@ export interface ScopeMembershipDeps {
     channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
     groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
     channelPrivacy?(channelId: string): Promise<boolean | undefined>;
-    rosterCoversAudience?(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
+    rosterCoversAudience?(channelId: string): Promise<boolean | undefined>;
     conversationMembers?(
       kind: "channel" | "group",
       id: string,
@@ -112,7 +112,6 @@ async function channelPrivacy(deps: ScopeMembershipDeps, ref: string): Promise<b
 export interface ScopeActorAccessDeps {
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   directory?: {
-    rosterCoversAudience?(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
     conversationMembers?(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   };
   identity?: ScopeMembershipDeps["identity"];
@@ -136,17 +135,11 @@ export async function resolveScopeActor(
     return members ? { allowed: true, members } : { allowed: false };
   }
   if (!deps.directory) return { allowed: true };
-  if (deps.directory.conversationMembers) {
-    const roster = await deps.directory
-      .conversationMembers(kind, ref)
-      .catch(swallowAs(`scope membership: ${kind} roster`, undefined));
-    const members = completeRosterMembers(deps, roster);
-    return members && roster ? { allowed: true, roster, members } : { allowed: false };
-  }
-  const covered = await deps.directory
-    .rosterCoversAudience?.(ref, kind)
-    .catch(swallowAs(`scope membership: ${kind} audience`, undefined));
-  return { allowed: covered === true };
+  const roster = await deps.directory
+    .conversationMembers?.(kind, ref)
+    .catch(swallowAs(`scope membership: ${kind} roster`, undefined));
+  const members = completeRosterMembers(deps, roster);
+  return members && roster ? { allowed: true, roster, members } : { allowed: false };
 }
 
 async function currentSharedScopeMember(

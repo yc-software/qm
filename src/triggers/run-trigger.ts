@@ -48,7 +48,6 @@ export interface TriggerDeps {
     channelPrivacy?(channelId: string): Promise<boolean | undefined>;
     groupMembership?(groupId: string, principalId: string): Promise<boolean | undefined>;
     conversationMembers?: DirectoryStore["conversationMembers"];
-    rosterCoversAudience?: DirectoryStore["rosterCoversAudience"];
   };
   sessions?: {
     participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]>;

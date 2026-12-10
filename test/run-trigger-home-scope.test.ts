@@ -270,16 +270,11 @@ describe("runTrigger and destinationVisible gate room-owned triggers on live ros
       assert.equal(await destinationVisible(d, actor, { type: "slack", target: "C-other" }), false, ref);
       assert.equal(queries, 0, `sync reject non-home for ${ref}`);
     }
-    const minDir = {
-      ...unknownChannelDirectory(),
-      rosterCoversAudience: async (id: string, k?: string) => k === "group" && id === "gok",
-    };
     assert.equal(
-      await destinationVisible(deps(minDir), scopeActor(scopeId("group", "gok")), { type: "group", target: "gok" }),
-      true,
-    );
-    assert.equal(
-      await destinationVisible(deps(minDir), scopeActor(scopeId("channel", "gok")), { type: "slack", target: "gok" }),
+      await destinationVisible(deps(unknownChannelDirectory()), scopeActor(scopeId("channel", "pub")), {
+        type: "slack",
+        target: "pub",
+      }),
       false,
     );
   });
