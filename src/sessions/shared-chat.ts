@@ -1,5 +1,6 @@
 import { isSharedChatScope } from "../../plugins/chassis/src/shared-chat-scope.ts";
 import type { AclStore } from "../acl/acl-store.ts";
+import { samePerson } from "../directory/person.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { ManagedGroupDirectory } from "../resolution/scope-membership.ts";
@@ -122,7 +123,7 @@ export function createSharedChats(deps: SharedChatDeps) {
     members,
     roster,
     rostersMany: rosters,
-    membership: async (ref, principalId) => (await members(ref))?.includes(principalId),
+    membership: async (ref, principalId) => (await members(ref))?.some((member) => samePerson(member, principalId)),
     version,
     withVersion: (ref, expected, fn) =>
       rosterLock(ref, async () => (expected && (await version(ref)) === expected ? fn() : undefined)),

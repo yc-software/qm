@@ -399,6 +399,8 @@ test("managed-group scope pins and manageableSkills verify room system actors in
   const [oneSkill, threeSkills] = [await run((skills as unknown[]).slice(0, 1) as never), await run(skills)];
   assert.equal(threeSkills.result.size, 3);
   assert.ok(oneSkill.count > 0 && threeSkills.count === oneSkill.count);
+  assert.equal((await built.app.manageableSkills(testTenant, skills, ALICE.toUpperCase(), false)).size, 3);
+  assert.equal(await built.app.canManageSkill((skills as unknown[])[0] as never, ALICE.toUpperCase(), false), true);
   await built.identity.deactivate(BOB);
   assert.equal(await built.app.listScopePins(testTenant, scope, v), null);
   assert.equal((await built.app.pinScopeSession(testTenant, scope, pin.id, v)).status, "forbidden");
