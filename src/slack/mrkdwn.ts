@@ -149,7 +149,7 @@ export function toSlackMrkdwn(md: string): string {
   const stash: string[] = [];
   const keep = (s: string): string => `${STASH_OPEN}${stash.push(s) - 1}${STASH_OPEN}`;
 
-  let text = md.replace(/\r\n/g, "\n");
+  let text = md.replaceAll(STASH_OPEN, "").replace(/\r\n/g, "\n");
 
   text = stashFencedBlocks(text, keep);
   text = text.replace(/`[^`\n]+`/g, keep);
@@ -191,12 +191,10 @@ export function toSlackMrkdwn(md: string): string {
   text = text.replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1_$2_");
 
   text = text.replaceAll(BOLD_SENTINEL, "*");
-  const restore = (s: string, below: number): string =>
-    s.replace(new RegExp(`${STASH_OPEN}(\\d+)${STASH_OPEN}`, "g"), (_m, i) =>
-      Number(i) < below ? restore(stash[Number(i)]!, Number(i)) : "",
-    );
+  const restore = (s: string): string =>
+    s.replace(new RegExp(`${STASH_OPEN}(\\d+)${STASH_OPEN}`, "g"), (_m, i) => restore(stash[Number(i)] ?? ""));
 
-  return restore(text, stash.length);
+  return restore(text);
 }
 
 function headingTitle(rest: string): string {

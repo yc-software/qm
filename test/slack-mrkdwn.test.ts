@@ -47,10 +47,8 @@ test("toSlackMrkdwn: links [text](url) → <url|text>, images too", () => {
   assert.equal(toSlackMrkdwn("[`git restore`](https://x.io/r)"), "<https://x.io/r|`git restore`>");
   assert.equal(toSlackMrkdwn("[Foo](https://x.io/Foo_(bar))"), "<https://x.io/Foo_(bar)|Foo>");
   assert.equal(toSlackMrkdwn("\\[not a link](https://x.io)"), "\\[not a link](<https://x.io>)");
-  assert.equal(
-    toSlackMrkdwn("[\\[qm\\] fix](https://x.io/1) [[qm] fix](https://x.io/2)"),
-    "<https://x.io/1|[qm] fix> <https://x.io/2|[qm] fix>",
-  );
+  assert.equal(toSlackMrkdwn("[\\[qm\\] fix](https://x.io/1)"), "<https://x.io/1|[qm] fix>");
+  assert.equal(toSlackMrkdwn("[[qm] fix](https://x.io/2)"), "<https://x.io/2|[qm] fix>");
 });
 
 test("toSlackMrkdwn: bold-wrapped bare URL keeps the * outside the link (the device-code bug)", () => {
@@ -289,6 +287,8 @@ test("pathological inline markdown and mention floods stay linear-time", () => {
   const heading = "#\tx" + "\t".repeat(60_000) + "\tx\n";
   const started = performance.now();
   for (const text of untouched) assert.equal(toSlackMrkdwn(text), text);
+  const forged = Array.from({ length: 40 }, (_, i) => "`" + `\u0000${i}\u0000`.repeat(2) + "`").join(" ");
+  assert.equal(toSlackMrkdwn(forged), forged.replaceAll("\u0000", ""));
   assert.equal(toSlackMrkdwn(heading), `*${heading.slice(2, -1)}*\n`);
   assert.equal(neutralizeMentions("<@UU|".repeat(12_000)), `${"@UU".repeat(11_999)}<@UU|`);
   assert.equal(neutralizeMassMentions("<!here|".repeat(8_000)), `${"@\u200bhere".repeat(7_999)}<!here|`);
