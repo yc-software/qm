@@ -24,6 +24,15 @@ export const ORGANIZE_REQUEST = [
   "Choose the pages yourself: this request comes from a button, and nobody can answer a question.",
 ].join(" ");
 
+const ORGANIZE_PASS_TOKENS = 8_192;
+
+function sharingWords(facts: Facts, request: string): Facts {
+  const words = [...new Intl.Segmenter(undefined, { granularity: "word" }).segment(request.toLowerCase())].flatMap(
+    (part) => (part.isWordLike && part.segment.length > 3 ? [part.segment] : []),
+  );
+  return facts.filter((fact) => words.some((word) => fact.text.toLowerCase().includes(word)));
+}
+
 export async function organizePass(
   model: PageModel,
   unfiled: Facts,
@@ -31,11 +40,11 @@ export async function organizePass(
 ): Promise<{ filing: Facts; next?: string }> {
   const rest = after ? unfiled.filter((fact) => BigInt(fact.id) > BigInt(after)) : unfiled;
   const budget = await model.budget();
-  const room = budget && Math.min(budget.promptTokens, budget.replyTokens);
+  const room = Math.min(ORGANIZE_PASS_TOKENS, budget?.promptTokens ?? Infinity, budget?.replyTokens ?? Infinity);
   let tokens = 0;
-  const end = room
-    ? rest.findIndex((fact, index) => (tokens += countTokens(JSON.stringify(listed([fact])))) > room && index > 0)
-    : -1;
+  const end = rest.findIndex(
+    (fact, index) => (tokens += countTokens(JSON.stringify(listed([fact])))) > room && index > 0,
+  );
   const filing = end < 0 ? rest : rest.slice(0, end);
   return { filing, ...(end < 0 ? {} : { next: filing.at(-1)!.id }) };
 }
@@ -44,7 +53,7 @@ const pagePrompt = (subject: string): string =>
   [
     `You keep the memory notebook about ${subject}. It is a set of pages. Each page has a kind, a title, a one-sentence summary and facts. Facts not yet on a page are "unfiled".`,
     `Page kinds: "profile" is who ${subject} is (identity, role, standing preferences); "topic" is a general subject; "area" is a continuing project or responsibility; "person" is one other person.`,
-    'Every page shows "count", how many facts it holds. Only open pages list their facts: the page the person has open, and any page you ask to open. "unfiled" is shown the same way, and when open may list only the first of its facts.',
+    'Every page shows "count", how many facts it holds. Only open pages list their facts: the page the person has open, and any page you ask to open. "unfiled" is shown the same way; when it holds more facts than one request can read, only the ones that share a word with the request are listed.',
     "A request asks you to change the notebook, or asks a question about what it holds. Reply with ONLY a JSON object holding the smallest set of changes that carries the request out:",
     '{"explanation": "...", "open": ["..."], "pages": [{"title": "...", "kind": "...", "summary": "...", "was": "..."}], "add": [{"page": "...", "text": "..."}], "edit": [{"id": "...", "text": "..."}], "move": [{"page": "...", "ids": ["..."]}], "remove": ["..."], "remove_pages": ["..."]}',
     "Leave out the keys you do not use.",
@@ -83,7 +92,7 @@ function proposedChanges(reply: Record<string, unknown>, notebook: PagedNotebook
     return key;
   };
   const pageRef = (value: unknown): { page?: string } => {
-    if (value === undefined || value === null || value === "") return {};
+    if (value === undefined || value === null || value === "" || value === UNFILED) return {};
     if (typeof value !== "string") throw malformed("page", value);
     const title = flatText(value);
     return { page: refs.get(normalizeClaim(title)) ?? create(title, {}) };
@@ -143,7 +152,7 @@ async function ask(model: PageModel, systemPrompt: string, prompt: unknown): Pro
   try {
     parsed = JSON.parse(json);
   } catch (error) {
-    throw new PageProposalFailed("the model's reply was not valid JSON", { cause: error });
+    throw new PageProposalFailed(`the model's reply was not valid JSON: ${reply}`, { cause: error });
   }
   if (!isObj(parsed)) throw new PageProposalFailed("the model's reply was not a JSON object");
   return parsed;
@@ -160,7 +169,10 @@ export async function proposePageChanges(
   if (input.viewing) open.add(input.viewing);
   let unfiled = input.filing;
   for (;;) {
-    if (open.has(UNFILED)) unfiled ??= (await organizePass(model, notebook.unfiled)).filing;
+    if (open.has(UNFILED) && !unfiled) {
+      const pass = await organizePass(model, notebook.unfiled);
+      unfiled = pass.next ? sharingWords(notebook.unfiled, input.request) : pass.filing;
+    }
     const shown: PagedNotebook = {
       pages: notebook.pages.map((page) => (open.has(page.id) ? page : { ...page, facts: [] })),
       unfiled: open.has(UNFILED) ? unfiled! : [],

@@ -114,6 +114,16 @@ test("a page whose facts change loses its summary unless the change gives it one
   assert.equal((await outline(memory)).pages[0]!.summary, "", "a fact added without a new summary clears it");
   await memory.changePages!(scope, added, by);
   assert.deepEqual(await outline(memory), filed);
+  const reworded = await memory.changePages!(
+    scope,
+    [
+      { type: "edit", id: united, text: "Flies Delta" },
+      { type: "page", id: pageId, summary: "How Alice flies." },
+    ],
+    by,
+  );
+  await memory.changePages!(scope, reworded, by);
+  assert.deepEqual(await outline(memory), filed, "undoing a reword that kept the summary keeps it");
   await memory.edit!(scope, [{ id: united, text: "Flies Delta, never United" }], by);
   assert.equal((await outline(memory)).pages[0]!.summary, "", "a reworded fact clears the summary too");
 });
@@ -278,7 +288,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     false,
     "nor is it listed once it is empty",
   );
-  await view.changePages!(
+  const made = await view.changePages!(
     scope,
     [
       { type: "page", key: "h", kind: "topic", title: "hidden", summary: "" },
@@ -293,6 +303,15 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
       ["Open", ["Has a private medical note"]],
     ],
     "an emptied page's title can be taken again",
+  );
+  await view.changePages!(scope, made, by);
+  assert.deepEqual(
+    (await outline(view)).pages.map((page) => [page.title, page.facts]),
+    [
+      ["Mixed", ["Flies United"]],
+      ["Open", ["Has a private medical note"]],
+    ],
+    "undo may name the pages its own change emptied",
   );
 });
 
@@ -350,7 +369,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
         add: [{ page: "Travel", text: "Has TSA PreCheck" }],
       },
     ),
-    "I have PreCheck now",
+    "I have PreCheck now, like before",
   );
   assert.deepEqual(
     asked.map((sent) => [sent.unfiled, ...sent.pages.map((page) => page.facts ?? page.count)]),
@@ -365,7 +384,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
         ],
       ],
     ],
-    "pages are closed until the model asks for one, and the unfiled list is cut to the model's budget",
+    "pages are closed until the model asks for one, and an unfiled list too long to read shows the facts that share a word with the request",
   );
   assert.equal((await outline(memory)).pages[1]!.summary, "How Alice flies and clears security.");
   await memory.changePages!(scope, undo, by);
