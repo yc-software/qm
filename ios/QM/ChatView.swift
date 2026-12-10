@@ -21,6 +21,7 @@ struct ChatView: View {
   @State private var openedConversation: Conversation?
   @State private var startingSideChat = false
   @State private var followsLatest = true
+  @State private var transcriptLaidOut = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
   // rises above it. While dictating, the transcript's inset stays at the closed height and
   // the transcript is lifted instead, so it moves on the panel's own spring.
@@ -78,6 +79,8 @@ struct ChatView: View {
         nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
           - geometry.visibleRect.maxY <= 44)
     } action: { previous, current in
+      transcriptLaidOut = current.viewportHeight > 0
+      guard transcriptLaidOut else { return }
       if followsLatest, !current.nearLatest, current.sizeChanged(since: previous) {
         proxy.scrollTo("transcript", anchor: .bottom)
       } else {
@@ -97,6 +100,9 @@ struct ChatView: View {
       }
     }
     .task(id: model.transcriptEntries.count) { await position(proxy) }
+    .onChange(of: transcriptLaidOut) { _, laidOut in
+      if laidOut { Task { await position(proxy) } }
+    }
     .onChange(of: targetSequence) { _, target in
       if target != nil { Task { await position(proxy) } }
     }
@@ -108,7 +114,7 @@ struct ChatView: View {
   }
 
   private func position(_ proxy: ScrollViewProxy) async {
-    guard let targetSequence, !model.transcriptEntries.isEmpty else { return }
+    guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
     if model.needsEarlierHistory(for: targetSequence) {
       await model.loadEarlier()
       return
