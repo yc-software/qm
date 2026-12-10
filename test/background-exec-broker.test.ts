@@ -493,7 +493,7 @@ test("list returns running jobs, then this conversation's finished ones, capped"
     sessionRef: "web:U1:here",
   });
   const jobs = await broker.list();
-  assert.deepEqual([jobs.length, jobs[0]!.command], [BACKGROUND_LIST_LIMIT, "other-live"]);
+  assert.deepEqual([jobs.length, jobs[0]!.command], [BACKGROUND_LIST_LIMIT + 1, "other-live"]);
   assert.ok(jobs.slice(1).every((j) => j.command.startsWith("mine-")));
 });
 

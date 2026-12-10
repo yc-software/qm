@@ -283,7 +283,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
     },
 
     async list(): Promise<BackgroundJobSummary[]> {
-      const jobs = await deps.registry.backgroundJobsFor(deps.scopeId, deps.sessionRef, BACKGROUND_LIST_LIMIT);
+      const jobs = await deps.registry.backgroundJobsFor(deps.scopeId, deps.sessionRef, BACKGROUND_LIST_LIMIT + 1);
       const usable = await Promise.all(
         jobs.map((r) =>
           (deps.assertComputerUsable?.(r.sandboxId) ?? Promise.resolve()).then(

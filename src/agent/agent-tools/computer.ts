@@ -607,7 +607,8 @@ export function computerTools(kit: ToolKit) {
             );
           }
           case "list": {
-            const jobs = await tc.backgroundList();
+            const listed = await tc.backgroundList();
+            const jobs = listed.slice(0, BACKGROUND_LIST_LIMIT);
             return recordResult(
               callId,
               { tool: "background", action: params.action, jobs },
@@ -622,9 +623,7 @@ export function computerTools(kit: ToolKit) {
                               `${j.processId}  ${j.registryStatus === "reaped" ? "stopped (ttl)" : j.registryStatus}  ${new Date(j.startedAt).toISOString()}  ${j.purpose ?? j.command}${j.purpose ? `\n  ${j.command}` : ""}`,
                           )
                           .join("\n") +
-                        (jobs.length >= BACKGROUND_LIST_LIMIT
-                          ? `\n(showing the newest ${BACKGROUND_LIST_LIMIT}; older finished jobs are not listed)`
-                          : "")
+                        (listed.length > jobs.length ? `\n(first ${jobs.length} shown; more jobs are not listed)` : "")
                       : "(no background jobs)",
                   },
                 ],
