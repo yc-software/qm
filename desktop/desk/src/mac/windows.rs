@@ -19,6 +19,7 @@ fn off_space(pid: i32) -> Vec<u32> {
     let [owner, layer, onscreen, number] = unsafe { [kCGWindowOwnerPID, kCGWindowLayer, kCGWindowIsOnscreen, kCGWindowNumber] }
         .map(|name| unsafe { CFString::wrap_under_get_rule(name) });
     let Some(windows) = copy_window_info(kCGWindowListOptionAll, 0) else {
+        eprintln!("Listing all windows for off-Space discovery failed");
         return vec![];
     };
     windows
@@ -43,15 +44,23 @@ pub(super) fn remote(pid: i32, wanted: impl Fn(u32) -> bool) -> Vec<(El, u32)> {
         cache.iter().filter(|((owner, id), _)| *owner == pid && wanted(*id)).map(|((_, id), w)| (w.clone(), *id)).collect()
     });
     let mut missing: Vec<u32> = off.into_iter().filter(|id| wanted(*id) && !found.iter().any(|(_, seen)| seen == id)).collect();
-    let Some(remote) = crate::skylight::Remote::new().filter(|_| !missing.is_empty()) else {
+    if missing.is_empty() {
+        return found;
+    }
+    let Some(remote) = crate::skylight::Remote::new() else {
+        eprintln!("Remote accessibility elements are unavailable; off-Space windows {missing:?} of process {pid} stay unlisted");
         return found;
     };
+    let mut errors = std::collections::BTreeSet::new();
     for element in 0..REMOTE_ELEMENTS {
         let Some(w) = remote.element(pid, element) else { continue };
         unsafe { AXUIElementSetMessagingTimeout(w.as_CFTypeRef(), 1.5) };
         let mut id = 0;
         match unsafe { _AXUIElementGetWindow(w.as_CFTypeRef(), &mut id) } {
-            CANNOT_COMPLETE => break,
+            CANNOT_COMPLETE => {
+                errors.insert(CANNOT_COMPLETE);
+                break;
+            }
             0 => {
                 let window = |_: &usize| str_attr(&w, "AXRole").as_deref() == Some("AXWindow");
                 let Some(at) = missing.iter().position(|seen| *seen == id).filter(window) else { continue };
@@ -62,11 +71,15 @@ pub(super) fn remote(pid: i32, wanted: impl Fn(u32) -> bool) -> Vec<(El, u32)> {
                     break;
                 }
             }
-            _ => {}
+            status => {
+                errors.insert(status);
+            }
         }
     }
     if !missing.is_empty() {
-        eprintln!("Off-Space windows {missing:?} of process {pid} were not among its first {REMOTE_ELEMENTS} accessibility elements");
+        eprintln!(
+            "Off-Space windows {missing:?} of process {pid} were not found within {REMOTE_ELEMENTS} remote accessibility elements (AX errors seen: {errors:?})"
+        );
     }
     found
 }
