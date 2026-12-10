@@ -57,16 +57,15 @@ export function latestSeq(page: TranscriptPage): number | null {
   return page.items.reduce<number | null>((max, item) => Math.max(max ?? item.seq, item.seq), null);
 }
 
-function unreplaced(items: TranscriptPage["items"], by: TranscriptPage["items"]): TranscriptPage["items"] {
-  const replaced = new Set(by.map((item) => item.replacesSeq));
-  return items.filter((item) => !replaced.has(item.seq));
-}
-
 export function withNewerItems(loaded: TranscriptPage, newer: TranscriptPage): TranscriptPage {
   const latest = latestSeq(loaded) ?? -1;
+  const replaced = new Set(newer.items.map((item) => item.replacesSeq));
   return {
     ...newer,
-    items: [...unreplaced(loaded.items, newer.items), ...newer.items.filter((item) => item.seq > latest)],
+    items: [
+      ...loaded.items.filter((item) => !replaced.has(item.seq)),
+      ...newer.items.filter((item) => item.seq > latest),
+    ],
     earlierItems: loaded.earlierItems,
   };
 }
@@ -74,13 +73,7 @@ export function withNewerItems(loaded: TranscriptPage, newer: TranscriptPage): T
 export function withEarlierItems(loaded: TranscriptPage, earlier: TranscriptPage, anchor: number): TranscriptPage {
   return {
     ...loaded,
-    items: [
-      ...unreplaced(
-        earlier.items.filter((item) => item.seq < anchor),
-        loaded.items,
-      ),
-      ...loaded.items,
-    ],
+    items: [...earlier.items.filter((item) => item.seq < anchor), ...loaded.items],
     earlierItems: earlier.earlierItems,
   };
 }

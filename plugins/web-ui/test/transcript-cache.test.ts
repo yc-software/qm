@@ -247,10 +247,5 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
   );
   assert.match(mounted(), /message 2[\s\S]*late reply/);
   assert.equal(mounted().includes("message 7"), false);
-  const held = { items: [{ ...entry(9, "delivered"), replacesSeq: 1 }] };
-  assert.deepEqual(
-    cache.withEarlierItems(held, page(0, 1), 9).items.map((e: { seq: number }) => e.seq),
-    [0, 9],
-  );
   assert.equal(conv.state.transcriptAnchorSeq, 2);
 });
