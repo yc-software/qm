@@ -63,6 +63,10 @@ const MIGRATION_0036_UPGRADE = readFileSync(
   new URL("../db/migrations/0036-upgrade-project-computers.sql", import.meta.url),
   "utf8",
 );
+const MIGRATION_0036_BACKENDLESS = readFileSync(
+  new URL("../db/migrations/0036-v-drop-backendless-project-routes.sql", import.meta.url),
+  "utf8",
+);
 const MIGRATION_0037 = readFileSync(
   new URL("../db/migrations/0037-migrate-projects-to-bots.sql", import.meta.url),
   "utf8",
@@ -1130,7 +1134,11 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
   it("adopts project computers the one-shot upgrade missed, then moves them with the project", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
-    const adopt = async () => withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
+    const adopt = async () =>
+      withPgTransaction(await h.owner.pool(), async (c) => {
+        await c.query(MIGRATION_0036_UPGRADE);
+        await c.query(MIGRATION_0036_BACKENDLESS);
+      });
     const [one, two] = [ps("one"), ps("two")];
     const [e2bOne, awsTwo, spritesTwo] = [
       legacySandboxId(one, "e2b"),
@@ -1139,7 +1147,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     ];
     try {
       await t.tx(
-        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('one','${projJ("one", A, [A])}'),('two','${projJ("two", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${one}','{"sandboxId":"e2b-1"}'),('group:elsewhere','{"sandboxId":"e2b-2"}'); INSERT INTO public.aws_sandbox_bodies(id,json) VALUES ('${two}','{"instanceId":"i-2"}'); INSERT INTO public.sprites_initialization(id,json) VALUES ('${two}','{"name":"s-2"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${two}','{"backend":"aws"}');`,
+        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('one','${projJ("one", A, [A])}'),('two','${projJ("two", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${one}','{"sandboxId":"e2b-1"}'),('group:elsewhere','{"sandboxId":"e2b-2"}'); INSERT INTO public.aws_sandbox_bodies(id,json) VALUES ('${two}','{"instanceId":"i-2"}'); INSERT INTO public.sprites_initialization(id,json) VALUES ('${two}','{"name":"s-2"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${two}','{"backend":"aws"}'),('${one}','{"backend":""}');`,
       );
       const bodies = `one | e2b_sandbox_bodies | id='${one}'\naws | aws_sandbox_bodies | id='${two}'\nsprites | sprites_initialization | id='${two}'`;
       const before = await t.hashes(bodies);
@@ -1149,6 +1157,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
       await t.assertSql(`
         SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'backingScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 => ${e2bOne}:persona:one:${one}:unverified | ${awsTwo}:persona:two:${two}:unverified | ${spritesTwo}:persona:two:${two}:unverified
         SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:one:${e2bOne} | persona:two:${awsTwo}
+        SELECT resource||':'||detail FROM public.audit_log WHERE tenant_id=$1 AND action='sandbox.backendless_route_dropped' => ${one}:{"backend": ""}
       `);
       assert.deepEqual(await t.hashes(bodies), before);
       const after = await t.col("SELECT json::text FROM public.sandbox_resources WHERE tenant_id=$1 ORDER BY id");
