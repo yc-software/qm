@@ -4,6 +4,7 @@ import { Bot, Check, MessageSquare, X } from "lucide";
 import { botAvatarTpl } from "./bot-presence";
 import type { PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
+import { imeComposing } from "./composer-input";
 import { setBotRouting } from "./core-bridge";
 import { api } from "./core-fetch";
 import { icon } from "./icons";
@@ -125,7 +126,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
           redraw();
         }}
         @keydown=${(e: KeyboardEvent) => {
-          if (e.key !== "Enter") return;
+          if (e.key !== "Enter" || imeComposing(e)) return;
           e.preventDefault();
           const [top] = shown();
           if (top !== undefined) choose(top?.id ?? null, e);

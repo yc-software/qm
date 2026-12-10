@@ -134,7 +134,10 @@ test("typing in the bot menu narrows it, and Enter sends to the top match", asyn
   assert.match(host.textContent ?? "", /No bots found/);
   type("at");
   const enter = { key: "Enter", bubbles: true, cancelable: true };
-  host.querySelector(".route-menu input")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", enter));
+  const search = host.querySelector(".route-menu input")!;
+  search.dispatchEvent(new dom.window.KeyboardEvent("keydown", { ...enter, isComposing: true }));
+  assert.equal(route.target(), null, "an IME confirming its text does not pick a bot");
+  search.dispatchEvent(new dom.window.KeyboardEvent("keydown", enter));
   assert.equal(route.target()?.name, "Atlas");
   assert.equal(drafted, 1, "a pick puts the cursor back in the message");
 
