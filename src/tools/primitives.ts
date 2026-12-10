@@ -117,6 +117,7 @@ import {
   stripExternalRoomClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
+import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
@@ -1310,37 +1311,39 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
     },
 
-    async memorySearch(q: string, limit?: number, scope?: ScopeId) {
-      const { access, externalNow } = await liveMemoryAccess();
-      if (externalNow && scope !== undefined && !access.read.includes(scope)) return null;
-      const search = deps.context
-        ? (report: OutcomeReport) => deps.context!.searchMemory(q, limit, scope, report, deps.sessionId)
-        : memory &&
-          ((report: OutcomeReport) =>
-            searchNotebooks(memory, access.read, q, limit, scope, {
-              actorId: deps.createdBy,
-              ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
-              ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
-              report,
-            }));
-      if (!search) return null;
-      const { value, problems } = await withProviders("search", search);
-      return value === null ? null : { ...(value ?? { hits: [] }), problems };
-    },
+    memorySearch: (q: string, limit?: number, scope?: ScopeId) =>
+      withScopeAudienceCache(async () => {
+        const { access, externalNow } = await liveMemoryAccess();
+        if (externalNow && scope !== undefined && !access.read.includes(scope)) return null;
+        const search = deps.context
+          ? (report: OutcomeReport) => deps.context!.searchMemory(q, limit, scope, report, deps.sessionId)
+          : memory &&
+            ((report: OutcomeReport) =>
+              searchNotebooks(memory, access.read, q, limit, scope, {
+                actorId: deps.createdBy,
+                ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+                ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+                report,
+              }));
+        if (!search) return null;
+        const { value, problems } = await withProviders("search", search);
+        return value === null ? null : { ...(value ?? { hits: [] }), problems };
+      }),
 
-    async memoryRead(scope?: ScopeId): Promise<string | null> {
-      const { access, externalNow } = await liveMemoryAccess();
-      const target = scope ?? access.write ?? deps.memoryScopeId;
-      if (!memory || !target) return null;
-      const allowed = canReadNotebook(access, target);
-      if ((externalNow || !deps.context) && !allowed) return null;
-      const body = deps.context
-        ? ((await deps.context.readMemory(target)) ??
-          (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
-        : await readNotebook(memory, target);
-      if (body === null || !body.trim()) return body;
-      return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
-    },
+    memoryRead: (scope?: ScopeId): Promise<string | null> =>
+      withScopeAudienceCache(async () => {
+        const { access, externalNow } = await liveMemoryAccess();
+        const target = scope ?? access.write ?? deps.memoryScopeId;
+        if (!memory || !target) return null;
+        const allowed = canReadNotebook(access, target);
+        if ((externalNow || !deps.context) && !allowed) return null;
+        const body = deps.context
+          ? ((await deps.context.readMemory(target)) ??
+            (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+          : await readNotebook(memory, target);
+        if (body === null || !body.trim()) return body;
+        return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
+      }),
 
     async memoryAdd(facts: string[]) {
       const { access } = await liveMemoryAccess();

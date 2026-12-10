@@ -1047,6 +1047,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
       ["PUT", "/v1/skills/s1", { body: "x" }],
       ["GET", "/v1/soul", undefined],
       ["POST", "/v1/soul", { content: "x" }],
+      ["POST", "/v1/conversations/s1", { pinned: true }],
     ] as const) {
       const extRes = await req(m, p, extTok, b);
       assert.equal(extRes.status, 403, m + " " + p);

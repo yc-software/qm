@@ -45,6 +45,7 @@ import { sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
 import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
+import { isStrippedExternalClaims } from "../../auth/capability-token.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import {
   UI_STATE_KEY_PATTERN,
@@ -526,6 +527,12 @@ async function patchAgentConversation(ctx: ApiCtx): Promise<void> {
   const parsed = parseSessionPatch(b);
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   const patch = parsed.patch;
+  if (patch.pinned !== undefined && isStrippedExternalClaims(capability)) {
+    return sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: "sessions cannot be pinned or unpinned in externally shared conversations",
+    });
+  }
   const session = await app.updateSession(ctx.params.id!, capability, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
   audit(ctx, {

@@ -546,12 +546,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudienceSets(capability: CapabilityClaims) {
-    const audience = await roomAudience(capability);
-    return {
-      internalRoom: audience.internalRoom,
-      confirmedExternal: audience.confirmedExternal || ("lookupError" in audience && audience.lookupError === true),
-      audienceSets: await audience.audienceSets(),
-    };
+    const { internalRoom, audienceSets } = await roomAudience(capability);
+    return { internalRoom, audienceSets: await audienceSets() };
   }
 
   function grantsReachRoom(
@@ -797,8 +793,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
     if (owner === roomScope) return listPage([roomScope], [], () => true);
     const orgScope = scopeId("org", orgIdOf());
-    const { internalRoom: effectiveInternal, confirmedExternal, audienceSets } = await roomAudienceSets(capability!);
-    if (confirmedExternal) return listPage([roomScope], [], (ownerScopeId) => ownerScopeId === roomScope);
+    const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
