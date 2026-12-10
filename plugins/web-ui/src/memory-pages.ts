@@ -4,7 +4,7 @@ import "./memory.css";
 import { composerInput, imeComposing, resizeComposerInput } from "./composer-input";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
-import { deepLinkPath, isPlainLeftClick, parseDeepLink, UI_BASE } from "./deep-link";
+import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
 import { listBackLink, listPageHeadTpl, listPageTpl } from "./list-page";
 import { appState, can, replacePanePreservingFocus } from "./shell";
@@ -84,8 +84,10 @@ export function resetMemoryPagesState(): void {
 }
 
 export function openMemoryPageById(id: string): void {
-  pendingId = id;
+  if (memoryPages()) pendingId = id;
 }
+
+export const memoryPageInView = (): string | null => pendingId ?? (place === personalPlace ? openId : null);
 
 const personalPlace: MemoryPlace = {
   scope: null,
@@ -106,12 +108,6 @@ const personalPlace: MemoryPlace = {
 };
 
 const pagePath = (id: string | null): string => (id ? `${place!.path}/${encodeURIComponent(id)}` : place!.path);
-
-function pageInUrl(): string | null {
-  if (!place || !location.pathname.startsWith(`${place.path}/`)) return null;
-  const link = parseDeepLink(UI_BASE, location.pathname, location.search);
-  return (place.scope ? link.page : link.item) ?? null;
-}
 
 function unfiledPage(book: Notebook): Page | null {
   if (!book.unfiled.length) return null;
@@ -165,7 +161,6 @@ async function showMemory(at: MemoryPlace = personalPlace): Promise<void> {
     pendingId = wanted;
   }
   place = at;
-  pendingId ??= pageInUrl();
   openId = pendingId;
   draw();
   await load(at);

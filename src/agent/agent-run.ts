@@ -1199,6 +1199,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       prompt: string,
       purpose?: ModelRequestPurpose,
       signal?: AbortSignal,
+      thinkingLevel?: "off",
     ): Promise<string | undefined> {
       const route = await utilityRoute();
       if (!route) return undefined;
@@ -1206,6 +1207,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         modelGateway: route.gateway,
         purpose,
         signal,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       });
     },
 

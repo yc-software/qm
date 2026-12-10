@@ -225,6 +225,7 @@ export interface ModelUtilities {
     prompt: string,
     purpose?: ModelRequestPurpose,
     signal?: AbortSignal,
+    thinkingLevel?: "off",
   ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,

@@ -137,7 +137,7 @@ function proposedChanges(reply: Record<string, unknown>, notebook: PagedNotebook
 async function ask(model: PageModel, systemPrompt: string, prompt: unknown): Promise<Record<string, unknown>> {
   const reply = await model.ask(systemPrompt, JSON.stringify(prompt));
   const json = reply && outermostJsonObject(reply);
-  if (!json) throw new PageProposalFailed("the model returned no changes");
+  if (!json) throw new PageProposalFailed(`the model's reply held no JSON object: ${JSON.stringify(reply)}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);

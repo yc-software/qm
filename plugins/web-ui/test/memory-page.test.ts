@@ -84,6 +84,8 @@ async function mount(path = "/memory", permissions = ["memory-pages"]): Promise<
   appState.mainEl = main;
   appState.me = { user: "tester", personalScope: "personal:tester", org: "acme", companyName: "Acme", permissions };
   memory.resetMemoryState();
+  const linked = path.split("/")[2];
+  if (linked) (await vite.ssrLoadModule("/src/memory-pages.ts")).openMemoryPageById(linked);
   await memory.renderMemory();
   return main;
 }
@@ -134,6 +136,14 @@ test("memory lists pages by kind with unfiled facts last, and a row opens the pa
   press(main, "Memory");
   assert.equal(location.pathname, "/memory");
   assert.equal(main.querySelector(".memory-doc"), null);
+
+  main.querySelectorAll<HTMLAnchorElement>(".chat-row-open")[1]!.click();
+  await (await vite.ssrLoadModule("/src/memory.ts")).renderMemory();
+  assert.equal(
+    main.querySelector(".memory-doc"),
+    null,
+    "choosing Memory again while a page is open returns to the list",
+  );
 });
 
 test("a request typed in the bar is carried out on the open page, explained, and undone", async () => {
