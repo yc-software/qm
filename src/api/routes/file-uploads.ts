@@ -134,15 +134,23 @@ const signPart = ownedUpload(async (ctx, uploads, upload) =>
 );
 
 const completeUpload = ownedUpload(async (ctx, uploads, upload, actorId) => {
-  const file = await uploads.complete(tenantOf(ctx), upload.id);
-  audit(ctx, { principalId: actorId, action: "file.upload", resource: file.path, scopeLabel: upload.scopeId });
+  const tenant = tenantOf(ctx);
+  const file = await uploads.complete(tenant, upload.id);
+  audit(
+    { deps: ctx.deps, tenant },
+    { principalId: actorId, action: "file.upload", resource: file.path, scopeLabel: upload.scopeId },
+  );
   const url = fileWebUrl(ctx.deps.portalUrl ?? ctx.deps.publicUrl, file.id);
   return sendJson(ctx.res, 200, { file, contentUrl: `/v1/files/${file.id}/content`, ...(url ? { url } : {}) });
 });
 
 const abortUpload = ownedUpload(async (ctx, uploads, upload, actorId) => {
-  await uploads.abort(tenantOf(ctx), upload.id);
-  audit(ctx, { principalId: actorId, action: "file.upload.abort", resource: upload.id, scopeLabel: upload.scopeId });
+  const tenant = tenantOf(ctx);
+  await uploads.abort(tenant, upload.id);
+  audit(
+    { deps: ctx.deps, tenant },
+    { principalId: actorId, action: "file.upload.abort", resource: upload.id, scopeLabel: upload.scopeId },
+  );
   return sendJson(ctx.res, 200, { ok: true });
 });
 

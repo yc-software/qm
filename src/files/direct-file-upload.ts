@@ -84,7 +84,7 @@ export function createDirectFileUploads(options: {
   const blobKeyFor = (tenant: Tenant, row: FileUpload): string => {
     const tenantId = explicitTenantId(tenant);
     if (row.blobKey === undefined) return legacyKey(row.id);
-    const parsed = parseUploadBlobKey(row.blobKey);
+    const parsed = typeof row.blobKey === "string" ? parseUploadBlobKey(row.blobKey) : null;
     if (!parsed || parsed.id !== row.id || (parsed.tenantId && parsed.tenantId !== tenantId))
       throw new FileUploadError("invalid upload storage key", 409);
     return row.blobKey;
@@ -407,13 +407,9 @@ export function createDirectFileUploads(options: {
             },
           );
           if (held.includes(true)) continue;
-          try {
-            await client.send(
-              new AbortMultipartUploadCommand({ Bucket: options.bucket, Key: upload.Key, UploadId: upload.UploadId }),
-            );
-          } catch (error) {
-            if (!(error instanceof Error) || error.name !== "NoSuchUpload") throw error;
-          }
+          await client.send(
+            new AbortMultipartUploadCommand({ Bucket: options.bucket, Key: upload.Key, UploadId: upload.UploadId }),
+          );
         }
         keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
         uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
