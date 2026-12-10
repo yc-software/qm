@@ -277,7 +277,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
           to: email,
           ...renderInviteEmail({
             to: email,
-            brandName: branding.selfLabel ?? "qm",
+            brandName: branding.selfLabel ?? "QM",
             invitedBy: actor.id,
             signInUrl,
             expiresAt: member.expiresAt,

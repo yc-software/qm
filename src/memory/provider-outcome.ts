@@ -91,13 +91,13 @@ export interface MemoryProviderProblem {
 function deniedFix(provider: string, code: string | undefined): string {
   if (code === "invalid_actor") return UNATTESTABLE_ACTOR_FIX;
   if (code === "private_only")
-    return `Save it from the member's own private conversation with QM, the only place ${provider} acts as them.`;
-  if (code === "actor_unlinked") return `Link this member's QM principal id to their member in ${provider}.`;
+    return `Save it from the member's own private conversation with you, the only place ${provider} acts as them.`;
+  if (code === "actor_unlinked") return `Link this member's principal id to their member in ${provider}.`;
   return `Check ${provider}'s OAuth client and its grant, including the attest right when attestActor is set (${TROUBLESHOOTING}).`;
 }
 
 function failedFix(provider: string, code: string | undefined, docs: string): string {
-  if (code === "unreachable") return `Check that ${provider}'s host is up and reachable from QM (${docs}).`;
+  if (code === "unreachable") return `Check that ${provider}'s host is up and reachable from core (${docs}).`;
   if (code === "fact_not_found")
     return `${provider} forgets only facts on the person's own member page. If the ref came from an older search, search memory again for its current ref; a fact on another page can be forgotten only by that page's member, or on the brain host with gbrain forget <fact-id>.`;
   return `Check ${provider}'s logs, URL and tool names (${docs}).`;
@@ -132,7 +132,7 @@ export function problemOf(
         detail: `Memory provider ${provider} refused ${asked}${reason}${operation === "search" ? "" : `, so ${effect}`}.`,
         fix:
           attested && code === "actor_not_attested"
-            ? `On ${provider}'s host, let QM's client attest ${attested} with --attest-ops (${docs}).`
+            ? `On ${provider}'s host, let core's client attest ${attested} with --attest-ops (${docs}).`
             : deniedFix(provider, code),
       };
     case "timed_out":
@@ -146,7 +146,7 @@ export function problemOf(
       return {
         code: "memory_provider_unknown",
         provider,
-        detail: `Memory provider ${provider} didn't confirm ${forget ? `that it forgot ${refs}` : "the write"}${reason}, so whether it ${forget ? "did" : "stored the facts"} is unknown; QM did not retry.`,
+        detail: `Memory provider ${provider} didn't confirm ${forget ? `that it forgot ${refs}` : "the write"}${reason}, so whether it ${forget ? "did" : "stored the facts"} is unknown; core did not retry.`,
         fix: `Check ${provider}'s logs before ${forget ? `deleting ${it}` : "sending the facts"} again (${docs}).`,
       };
     case "failed":
@@ -163,7 +163,7 @@ export function problemOf(
       return {
         code: "memory_provider_disabled",
         provider,
-        detail: `Memory provider ${provider} is registered for this scope but not serving it${reason}, so QM didn't call it.`,
+        detail: `Memory provider ${provider} is registered for this scope but not serving it${reason}, so core didn't call it.`,
         fix: `Look up ${code ?? "the code"} in docs/memory-providers.md#memory-registry; GET /v1/admin/memory-registry shows the entry.`,
       };
     default:
@@ -260,8 +260,8 @@ export function forgetKnown(outcomes: readonly Pick<MemoryProviderOutcome, "outc
 const NOTEBOOK_FORGET_FAILED: MemoryProviderProblem = {
   code: "memory_provider_failed",
   provider: "default",
-  detail: "QM's notebook failed to forget this delete's notebook ids, so they're still there.",
-  fix: "Send the delete again with only those ids; QM's log has the notebook's error.",
+  detail: "The notebook failed to forget this delete's notebook ids, so they're still there.",
+  fix: "Send the delete again with only those ids; core's log has the notebook's error.",
 };
 
 export async function forgetFacts(

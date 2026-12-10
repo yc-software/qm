@@ -77,7 +77,7 @@ test("a request carries the spoken exchange and only new words", () => {
   bridge.receive(said("Who should it go to?", 1000), 1);
   bridge.receive(heard("To the team", 3000, 3600), 3);
   assert.deepEqual(bridge.receive(delegated("d1", 3600), 4), [
-    submit(request("To the team", "- Me: Draft an email\n- QM voice: Who should it go to?"), "d1"),
+    submit(request("To the team", "- Me: Draft an email\n- You, by voice: Who should it go to?"), "d1"),
   ]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
@@ -91,7 +91,7 @@ test("the unprompted greeting stays out of the exchange", () => {
   bridge.receive(said("Who should it go to?", 3000), 3);
   bridge.receive(heard("To the team", 5000, 5600), 5);
   assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [
-    submit(request("To the team", "- Me: Draft an email\n- QM voice: Who should it go to?"), "d1"),
+    submit(request("To the team", "- Me: Draft an email\n- You, by voice: Who should it go to?"), "d1"),
   ]);
 });
 

@@ -77,13 +77,13 @@ test("an armed computer names the skill on clone and holds a push until its comm
 
   const refused = await c.sh("cd work && git push -q origin main");
   assert.notEqual(refused.code, 0);
-  assert.ok(refused.stderr.includes(`commit ${c.localHead} has no review recorded by QM`));
+  assert.ok(refused.stderr.includes(`commit ${c.localHead} has no review recorded by core`));
   assert.deepEqual(c.qm.asked, [`tok ${c.localHead}`]);
   assert.notEqual(await c.remoteHead(), c.localHead);
 
   assert.ok(
     (await c.sh("cd work && AGENT_API_URL= git push -q origin main")).stderr.includes(
-      "no QM address or review token on this computer",
+      "no core address or review token on this computer",
     ),
   );
   c.qm.rejected.add(c.localHead);
@@ -99,7 +99,7 @@ test("an armed computer names the skill on clone and holds a push until its comm
   const away = await c.sh(
     `cd work && echo four >d && git add d && git commit -qm four && AGENT_API_URL=http://127.0.0.1:9 git push -q origin main`,
   );
-  assert.ok(away.code !== 0 && away.stderr.includes("could not ask QM whether commit"));
+  assert.ok(away.code !== 0 && away.stderr.includes("could not ask core whether commit"));
 });
 
 test("a repository's own hooks still run on an armed computer", async () => {

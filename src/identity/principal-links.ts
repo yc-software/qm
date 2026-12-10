@@ -141,7 +141,10 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
         const aliasKey = foldPrincipalId(principalId);
         const canonicalKey = foldPrincipalId(canonicalId);
         if (isSystemActor(aliasKey) || isSystemActor(canonicalKey))
-          throw new PrincipalLinkError(400, "a system actor is QM itself, not a person, so it cannot be linked to one");
+          throw new PrincipalLinkError(
+            400,
+            "a system actor is the assistant itself, not a person, so it cannot be linked to one",
+          );
         const evidence = typeof input.evidence === "string" ? input.evidence.trim() : "";
         if (!evidence || evidence.length > MAX_EVIDENCE_LENGTH)
           throw new PrincipalLinkError(400, `evidence must say how the two identities were verified as one person`);

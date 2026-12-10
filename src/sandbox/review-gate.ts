@@ -42,7 +42,7 @@ const INSTALL = [
   `chmod 555 "$d/gate.$$" && mv -f "$d/gate.$$" "$d/gate" || exit 1`,
   `for h in ${HOOKS.join(" ")}; do [ "$(readlink "$d/hooks/$h" 2>/dev/null)" = ../gate ] || ln -sf ../gate "$d/hooks/$h" || exit 1; done`,
   `[ -x "$d/hooks/pre-push" ] && [ "$(git config --type=path --get core.hooksPath)" = "$d/hooks" ] || { echo "git will not run the review gate on this computer: $(git --version 2>&1) reads hooks path '$(git config --type=path --get core.hooksPath 2>&1)'. It needs git 2.31 or newer and an executable $d" >&2; exit 1; }`,
-  `command -v curl >/dev/null || { echo "the review gate cannot ask QM about reviews on this computer: it needs curl" >&2; exit 1; }`,
+  `command -v curl >/dev/null || { echo "the review gate cannot ask core about reviews on this computer: it needs curl" >&2; exit 1; }`,
 ].join("\n");
 
 export const REVIEW_GATE_ENV = {

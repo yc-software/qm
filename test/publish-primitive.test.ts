@@ -727,7 +727,7 @@ test("publish reviews mixed-density app assets together before clearing the exac
   const tc = ctx(deploy, { files, autoPilot: { store, ask } });
   const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
 
-  await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by QM"));
+  await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by core"));
   assert.equal(captured(), undefined);
   const outcome = await tc.autoPilot!.review({ publishDir: "." });
   assert.equal(outcome.record.verdict, "accept");
@@ -736,5 +736,5 @@ test("publish reviews mixed-density app assets together before clearing the exac
   assert.equal((await publish()).version, 1);
   assert.deepEqual(captured()?.files, files);
   files[2]!.data = bytes("Changed since review");
-  await assert.rejects(publish(), /has no review recorded by QM/);
+  await assert.rejects(publish(), /has no review recorded by core/);
 });

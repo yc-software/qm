@@ -3,7 +3,7 @@ export const VOICE_PROMPTS = {
   remark:
     "Said while you worked (speech transcript; the voice did not hand this off, so it may be only a remark). If it corrects or adds to the current task, apply it. Otherwise ignore it completely: no tools and no reply about it, and keep your final answer about the task. It was: ",
   exchange: "\n\nWhat we said since my last request, oldest first:\n",
-  exchangeLine: { user: "- Me: {text}", voice: "- QM voice: {text}" },
+  exchangeLine: { user: "- Me: {text}", voice: "- You, by voice: {text}" },
   spokenNote:
     "\n\nYour final answer will be read aloud: give the outcome first in one to three sentences, with no code, links, tables, or long lists.",
   greeting: "Greet the user briefly and ask what they want to work on.",

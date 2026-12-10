@@ -53,8 +53,8 @@ the conversation's persona and deleted at the same points.
 The card's title is **Still working:**
 followed by the current step's tool `purpose`; while subagents do the work, a subagent's latest
 step is used instead. Background jobs and watches show their own purpose. The card's details
-line is an "Open in QM" link to the exact web conversation with normal authorization,
-followed by the elapsed time after the first minute ("Open in QM · 2m"); without a
+line is an "Open conversation" link to the exact web conversation with normal authorization,
+followed by the elapsed time after the first minute ("Open conversation · 2m"); without a
 configured web URL, it is the state in plain text (for example "Working on it · 2m").
 Quiet ambient turns, unthreaded DMs and work that ends within fifteen seconds of QM's last
 message do not create cards. Cards are visible to everyone in their thread; cards standing alone, and
@@ -277,7 +277,7 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
   there's nothing to link (boundary refusals, no portal configured).
 - `CHAT_WEB_LINKS=false` keeps links to QM's web app out of Slack messages: the `Full error:`
   link above, the DM topic and channel header "More settings", the channel welcome link, reply
-  footers and the status card's "Open in QM". Each message keeps its text. Links stay where the
+  footers and the status card's "Open conversation". Each message keeps its text. Links stay where the
   next step only happens on the web, such as approving a command too long for Slack, and links
   the agent writes itself, such as published apps, are unaffected. Links are on by default.
 - Channel audience is enumerated per-member: `computeChannelAudience` (lib.ts) resolves

@@ -857,7 +857,11 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   assert.equal((await merge(pr())).merged, true);
   assert.equal((await merge(pr({ base: { sha: "d".repeat(40) } }))).merged, true);
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
-    [pr({ base: { sha: "d".repeat(40) } }), /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
+    [
+      pr({ base: { sha: "d".repeat(40) } }),
+      /diverges from e{40}, but core reviewed the diff from c{40}/,
+      "e".repeat(40),
+    ],
     [404, /could not read pull request 7: GitHub answered HTTP 404: .*Not Found/],
   ];
   for (const [pull, why, mergeBase] of holds) {

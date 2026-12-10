@@ -1188,7 +1188,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
       if (reviewed && !reviewed.reviewed)
         throw new Error(
-          `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
+          `auto-pilot: this app content (${reviewed.id}) has no review recorded by core. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
         );
       const authEnv = effectiveEntrypoint
         ? Object.assign(

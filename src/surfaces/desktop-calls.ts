@@ -11,7 +11,7 @@ const LIST_WAIT_MS = 2_000;
 const UNNAMED_MAC = "Unnamed Mac";
 
 export const NO_DESKTOP_TEXT =
-  "No QM desktop app answered, so nothing ran on the person's Mac. Ask them to open the QM desktop app on their Mac, then try again.";
+  "No desktop app answered, so nothing ran on the person's Mac. Ask them to open the desktop app on their Mac, then try again.";
 
 export const DESKTOP_PERSON_ONLY_TEXT =
   "The desktop tool runs only in a turn started by a message the person addressed to you themselves, or by work that message started. This turn was started some other way, so nothing ran on their Mac. If they want it done, ask them to send the request as a new message.";
@@ -19,7 +19,7 @@ export const DESKTOP_UNAVAILABLE_TEXT =
   "This server can't relay desktop calls for this turn, so nothing ran on the person's Mac.";
 
 export const DESKTOP_CODE_REQUIRED_TEXT =
-  "Pass code to run on the person's Mac, or set list to true to see which Macs have the QM desktop app open.";
+  "Pass code to run on the person's Mac, or set list to true to see which Macs have the desktop app open.";
 
 type DesktopMachine = { id: string; name: string };
 

@@ -9,7 +9,7 @@ export const FEATURES = {
   meeting_recorder: {
     label: "Meeting recorder",
     personalOnly: true,
-    hint: "Lets the selected people's QM desktop app record their meetings into a private conversation, where QM briefs them, checks claims and writes the meeting up. Their Mac transcribes the microphone and computer audio itself and sends only text, unless they choose OpenAI transcription in the app, which sends the audio to OpenAI, needs the instance's OpenAI key, and keeps none of it. The desktop app ignores meetings while this is off.",
+    hint: "Lets the selected people's desktop app record their meetings into a private conversation, where the agent briefs them, checks claims and writes the meeting up. Their Mac transcribes the microphone and computer audio itself and sends only text, unless they choose OpenAI transcription in the app, which sends the audio to OpenAI, needs the instance's OpenAI key, and keeps none of it. The desktop app ignores meetings while this is off.",
   },
   external_app_sharing: { label: "External app sharing (public links, outside emails)" },
   loop_triage: { label: "Loop triage (prioritize and consolidate)", personalOnly: true },
@@ -30,9 +30,9 @@ export const FEATURES = {
     hint: "Offers the selected people desktop app notifications in web conversations they aren't viewing: mentions, approvals, and replies after long work. iPhone app notifications don't need this flag. Turning it off stops their desktop notifications at the next one; the prompt and setting disappear on their next page load.",
   },
   web_voice: {
-    label: "Dictation and Talk to QM on web and desktop (experimental)",
+    label: "Dictation and voice chat on web and desktop (experimental)",
     personalOnly: true,
-    hint: "Shows the selected people dictation and Talk to QM in the web UI and the desktop app. Their microphone audio goes to OpenAI with the instance's OpenAI key, and neither appears without that key. The iPhone app offers both without this flag. Turning it off hides them on their next page load. Temporary, for rollout: by 2027-01-15 the flag is deleted and both appear for everyone on an instance with an OpenAI key.",
+    hint: "Shows the selected people dictation and voice chat in the web UI and the desktop app. Their microphone audio goes to OpenAI with the instance's OpenAI key, and neither appears without that key. The iPhone app offers both without this flag. Turning it off hides them on their next page load. Temporary, for rollout: by 2027-01-15 the flag is deleted and both appear for everyone on an instance with an OpenAI key.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; orgOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

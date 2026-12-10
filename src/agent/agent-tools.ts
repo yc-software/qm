@@ -226,7 +226,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
           {
             ...resourceTool("auto_pilot", { review: autoPilot.review, waive: autoPilot.waive }),
             needsApproval: (params: unknown) => isObj(params) && params.action === "waive",
-            approvalReason: "only the person can waive a finding of QM's review",
+            approvalReason: "only the person can waive a review finding",
           },
         ]
       : []),

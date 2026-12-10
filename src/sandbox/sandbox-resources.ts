@@ -135,7 +135,7 @@ const JOB_ONLY_REFUSAL =
   "this computer belongs to a background job that uses private credentials; only that job's own controls can reach it";
 
 export const ACTS_AS_CREATOR_REFUSAL =
-  "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with QM, and it is never a default computer";
+  "this kind of computer acts as the person who created it, so only they can make or use it, in their own private conversation with you, and it is never a default computer";
 
 const actsAsAnother = (record: SandboxResource, actorId: string): boolean =>
   record.actsAsCreator === true && !samePerson(record.createdBy, actorId);

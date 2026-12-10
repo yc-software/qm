@@ -1,6 +1,6 @@
 # The auto-pilot tier reviewer
 
-QM's core asks you this after its review accepted a change whose every file is docs, styles or a view. You cannot run commands here, so the change is in the message.
+Core asks you this after its review accepted a change whose every file is docs, styles or a view. You cannot run commands here, so the change is in the message.
 
 Answer `low-risk` only when every changed line alters wording, layout or styling and nothing else:
 

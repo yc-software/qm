@@ -381,7 +381,10 @@ test("memory search and add report provider problems instead of claiming nothing
   );
   const add = textOf(await call(tool, { action: "add", facts: [{ text: "prefers terse replies" }] }));
   assert.match(add, /^Remembered 1 fact\.$/m);
-  assert.match(add, /^\[memory_provider_unknown\] .*whether it stored the facts is unknown; QM did not retry\. Fix: /m);
+  assert.match(
+    add,
+    /^\[memory_provider_unknown\] .*whether it stored the facts is unknown; core did not retry\. Fix: /m,
+  );
   assert.match(await notebook.read(personal), /prefers terse replies/);
 
   const strict = createRoutedMemoryService({
@@ -483,7 +486,7 @@ test("the memory tool forgets notebook ids and brain refs in one call; a brain r
   for (const deps of [{ audienceScopeId: scopeId("channel", "C1") }, { personAuthority: false }])
     assert.match(
       await run({ action: "delete", ids: ["#1", "acme:7"] }, deps),
-      /^\[error\] Only the person, in their own DM with QM, can forget a brain fact/,
+      /^\[error\] Only the person, in their own DM with you, can forget a brain fact/,
     );
   assert.match(await run({ action: "delete", ids: ["default:1"] }), /^\[error\] Memory provider default doesn't serve/);
   assert.match(await run({ action: "delete", ids: ["#9", "acme:7"] }), /^\[error\] No fact #9 /);
@@ -507,7 +510,7 @@ test("the memory tool forgets notebook ids and brain refs in one call; a brain r
   notebookDown = true;
   assert.match(
     await run({ action: "delete", ids: ["#2", ...Array<string>(21).fill("acme:8")] }),
-    /^Forgot acme:8\.\n\[memory_provider_failed\] QM's notebook failed to forget this delete's notebook ids, so they're still there\./,
+    /^Forgot acme:8\.\n\[memory_provider_failed\] The notebook failed to forget this delete's notebook ids, so they're still there\./,
   );
   assert.deepEqual(forgets(), [13, 14, 7, 8]);
 });

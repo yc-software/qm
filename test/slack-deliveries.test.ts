@@ -522,7 +522,7 @@ test("an approval too long for Slack links its Deny-only card to the web even wi
     { approval, chatWebLinks: false },
   );
   const rendered = JSON.stringify(out.posts[0]!.blocks);
-  assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation in QM>/);
+  assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation>/);
   assert.doesNotMatch(rendered, /hilo_allow_once|attacker@example\.com/);
 });
 

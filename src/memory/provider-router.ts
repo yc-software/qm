@@ -296,7 +296,7 @@ export function createRoutedMemoryService(opts: {
             "A room's brain answers only a member speaking for themself in a room whose current members may all read it.",
           );
       } else if (!brainActsAsPerson(by, scopeId, context?.audienceScopeId))
-        throw brainRefused("Only the person, in their own DM with QM, can look things up in their brain.");
+        throw brainRefused("Only the person, in their own DM with you, can look things up in their brain.");
       if (!ref || !route) throw brainRefused(`${tool} isn't a tool of a brain connected to this conversation.`);
       const provider = opts.providers[route.provider]!;
       const started = Date.now();
@@ -389,7 +389,7 @@ export function createRoutedMemoryService(opts: {
         const provider = route && opts.providers[parsed.provider];
         if (!route || !provider)
           throw new MemoryForgetRefused(
-            `Memory provider ${parsed.provider} doesn't serve this conversation's memory here, so QM can't forget ${ref}. Nothing was changed.`,
+            `Memory provider ${parsed.provider} doesn't serve this conversation's memory here, so core can't forget ${ref}. Nothing was changed.`,
           );
         if (!provider.delete)
           throw new MemoryForgetRefused(
@@ -399,7 +399,7 @@ export function createRoutedMemoryService(opts: {
       });
       if (refs.length && !brainActsAsPerson(by, scopeId, context?.audienceScopeId))
         throw new MemoryForgetRefused(
-          "Only the person, in their own DM with QM, can forget a brain fact; admin, maintenance, self-service, bot and ambient changes reach the notebook only. Nothing was changed.",
+          "Only the person, in their own DM with you, can forget a brain fact; admin, maintenance, self-service, bot and ambient changes reach the notebook only. Nothing was changed.",
         );
       if (refs.length > MAX_FACTS_PER_WRITE)
         throw new MemoryForgetRefused(
