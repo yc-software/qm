@@ -285,6 +285,7 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "appSource",
   "rosterSnapshot",
   "screenedLabels",
+  "environmentLabels",
   "memoryRecall",
   "memoryRecallOutcomes",
   ROOM_SOURCES_FIELD,
@@ -292,6 +293,8 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
 const MODEL_ONLY_FIELDS: Partial<Record<Item["kind"], ReadonlySet<string>>> = {
   UserMessage: MESSAGE_MODEL_CONTEXT,
   SteeringMessage: MESSAGE_MODEL_CONTEXT,
+  AgentMessage: new Set(["screenedLabels"]),
+  ContextCompaction: new Set(["environmentLabels", "lastUserAt"]),
   ToolResult: new Set([ROOM_SOURCES_FIELD]),
   Reasoning: new Set(["thinkingSignature"]),
 };
@@ -403,9 +406,16 @@ export interface ScreenedLabels {
   credentials?: Array<{ id: string; label: string }>;
 }
 
+export interface EnvironmentLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; ownerId: string; label: string }>;
+}
+
 export interface SessionScreeningState {
   speakers: Array<{ id: string; name: string }>;
+  credentials: Array<{ id: string; ownerId: string; label: string }>;
   screened?: ScreenedLabels;
+  lastUserAt?: number;
 }
 
 interface SessionFacts {
