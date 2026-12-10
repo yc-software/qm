@@ -446,6 +446,20 @@ test("an upward wheel that cannot move a short transcript keeps following its gr
   }
 });
 
+test("a fresh jump and growth observed while following reach the bottom before the next paint", () => {
+  const f = fixture();
+  try {
+    f.scroll(100);
+    f.viewport.follow(true);
+    assert.equal(f.s.scrollTop, 800);
+    f.grow();
+    f.resize(30, 50);
+    assert.equal(f.s.scrollTop, 900);
+  } finally {
+    f.close();
+  }
+});
+
 test("an upward wheel cancels a queued follow before its scroll event arrives", () => {
   const f = fixture();
   try {
@@ -557,6 +571,8 @@ test("replacing a scroller does not arm follow without an explicit fresh-session
   try {
     f.viewport.dispose();
     f.viewport.sync(f.s);
+    f.scroll(100);
+    f.writes.length = 0;
     f.viewport.follow();
     f.flush();
     assert.equal(f.writes.length, 0);
