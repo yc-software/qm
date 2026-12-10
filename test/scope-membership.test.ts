@@ -40,12 +40,13 @@ const directory = {
   },
   async conversationMembers(kind: "channel" | "group", id: string) {
     const room = kind === "group" ? groups[id] : channels[id];
-    if (!room?.known) return undefined;
-    return room.members.map((principalId) => ({
-      principalId,
-      displayName: principalId,
-      type: principalId.startsWith("ext") ? ("guest" as const) : ("internal" as const),
-    }));
+    return room?.known
+      ? room.members.map((principalId) => ({
+          principalId,
+          displayName: principalId,
+          type: principalId.startsWith("ext") ? ("guest" as const) : ("internal" as const),
+        }))
+      : undefined;
   },
   async rosterPrincipalIds(kind: "channel" | "group", id: string) {
     return (kind === "channel" ? channels[id] : groups[id])?.members ?? [];

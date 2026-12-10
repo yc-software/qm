@@ -1,6 +1,6 @@
 import type { Principal, ScopeId } from "../types.ts";
 import { atLeast, type PersonaRole } from "../personas/persona-schema.ts";
-import { actingScope, actsAsScope, isSharedScope, parseScopeId, scopeId } from "../types.ts";
+import { actingScope, actsAsScope, parseScopeId, scopeId } from "../types.ts";
 import { canonicalPerson, rosterIds, samePerson } from "../directory/person.ts";
 import type {
   ChannelMembershipFacts,
@@ -220,9 +220,9 @@ export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) =
 
 export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
   return async function isCurrentSharedScopeMember(principalId, scope) {
-    if (!principalId || !isSharedScope(scope)) return false;
+    if (!principalId) return false;
     const { kind, ref } = parseScopeId(scope);
-    return currentSharedScopeMember(deps, kind as "channel" | "group", ref, principalId);
+    return (kind === "channel" || kind === "group") && currentSharedScopeMember(deps, kind, ref, principalId);
   };
 }
 

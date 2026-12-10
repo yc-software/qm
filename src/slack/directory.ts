@@ -641,7 +641,7 @@ export function createDirectory(deps: {
   });
 
   const roomGateCache = new Map<string, { memberIds: string[] | null; at: number }>();
-  const roomGateInFlight = new Map<string, { promise: Promise<string[] | null>; external: boolean }>();
+  const roomGateInFlight = new Map<string, Promise<string[] | null>>();
 
   function persistNegativeMpimRoster(
     channel: string,
@@ -659,59 +659,44 @@ export function createDirectory(deps: {
     channel: string,
     opts: RoomGateOptions = {},
   ): Promise<string[] | null> {
-    const external = isExternallyShared(opts.info);
     const cached = roomGateCache.get(channel);
-    if (external) {
-      if (cached && cached.memberIds === null && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return null;
-      roomGateCache.delete(channel);
-      const inflight = roomGateInFlight.get(channel);
-      if (inflight?.external) return inflight.promise;
-      roomGateInFlight.delete(channel);
-    } else {
-      if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.memberIds;
-      const inflight = roomGateInFlight.get(channel);
-      if (inflight) return inflight.promise;
-    }
+    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.memberIds;
+    const inflight = roomGateInFlight.get(channel);
+    if (inflight) return inflight;
     const observedAt = Date.now();
     let resolvedInfo = opts.info;
-    const entry: { promise: Promise<string[] | null>; external: boolean } = {
-      external,
-      promise: (external
-        ? Promise.resolve(null)
-        : internalRoomMembersUncached(
-            async (c, ch) => (resolvedInfo = await getChannelInfo(c, ch)),
-            async (c, ch, info, authz) => {
-              resolvedInfo = info;
-              const classified = await allClassifiedRosters(c, [{ id: ch, info }], {
-                plural: "rooms",
-                authz,
-                item: "room",
-                requireComplete: true,
-                stopOnExternal: true,
-              });
-              const roster = classified.get(ch);
-              if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
-              return roster.memberIds;
-            },
-            client,
-            channel,
-            opts,
-          )
-      )
-        .then(async (memberIds) => {
-          const persisted = memberIds !== null || (await persistNegativeMpimRoster(channel, resolvedInfo, observedAt));
-          if (roomGateInFlight.get(channel) === entry) {
-            if (persisted) roomGateCache.set(channel, { memberIds, at: Date.now() });
-            else roomGateCache.delete(channel);
-          }
-          return memberIds;
-        })
-        .finally(() => {
-          if (roomGateInFlight.get(channel) === entry) roomGateInFlight.delete(channel);
-        }),
-    };
-    roomGateInFlight.set(channel, entry);
-    return entry.promise;
+    const promise = internalRoomMembersUncached(
+      async (c, ch) => (resolvedInfo = await getChannelInfo(c, ch)),
+      async (c, ch, info, authz) => {
+        resolvedInfo = info;
+        const classified = await allClassifiedRosters(c, [{ id: ch, info }], {
+          plural: "rooms",
+          authz,
+          item: "room",
+          requireComplete: true,
+          stopOnExternal: true,
+        });
+        const roster = classified.get(ch);
+        if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
+        return roster.memberIds;
+      },
+      client,
+      channel,
+      opts,
+    )
+      .then(async (memberIds) => {
+        const persisted = memberIds !== null || (await persistNegativeMpimRoster(channel, resolvedInfo, observedAt));
+        if (roomGateInFlight.get(channel) === promise) {
+          if (persisted) roomGateCache.set(channel, { memberIds, at: Date.now() });
+          else roomGateCache.delete(channel);
+        }
+        return memberIds;
+      })
+      .finally(() => {
+        if (roomGateInFlight.get(channel) === promise) roomGateInFlight.delete(channel);
+      });
+    roomGateInFlight.set(channel, promise);
+    return promise;
   }
 
   async function checkAllInternalRoom(client: any, channel: string, opts: RoomGateOptions = {}): Promise<boolean> {
@@ -803,16 +788,18 @@ export function createDirectory(deps: {
         actor,
         actorSlackId,
         info,
-        classify: (id) => classifyRosterMember(client, id),
+        classify: async (id) => {
+          const member = await classifyRosterMember(client, id);
+          if (!member.ok) fetchFailed = true;
+          return member;
+        },
       });
     } catch {
       fetchFailed = true;
       membership = { audience: [actor, externalMarker()] };
     }
-    if (!membership.publishMembers) {
-      roomGateCache.delete(channel);
-      roomGateInFlight.delete(channel);
-    }
+    roomGateCache.delete(channel);
+    roomGateInFlight.delete(channel);
     if (CORE_SINGLETON && !deps.externalAccess) {
       if (actor.isBot) {
         if (info?.is_mpim && !membership.publishMembers && !fetchFailed) {

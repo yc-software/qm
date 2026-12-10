@@ -377,30 +377,28 @@ test("listScopePinsBatch holds constant Postgres query count across 1 vs 3 disti
 
 test("managed-group scope pins verify room system actors via resolveScopeActor", async () => {
   const { built } = setup();
-  const chatRef = "web:alice:00000000-0000-4000-8000-000000000099";
-  const chatScope = sharedChatScope(chatRef);
-  const chat = await built.sessions.getOrCreateByThread(chatRef, "group", chatScope, undefined, "web");
-  for (const id of [ALICE, BOB]) await built.sessions.addParticipant(chat.id, id);
-  const pinned = await built.sessions.getOrCreateByThread("shared:pin-check", "group", chatScope, undefined, "slack");
+  const ref = "web:alice:00000000-0000-4000-8000-000000000099";
+  const scope = sharedChatScope(ref);
+  const chat = await built.sessions.getOrCreateByThread(ref, "group", scope, undefined, "web");
+  const pinned = await built.sessions.getOrCreateByThread("shared:pin-check", "group", scope, undefined, "slack");
   await built.sessions.updateTitle(pinned.id, "Pinned shared");
-  for (const id of [ALICE, BOB, `system:${chatScope}`]) await built.sessions.addParticipant(pinned.id, id);
-  assert.equal((await built.app.pinScopeSession(testTenant, chatScope, pinned.id, { actorId: ALICE })).status, "ok");
-  const sysViewer = {
-    actorId: `system:${chatScope}`,
-    scopeId: chatScope,
-    audienceScopeId: chatScope,
+  for (const id of [ALICE, BOB]) await built.sessions.addParticipant(chat.id, id);
+  for (const id of [ALICE, BOB, `system:${scope}`]) await built.sessions.addParticipant(pinned.id, id);
+  assert.equal((await built.app.pinScopeSession(testTenant, scope, pinned.id, { actorId: ALICE })).status, "ok");
+  const v = {
+    actorId: `system:${scope}`,
+    scopeId: scope,
+    audienceScopeId: scope,
     internalAudience: true,
-    members: [
-      { id: ALICE, type: "internal" as const },
-      { id: BOB, type: "internal" as const },
-    ],
-    scopeVersion: (await built.managedGroups.version(chatRef))!,
+    members: [ALICE, BOB].map((id) => ({ id, type: "internal" as const })),
+    scopeVersion: (await built.managedGroups.version(ref))!,
     exp: Date.now() + 60_000,
-  };
+  } as CapabilityClaims;
+  const list = () => built.app.listScopePins(testTenant, scope, v);
   assert.deepEqual(
-    (await built.app.listScopePins(testTenant, chatScope, sysViewer))?.sessions.map((s) => s.id),
+    (await list())?.sessions.map((s) => s.id),
     [pinned.id],
   );
   await built.identity.deactivate(BOB);
-  assert.equal(await built.app.listScopePins(testTenant, chatScope, sysViewer), null);
+  assert.equal(await list(), null);
 });

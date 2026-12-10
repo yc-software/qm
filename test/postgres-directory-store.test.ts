@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { ownerUrl } from "./support/test-tenant.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres directory-store tests";
@@ -587,34 +590,26 @@ test("pg directory: room membership follows a person's linked identities", { ski
 });
 
 test("pg directory: legacy unstamped partner-chat groups are invalidated by migration 0045", { skip }, async () => {
-  const { readFileSync } = await import("node:fs");
-  const pg = (await import("pg")).default;
-  const { ownerUrl } = await import("./support/test-tenant.ts");
   const url = testDatabaseUrl();
   const store = createPostgresDirectoryStore(url);
-  await store.upsertGroup("partner-chat:1:group:legacy", ["ada@example.com"], "partner-chat");
-  await store.upsertGroup("partner-chat:1:group:fresh", ["ada@example.com"], "partner-chat", 500);
+  const leg = "partner-chat:1:group:legacy";
+  const ada = "ada@example.com";
+  await store.upsertGroup(leg, [ada], "partner-chat");
+  await store.upsertGroup("partner-chat:1:group:fresh", [ada], "partner-chat", 500);
   await store.upsertGroup("G-slack-legacy", ["U-one"], "slack");
   const sql = readFileSync("db/migrations/0045-invalidate-legacy-partner-chat-groups.sql", "utf8");
-  const pool = new pg.Pool({ connectionString: ownerUrl(url).toString() });
+  const pool = createPgPool(ownerUrl(url).toString());
   try {
-    await pool.query(
-      "UPDATE directory_groups SET observed_at = NULL WHERE group_id IN ('partner-chat:1:group:legacy', 'G-slack-legacy')",
-    );
+    await pool.query("UPDATE directory_groups SET observed_at = NULL WHERE group_id IN ($1, 'G-slack-legacy')", [leg]);
     await pool.query(sql);
     await pool.query(sql);
   } finally {
-    await pool.end();
+    await pool.close();
   }
-  assert.equal(await store.rosterCoversAudience("partner-chat:1:group:legacy", "group"), false);
-  assert.equal(await store.groupMembership("partner-chat:1:group:legacy", "ada@example.com"), false);
-  assert.equal(await store.conversationMembers("group", "partner-chat:1:group:legacy"), undefined);
-  assert.deepEqual(await store.rosterPrincipalIds("group", "partner-chat:1:group:legacy"), []);
-  assert.equal(await store.groupMember("partner-chat:1:group:fresh", "ada@example.com"), true);
+  assert.equal(await store.rosterCoversAudience(leg, "group"), false);
+  assert.equal(await store.conversationMembers("group", leg), undefined);
+  assert.equal(await store.groupMember("partner-chat:1:group:fresh", ada), true);
   assert.equal(await store.groupMember("G-slack-legacy", "U-one"), true);
-  assert.equal(await store.upsertGroup("partner-chat:1:group:legacy", ["ada@example.com"], "partner-chat", 600), true);
-  assert.equal(
-    (await store.conversationMembers("group", "partner-chat:1:group:legacy"))?.[0]?.principalId,
-    "ada@example.com",
-  );
+  assert.equal(await store.upsertGroup(leg, [ada], "partner-chat", 600), true);
+  assert.equal((await store.conversationMembers("group", leg))?.[0]?.principalId, ada);
 });

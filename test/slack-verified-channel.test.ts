@@ -9,6 +9,7 @@ import { createDeduper, dedupedRun } from "../src/slack/message-gating.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDirectory } from "../src/slack/directory.ts";
+import { createMirror } from "../src/slack/mirror.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
@@ -32,49 +33,50 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
       } else if (method === "users.list") yield { members: [] };
       else yield { channels: [] };
     },
+    conversations: { info: async ({ channel }: { channel: string }) => ({ channel: { id: channel, is_mpim: true } }) },
     users: {
       info: async ({ user }: { user: string }) => {
-        if (state.failUser) throw Error("unavailable");
+        if (state.failUser || user === "U_TRANSIENT") throw Error("unavailable");
         return { user: { id: user, team_id: "T_TEST", ...(user === "U_GUEST" ? { is_ultra_restricted: true } : {}) } };
       },
     },
   };
-  const directory = createDirectory({
-    core: {
-      holdDirectorySync: async () => null,
-      pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
-        state.writes++;
-        if (options.throwWrite) throw new Error("directory transport unavailable");
-        if (options.failWrite) return false;
-        return store.replaceChannels(
-          body.channels!,
-          body.channelMembers,
-          body.channelsSyncedAt,
-          body.channelRosterIds,
-          body.channelRevocations,
-          body.partialChannels,
-        );
-      },
-      registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
-        if (state.failGroupPersist) throw new Error("core unreachable");
-        state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
-        return store.upsertGroup(groupId, principalIds, "slack", at);
-      },
-    } as unknown as SlackCoreClient,
-    coreSingleton: !options.secondary,
-    ids: {
-      ownTeamId: "T_TEST",
-      botUserId: "U_BOT",
-      ownBotId: "B_BOT",
-      botHandle: "bot",
-      ownWorkspaceUrl: "",
-      identityMode: "slack-id",
+  const core = {
+    holdDirectorySync: async () => null,
+    ingestSurfaceEvents: async () => {},
+    pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
+      state.writes++;
+      if (options.throwWrite) throw new Error("directory transport unavailable");
+      if (options.failWrite) return false;
+      return store.replaceChannels(
+        body.channels!,
+        body.channelMembers,
+        body.channelsSyncedAt,
+        body.channelRosterIds,
+        body.channelRevocations,
+        body.partialChannels,
+      );
     },
-  });
+    registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
+      if (state.failGroupPersist) throw new Error("core unreachable");
+      state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
+      return store.upsertGroup(groupId, principalIds, "slack", at);
+    },
+  } as unknown as SlackCoreClient;
+  const ids = {
+    ownTeamId: "T_TEST",
+    botUserId: "U_BOT",
+    ownBotId: "B_BOT",
+    botHandle: "bot",
+    ownWorkspaceUrl: "",
+    identityMode: "slack-id" as const,
+  };
+  const directory = createDirectory({ core, coreSingleton: !options.secondary, ids });
+  const mirror = createMirror({ account: "a", core, ids, directory, externalParticipantsEnabled: async () => false });
   const observe = (
     info: import("../src/slack/identity.ts").ChannelMeta | undefined = { name: "room", is_private: true },
   ) => directory.channelMembership(client, "C_ONE", { externalId: "U_ONE" }, "U_ONE", info, Date.now());
-  return { store, state, observe, directory, client };
+  return { store, state, observe, directory, client, mirror };
 }
 
 test("verified channel membership persists before admission without deleting another room", async () => {
@@ -152,64 +154,54 @@ test("a rejected group observation is not published", async () => {
 });
 
 test("mirror room gate and bot-authored MPIM turns persist negative group rosters", async () => {
-  const { store, state, directory, client } = fixture();
+  const { store, state, directory, client, mirror } = fixture();
+  const mpim = { is_mpim: true };
+  const gate = (ch: string, info: any = mpim) => directory.isAllInternalRoom!(client, ch, { info });
   await store.upsertGroup("G_MPIM", ["U_ONE"], "slack", 10);
   state.memberIds = ["U_ONE", "U_GUEST"];
   state.failGroupPersist = true;
-  assert.equal(await directory.isAllInternalRoom!(client, "G_MPIM", { info: { is_mpim: true } }), false);
+  assert.equal(await gate("G_MPIM"), false);
   assert.equal(await store.rosterCoversAudience("G_MPIM", "group"), true);
   state.failGroupPersist = false;
-  assert.equal(await directory.isAllInternalRoom!(client, "G_MPIM", { info: { is_mpim: true } }), false);
-  assert.equal(await store.rosterCoversAudience("G_MPIM", "group"), false);
+  assert.equal(await gate("G_MPIM"), false);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G_MPIM"), []);
-
-  const botMpim = (at: number) =>
-    directory.channelMembership(
-      client,
-      "G_BOT",
-      { externalId: "B_OTHER", isBot: true },
-      undefined,
-      { is_mpim: true },
-      at,
-    );
+  state.memberIds = ["U_ONE"];
+  await directory.channelMembership(client, "G_MPIM", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now() + 5);
+  assert.equal(await gate("G_MPIM"), true);
+  const bot = { externalId: "B_OTHER", isBot: true };
+  const botObs = (ch: string, info: any, at: number) =>
+    directory.channelMembership(client, ch, bot, undefined, info, at);
+  state.memberIds = ["U_ONE", "U_GUEST"];
   await store.upsertGroup("G_BOT", ["U_ONE"], "slack", 10);
-  assert.equal((await botMpim(Date.now())).publishMembers, undefined);
+  assert.equal((await botObs("G_BOT", mpim, Date.now())).publishMembers, undefined);
   assert.equal(await store.rosterCoversAudience("G_BOT", "group"), false);
   state.memberIds = ["U_ONE"];
   await store.upsertGroup("G_BOT", ["U_ONE"], "slack", Date.now() + 10);
-  assert.ok((await botMpim(Date.now() + 20)).publishMembers);
+  assert.ok((await botObs("G_BOT", mpim, Date.now() + 20)).publishMembers);
+  state.memberIds = ["U_ONE", "U_TRANSIENT"];
+  assert.equal((await botObs("G_BOT", mpim, Date.now() + 30)).publishMembers, undefined);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G_BOT"), ["U_ONE"]);
-
+  state.memberIds = ["U_ONE"];
   let okCalls = 0;
   const counted = {
     ...client,
     async *paginate(method: string, args: { channel?: string }) {
-      if (method === "conversations.members" && args?.channel === "G_OK") okCalls++;
+      if (method === "conversations.members" && args?.channel === "G_OK") {
+        okCalls++;
+        void directory.forceDirectorySync(counted, "G_OTHER");
+      }
       yield* client.paginate(method);
     },
   };
-  await Promise.all([
-    directory.isAllInternalRoom!(counted, "G_OK", { info: { is_mpim: true } }),
-    directory.isAllInternalRoom!(counted, "G_EXT", { info: { is_mpim: true, is_ext_shared: true } }),
-  ]);
-  await directory.isAllInternalRoom!(counted, "G_OK", { info: { is_mpim: true } });
+  const ev = (ts: string) => ({ channel: "G_OK", channel_type: "mpim" as const, ts, user: "U_ONE", text: "hi" });
+  await mirror.mirrorMessageEvent(ev("1.1"), counted);
+  await mirror.mirrorMessageEvent(ev("1.2"), counted);
   assert.equal(okCalls, 1);
-
-  const extInfo = { name: "shared-ext", is_private: true, is_ext_shared: true };
-  await store.replaceChannels(
-    [{ channelId: "C_EXT", name: "shared-ext", isPrivate: true, isExternal: true }],
-    [{ channelId: "C_EXT", principalId: "U_ONE" }],
-    10,
-  );
-  assert.equal(await directory.isAllInternalRoom!(client, "C_EXT", { info: extInfo }), false);
-  await directory.channelMembership(
-    client,
-    "C_EXT",
-    { externalId: "U_BOT", isBot: true },
-    "U_BOT",
-    extInfo,
-    Date.now() + 200,
-  );
+  const ext = { name: "ext", is_private: true, is_ext_shared: true };
+  const ch = { channelId: "C_EXT", name: "ext", isPrivate: true, isExternal: true };
+  await store.replaceChannels([ch], [{ channelId: "C_EXT", principalId: "U_ONE" }], 10);
+  assert.equal(await gate("C_EXT", ext), false);
+  await botObs("C_EXT", ext, Date.now() + 200);
   assert.equal(await store.channelMembership("C_EXT", "U_ONE"), true);
 });
 
