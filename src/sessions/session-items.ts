@@ -449,6 +449,7 @@ export function createSessionItems(deps: {
            WHERE i.tenant_id = $1 AND i.session_id = $2
              AND ${userTurn("i")}
              AND i.body ? 'screenedLabels'
+             AND i.seq >= ${retainedFrom("$1", "$2")}
            ORDER BY i.seq DESC LIMIT 1`,
           [tenant.id, sessionId],
         ),
