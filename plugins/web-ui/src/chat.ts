@@ -3390,7 +3390,11 @@ export function createChatSurface(
     stopped = false,
   ): TemplateResult {
     const active = workHoldsText(work, isStreaming);
-    const segments = workTimelineSegments(workTimeline(work, active ? "" : text), versions.inlined);
+    const parts = (of: WorkBlock): TimelineItem[][] =>
+      workTimelineSegments(workTimeline(of, active ? "" : text), versions.inlined);
+    const segments = parts(work);
+    const liveRun = active && chatState.liveWork && chatState.liveWork !== work ? parts(chatState.liveWork) : segments;
+    const isStep = (item: TimelineItem): boolean => item.kind !== "tool" || postSpeechText(item.row) === null;
     return html`${segments.map((segment, index) => {
       if (breaksWork(segment[0], versions.inlined)) return renderTimelineItem(segment[0]!, work);
       const last = index === segments.length - 1;
@@ -3403,7 +3407,8 @@ export function createChatSurface(
         return false;
       });
       const tail = active && last ? streamedAnswer(text, work) : "";
-      const liveTail = active && last && !tail.trim() ? timeline.at(-1) : undefined;
+      const liveSteps = last && liveRun !== segments ? liveRun.at(-1)!.filter(isStep) : timeline;
+      const liveTail = active && last && !tail.trim() ? liveSteps.at(-1) : undefined;
       const liveItem = liveTail?.kind === "thinking" ? timelineKey(liveTail) : undefined;
       const stopping = isStreaming && runSlot.stopGeneration === runSlot.generation;
       const ending = last && (stopped || stopping);
@@ -3413,8 +3418,8 @@ export function createChatSurface(
       let step = oneStep && preStepWork(chatState.liveWork) ? THINKING_STEP : null;
       if (oneStep && !step)
         step =
-          currentStep(timeline, work, (tool, payload) => TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL) ??
-          checkedReplyStep(segments[index - 1]?.[0]);
+          currentStep(liveSteps, work, (tool, payload) => TOOL_META[toolCategory(tool, payload)] ?? UNKNOWN_TOOL) ??
+          checkedReplyStep(liveRun.at(-2)?.[0]);
       let label = last ? workLabel(work) : "Worked";
       if (step) label = step.label;
       if (stopping && last) label = "Stopping…";

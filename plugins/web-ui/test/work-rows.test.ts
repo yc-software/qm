@@ -136,6 +136,12 @@ test("work with nothing shown in between is one block that counts each wake's ow
       (await workBlocks(wakes, { ...running, live: { startedAt }, stop })).map((block) => block.label.slice(0, 8)),
       [head],
     );
+  const up = [item("ToolCall", { ...post, seq: 41 }), item("ToolResult", { ...post, seq: 42 })];
+  const posting = { startedAt, activity: up.map((sent) => ({ item: sent })) };
+  assert.deepEqual(
+    (await workBlocks(wakes, { ...running, live: posting })).map((block) => block.label.slice(0, 11)),
+    ["Working for"],
+  );
   assert.deepEqual(
     (await workBlocks([...posted, ...wake(10, at + 2 * hour)])).map((block) => block.label),
     ["Worked for 10s"],
