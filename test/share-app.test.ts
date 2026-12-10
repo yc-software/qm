@@ -792,13 +792,14 @@ test("a signed-in person reads and changes their app's sharing as themselves, wi
   assert.equal((await asPerson(shareApp, "U2", { scope: "org", access: "view" })).status, 403);
 });
 
-test("the app share card names the app and the channel instead of their ids", async () => {
+test("the app share card names the app, the channel and the person instead of their ids", async () => {
   const channels = [{ channelId: "CPRIV1", name: "qm-team", isPrivate: true }];
   const { app } = apiHarness({
     resolve: async () => ({ kind: "none" }),
     listChannels: async () => channels,
     listChannelsFor: async () => channels,
     groupMember: async () => true,
+    getMany: async () => new Map([["U2", { principalId: "U2", displayName: "Ada Lovelace", type: "internal" }]]),
   } as Dir);
   const d = await app.deploy({ ownerScopeId: personalScope("U1"), createdBy: "U1", entrypoint: "x", files: [] });
   await app.deploy({
@@ -816,7 +817,12 @@ test("the app share card names the app and the channel instead of their ids", as
     });
   await share("ada-board", "group:CPRIV1");
   await share(d.id, "group:GUNKNOWN");
-  assert.deepEqual(cards, ['Share app "ada-board" with #qm-team', `Share app ${d.id} with group:GUNKNOWN`]);
+  await share("ada-board", personalScope("U2"));
+  assert.deepEqual(cards, [
+    'Share app "ada-board" with #qm-team',
+    `Share app ${d.id} with group:GUNKNOWN`,
+    'Share app "ada-board" with Ada Lovelace',
+  ]);
 });
 
 test("share view names channel grantees the viewer can see, and leaves other channels unnamed", async () => {

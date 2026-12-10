@@ -1202,12 +1202,16 @@ async function shareSummary(
   label: string,
 ): Promise<string> {
   const subject = `${SHARE_NOUN[req.type]} ${home.name ? JSON.stringify(home.name) : home.id}`;
+  return `${req.move ? "Move" : "Share"} ${subject} ${req.move ? "to" : "with"} ${await audienceName(app, req, toScope, label)}`;
+}
+
+async function audienceName(app: App, req: ShareArtifactRequest, toScope: ScopeId, label: string): Promise<string> {
   const { kind, ref } = parseScopeId(toScope);
-  const audience =
-    kind === "channel" || kind === "group"
-      ? ((await app.channelName(ref).catch(swallowAs(`share card channel name ${toScope}`, undefined))) ?? label)
-      : label;
-  return `${req.move ? "Move" : "Share"} ${subject} ${req.move ? "to" : "with"} ${audience}`;
+  if (kind === "channel" || kind === "group")
+    return (await app.channelName(ref).catch(swallowAs(`share card channel name ${toScope}`, undefined))) ?? label;
+  if (kind !== "personal" || req.scope === undefined) return label;
+  const member = await app.directoryMember(ref).catch(swallowAs(`share card person name ${toScope}`, null));
+  return member?.displayName.trim() || label;
 }
 
 async function resolveArtifactTarget(app: App, req: ShareArtifactRequest): Promise<ArtifactTarget> {
