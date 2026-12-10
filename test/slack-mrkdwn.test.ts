@@ -284,7 +284,8 @@ test("a label-less wire mention is disarmed to the person's name when the direct
 });
 
 test("pathological inline markdown and mention floods stay linear-time", () => {
-  const untouched = ["[".repeat(60_000), "**a ".repeat(25_000), "~~~~" + "\t\t~~x".repeat(12_000)];
+  const brackets = ["[".repeat(60_000), "\\[".repeat(60_000), "[\\]".repeat(60_000), "[a]".repeat(60_000)];
+  const untouched = [...brackets, "**a ".repeat(25_000), "~~~~" + "\t\t~~x".repeat(12_000)];
   const heading = "#\tx" + "\t".repeat(60_000) + "\tx\n";
   const started = performance.now();
   for (const text of untouched) assert.equal(toSlackMrkdwn(text), text);
