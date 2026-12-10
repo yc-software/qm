@@ -649,7 +649,7 @@ export function createTurnSandboxAccess(ctx: {
   const jobComputerPlan = async (resource: SandboxResource): Promise<SandboxAccessPlan> => {
     if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
     if (
-      (resource.ownerScopeId !== externalRoom || resource.ownerScopeId !== scopeId) &&
+      (resource.jobOnly || resource.ownerScopeId !== externalRoom || resource.ownerScopeId !== scopeId) &&
       (await confirmedExternalAudience?.()) === true
     )
       throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");

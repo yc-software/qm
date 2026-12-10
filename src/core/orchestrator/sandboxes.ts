@@ -388,12 +388,20 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     ? botMayUseComputers(deps.swarms, { actorId: actor.id, threadRef: session.threadRef, sessionId: session.id })
     : undefined;
   const assertDefaultUsable = async (sandboxId = boundSandboxId): Promise<void> => {
-    if (
-      externalRoom &&
-      (resolution.writableScopeId !== externalRoom || memoryScopeId !== externalRoom) &&
-      (await confirmedExternalAudience?.()) === true
-    ) {
-      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
+    if (externalRoom && (await confirmedExternalAudience?.()) === true) {
+      if (resolution.writableScopeId !== externalRoom || memoryScopeId !== externalRoom) {
+        throw new SandboxAccessError(
+          "shared environment computers are not available in externally shared conversations",
+        );
+      }
+      if (sandboxId && deps.sandboxResources) {
+        const resource = await deps.sandboxResources.get(sandboxId);
+        if (resource.ownerScopeId !== externalRoom || resource.jobOnly) {
+          throw new SandboxAccessError(
+            "shared environment computers are not available in externally shared conversations",
+          );
+        }
+      }
     }
     return assertBotMayUseComputer(deps.sandboxResources, resolution.writableScopeId, sandboxId, botMayUse);
   };

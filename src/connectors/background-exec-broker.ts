@@ -7,6 +7,7 @@ import { ProcessSessionGoneError, redactCommand } from "../sandbox/exec-process-
 import { CONFIG_DEFAULTS } from "../config.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withCleanup } from "../util/errors.ts";
+import { withFreshScopeAudience } from "../resolution/scope-membership.ts";
 import { SandboxAccessError } from "../sandbox/sandbox-resources.ts";
 
 export interface BackgroundExecBrokerDeps {
@@ -201,7 +202,7 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
           await register(processId);
         }
         try {
-          await deps.assertComputerUsable?.(sandboxId);
+          if (deps.assertComputerUsable) await withFreshScopeAudience(() => deps.assertComputerUsable!(sandboxId));
         } catch (error) {
           const startedProcessId = processId;
           return withCleanup(

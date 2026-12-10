@@ -1264,5 +1264,46 @@ describe("mid-turn stripping of external-room capability claims", () => {
     swarmExt = true;
     assert.deepEqual(await swarmSvc.queuedMessages(swIn), []);
     await assert.rejects(() => swarmSvc.binding(testTenant, swBase as never), NonRetryableTurnError);
+
+    const roomSb = createTurnSandboxes({
+      tenant: testTenant,
+      deps: {
+        sandbox: { profile: { backend: "sprites" } },
+        sandboxResources: {
+          get: async (id: string) =>
+            (
+              ({
+                "sb-jobonly": { id, ownerScopeId: ROOM, jobOnly: true },
+                "sb-personal": { id, ownerScopeId: personalScope("U1"), jobOnly: false },
+              }) as Record<string, { id: string; ownerScopeId: string; jobOnly: boolean }>
+            )[id] ?? { id, ownerScopeId: ROOM, jobOnly: false },
+        },
+      } as never,
+      input: { surface: "slack" } as never,
+      actor: { id: "U1", type: "internal" },
+      session: { id: "s1", threadRef: "slack:C-STRIP:1" } as never,
+      resolution: { writableScopeId: ROOM, egress: undefined } as never,
+      scopeId: ROOM,
+      externalRoomScope: ROOM,
+      memoryScopeId: ROOM,
+      transferId: "t2",
+      turnSessionKey: "k2",
+      connectorEnv: {},
+      confirmedExternalAudience: async () => true,
+    } as never);
+    await roomSb.assertDefaultUsable("sb-room");
+    await assert.rejects(() => roomSb.assertDefaultUsable("sb-personal"), SandboxAccessError);
+    await assert.rejects(() => roomSb.assertDefaultUsable("sb-jobonly"), SandboxAccessError);
+    const roomAccess = createTurnSandboxAccess({
+      actor: { id: "U1", type: "internal" },
+      scopeId: ROOM,
+      externalRoomScope: ROOM,
+      resolution: { writableScopeId: ROOM, egress: undefined } as never,
+      confirmedExternalAudience: async () => true,
+    } as never);
+    await assert.rejects(
+      () => roomAccess.jobComputerPlan({ id: "sb-jobonly", ownerScopeId: ROOM, jobOnly: true } as never),
+      SandboxAccessError,
+    );
   });
 });

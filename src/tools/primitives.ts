@@ -117,7 +117,7 @@ import {
   stripExternalRoomClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
-import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
+import { withFreshScopeAudience, withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
@@ -1034,11 +1034,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             }
           : undefined;
       execOpts?.signal?.throwIfAborted();
-      const { commandEnv, secretValues, fileExecution } = await stageCredentials(
-        requested,
-        handle,
-        "command",
-        execOpts?.signal,
+      const { commandEnv, secretValues, fileExecution } = await withFreshScopeAudience(() =>
+        stageCredentials(requested, handle, "command", execOpts?.signal),
       );
       let credentialNote: string | undefined;
       const r = await withCleanup(
@@ -1520,7 +1517,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         },
         { attributes: ({ handle }) => execAttributes(handle, true) },
       );
-      const staged = requested.length ? await stageCredentials(requested, handle, "background") : undefined;
+      const staged = requested.length
+        ? await withFreshScopeAudience(() => stageCredentials(requested, handle, "background"))
+        : undefined;
       const release = async () => {
         await staged?.fileExecution?.finish();
       };
