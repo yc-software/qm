@@ -31,7 +31,7 @@ RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli \
   imagemagick imagemagick-jpeg imagemagick-webp
 
 RUN for f in png jpeg webp gif; do \
-    test "$(magick -size 1600x8 xc:white "$f:-" | magick - -resize '1568x1568>' "$f:-" | magick identify -format '%w' -)" = 1568 \
+    test "$(magick -size 64x8 xc:white "$f:-" | magick - -resize 32x32 "$f:-" | magick identify -format '%w' -)" = 32 \
       || { echo "magick cannot downscale $f" >&2; exit 1; }; \
   done
 
