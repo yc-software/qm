@@ -111,13 +111,14 @@ test("a session opens its transcript with paired tools, deliveries and session e
       items: [
         item("UserMessage", { seq: 1, text: "hello", body: { name: "Alice" }, createdAt: 1 }),
         item("ToolCall", { seq: 2, tool: "execute", callId: "a", body: { command: "ls" }, createdAt: 2 }),
-        item("ToolResult", { seq: 3, callId: "a", body: { stdout: "x" }, createdAt: 3 }),
+        { ...item("ToolResult", { seq: 3, callId: "a", body: { stdout: "x" }, createdAt: 3 }), truncated: true },
         item("AgentMessage", { seq: 4, text: "reply", createdAt: 5 }),
       ],
       deliveryEvents: [
         { type: "outbound_delivery", destination: { type: "slack", target: "C1" }, text: "reply", createdAt: 4 },
       ],
     },
+    "/sessions/sess-1/items/3": { item: item("ToolResult", { seq: 3, callId: "a", body: { stdout: "xyz" } }) },
     "/errors": { errors: [{ message: "boom\nstack", category: "tool", ts: Date.now() }] },
   });
   await page.settle();
@@ -130,7 +131,20 @@ test("a session opens its transcript with paired tools, deliveries and session e
     [...doc.querySelectorAll(".transcript-stream > .entry .entry-label")].map((e) => e.textContent),
     ["Alice", "execute", "Slack delivery", "Assistant"],
   );
-  assert.equal(doc.querySelectorAll(".tool-entry pre").length, 2);
+  const tool = doc.querySelector<HTMLDetailsElement>(".tool-entry")!;
+  assert.equal(tool.querySelectorAll("pre").length, 0);
+  tool.open = true;
+  tool.dispatchEvent(new page.window.Event("toggle"));
+  assert.deepEqual(
+    [...tool.querySelectorAll("pre")].map((pre) => JSON.parse(pre.textContent!)),
+    [
+      { tool: "execute", callId: "a", command: "ls" },
+      { callId: "a", stdout: "x" },
+    ],
+  );
+  tool.querySelector("button")!.click();
+  await page.settle();
+  assert.equal(JSON.parse(tool.querySelectorAll("pre")[1]!.textContent!).stdout, "xyz");
   assert.match(doc.querySelector(".error-strip")!.textContent!, /1 error logged in this session[\s\S]*boom/);
   assert.equal(doc.querySelector(".load-earlier")!.getAttribute("href"), "/settings/history/s/sess-1?limit=2000");
   assert.equal(doc.querySelector(".pane-subtitle")!.textContent!.startsWith("#eng"), true);

@@ -7,13 +7,13 @@ mock.module("node:child_process", {
   namedExports: {
     spawn: (file, args, options) => {
       spawned.push({ file, args, options });
-      return childProcess.spawn("/bin/sh", args.slice(5), options);
+      return childProcess.spawn("/bin/sh", args.slice(args.indexOf("-lc")), options);
     },
   },
 });
 const { runShell, stopShell } = await import("../shell.mjs");
 
-test("runs sandboxed in a scrubbed login shell and keeps the head and tail of long output", async () => {
+test("runs in a scrubbed login shell, sandboxed unless unsandboxed, and keeps the head and tail of long output", async () => {
   process.env.QM_SECRET = "leak";
   const result = await runShell(
     `echo "$QM_SECRET" >&2; head -c 150000 /dev/zero | tr '\\0' a; echo END`,
@@ -26,12 +26,16 @@ test("runs sandboxed in a scrubbed login shell and keeps the head and tail of lo
   assert.equal(args[5], "-lc");
   assert.equal(result.exitCode, 0);
   assert.equal(options.env.QM_SECRET, undefined);
+  assert.equal(args[1], `TMP=${options.env.TMPDIR}`);
+  assert.equal(options.env.TMPPREFIX, `${options.env.TMPDIR}/zsh`);
   assert.ok(!result.stderr.includes("leak"));
   assert.equal(
     result.stdout,
     `${"a".repeat(25_000)}\n[100004 characters omitted: computer.run keeps the first and last 25000]\n${"a".repeat(24_996)}END\n`,
   );
   assert.equal(options.cwd, "/");
+  await runShell("true", "/", Date.now() + 10_000, true);
+  assert.deepEqual([spawned[1].file, spawned[1].args], [options.env.SHELL, ["-lc", "true"]]);
 });
 
 test("deadlines and stops kill the whole process group", async () => {

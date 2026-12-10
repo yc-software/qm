@@ -71,6 +71,7 @@ export function registerComputerRuntime(onReply) {
       command,
       cwd,
       timeoutMs === undefined ? handoff : Math.min(handoff, Date.now() + timeoutMs),
+      active.unsandboxed,
     );
     active.calls.push(result);
     return result;
@@ -114,6 +115,11 @@ async function evaluate(args, client, deadline) {
   if (owner !== client) close();
   owner = client;
   if (args.reset) close();
+  else if (args.unsandboxed) {
+    const documented = !fresh;
+    close();
+    fresh = !documented;
+  }
   const expected = generation;
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -134,7 +140,7 @@ async function evaluate(args, client, deadline) {
           throw new Error("Desktop turn has ended");
         const current = window;
         const cdp = (method, params) => current.webContents.debugger.sendCommand(method, params);
-        const active = { owner: client, deadline, calls: [] };
+        const active = { owner: client, deadline, calls: [], unsandboxed: args.unsandboxed === true };
         execution = active;
         const outcome = await cdp("Runtime.evaluate", { expression: args.code, replMode: true, awaitPromise: true });
         if (execution !== active || expected !== generation) throw new Error("Desktop turn has ended");
@@ -181,7 +187,8 @@ export function callComputer(args, client, deadline) {
     !args ||
     typeof args.code !== "string" ||
     args.code.length > 100_000 ||
-    (args.reset !== undefined && typeof args.reset !== "boolean")
+    (args.reset !== undefined && typeof args.reset !== "boolean") ||
+    (args.unsandboxed !== undefined && typeof args.unsandboxed !== "boolean")
   )
     return Promise.reject(new Error("desktop requires JavaScript code"));
   const expires = Math.min(deadline, Date.now() + 50_000);

@@ -1,6 +1,7 @@
 import { html, nothing, render } from "lit";
 import { ChevronDown, ChevronUp, Pin, PinOff, X } from "lucide";
-import { api, ApiError, withBase, type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { api, ApiError, withBase } from "./core-fetch.ts";
 import { isLinkedRootConversation } from "./session-list.ts";
 import type { ConvCtx, Conversation } from "./conv-types.ts";
 import { appState } from "./shell-state.ts";

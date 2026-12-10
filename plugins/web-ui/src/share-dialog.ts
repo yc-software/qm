@@ -10,7 +10,8 @@ import {
 import { html, render, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Building2, Globe, Lock, Search, Share2, X } from "lucide";
-import { api, isSharedScopeId } from "./core-bridge";
+import { isSharedScopeId } from "./core-bridge";
+import { api } from "./core-fetch";
 import { closeFormMenus, menuSelect } from "./ui";
 import { icon } from "./icons";
 import { loadPersonas, personaById, personaGlyph, personaSeeds } from "./personas";

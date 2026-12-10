@@ -2,7 +2,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { AlertTriangle, Hash, KeyRound, Lock, Search, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { icon } from "./icons";
 import { menuSelect } from "./ui";
 import { scopeAvatarTpl } from "./people-results";

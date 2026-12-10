@@ -4,6 +4,9 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "exports": {
+    "./sandbox-provider": "./src/sandbox-provider.ts"
+  },
   "description": "A multiplayer agent harness for teams. In Slack and on the web.",
   "engines": {
     "node": ">=24.22.1",
@@ -140,7 +143,7 @@
       "tar": "8.0.2"
     },
     "ip-address": "10.7.4",
-    "protobufjs": "7.6.5",
+    "protobufjs": "7.6.6",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
     "glob": "14.0.6",
     "minimatch": "11.0.9"

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runChecks, runCheckCommand } from "../src/commands/check.ts";
 import type { QmConfig } from "../src/config.ts";
+import { sandboxProviderBuildContext, sandboxProvidersLeftOut } from "../src/sandbox-providers.ts";
 import { computedSecrets, renderEnvExample } from "../src/secrets.ts";
 
 const CONFIG: QmConfig = {
@@ -160,6 +161,54 @@ test("a config plugin naming neither an image nor a source folder is flagged", (
   const d = deployment(() => {}, { plugins: [{ name: "ghost" }] });
   try {
     assert.throws(() => check(d), /names neither an image nor/);
+  } finally {
+    rmSync(d.dir, { recursive: true, force: true });
+  }
+});
+
+test("sandbox-providers/ holds one <id>/index.ts per provider and reaches core only in an image built with it", () => {
+  const d = deployment((dir) => {
+    for (const id of ["pool", "e2b", "Bad_Id", "empty", "installed"]) {
+      mkdirSync(join(dir, "sandbox-providers", id), { recursive: true });
+      if (id !== "empty") writeFileSync(join(dir, "sandbox-providers", id, "index.ts"), "export default {};\n");
+    }
+    writeFileSync(join(dir, "sandbox-providers", "installed", "package.json"), "{}");
+    writeFileSync(join(dir, "sandbox-providers", "notes.md"), "");
+    writeFileSync(join(dir, "sandbox-providers", "pool", ".env"), "");
+    symlinkSync("/etc/hostname", join(dir, "sandbox-providers", "pool", "linked.ts"));
+  });
+  const providers = join(d.dir, "sandbox-providers");
+  try {
+    assert.throws(
+      () => check(d),
+      (error: Error) =>
+        [
+          "sandbox-providers/Bad_Id/: a provider id is lowercase letters, digits or hyphens",
+          "sandbox-providers/e2b/: e2b is already a built-in sandbox backend",
+          "sandbox-providers/empty/ has no index.ts",
+          "sandbox-providers/installed/package.json: a provider imports Node built-ins and qm/sandbox-provider only",
+          "sandbox-providers/pool/.env is hidden; everything in sandbox-providers/ ships in the core image",
+          "sandbox-providers/pool/linked.ts is a symlink; the core image would not carry what it points at",
+          "sandbox-providers/notes.md is not a provider directory",
+        ].every((problem) => error.message.includes(problem)),
+    );
+    for (const bad of ["e2b", "Bad_Id", "empty", "installed", "notes.md", "pool/.env", "pool/linked.ts"])
+      rmSync(join(providers, bad), { recursive: true });
+    const { sandboxProviders } = check(d);
+    assert.deepEqual(sandboxProviders, ["pool"]);
+    assert.deepEqual(sandboxProviderBuildContext(d.dir, "core"), ["--build-context", `sandbox-providers=${providers}`]);
+    assert.deepEqual(sandboxProviderBuildContext(d.dir, "slack"), []);
+    assert.match(
+      sandboxProvidersLeftOut(sandboxProviders, "docker", {}) ?? "",
+      /build core from source with --build-from/,
+    );
+    assert.match(
+      sandboxProvidersLeftOut(sandboxProviders, "fly", { buildFrom: true }) ?? "",
+      /target fly cannot build it into core/,
+    );
+    for (const carried of [{ buildFrom: true }, { candidate: "candidate.json" }, { only: ["slack"] }])
+      assert.equal(sandboxProvidersLeftOut(sandboxProviders, "aws", carried), null);
+    assert.equal(sandboxProvidersLeftOut([], "fly", {}), null);
   } finally {
     rmSync(d.dir, { recursive: true, force: true });
   }

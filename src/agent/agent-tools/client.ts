@@ -9,8 +9,10 @@ export function pageClientTools(kit: ToolKit) {
   const { ref, opts, recordCall, recordResult, recordCoreAuthoredResult, recordExternalResult } = kit;
   const clientTools = [...(opts?.clientTools ?? [])]
     .sort((a, b) => (a.name < b.name ? -1 : 1))
-    .map((d) =>
-      defineTool({
+    .map((d) => ({
+      ...(d.needsApproval ? { needsApproval: d.needsApproval } : {}),
+      ...(d.approvalReason ? { approvalReason: d.approvalReason } : {}),
+      ...defineTool({
         name: d.name,
         label: d.name,
         description:
@@ -61,6 +63,6 @@ export function pageClientTools(kit: ToolKit) {
           }
         },
       }),
-    );
+    }));
   return { clientTools };
 }

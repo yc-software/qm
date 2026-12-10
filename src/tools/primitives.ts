@@ -89,6 +89,7 @@ import {
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
 import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -574,6 +575,7 @@ export interface ToolContextDeps {
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
   messageId?: string;
+  mcpSource?: ConnectorSource;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -660,6 +662,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
     if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
       throw new Error("command credentials cannot be copied to another scope's computer");
+    if (access.resource.actsAsCreator && requested.length)
+      throw new Error("this computer already holds its creator's own credentials; run without credentials");
   };
 
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
@@ -1348,7 +1352,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId },
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
         onToolsChanged,
       );
     },
@@ -1387,6 +1391,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
         actAsActor: deps.actAsActor,
         botActor: deps.botActor,
+        source: deps.mcpSource,
       });
     },
 

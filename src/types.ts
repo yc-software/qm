@@ -446,6 +446,8 @@ export interface ClientToolDeclaration {
   description: string;
   inputSchema: Record<string, unknown>;
   timeoutMs?: number;
+  needsApproval?: (params: unknown) => boolean;
+  approvalReason?: string;
 }
 
 export interface ClientToolResult {

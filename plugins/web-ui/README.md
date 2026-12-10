@@ -243,7 +243,9 @@ the CSS media queries, the composer, and the split canvas.
     Google Docs"): one `GET /api/files` call (→ core `GET /v1/files?viewer=`) lists files you
     **created/uploaded** (owned) + files **shared with you**, recency-sorted, with Open/Download
     (`GET /api/files/:id/content`, streamed binary). Image files (`image/*`) show an inline
-    thumbnail rendered straight from that same `/content` stream. Backed by a durable, owner-scoped registry —
+    thumbnail rendered straight from that same `/content` stream. Text files whose home you manage
+    open with Edit: `PUT /api/files/:id/content` saves in place, sending the opened content's `ETag`
+    in `If-Match` (412 when the file changed since it was opened). Backed by a durable, owner-scoped registry —
     NOT a transcript scan. Delivered/uploaded files are owned at the initiator's personal scope so
     they surface here, and auto-shared with the conversation (ADR-0003 D2/D4): a public-channel file
     gets an `org:` read grant so every member sees it under "Shared with you"; private-channel

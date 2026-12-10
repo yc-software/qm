@@ -70,6 +70,7 @@ const ADMIN_PAGES = [
   "PUT /v1/admin/scopes/:scope/:resource",
   "GET /v1/admin/sessions",
   "GET /v1/admin/sessions/:id",
+  "GET /v1/admin/sessions/:id/items/:seq",
   "GET /v1/admin/sessions/:id/llm",
   "PUT /v1/admin/sessions/:id/persona",
   "GET /v1/admin/skill-packs",

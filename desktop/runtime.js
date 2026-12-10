@@ -433,12 +433,14 @@ computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, 
   ~/Library/Logs and dot-folders such as ~/.config, so locate with mdfind or find, then read. Stdout keeps only its
   first and last 25,000 characters, so page large files with head, tail or sed -n and pull fields with jq or sqlite3
   rather than printing whole files. Useful: ls, cat, rg, jq, sqlite3, pgrep, lsof, defaults read, mdfind, git status.
-  It is sandboxed: it can read files and run programs, but cannot write outside the temporary folder, reach the
-  network, send Apple Events, launch apps or use the clipboard, and setuid tools (ps, top) and log show refuse to run;
-  those fail with "Operation not permitted" or similar, so ask the person instead of retrying. It is killed after
-  timeoutMs, or just before this call's deadline if that comes first, and returns timedOut: true with the output so
-  far. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set timeoutMs when more
-  work follows.
+  By default it is sandboxed: it can read files and run programs, but cannot write outside the temporary folder, reach
+  the network, send Apple Events, launch apps or use the clipboard, and setuid tools (ps, top) and log show refuse to
+  run; those fail with "Operation not permitted" or similar. Don't retry them sandboxed: make a desktop call with
+  unsandboxed: true, which waits for the person to approve it on an approval card, then runs that call's commands in
+  their login shell with their full access. Batch those commands into one such call; it starts a fresh runtime, so
+  earlier bindings are gone. It is killed after timeoutMs, or just before this call's deadline if that comes first,
+  and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the call, leaving later
+  commands no time, so set timeoutMs when more work follows.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless
@@ -469,6 +471,12 @@ app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the m
 Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
 raise the window. Use real clicks, keyboard input or raise() only when those cannot do the job, and tell the person first.
+
+Spaces & visibility: listApps(), getMenuBar(), pressMenuItem(), reading AX trees, pure AX actions (AXPress,
+performSecondaryAction, non-submitting setValue when AXFocused is settable), and single-window screenshots work across
+macOS Spaces when macOS exposes the window. Off-Space, pressKey with Cmd presses the enabled menu bar item that has
+that shortcut when the window is its app's main window. Real pointer clicks, drags, scrolls, selectText, submitting
+setValue, and other keyboard input still require the window on the active Space.
 
 Observe the intended app before acting and use targets from its current state. Actions return after input is sent and
 confirm the requested outcome only when given expect. Otherwise observe to verify each meaningful change, and stop once

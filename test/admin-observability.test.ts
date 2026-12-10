@@ -541,6 +541,28 @@ test("a live conversation post's provenance joins its source session but renders
   }
 });
 
+test("admin transcripts project oversized tool output", async () => {
+  const s = start();
+  try {
+    const session = await s.built.sessions.getOrCreateByThread("dm:U1:big", "dm", personalScope("U1"));
+    const writer = { sessionId: session.id };
+    await s.built.sessions.append(writer, { kind: "UserMessage", text: "list jobs" });
+    const stdout = "x".repeat(1_000_000);
+    await s.built.sessions.append(writer, { kind: "ToolResult", tool: "execute", callId: "c1", body: { stdout } });
+    const tx = await getJson(s.base, `/v1/admin/sessions/${encodeURIComponent(session.id)}?scope=org:default-org`);
+    const result = (tx.items as Array<Item & { truncated?: true }>).find((item) => item.kind === "ToolResult")!;
+    assert.equal(result.truncated, true);
+    assert.ok(JSON.stringify(result).length < stdout.length / 10);
+    const full = await getJson(
+      s.base,
+      `/v1/admin/sessions/${encodeURIComponent(session.id)}/items/${result.seq}?scope=org:default-org`,
+    );
+    assert.equal(full.item.body.stdout, stdout);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a cron-fired transcript carries its originating cron", async () => {
   const s = start();
   try {
