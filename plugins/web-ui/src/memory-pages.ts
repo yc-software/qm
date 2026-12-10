@@ -334,6 +334,10 @@ function rowTpl(page: Page): TemplateResult {
   </div>`;
 }
 
+function staleTpl(): TemplateResult | typeof nothing {
+  return notebook && notice ? html`<div class="action-notice memory-unfiled" role="alert">${notice}</div>` : nothing;
+}
+
 function organizeButton(): TemplateResult {
   return html`<button class="btn" type="button" ?disabled=${Boolean(busy) && !organizing} @click=${organize}>
     ${organizing ? "Stop" : "Organize"}
@@ -381,17 +385,18 @@ function indexTpl(book: Notebook | null): TemplateResult {
           draw();
         },
       },
-      ...(book?.editable && book.unfiled.length
-        ? {
-            filters: html`<div class="action-notice memory-unfiled">
+      filters: html`${staleTpl()}
+      ${
+        book?.editable && book.unfiled.length
+          ? html`<div class="action-notice memory-unfiled">
               <span
                 >${plural(book.unfiled.length, "fact")} ${book.unfiled.length === 1 ? "is" : "are"} not on a page
                 yet.</span
               >
               ${organizeButton()}
-            </div>`,
-          }
-        : {}),
+            </div>`
+          : nothing
+      }`,
       rows: [],
       groups: groups.map((group) => ({ label: group.label, rows: group.pages.map(rowTpl) })),
       empty,
@@ -414,7 +419,7 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
   else if (editable && !filed) controls = organizeButton();
   return html`
     ${listBackLink(place!.title, () => show(null, true))}
-    ${listPageHeadTpl({ title: page.title, ...(controls ? { controls } : {}) })}
+    ${listPageHeadTpl({ title: page.title, ...(controls ? { controls } : {}) })} ${staleTpl()}
     <dl class="memory-doc">
       <dt>Last updated</dt>
       <dd>
@@ -530,10 +535,7 @@ function draw(): void {
   const page = shownPage();
   render(
     html`<div class="bot-page">
-      <div class="memory-body">
-        ${notebook && notice ? html`<div class="action-notice" role="alert">${notice}</div>` : nothing}
-        ${page ? detailTpl(page, notebook!.editable) : indexTpl(notebook)}
-      </div>
+      <div class="memory-body">${page ? detailTpl(page, notebook!.editable) : indexTpl(notebook)}</div>
       ${notebook?.editable ? barTpl() : nothing}
     </div>`,
     host,
