@@ -56,7 +56,7 @@ import type {
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
 import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
-import { appUrlOf } from "../deploy/deploy-store.ts";
+import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
@@ -1233,7 +1233,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(dataDir ? { dataDir } : {}),
         ...(d.alwaysOn ? { alwaysOn: true } : {}),
         ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
-        ...(d.public ? { public: true } : {}),
+        ...(isPublicApp(d) ? { public: true } : {}),
         ...(d.liveEdit ? { liveEdit: d.liveEdit } : {}),
       };
     },
@@ -1244,7 +1244,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
-      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };
+      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
     },
 
     async memorySearch(q: string, limit?: number, scope?: ScopeId) {
