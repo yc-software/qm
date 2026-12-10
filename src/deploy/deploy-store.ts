@@ -1,4 +1,5 @@
 import { trimTrailingSlashes } from "../util/text.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { randomUUID } from "node:crypto";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -45,9 +46,9 @@ export function appSubdomainUrlOf(
   appsDomain: string | undefined,
 ): string | undefined {
   const handle = tenantAppHandle();
-  return appsDomain && handle
-    ? `https://${appHostLabel(handle, d.name ?? d.id)}.${appsDomain.toLowerCase()}/`
-    : undefined;
+  if (!appsDomain || !handle) return undefined;
+  const label = appHostLabel(handle, d.name ?? d.id);
+  return isDnsLabel(label) ? `https://${label}.${appsDomain.toLowerCase()}/` : undefined;
 }
 
 export function appUrlOf(
