@@ -2841,6 +2841,7 @@ export function buildApp(
     run: runTriggered,
     directory,
     currentScopeMembers,
+    managedGroups,
     personas,
     sessions,
     resolveRecipient,

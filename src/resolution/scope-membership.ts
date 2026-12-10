@@ -30,7 +30,7 @@ export interface ScopeMembershipDeps {
     channelMembership(channelId: string, principalId: string): Promise<boolean | undefined>;
     groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
     channelPrivacy?(channelId: string): Promise<boolean | undefined>;
-    rosterCoversAudience?(channelId: string): Promise<boolean | undefined>;
+    rosterCoversAudience?(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
     conversationMembers?(
       kind: "channel" | "group",
       id: string,
@@ -71,13 +71,38 @@ async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId
   return (await currentTeamMemberships(deps, principalId, [teamId])).has(teamId);
 }
 
-function activePrincipal(deps: ScopeMembershipDeps, principalId: string): boolean {
+function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
 }
 
 async function channelPrivacy(deps: ScopeMembershipDeps, ref: string): Promise<boolean | undefined> {
   return deps.directory?.channelPrivacy?.(ref).catch(swallowAs("scope membership: channel privacy", undefined));
+}
+
+export interface ScopeActorAccessDeps {
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
+  directory?: { rosterCoversAudience?(id: string, kind?: "channel" | "group"): Promise<boolean | undefined> };
+  identity?: ScopeMembershipDeps["identity"];
+}
+
+export async function scopeActorAllowed(
+  deps: ScopeActorAccessDeps,
+  kind: "channel" | "group",
+  ref: string,
+): Promise<boolean> {
+  if (!ref) return false;
+  if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
+    const members = await deps.managedGroups
+      .members(ref)
+      .catch(swallowAs("scope membership: managed group", undefined));
+    return !!members?.length && members.every((id) => activePrincipal(deps, id));
+  }
+  return (
+    (await deps.directory
+      ?.rosterCoversAudience?.(ref, kind)
+      .catch(swallowAs(`scope membership: ${kind} audience`, undefined))) === true
+  );
 }
 
 async function currentSharedScopeMember(

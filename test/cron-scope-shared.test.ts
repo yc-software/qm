@@ -179,6 +179,7 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
       channelMember: async (c, who) => c === "C-vis" && who === "U-carol",
       groupMember: async (g, who) => g === "G-vis" && who === "U-carol",
       listChannelsFor: async (who) => (who === "U-carol" ? [{ channelId: "C-vis", name: "vis" }] : []),
+      rosterCoversAudience: async (id) => id === "C-vis",
       get: async () => null,
     };
     const webRooms = new Map([

@@ -27,6 +27,7 @@ function fakeDirectory(): ReachDirectory & {
   get(id: string): Promise<{ displayName: string } | null>;
   listChannelsFor(principalId: string): Promise<{ channelId: string; name: string; isPrivate?: boolean }[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
+  rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
 } {
   const members = [
     { principalId: "U-bob", displayName: "Bob", type: "internal" as const },
@@ -65,6 +66,9 @@ function fakeDirectory(): ReachDirectory & {
     },
     async channelPrivacy(channelId) {
       return channels.find((c) => c.channelId === channelId)?.isPrivate ?? false;
+    },
+    async rosterCoversAudience(id, kind = "channel") {
+      return kind === "group" ? Boolean(groupMembers[id]) : channels.some((c) => c.channelId === id);
     },
     async resolveGroup(participants) {
       const key = setKey(participants);

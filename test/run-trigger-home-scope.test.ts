@@ -1,11 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
+import { destinationVisible, runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createCurrentScopeMembers } from "../src/resolution/scope-membership.ts";
-import { scopeId, type ScopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
+import {
+  scopeActor,
+  scopeId,
+  type Destination,
+  type ScopeId,
+  type TurnRequest,
+  type TurnResult,
+} from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
 const OWNER = "pat@example.com";
@@ -186,5 +193,63 @@ describe("runTrigger home-scope gate for group homes", () => {
     const out = await runTrigger(d, groupSpec("tri-state"));
     assert.equal(ranTurn, false);
     assert.match(out.note ?? "", /no longer a member/);
+  });
+});
+
+describe("runTrigger and destinationVisible gate room-owned triggers on live rosters", () => {
+  it("refuses invalidated, missing, external, and empty rooms while allowing valid internal rooms", async () => {
+    const identity = createIdentityService(testMap(), { externalMembers: testMap() });
+    await identity.deactivate("ext@partner.com");
+    const priv: Record<string, boolean> = { pub: false, priv: true, deact: true };
+    const covers: Record<string, boolean> = { pub: true, priv: true, deact: true, inv: false, gok: true, ginv: false };
+    const rosters: Record<string, string[]> = { priv: [OWNER], gok: [OWNER], deact: ["ext@partner.com"] };
+    const chats: Record<string, string[]> = { "web:ok": [OWNER], "web:ext": [OWNER, "ext@partner.com"] };
+    const dir = {
+      ...unknownChannelDirectory(),
+      channelPrivacy: async (id = "") => priv[id],
+      rosterCoversAudience: async (id: string) => covers[id],
+      rosterPrincipalIds: async (_k?: "channel" | "group", id = "") => rosters[id] ?? [],
+    };
+    const managedGroups = {
+      recognizes: (ref: string) => ref.startsWith("web:"),
+      membership: async (ref: string, id: string) => chats[ref]?.includes(id) ?? false,
+      members: async (ref: string) => chats[ref] ?? [],
+    };
+    const currentScopeMembers = createCurrentScopeMembers({ directory: dir, managedGroups, identity });
+    const dm: Destination = { type: "principal", target: OWNER };
+    const cases: Array<["channel" | "group", string, Destination["type"], boolean]> = [
+      ["channel", "inv", "slack", false],
+      ["channel", "miss", "slack", false],
+      ["group", "ginv", "group", false],
+      ["group", "web:empty", "web", false],
+      ["group", "web:ext", "web", false],
+      ["channel", "deact", "slack", false],
+      ["channel", "pub", "slack", true],
+      ["channel", "priv", "slack", true],
+      ["group", "gok", "group", true],
+      ["group", "web:ok", "web", true],
+    ];
+    for (const [kind, ref, type, allow] of cases) {
+      let ran = 0;
+      const scope = scopeId(kind, ref);
+      const actor = scopeActor(scope);
+      const dest: Destination = { type, target: ref };
+      const d: TriggerDeps = { ...deps(dir, { onRun: () => ran++ }), identity, managedGroups, currentScopeMembers };
+      const base = { owner: actor, ownerScopeId: scope, surface: "cron", destination: dest };
+      const out = await runTrigger(d, { ...base, input: "digest", fireKey: `${ref}:t`, errorNotice: (r) => r });
+      const msg = await runTrigger(d, { ...base, input: "", message: "ping", fireKey: `${ref}:m` });
+      const want = allow ? "ok" : "refused";
+      const sent = (await d.deliveries.pending(type)).length;
+      assert.deepEqual(
+        [ran, out.authzFailed, out.status, msg.status, sent],
+        [allow ? 1 : 0, false, want, want, allow ? 2 : 0],
+        ref,
+      );
+      assert.deepEqual(
+        [await destinationVisible(d, actor, dest), await destinationVisible(d, actor, dm)],
+        [allow, allow],
+        ref,
+      );
+    }
   });
 });
