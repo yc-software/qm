@@ -420,6 +420,7 @@ let pendingMode: DetailMode = "chat";
 function routeMode(): DetailMode {
   const route = parseDeepLink(UI_BASE, location.pathname, location.search);
   const sub = route.view === "personas" && route.item !== null ? route.sub : undefined;
+  if (sub === "memory" && route.page) openMemoryPageById(route.page);
   return sub === "manage" || sub === "memory" ? sub : "chat";
 }
 
@@ -431,8 +432,6 @@ const botMemory = (): ((personaId: string) => void) | undefined =>
 export function openPersonaById(id: string): void {
   pendingPersonaId = id;
   pendingMode = routeMode();
-  const page = pendingMode === "memory" ? parseDeepLink(UI_BASE, location.pathname, location.search).page : null;
-  if (page) openMemoryPageById(page);
 }
 
 export function routePersonasHistory(personaId: string | null): void {
@@ -442,7 +441,7 @@ export function routePersonasHistory(personaId: string | null): void {
 }
 
 function openPersonaIn(id: string, mode: DetailMode, push = false): Promise<void> {
-  const pages = mode === "memory" ? memoryPages() : null;
+  const pages = mode === "memory" && personasState.list.some((persona) => persona.id === id) ? memoryPages() : null;
   if (!pages) return openPersona(id, "", { manage: mode === "manage", push });
   if (appState.currentView !== "personas" || !paneHost(id, "memory")) return Promise.resolve();
   stopWatchingBots();

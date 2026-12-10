@@ -21,6 +21,7 @@ export const ORGANIZE_REQUEST = [
   "File every unfiled fact onto the page where it belongs.",
   "Use an existing page when one fits; create a page when several facts share a subject that no page covers.",
   "Leave a fact unfiled only when it fits nowhere. Do not add, edit or remove facts.",
+  "Choose the pages yourself: this request comes from a button, and nobody can answer a question.",
 ].join(" ");
 
 export async function organizePass(
@@ -137,7 +138,7 @@ function proposedChanges(reply: Record<string, unknown>, notebook: PagedNotebook
 async function ask(model: PageModel, systemPrompt: string, prompt: unknown): Promise<Record<string, unknown>> {
   const reply = await model.ask(systemPrompt, JSON.stringify(prompt));
   const json = reply && outermostJsonObject(reply);
-  if (!json) throw new PageProposalFailed("the model returned no changes");
+  if (!json) throw new PageProposalFailed(`the model's reply held no JSON object: ${JSON.stringify(reply)}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);

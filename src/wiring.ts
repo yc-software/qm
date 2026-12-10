@@ -2566,7 +2566,7 @@ export function buildApp(
     ...(agent.oneShot
       ? {
           memoryPageModel: {
-            ask: (s: string, pr: string) => agent.oneShot!(s, pr, "memory_pages"),
+            ask: (s: string, pr: string) => agent.oneShot!(s, pr, "memory_pages", undefined, "off"),
             budget: async () => agent.utilityBudget?.(),
           },
         }
