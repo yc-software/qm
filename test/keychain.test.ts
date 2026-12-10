@@ -13,9 +13,8 @@ import { createServer } from "../src/api/server.ts";
 import {
   createKeychain,
   credentialHandle,
-  renderAskResolutions,
+  askResolutionEvents,
   renderKeychainManifest,
-  resolvedAsksSince,
   fileCredentialEnvironment,
   KeychainError,
   type Keychain,
@@ -498,7 +497,7 @@ describe("connectors are grantable like any keychain record", () => {
       entriesByOwner: new Map(),
       connectorsByOwner,
       scopeGrants: [],
-    }).text;
+    });
     assert.doesNotMatch(md, /Alex|gmail|[a-f0-9]{16}/);
   });
 });
@@ -917,7 +916,7 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
     members: [{ id: "U1" }],
     entriesByOwner: new Map(),
     scopeGrants: [],
-  }).text;
+  });
   assert.match(empty, /## Credentials/);
   assert.match(empty, /No credentials available/);
   assert.doesNotMatch(empty, /Teammate keychains/);
@@ -931,7 +930,7 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
     entriesByOwner: new Map(),
     scopeGrants: [],
     detectedByOwner: new Map([["U1", ["GitHub", "AWS SSO"]]]),
-  }).text;
+  });
   assert.match(detected, /NOT registered or grantable/);
   assert.match(detected, /^### Alice$/m);
   assert.match(detected, /AWS SSO — detected/);
@@ -960,7 +959,7 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
         description: "github",
       },
     ],
-  }).text;
+  });
   assert.match(block, /## Credentials/);
   assert.match(block, /^### Alice$/m);
   assert.match(block, new RegExp(`github:${cred.id}`));
@@ -983,7 +982,7 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
         description: "provides `DOORDASH_EMAIL` + `DOORDASH_PASSWORD`",
       },
     ],
-  }).text;
+  });
   assert.match(login, /`DOORDASH_EMAIL` \+ `DOORDASH_PASSWORD`/);
   assert.ok(!block.includes("ghp_secret"), "the manifest is metadata-only");
 });
@@ -1011,7 +1010,7 @@ test("manifest: own credentials need no grant but require explicit execution req
       handle: credentialHandle(c),
       description: "",
     })),
-  }).text;
+  });
   assert.match(own, /^### Alice\n/m);
   assert.match(own, /`file-login:[a-f0-9]+` — file-login; files in \$HOME/);
   assert.match(own, /`npm:[a-f0-9]+` — npm; expired$/m);
@@ -1024,7 +1023,7 @@ test("manifest: own credentials need no grant but require explicit execution req
       scopeGrants: [],
       members: [{ id: "U1" }],
       entriesByOwner: new Map([["U1", entries]]),
-    }).text,
+    }),
     renderKeychainManifest({
       scopeId: personalScope("U1"),
       conversationKind: "dm",
@@ -1032,7 +1031,7 @@ test("manifest: own credentials need no grant but require explicit execution req
       scopeGrants: [],
       members: [{ id: "U1" }],
       entriesByOwner: new Map(),
-    }).text,
+    }),
     "own credentials without an execution handle are not listed",
   );
 
@@ -1043,7 +1042,7 @@ test("manifest: own credentials need no grant but require explicit execution req
     members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
-  }).text;
+  });
   assert.doesNotMatch(other, /Alice|npm|request-access/);
 
   const channel = renderKeychainManifest({
@@ -1053,7 +1052,7 @@ test("manifest: own credentials need no grant but require explicit execution req
     members: [{ id: "U1", displayName: "Alice" }],
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
-  }).text;
+  });
   assert.doesNotMatch(channel, /Alice|npm|request-access/);
 });
 
@@ -1588,16 +1587,9 @@ test("manifest timestamps stay stable until credentials and pending asks actuall
         ],
       },
       now,
-    ).text;
-  const events = async (since: number) => {
-    const resolved = resolvedAsksSince(await k.listAsks({ requesterScopeId: "channel:C1" }), since);
-    const creds = await k.getCredentials(resolved.map((a) => a.credentialId));
-    return renderAskResolutions(
-      resolved,
-      () => "U1",
-      (id) => creds.get(id),
-    ).text;
-  };
+    );
+  const events = async (since: number) =>
+    askResolutionEvents(await k.listAsks({ requesterScopeId: "channel:C1" }), since, () => "U1", k.getCredential);
   const first = await manifest();
   for (const advance of [61_000, 3 * 3_600_000]) {
     now += advance;
@@ -1677,7 +1669,7 @@ test("manifest inventories are canonical across discovery order without mutating
     ]),
   };
   const before = structuredClone(input);
-  const first = renderKeychainManifest(input, 1000).text;
+  const first = renderKeychainManifest(input, 1000);
   const reversed = structuredClone(input);
   reversed.members.reverse();
   reversed.execution!.reverse();
@@ -1690,10 +1682,10 @@ test("manifest inventories are canonical across discovery order without mutating
   }
   for (const entries of reversed.connectorsByOwner!.values()) entries.reverse();
   for (const entries of reversed.detectedByOwner!.values()) entries.reverse();
-  assert.equal(renderKeychainManifest(reversed, 1000).text, first);
+  assert.equal(renderKeychainManifest(reversed, 1000), first);
   assert.deepEqual(input, before);
   reversed.connectorsByOwner!.get("U1")![0]!.needsReconnect = true;
-  assert.notEqual(renderKeychainManifest(reversed, 1000).text, first);
+  assert.notEqual(renderKeychainManifest(reversed, 1000), first);
 });
 
 test("manifest merges credential representations without conflating login identities or execution scopes", async () => {
@@ -1755,7 +1747,7 @@ test("manifest merges credential representations without conflating login identi
       })),
     ],
   };
-  const rendered = renderKeychainManifest(input, 1000).text;
+  const rendered = renderKeychainManifest(input, 1000);
   assert.equal(rendered.split("### ").length - 1, 1);
   assert.equal(rendered.split("— Google").length - 1, 1);
   assert.match(rendered, /`connector:gmail\.googleapis\.com:default`, `[^`]+` — Google; expired/);
@@ -1765,7 +1757,7 @@ test("manifest merges credential representations without conflating login identi
   assert.notEqual(credentialHandle(first), credentialHandle(second));
   for (const secret of ["private-token", "first-secret", "second-secret"]) assert.ok(!rendered.includes(secret));
   input.execution!.reverse();
-  assert.equal(renderKeychainManifest(input, 1000).text, rendered);
+  assert.equal(renderKeychainManifest(input, 1000), rendered);
 });
 
 test("granted connector keeps account and refresh semantics when owner is absent from roster", async () => {
@@ -1798,7 +1790,7 @@ test("granted connector keeps account and refresh semantics when owner is absent
       ],
     },
     1000,
-  ).text;
+  );
   assert.match(rendered, /### U_OWNER\n- `[^`]+` — Google \(company\); env `VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM`$/);
   assert.doesNotMatch(rendered, /expired|Not granted|refresh-token|old-token/);
 });
@@ -1829,7 +1821,7 @@ test("a connector whose refresh was rejected shows the provider's error, not jus
     execution: [
       { handle: "connector:gmail.googleapis.com:default", ownerId: "U1", credentialId: "c1", description: "" },
     ],
-  }).text;
+  });
   assert.match(
     rendered,
     /`connector:gmail\.googleapis\.com:default` — .*; expired \(refresh failed: invalid_grant\)$/m,

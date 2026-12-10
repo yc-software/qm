@@ -432,16 +432,9 @@ export interface ScreenedLabels {
   credentials?: Array<{ id: string; label: string }>;
 }
 
-export interface EnvironmentLabels {
-  speakers?: Array<{ id: string; name: string }>;
-  credentials?: Array<{ id: string; ownerId: string; label: string }>;
-}
-
 export interface SessionScreeningState {
   speakers: Array<{ id: string; name: string }>;
-  credentials: Array<{ id: string; ownerId: string; label: string }>;
   screened?: ScreenedLabels;
-  lastUserAt?: number;
 }
 
 interface SessionFacts {

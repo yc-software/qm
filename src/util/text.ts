@@ -66,17 +66,6 @@ export function tryDecodeUtf8(bytes: Uint8Array): string | null {
   }
 }
 
-export function singleLine(value: string): string {
-  return value
-    .replaceAll("\r\n", " ")
-    .replaceAll("\r", " ")
-    .replaceAll("\n", " ")
-    .replaceAll("\u0085", " ")
-    .replaceAll("\u2028", " ")
-    .replaceAll("\u2029", " ")
-    .trim();
-}
-
 export function flatText(value: string): string {
   return value.replace(/[\s\u0085]+/g, " ").trim();
 }

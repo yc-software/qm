@@ -1,8 +1,7 @@
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId } from "../../types.ts";
-import type { EnvironmentLabels, SessionWriter } from "../../sessions/session-store.ts";
+import type { SessionWriter } from "../../sessions/session-store.ts";
 import { contextSummary } from "../../sessions/session-store.ts";
-import { compactionScreeningCarry } from "./prompt-blocks.ts";
 import {
   COMPACT_HARD_FRACTION,
   COMPACT_KEEP_PERCENT,
@@ -38,8 +37,6 @@ interface Summarized {
   throughSeq: number;
   mode?: "recent";
   savedSummary?: string;
-  environmentLabels?: EnvironmentLabels;
-  lastUserAt?: number;
 }
 
 interface CompactionInput {
@@ -149,7 +146,6 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     return {
       text,
       throughSeq: compactionThroughSeq(plan.toSummarize),
-      ...compactionScreeningCarry(plan.toSummarize),
     };
   }
 
@@ -158,17 +154,12 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     writer: SessionWriter;
     summarized: Summarized;
   }): Promise<Item> {
-    const { text, throughSeq, mode, savedSummary, environmentLabels, lastUserAt } = input.summarized;
+    const { text, throughSeq, mode, savedSummary } = input.summarized;
     const summary = await deps.sessions.append(input.writer, {
       kind: "ContextCompaction",
       text,
       throughSeq,
-      body: {
-        ...(mode ? { mode } : {}),
-        ...(savedSummary ? { savedSummary } : {}),
-        ...(environmentLabels ? { environmentLabels } : {}),
-        ...(lastUserAt !== undefined ? { lastUserAt } : {}),
-      },
+      body: { ...(mode ? { mode } : {}), ...(savedSummary ? { savedSummary } : {}) },
     });
     return summary;
   }
@@ -233,12 +224,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
       (seq, item) => Math.max(seq, item.kind === "ContextCompaction" ? (item.throughSeq ?? -1) : -1),
       -1,
     );
-    const dropped = [...(prior ? [prior] : []), ...rest.slice(0, start)];
-    const throughSeq = Math.max(boundary, compactionThroughSeq(dropped));
-    const carriedItems = [
-      ...dropped,
-      ...window.items.filter((item) => item.kind === "ContextCompaction" || item.seq <= throughSeq),
-    ];
+    const throughSeq = Math.max(boundary, compactionThroughSeq([...(prior ? [prior] : []), ...rest.slice(0, start)]));
     input.cancel?.throwIfAborted();
     const summary = await writeCompaction({
       ...input,
@@ -247,7 +233,6 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
         throughSeq,
         mode: "recent",
         ...(savedSummary ? { savedSummary } : {}),
-        ...compactionScreeningCarry(carriedItems),
       },
     });
     return [summary, ...recent];

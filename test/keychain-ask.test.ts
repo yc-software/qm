@@ -14,8 +14,7 @@ import { createServer } from "../src/api/server.ts";
 import { keychainRoutes } from "../src/api/routes/keychain.ts";
 import {
   createKeychain,
-  renderAskResolutions,
-  resolvedAsksSince,
+  askResolutionEvents,
   KeychainError,
   ASK_TTL_MS,
   ASK_PRUNE_AFTER_MS,
@@ -573,19 +572,21 @@ test("an ask's resolution is one event line, shown only to the first turn after 
     resolvedAt: now - 60_000,
   };
   const events = (since: number) =>
-    renderAskResolutions(
-      resolvedAsksSince([pending, declined], since),
+    askResolutionEvents(
+      [pending, declined],
+      since,
       () => "alice",
-      () => ({ id: "cred1", ownerId: "U1", service: "github" }) as never,
-    ).text;
-  assert.equal(events(now - 120_000), "Access request to alice for `github` was declined.");
-  assert.equal(events(now - 60_000), "");
+      async () => ({ service: "github" }) as never,
+    );
+  assert.equal(await events(now - 120_000), "Access request to alice for `github` was declined.");
+  assert.equal(await events(now - 60_000), "");
   assert.equal(
-    renderAskResolutions(
-      resolvedAsksSince([declined], 0),
+    await askResolutionEvents(
+      [declined],
+      0,
       () => "alice",
-      () => undefined,
-    ).text,
+      async () => null,
+    ),
     "Access request to alice for deleted credential `cred1` was declined.",
   );
 });
