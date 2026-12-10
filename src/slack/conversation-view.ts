@@ -59,6 +59,7 @@ export interface ConversationSerializer {
       isPrivate?: boolean;
       kind?: SlackConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
+      verifiedInternalRoom?: boolean;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }>;
   recentMessageWindow: number;
@@ -195,6 +196,7 @@ export function createConversationSerializer(deps: {
       isPrivate?: boolean;
       kind?: SlackConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
+      verifiedInternalRoom?: boolean;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }> {
     const empty: ConversationView = {
@@ -212,16 +214,18 @@ export function createConversationSerializer(deps: {
       people.names.set(a.externalId, a.displayName);
       if (slackId) people.names.set(slackId, a.displayName);
     }
-    const page = await deps.readHistory(client, inc.channel, inc.threadTs, undefined, true).catch((error) => {
-      swallow("slack: conversation context", error);
-      return {
-        raw: [] as SlackHistoryMessage[],
-        hasMore: true,
-        note:
-          slackHistoryRateLimitMessage(error, deps.historyRateLimitOptions) ??
-          "Slack context could not be read; earlier messages may be missing.",
-      };
-    });
+    const page = await deps
+      .readHistory(client, inc.channel, inc.threadTs, undefined, true, undefined, ctx.verifiedInternalRoom)
+      .catch((error) => {
+        swallow("slack: conversation context", error);
+        return {
+          raw: [] as SlackHistoryMessage[],
+          hasMore: true,
+          note:
+            slackHistoryRateLimitMessage(error, deps.historyRateLimitOptions) ??
+            "Slack context could not be read; earlier messages may be missing.",
+        };
+      });
     const raw = page.raw;
     if (inc.rawText !== undefined && !raw.some((m) => m.ts === inc.ts))
       raw.push({ ts: inc.ts, text: inc.rawText, user: inc.userId, thread_ts: inc.threadTs, files: inc.files });

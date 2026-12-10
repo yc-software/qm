@@ -328,6 +328,7 @@ export function createTurnHandler(deps: {
       ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts });
     const taskAcks = !inc.unprompted && !actor.isBot && inc.kind === "dm" ? core.taskAcknowledgements : undefined;
     const continuePrivate = deps.externalAccess && inc.kind === "channel" ? deps.continuePrivate : undefined;
+    const verifiedInternalRoom = Boolean(channelInfo && publishMembers);
 
     const prepare = async (): Promise<SurfaceTurnBody | undefined> => {
       if (inc.message) {
@@ -340,7 +341,7 @@ export function createTurnHandler(deps: {
             kind: conversationKind,
             ...(inc.unprompted ? { ambientClaimed: true } : { handled: true }),
             ...(containerName ? { containerName } : {}),
-            ...(channelInfo && publishMembers ? { verifiedInternalRoom: true } : {}),
+            ...(verifiedInternalRoom ? { verifiedInternalRoom: true } : {}),
           },
         );
       }
@@ -361,6 +362,7 @@ export function createTurnHandler(deps: {
             ...(isPrivate !== undefined ? { isPrivate } : {}),
             kind: conversationKind,
             ...(slackIdsByPrincipal ? { slackIdsByPrincipal } : {}),
+            ...(verifiedInternalRoom ? { verifiedInternalRoom: true } : {}),
           });
         const serialized = deps.rateLimitNotice
           ? await deps.rateLimitNotice.run(

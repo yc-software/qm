@@ -10,6 +10,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDirectory } from "../src/slack/directory.ts";
 import { createMirror } from "../src/slack/mirror.ts";
+import { createSlackHistoryReader } from "../src/slack/history.ts";
+import { createConversationSerializer } from "../src/slack/conversation-view.ts";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -34,7 +36,10 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
       } else if (method === "users.list") yield { members: [] };
       else yield { channels: [] };
     },
-    conversations: { info: async ({ channel }: { channel: string }) => ({ channel: { id: channel, is_mpim: true } }) },
+    conversations: {
+      info: async ({ channel }: { channel: string }) => ({ channel: { id: channel, is_mpim: true } }),
+      replies: async () => ({ messages: [{ ts: "1.1", user: "U_ONE", text: "root" }] }),
+    },
     users: {
       info: async ({ user }: { user: string }) => {
         if (state.failUser || user === "U_TRANSIENT") throw Error("unavailable");
@@ -42,9 +47,13 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
       },
     },
   };
+  let remembered = 0;
   const core = {
     holdDirectorySync: async () => null,
     ingestSurfaceEvents: async () => {},
+    rememberSurfaceHistory: async (evs: unknown[]) => {
+      remembered += evs.length;
+    },
     pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
       state.writes++;
       if (options.throwWrite) throw new Error("directory transport unavailable");
@@ -77,7 +86,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
   const observe = (
     info: import("../src/slack/identity.ts").ChannelMeta | undefined = { name: "room", is_private: true },
   ) => directory.channelMembership(client, "C_ONE", { externalId: "U_ONE" }, "U_ONE", info, Date.now());
-  return { store, state, observe, directory, client, mirror, core, ids };
+  return { store, state, observe, directory, client, mirror, core, ids, remembered: () => remembered };
 }
 
 test("verified channel membership persists before admission without deleting another room", async () => {
@@ -155,7 +164,7 @@ test("a rejected group observation is not published", async () => {
 });
 
 test("mirror room gate and bot-authored MPIM turns persist negative group rosters", async () => {
-  const { store, state, directory, client, mirror, core, ids } = fixture();
+  const { store, state, directory, client, mirror, core, ids, remembered } = fixture();
   const [mpim, now] = [{ is_mpim: true }, Date.now()];
   const gate = (ch: string, info: any = mpim) => directory.isAllInternalRoom!(client, ch, { info });
   const botObs = (ch: string, info: any, at: number) =>
@@ -198,14 +207,17 @@ test("mirror room gate and bot-authored MPIM turns persist negative group roster
   await mirror.mirrorMessageEvent(ev("1.1"), counted);
   await mirror.mirrorMessageEvent(ev("1.2"), counted);
   assert.equal(okCalls, 1);
-  const stop = new Error("stop");
+  const noExt = async () => false;
+  const readHistory = createSlackHistoryReader({ core, ids, directory, externalParticipantsEnabled: noExt });
+  const serializer = createConversationSerializer({ ids, directory, externalParticipantsEnabled: noExt, readHistory });
   const ackEmoji = { requestAckEmoji: async () => undefined, ackPickCandidates: () => [] };
-  const serializer = { serializeSlackConversation: async () => Promise.reject(stop) };
-  const turnDeps = { core, flow: {}, directory, mirror, ids, threads: createThreadTracker(), ackEmoji, serializer };
-  const turn = createTurnHandler({ ...turnDeps, externalParticipantsEnabled: async () => false } as any);
+  const flow = { callCore: async () => ({ status: "silent" }) };
+  const turnDeps = { core, flow, directory, mirror, ids, threads: createThreadTracker(), ackEmoji, serializer };
+  const turn = createTurnHandler({ ...turnDeps, externalParticipantsEnabled: noExt } as any);
   const inc = { kind: "channel" as const, channel: "G_OK", ts: "1.3", threadTs: "1.1", userId: "U_ONE", rawText: "hi" };
-  await assert.rejects(turn.handleIncoming({ ...inc, files: [], message: ev("1.3") }, counted), (e) => e === stop);
+  await turn.handleIncoming({ ...inc, files: [], message: ev("1.3") }, counted);
   assert.equal(okCalls, 2);
+  assert.equal(remembered(), 1);
   await mirror.mirrorMessageEvent(ev("1.4"), counted);
   assert.equal(okCalls, 3);
   assert.equal(await gate("G_EXT_WARM", mpim), true);

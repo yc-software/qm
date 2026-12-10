@@ -24,6 +24,7 @@ export type SlackHistoryReader = (
   before?: string,
   expandThreads?: boolean,
   live?: boolean,
+  verifiedInternalRoom?: boolean,
 ) => Promise<SlackHistoryPage>;
 
 const MIRROR_CONTEXT_NOTE =
@@ -139,7 +140,7 @@ export function createSlackHistoryReader(deps: {
   }
 
   const backfilled = new Set<string>();
-  return async (client, channel, threadTs, before, expandThreads, live) => {
+  return async (client, channel, threadTs, before, expandThreads, live, verifiedInternalRoom) => {
     if (live) {
       const page = await liveHistory(client, channel, threadTs, before, expandThreads);
       if (threadTs && page.hasMore)
@@ -203,7 +204,7 @@ export function createSlackHistoryReader(deps: {
     }
     if (!before && backfilled.has(key))
       return mirrorResult ?? { raw: mirrored, hasMore: true, note: MIRROR_CONTEXT_NOTE };
-    const allowPersist = await canPersistChannel(client, channel);
+    const allowPersist = Boolean(verifiedInternalRoom) || (await canPersistChannel(client, channel));
     try {
       if (allowPersist && !before) backfilled.add(key);
       const paging = {
