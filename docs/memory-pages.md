@@ -35,10 +35,11 @@ The web UI's **Tell QM what to change** bar sends the request to the utility mod
 about what the notebook holds is answered instead. **Organize** files unfiled facts the same
 way, a pass at a time. Both return the undo list, which the page offers as **Undo**.
 
-The model is shown every page's title, kind and summary, and the facts of open pages only:
-the page the person has open, and any page the model asks to see before it answers. A request
-therefore costs the pages it concerns, not the whole notebook, and it can only name facts the
-model was shown.
+The model is shown every page's title, kind, summary and fact count, and the facts of open
+pages only: the page the person has open, and any page the model asks to see before it
+answers. A request therefore costs the pages it concerns, not the whole notebook, and it can
+only name facts the model was shown. The unfiled list opens the same way, cut to the first
+facts that fit one Organize pass.
 
 An Organize pass takes the next unfiled facts in id order, starting after the fact named by
 `after`, for as long as their text fits the utility model's own limits: its prompt budget
@@ -51,24 +52,25 @@ not hold back the facts after it.
 ## Summaries
 
 A page's summary is one sentence written from the facts on the page; later work chooses pages
-by it, so it has to stay true.
+by it, so it is either true of the page or empty.
 
-- When a fact leaves a page or is reworded, by any route (the pages view, the flat list, the
-  memory tool, a tidy), the page's summary is cleared in the same transaction: it may still
-  describe what the page no longer holds. Undo restores the summary together with the fact.
-- After a typed request or an Organize pass has changed the facts on a page, a second model
-  request writes that page's summary: from all of its facts when the summary was cleared, or
-  by extending it with the facts just added. Which pages changed is read from the notebook
-  before and after, not worked out from the change list. If that request fails the change
-  stands and the cleared summaries stay empty until the page next changes.
-- A page the reader can only partly see keeps the summary it has, and the undo list handed to
-  that reader leaves it out; only someone who sees all of its facts rewrites it.
+- When the facts on a page change (one is filed on it, leaves it or is reworded), by any route
+  (the pages view, the flat list, the memory tool, a tidy), the page's summary is cleared in
+  the same transaction unless the same change gives the page a new one.
+- A typed request or an Organize pass is asked for the new summary of every page whose facts
+  it changes, in the same reply: written from the facts of a page it has open, or by
+  extending the summary of a closed page it adds to.
+- **Forget**, the flat list and the memory tool send no summary, so they leave the page's
+  summary empty until a request or Organize pass next changes that page.
+- Undo restores a page's earlier summary together with its facts.
 
 ## Disclosure
 
 A reader sees a page's facts under the same per-fact rules as everywhere else. A page whose
-facts the reader may only partly see is listed without its summary and cannot be retitled,
-resummarized or removed by them; a page none of whose facts they may see is not listed.
+facts the reader may only partly see is listed without its summary. That reader may retitle
+it and change the facts they see; they cannot set its summary, the undo list they are handed
+carries none, and deleting the page removes only the facts they see. A page none of whose
+facts they may see is not listed.
 
 Restoring a removed fact or page (which is what Undo sends) is refused unless the reader may
 see every fact it brings back.

@@ -17,11 +17,7 @@ import { personalScope } from "../src/types.ts";
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-mem-")) }));
-type Asked = {
-  request?: string;
-  pages: Array<{ title: string; facts?: string[]; added?: string[] }>;
-  unfiled: Array<{ id: string }>;
-};
+type Asked = { unfiled: { facts: Array<{ id: string }> } };
 let modelReply: unknown = {};
 let modelAsked: Asked[] = [];
 const core = createServer(built.app, {
@@ -30,11 +26,8 @@ const core = createServer(built.app, {
   memoryPageModel: {
     budget: async () => ({ promptTokens: 6_000, replyTokens: 8_000 }),
     ask: async (_system, prompt) => {
-      const asked = JSON.parse(prompt) as Asked;
-      modelAsked.push(asked);
-      if (asked.request) return typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply);
-      const summary = (page: Asked["pages"][number]) => `${page.title}: ${(page.added ?? page.facts)!.join("; ")}.`;
-      return JSON.stringify({ summaries: asked.pages.map((page) => ({ title: page.title, summary: summary(page) })) });
+      modelAsked.push(JSON.parse(prompt) as Asked);
+      return typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply);
     },
   },
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -161,12 +154,16 @@ test("a signed-in user organizes their facts into pages, asks for a change in wo
     unfiled: [],
   });
 
-  modelReply = { explanation: "Added the seat note.", add: [{ page: "Travel", text: "Has TSA PreCheck" }] };
+  modelReply = {
+    explanation: "Added the seat note.",
+    pages: [{ title: "Travel", summary: "How Dana flies and clears security." }],
+    add: [{ page: "Travel", text: "Has TSA PreCheck" }],
+  };
   const travel = organized.book.pages[0]!;
   const asked = await pages("dana", "/instruct", { instruction: "I have PreCheck now", pageId: travel.id });
   assert.equal(asked.book.explanation, "Added the seat note.");
   assert.deepEqual(asked.book.pages[0]!.facts.map((fact) => fact.text).slice(-1), ["Has TSA PreCheck"]);
-  assert.equal(asked.book.pages[0]!.summary, "Travel: Has TSA PreCheck.", "a page that gains a fact is resummarized");
+  assert.equal(asked.book.pages[0]!.summary, "How Dana flies and clears security.");
 
   modelReply = "I would rather chat.";
   const failed = await pages("dana", "/instruct", { instruction: "what is the weather?" });
@@ -190,7 +187,7 @@ test("Organize works through a large backlog a pass at a time, each pass startin
   const filed: string[] = [];
   let pass = await pages("ivy", "/organize", {});
   for (;;) {
-    const shown = modelAsked.findLast((asked) => asked.request)!.unfiled.map((fact) => fact.id);
+    const shown = modelAsked.at(-1)!.unfiled.facts.map((fact) => fact.id);
     filed.push(...shown);
     assert.equal(shown.length, 1, "a fact as long as the model's budget fills a pass");
     if (!pass.book.next) break;

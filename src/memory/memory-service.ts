@@ -283,13 +283,13 @@ export interface FactStoreTx {
   insert(fact: Omit<MemoryFact, "id">): Promise<string>;
   update(id: string, patch: Partial<Pick<MemoryFact, "text" | keyof MemoryProvenance>>, at: number): Promise<void>;
   remove(ids: readonly string[], at: number): Promise<void>;
-  restore(ids: readonly string[], at: number): Promise<void>;
+  restore(ids: readonly string[], at: number): Promise<MemoryFact[]>;
   file(ids: readonly string[], pageId: string | undefined, at: number): Promise<void>;
   pages(): Promise<MemoryPage[]>;
   insertPage(page: Pick<MemoryPage, "kind" | "title" | "summary">, at: number): Promise<string>;
   updatePage(id: string, patch: Partial<Pick<MemoryPage, "kind" | "title" | "summary">>, at: number): Promise<void>;
   removePage(id: string, at: number): Promise<void>;
-  restorePage(id: string, at: number): Promise<boolean>;
+  restorePage(id: string, at: number): Promise<MemoryPage | undefined>;
 }
 
 export interface FactStore {

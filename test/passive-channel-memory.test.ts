@@ -655,13 +655,13 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
         },
         update: async () => undefined,
         remove: async () => undefined,
-        restore: async () => undefined,
+        restore: async () => [],
         file: async () => undefined,
         pages: async () => [],
         insertPage: async () => "",
         updatePage: async () => undefined,
         removePage: async () => undefined,
-        restorePage: async () => false,
+        restorePage: async () => undefined,
       }),
   });
   await assert.rejects(

@@ -6,6 +6,7 @@ import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
 import { queryFacts, type MemoryService } from "./memory-service.ts";
+import type { PageChange } from "./pages.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
@@ -245,8 +246,8 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
             const [pages, { shown, veiledPages }] = await Promise.all([memory.pages!(scope), sorted(scope)]);
             const filled = new Set(shown.map((fact) => fact.pageId));
             return pages.flatMap((page) => {
-              if (!veiledPages.has(page.id)) return [page];
-              return filled.has(page.id) ? [{ ...page, summary: "", veiled: true }] : [];
+              if (!filled.has(page.id)) return [];
+              return veiledPages.has(page.id) ? [{ ...page, summary: "", veiled: true }] : [page];
             });
           },
           async changePages(scope, changes, by, context) {
@@ -257,18 +258,26 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
                 return change.type === "move" || change.type === "remove" ? change.ids : [];
               }),
             );
-            const rewritesVeiled = changes.some(
-              (change) =>
-                (change.type === "page" || change.type === "removePage") &&
-                change.id !== undefined &&
-                veiledPages.has(change.id),
+            const { shown } = await sorted(scope);
+            const unveiled = (change: PageChange): PageChange[] => {
+              if (change.type !== "page" || !veiledPages.has(change.id ?? "")) return [change];
+              const { summary: _hidden, ...seen } = change;
+              return seen.kind || seen.title ? [seen] : [];
+            };
+            const allowed = changes.flatMap((change) =>
+              change.type === "removePage" && veiledPages.has(change.id)
+                ? [
+                    {
+                      type: "remove" as const,
+                      ids: shown.flatMap((fact) => (fact.pageId === change.id ? [fact.id] : [])),
+                    },
+                  ]
+                : unveiled(change),
             );
-            if (rewritesVeiled) throw new MemoryDisclosureDenied();
             const policy = memoryDisclosurePolicy(access);
-            const restorable = async (facts: readonly MemoryFact[]) =>
-              (await Promise.all(facts.map((fact) => policy.allows(scope, fact)))).every(Boolean);
-            const undo = await memory.changePages!(scope, changes, by, { ...context, restorable });
-            return undo.filter((change) => change.type !== "page" || !veiledPages.has(change.id ?? ""));
+            const sees = (fact: MemoryFact) => policy.allows(scope, fact);
+            const undo = await memory.changePages!(scope, allowed, by, { ...context, sees });
+            return undo.flatMap(unveiled);
           },
         }
       : {}),
