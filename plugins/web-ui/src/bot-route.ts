@@ -245,18 +245,19 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => void):
         }
         <div class="menu-popover route-menu" hidden>
           <div id=${listId} role="listbox" aria-label="Send to">
-            ${shown.map((entry, index) =>
-              optionRowTpl({
+            ${shown.map((entry, index) => {
+              const current = (entry?.id ?? null) === (bot?.id ?? null);
+              return optionRowTpl({
                 id: optionId(entry),
                 active: index === at,
                 lead: entry ? botAvatarTpl(entry, 20) : icon(MessageSquare, 15),
                 label: entry?.name ?? NO_BOT,
-                current: (entry?.id ?? null) === (bot?.id ?? null),
-                end: (entry?.id ?? null) === (bot?.id ?? null) ? icon(Check, 15) : undefined,
+                current,
+                end: current ? icon(Check, 15) : undefined,
                 hover: () => hover(index),
                 pick: () => choose(entry?.id ?? null),
-              }),
-            )}
+              });
+            })}
           </div>
           ${shown.length ? nothing : html`<div class="slash-empty" role="status">No bots match “${query.trim()}”.</div>`}
           <label class="route-filter">

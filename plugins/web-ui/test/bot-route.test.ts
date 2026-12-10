@@ -114,7 +114,8 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
   host.className = "composer-wrap";
   const composer = document.createElement("textarea");
   composer.className = "composer-input";
-  document.body.append(host);
+  const elsewhere = document.createElement("textarea");
+  document.body.append(elsewhere, host);
   const draw = (): void => render([composer, route.button()], host);
   const route = createBotRoute(draw, () => false);
   draw();
@@ -124,7 +125,7 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   const options = (): string[] => [...menu.querySelectorAll(".slash-option")].map((o) => o.textContent!.trim());
 
-  composer.focus();
+  elsewhere.focus();
   host.querySelector<HTMLButtonElement>(".route-bot")!.click();
   assert.equal(document.activeElement, filter, "opening the menu puts the cursor in its filter");
   filter.value = "cron";
@@ -135,6 +136,7 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
   assert.equal(press("Enter"), false, "Enter picks the bot instead of submitting the composer");
   assert.deepEqual([route.target()?.name, menu.hidden, document.activeElement], ["Cron Watcher", true, composer]);
 
+  elsewhere.focus();
   host.querySelector<HTMLButtonElement>(".route-bot")!.click();
   assert.deepEqual([filter.value, options().length], ["", 4], "reopening starts from the whole list");
   assert.equal(menu.querySelector(".slash-option.active")?.textContent?.trim(), "Cron Watcher");
@@ -144,6 +146,14 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
   assert.match(menu.textContent ?? "", /No bots match “zzz”/);
   press("Escape");
   assert.deepEqual([route.target()?.name, menu.hidden, document.activeElement], ["Cron Watcher", true, composer]);
+  host.querySelector<HTMLButtonElement>(".route-bot")!.focus();
+  press("ArrowDown");
+  press("Escape");
+  assert.equal(
+    document.activeElement,
+    host.querySelector(".route-bot"),
+    "Escape returns to the button it was opened from",
+  );
   const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
   assert.equal(filter.dispatchEvent(enter), false, "Enter in the filter of a closed menu still cannot submit");
 });
