@@ -131,7 +131,7 @@ const attachedPages = (history: readonly Item[]): Set<string> =>
   new Set(
     history.flatMap((item) => {
       if (item.kind === "Wake" && Array.isArray(item.body.memoryPages)) return item.body.memoryPages.map(String);
-      return item.kind === "ToolResult" && item.body.tool === "memory" && item.body.found === true
+      return item.kind === "ToolResult" && item.tool === "memory" && item.body.found === true
         ? [String(item.body.page)]
         : [];
     }),

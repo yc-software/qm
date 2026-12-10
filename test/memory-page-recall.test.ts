@@ -163,7 +163,7 @@ test("one-word messages, surfaced pages and selector failures skip recall withou
         kind: "ToolResult",
         tool: "memory",
         callId: "c",
-        body: { tool: "memory", action: "read", page: "3", found: true },
+        body: { action: "read", page: "3", found: true },
       },
       { sessionId: "s", seq: 2, createdAt: 2 },
     ),
