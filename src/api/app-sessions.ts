@@ -340,7 +340,11 @@ export function createSessionMethods(
     capability?: CapabilityClaims | null,
     cached?: {
       roomAuthorized?: () => Promise<boolean>;
-      roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
+      roomAudience?: () => Promise<{
+        internalRoom: boolean;
+        confirmedExternal?: boolean;
+        audienceSets: Set<ScopeId>[];
+      }>;
       myScopes?: () => Promise<ScopeId[]>;
       artifact?: (fileId: string) => Promise<FileArtifact | null>;
       grants?: (art: FileArtifact) => Promise<Grant[]>;
@@ -365,6 +369,7 @@ export function createSessionMethods(
     if (!inOwnPrivate) {
       if (art.ownerScopeId === roomScope) return art;
       const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudienceSets(capability!));
+      if (resolved.confirmedExternal) return null;
       if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
       return grantsReachRoom(
         art.ownerScopeId,
@@ -940,7 +945,8 @@ export function createSessionMethods(
       const batchSet = new Set(preloadIds);
       const batchIds = [...batchSet];
       let roomAuthorized: Promise<boolean> | undefined;
-      let resolvedRoomAudience: Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
+      let resolvedRoomAudience:
+        Promise<{ internalRoom: boolean; confirmedExternal?: boolean; audienceSets: Set<ScopeId>[] }> | undefined;
       let myScopes: Promise<ScopeId[]> | undefined;
       let preloaded: Promise<{ artifacts: Map<string, FileArtifact>; grants: Map<string, Grant[]> }> | undefined;
       const getRoomAudience = () =>

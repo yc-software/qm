@@ -429,9 +429,17 @@ export const contextRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "system",
     auth: "either",
     allowedInStrict: true,
+    allowedInExternalRoom: true,
     handle: createSurfaceContextRequest,
   },
-  { method: "POST", path: "/v1/surface-file", actor: "system", auth: "either", handle: createSurfaceFileRequest },
+  {
+    method: "POST",
+    path: "/v1/surface-file",
+    actor: "system",
+    auth: "either",
+    allowedInExternalRoom: true,
+    handle: createSurfaceFileRequest,
+  },
   { method: "GET", path: "/v1/surface-context/pending", auth: "source", handle: listPendingContextRequests },
   {
     method: "POST",

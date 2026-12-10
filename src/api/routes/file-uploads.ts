@@ -153,13 +153,52 @@ const abortUpload = ownedUpload(async ({ res, deps, tenant }, uploads, upload, a
 });
 
 export const fileUploadRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "GET", path: "/v1/files/upload-client", actor: "query.viewer", auth: "either", handle: uploadClient },
-  { method: "GET", path: "/v1/files/uploads", actor: "query.viewer", auth: "either", handle: listUploads },
-  { method: "GET", path: "/v1/files/uploads/:id", actor: "query.viewer", auth: "either", handle: getUpload },
+  {
+    method: "GET",
+    path: "/v1/files/upload-client",
+    actor: "query.viewer",
+    auth: "either",
+    allowedInExternalRoom: true,
+    handle: uploadClient,
+  },
+  {
+    method: "GET",
+    path: "/v1/files/uploads",
+    actor: "query.viewer",
+    auth: "either",
+    allowedInExternalRoom: true,
+    handle: listUploads,
+  },
+  {
+    method: "GET",
+    path: "/v1/files/uploads/:id",
+    actor: "query.viewer",
+    auth: "either",
+    allowedInExternalRoom: true,
+    handle: getUpload,
+  },
   ...withActor("body.principalId", [
-    { method: "POST", path: "/v1/files/uploads", auth: "either", handle: beginUpload },
-    { method: "POST", path: "/v1/files/uploads/:id/parts/:part", auth: "either", handle: signPart },
-    { method: "POST", path: "/v1/files/uploads/:id/complete", auth: "either", handle: completeUpload },
-    { method: "DELETE", path: "/v1/files/uploads/:id", auth: "either", handle: abortUpload },
+    { method: "POST", path: "/v1/files/uploads", auth: "either", allowedInExternalRoom: true, handle: beginUpload },
+    {
+      method: "POST",
+      path: "/v1/files/uploads/:id/parts/:part",
+      auth: "either",
+      allowedInExternalRoom: true,
+      handle: signPart,
+    },
+    {
+      method: "POST",
+      path: "/v1/files/uploads/:id/complete",
+      auth: "either",
+      allowedInExternalRoom: true,
+      handle: completeUpload,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/files/uploads/:id",
+      auth: "either",
+      allowedInExternalRoom: true,
+      handle: abortUpload,
+    },
   ]),
 ];

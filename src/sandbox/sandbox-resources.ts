@@ -585,8 +585,8 @@ export function createTurnSandboxAccess(ctx: {
     openOverride?: () => Promise<boolean>,
     externalOverride?: () => Promise<boolean>,
   ): Promise<boolean> => {
-    if (target === externalRoom) return true;
     if (target === scopeId || target === writableScopeId || target === resolution.personaScopeId) {
+      if (externalRoom && target === externalRoom) return true;
       const checkExternal = externalOverride ?? confirmedExternalAudience;
       return checkExternal ? !(await checkExternal()) : true;
     }
@@ -654,7 +654,10 @@ export function createTurnSandboxAccess(ctx: {
   };
   const jobComputerPlan = async (resource: SandboxResource): Promise<SandboxAccessPlan> => {
     if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
-    if (resource.ownerScopeId !== externalRoom && (await confirmedExternalAudience?.()) === true)
+    if (
+      (resource.ownerScopeId !== externalRoom || resource.ownerScopeId !== scopeId) &&
+      (await confirmedExternalAudience?.()) === true
+    )
       throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
     return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
   };

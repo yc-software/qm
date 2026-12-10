@@ -615,7 +615,7 @@ export interface App {
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
     preloadIds?: readonly string[],
-    roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
+    roomAudience?: () => Promise<{ internalRoom: boolean; confirmedExternal?: boolean; audienceSets: Set<ScopeId>[] }>,
   ): ((
     id: string,
     range?: (sizeBytes: number, etag: string) => ByteRange | undefined,

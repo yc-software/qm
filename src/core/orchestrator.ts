@@ -2032,7 +2032,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
-        liveRuntimeClaims = runtimeClaims;
+        liveRuntimeClaims =
+          conversation.publishMembers?.length && !runtimeClaims.members
+            ? { ...runtimeClaims, members: conversation.publishMembers }
+            : runtimeClaims;
         externalRoomScope = capabilityRoomScope(liveRuntimeClaims);
         confirmedExternalAudience ??= bindConfirmedExternal();
         const surfaceToolDeps = createSurfaceToolDeps({
@@ -2133,7 +2136,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             visibleSkillsForTurn(
               source ? [source] : [scopeId, resolution.orgScopeId, ...(await context.personaSkillScopes())],
             ),
-          roomScopeId: scopeId,
+
           ...(externalRoomScope ? { externalRoomScope } : {}),
           writableScopeId: resolution.writableScopeId,
           readOnlyScopeIds: resolution.readOnlyScopeIds,
@@ -2426,13 +2429,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ) => {
           const loaded = strictReadOnly
             ? { documents: [], notices: [], tokens: 0 }
-            : await inSetupAudience(() =>
-                loadDocumentInputs(deps.files, metas, mayReadArtifact, {
-                  ...documentRoom,
-                  signal: turnAbort.signal,
-                  existingDocuments,
-                }),
-              );
+            : await loadDocumentInputs(deps.files, metas, mayReadArtifact, {
+                ...documentRoom,
+                signal: turnAbort.signal,
+                existingDocuments,
+              });
           let unscreened = false;
           if (enforceScreen) unscreened = await screenDocuments(loaded, requestText);
           else
@@ -2456,12 +2457,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             : undefined;
         const approvalReplay =
           !!linkedApproval || (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
-        const documentInputs = await ingestDocuments(
-          [
-            ...turnDocumentMetas(history, partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry?.seq : undefined)),
-            ...inbound.metas,
-          ],
-          input.text,
+        const documentInputs = await inSetupAudience(() =>
+          ingestDocuments(
+            [
+              ...turnDocumentMetas(
+                history,
+                partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry?.seq : undefined),
+              ),
+              ...inbound.metas,
+            ],
+            input.text,
+          ),
         );
         const lastUserAt = lastUserTimestamp(visibleHistory);
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
@@ -2493,7 +2499,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return screen === "unscreened" ? `${unscreenedNotice("swarm message")}\n${text}` : text;
         };
         const mailbox =
-          deps.swarms && input.runId && !partial && !input.approval
+          deps.swarms &&
+          input.runId &&
+          !partial &&
+          !input.approval &&
+          !external &&
+          !(await inSetupAudience(checkConfirmedExternal))
             ? await openSwarmMailbox({ swarms: deps.swarms, input, screen: screenSwarmMessage })
             : undefined;
         const liveMcpTools = async () => ((await checkConfirmedExternal()) ? undefined : await turnMcpTools);
@@ -3017,7 +3028,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               recordScreenRequest,
               takeIn,
               fileRegistration,
-              ingestDocuments,
+              ingestDocuments: (metas, requestText, existingDocuments) =>
+                withFreshScopeAudience(() => ingestDocuments(metas, requestText, existingDocuments)),
               initialDocuments,
               documentInputs,
             }),

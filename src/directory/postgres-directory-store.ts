@@ -196,6 +196,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
            FROM directory_groups grp
            LEFT JOIN directory_group_members roster
              ON roster.org_id = grp.org_id AND roster.group_id = grp.group_id
+            AND grp.roster_known = TRUE AND grp.has_confirmed_external = FALSE
            LEFT JOIN directory_members member
              ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
            WHERE grp.org_id = $1 AND grp.group_id = $2
@@ -206,6 +207,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
            FROM directory_channels channel
            LEFT JOIN directory_channel_members roster
              ON roster.org_id = channel.org_id AND roster.channel_id = channel.channel_id
+            AND channel.roster_known = TRUE AND channel.is_external = FALSE AND channel.has_confirmed_external = FALSE
            LEFT JOIN directory_members member
              ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
            WHERE channel.org_id = $1 AND channel.channel_id = $2

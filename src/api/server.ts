@@ -137,42 +137,6 @@ declare module "fastify" {
 
 const rawBodies = new WeakMap<IncomingMessage, string>();
 
-function confirmedExternalRouteAllowed(capability: CapabilityClaims, method: string, pathname: string): boolean {
-  if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) return false;
-  if (method === "GET") {
-    return (
-      pathname === "/v1/memory/self" ||
-      pathname === "/v1/skills" ||
-      pathname.startsWith("/v1/skills/") ||
-      pathname === "/v1/files" ||
-      pathname.startsWith("/v1/files/") ||
-      pathname === "/v1/conversations" ||
-      pathname.startsWith("/v1/conversations/") ||
-      pathname === "/v1/pins"
-    );
-  }
-  if (method === "POST") {
-    return (
-      pathname === "/v1/memory/facts" ||
-      pathname === "/v1/memory/search" ||
-      pathname === "/v1/files/uploads" ||
-      pathname.startsWith("/v1/files/uploads/") ||
-      pathname.startsWith("/v1/conversations/") ||
-      pathname === "/v1/surface-context" ||
-      pathname === "/v1/surface-file"
-    );
-  }
-  if (method === "PATCH") return pathname === "/v1/memory/facts";
-  if (method === "DELETE") {
-    return (
-      pathname === "/v1/memory/facts" ||
-      pathname.startsWith("/v1/files/uploads/") ||
-      pathname.startsWith("/v1/conversations/")
-    );
-  }
-  return false;
-}
-
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
@@ -181,7 +145,8 @@ async function verifyCapability(
   pathname: string,
   required: { aud: string; bearer?: true } | null,
   tenant: Tenant | undefined,
-): Promise<CapabilityClaims | null> {
+  route?: Pick<Route, "admin" | "allowedInExternalRoom">,
+): Promise<{ capability: CapabilityClaims; confirmedExternal: boolean } | null> {
   const requiredAud = required?.aud ?? null;
   const capToken = capabilityToken(req, required?.bearer === true);
   if (!capToken) {
@@ -252,17 +217,20 @@ async function verifyCapability(
       return null;
     }
     if (audience?.confirmedExternal === true) {
-      if (!confirmedExternalRouteAllowed(capability, method, pathname)) {
+      if (
+        (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) ||
+        (!route?.admin && route?.allowedInExternalRoom !== true)
+      ) {
         sendJson(res, 403, {
           error: "internal_audience_required",
           message: "this operation is not available in externally shared conversations",
         });
         return null;
       }
-      return stripExternalRoomClaims(capability);
+      return { capability: stripExternalRoomClaims(capability), confirmedExternal: true };
     }
   }
-  return capability;
+  return { capability, confirmedExternal: false };
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -278,7 +246,15 @@ async function gate(
   route:
     | Pick<
         Route,
-        "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "streamBody" | "tenant"
+        | "auth"
+        | "actor"
+        | "admin"
+        | "allowedInStrict"
+        | "allowedInExternalRoom"
+        | "internalAudience"
+        | "browser"
+        | "streamBody"
+        | "tenant"
       >
     | undefined,
   params: Record<string, string>,
@@ -297,8 +273,9 @@ async function gate(
   if (isPublicRoute) {
     void isPublicRoute;
   } else if (requiredAud || capToken) {
-    capability = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant);
-    if (!capability) return null;
+    const verified = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant, route);
+    if (!verified) return null;
+    capability = verified.capability;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
@@ -308,6 +285,13 @@ async function gate(
         const denied = await capabilityAdminDenied(route.admin, params, url, capability, deps.config);
         if (denied) {
           sendJson(res, 403, { error: "forbidden", message: denied });
+          return null;
+        }
+        if (verified.confirmedExternal && route.allowedInExternalRoom !== true) {
+          sendJson(res, 403, {
+            error: "internal_audience_required",
+            message: "this operation is not available in externally shared conversations",
+          });
           return null;
         }
       }
@@ -814,8 +798,18 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (raw) {
       const routeAuth = raw.route.auth;
       if (typeof routeAuth === "object") {
-        base.capability = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
-        if (!base.capability) return void req.resume();
+        const verified = await verifyCapability(
+          req,
+          res,
+          wiring,
+          base.method,
+          base.pathname,
+          routeAuth,
+          base.tenant,
+          raw.route,
+        );
+        if (!verified) return void req.resume();
+        base.capability = verified.capability;
       }
       await run(raw.route, raw.params, base);
       return;

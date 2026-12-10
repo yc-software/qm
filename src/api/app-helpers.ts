@@ -48,6 +48,7 @@ import { filterSessionsByParticipants } from "../sessions/session-participants.t
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
+  cachedRunMembers,
   createCanReadScope,
   createCanManageScope,
   createCanWriteScope,
@@ -386,6 +387,18 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return app.belongsToScope(capability.actorId, roomScope);
   }
 
+  const cachedRuns = deps.runs
+    ? {
+        get: async (runId: string) => {
+          const publishMembers = await cachedRunMembers(
+            runId,
+            async () => (await deps.runs.get(runId))?.request?.conversation?.publishMembers,
+          );
+          return publishMembers ? { request: { conversation: { publishMembers } } } : null;
+        },
+      }
+    : undefined;
+
   async function sessionAudienceFor(
     viewer: SessionViewer,
     resolvedRoomAudience?: () => Promise<Awaited<ReturnType<typeof roomAudience>>>,
@@ -402,7 +415,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (inOwnPrivate) return { inOwnPrivate: true, internalRoom: false };
     if (!roomScope) return null;
     if (!(await authorizesAudienceScope(viewer, roomScope))) return null;
-    const hydrated = await hydrateCapabilityMembers(viewer, deps.runs);
+    const hydrated = await hydrateCapabilityMembers(viewer, cachedRuns);
     const snapshotMissing = Boolean(hydrated.runId && !hydrated.members?.length);
     const { internalRoom, members } = snapshotMissing
       ? { internalRoom: false, members: [] as Principal[] }
@@ -447,7 +460,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function authorizesInternalRoom(rawClaims: ScopeAuthorizationClaims): Promise<boolean> {
-    const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
+    const claims = await hydrateCapabilityMembers(rawClaims, cachedRuns);
     const { kind, ref } = parseScopeId(claims.scopeId);
     if (
       (kind !== "channel" && kind !== "group") ||
@@ -478,7 +491,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       member.type !== "internal" || !deps.identity.isInternal(deps.identity.classify(member.id));
     try {
       await deps.identity.refresh?.();
-      const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
+      const capability = await hydrateCapabilityMembers(rawCapability, cachedRuns);
       const signedMembers = capability.members;
       const signedMemberExternal = signedMembers?.some(isNonInternal) === true;
       const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
@@ -531,8 +544,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudienceSets(capability: CapabilityClaims) {
-    const { internalRoom, audienceSets } = await roomAudience(capability);
-    return { internalRoom, audienceSets: await audienceSets() };
+    const { internalRoom, confirmedExternal, audienceSets } = await roomAudience(capability);
+    return { internalRoom, confirmedExternal, audienceSets: await audienceSets() };
   }
 
   function grantsReachRoom(
@@ -778,7 +791,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
     if (owner === roomScope) return listPage([roomScope], [], () => true);
     const orgScope = scopeId("org", orgIdOf());
-    const { internalRoom: effectiveInternal, audienceSets } = await roomAudienceSets(capability!);
+    const { internalRoom: effectiveInternal, confirmedExternal, audienceSets } = await roomAudienceSets(capability!);
+    if (confirmedExternal) return listPage([roomScope], [], (ownerScopeId) => ownerScopeId === roomScope);
     const granteeScopeIds = effectiveInternal
       ? [...new Set([roomScope, orgScope, ...audienceSets.flatMap((scopes) => [...scopes])])]
       : [roomScope];
@@ -969,7 +983,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   const scopeAudience = createScopeAudience(scopeMembershipDeps);
 
   async function authorizesCapabilityScope(rawClaims: ScopeAuthorizationClaims, rules = live): Promise<boolean> {
-    const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);
+    const claims = await hydrateCapabilityMembers(rawClaims, cachedRuns);
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);

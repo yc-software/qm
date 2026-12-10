@@ -191,7 +191,7 @@ export function createArtifactAccess(turn: {
   let readableHandles: Awaited<ReturnType<typeof deps.acl.handlesForAudience>> | undefined;
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
     if ((await confirmedExternalAudience?.()) === true)
-      return externalRoom !== undefined && artifact.ownerScopeId === externalRoom;
+      return externalRoom !== undefined && externalRoom === scopeId && artifact.ownerScopeId === externalRoom;
     const libraryReach = storedById && ownScopeBotWork;
     if (
       conversation.audience.every((principal) =>

@@ -8,6 +8,7 @@ import { hasAllPeople, ownPrivateConversation, personKey, samePerson } from "../
 import { isRoomScopedCapability, stripExternalRoomClaims, type CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
+import { withFreshScopeAudience } from "../resolution/scope-membership.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -821,6 +822,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot pin or unpin sessions." };
         if (binding.request.botActor)
           return { ok: false, message: "a turn doing a Slack bot's work cannot pin or unpin sessions." };
+        if (await confirmedExternal())
+          return { ok: false, message: "sessions cannot be pinned or unpinned in externally shared conversations." };
         const sessionId = input.target?.trim() || binding.session.id;
         const scope = (input.scope?.trim() || binding.scopeId) as ScopeId;
         const result = await fn(binding.tenant, scope, sessionId, await liveCapability());
@@ -987,13 +990,21 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       return {
         async receive(timeoutMs = 0, signal) {
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
+          let polled = false;
           do {
             binding.request.cancel?.throwIfAborted();
             const messages = await deps.mailbox.pending(binding.session.id);
             if (!messages.length && !timeoutMs) return [];
-            const { request: caller, current } = await resolveCaller();
-            const audience = await liveAudience();
-            const unsolicited = isUnsolicitedAmbient();
+            const checkReceive = async () => {
+              const { request: caller, current } = await resolveCaller();
+              const isExternal = await confirmedExternal();
+              const audience = isExternal ? null : await liveAudience();
+              return { caller, current, isExternal, audience };
+            };
+            const { caller, current, isExternal, audience } = polled
+              ? await withFreshScopeAudience(checkReceive)
+              : await checkReceive();
+            const unsolicited = !isExternal && isUnsolicitedAmbient();
             const visible: SessionMessage[] = [];
             if (audience || unsolicited) {
               const senderIds = [...new Set(messages.map((message) => message.senderId))];
@@ -1056,6 +1067,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
+            polled = true;
           } while (Date.now() <= deadline);
           return [];
         },

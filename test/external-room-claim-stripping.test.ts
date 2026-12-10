@@ -818,7 +818,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
     const ENV = scopeId("channel", "C-ENV-SHARED");
     const PERSONA = scopeId("persona", "P1");
     const envCtx = createToolContext({
-      roomScopeId: ROOM,
+      externalRoomScope: ROOM,
       writableScopeId: ENV,
       readOnlyScopeIds: [],
       memoryScopeId: ENV,
@@ -1047,11 +1047,14 @@ describe("mid-turn stripping of external-room capability claims", () => {
       ["PUT", "/v1/skills/s1", { body: "x" }],
       ["GET", "/v1/soul", undefined],
       ["POST", "/v1/soul", { content: "x" }],
+      ["POST", "/v1/conversations/s1", { title: "hijacked" }],
+      ["DELETE", "/v1/conversations/s1", undefined],
     ] as const) {
       const extRes = await req(m, p, extTok, b);
       assert.equal(extRes.status, 403, m + " " + p);
       assert.match(await extRes.text(), /externally shared/, m + " " + p);
-      if (p !== "/v1/skills/s1") assert.notEqual(await code(m, p, unsyncedTok, b), 403, m + " " + p);
+      if (p !== "/v1/skills/s1" && !p.startsWith("/v1/conversations/"))
+        assert.notEqual(await code(m, p, unsyncedTok, b), 403, m + " " + p);
     }
     const personalAutoTok = await mint({
       scopeId: personalScope("U1"),
@@ -1098,12 +1101,27 @@ describe("mid-turn stripping of external-room capability claims", () => {
     });
     await assert.rejects(() => autoSb.accessResource("sb-p"));
     await assert.rejects(() => autoSb.jobComputerPlan(personalBox as never));
+    const roomBox = { id: "sb-r", ownerScopeId: ROOM, sandboxId: "sb-r", backend: "sprites", jobOnly: true };
+    const personalDestSb = createTurnSandboxAccess({
+      deps: {
+        sandboxResources: { access: async () => roomBox } as never,
+        config: built.config,
+        isCurrentSharedScopeMember: async () => true,
+      },
+      actor: { id: "U1", type: "internal" },
+      resolution: { writableScopeId: personalScope("U1"), egress: { mode: "open" } } as never,
+      scopeId: personalScope("U1"),
+      externalRoomScope: ROOM,
+      confirmedExternalAudience: async () => true,
+    });
+    assert.deepEqual(await personalDestSb.usableResources([roomBox as never]), []);
+    await assert.rejects(() => personalDestSb.jobComputerPlan(roomBox as never));
 
     let computerStatusCalled = false;
     let restartCalled = false;
     const ctrl = createControlService(built.app);
     const extToolCtx = createToolContext({
-      roomScopeId: ROOM,
+      externalRoomScope: ROOM,
       writableScopeId: scopeId("channel", "C-ENV-SHARED"),
       readOnlyScopeIds: [],
       sandbox: {

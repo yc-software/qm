@@ -64,6 +64,7 @@ export type Route<C extends BaseCtx = ApiCtx> = {
   actor?: RouteActor;
   admin?: AdminAccess;
   allowedInStrict?: true;
+  allowedInExternalRoom?: true;
   internalAudience?: true;
   tenant?: "none" | "optional" | KeyedTenant;
   browser?: true | "embed" | "self";

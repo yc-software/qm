@@ -159,7 +159,14 @@ async function getFileByName(ctx: ApiCtx): Promise<void> {
 
 export const fileContentRoutes: Route[] = withActor("query.viewer", [
   { method: "GET", path: "/v1/files/by-name/content", browser: true, auth: "source", handle: getFileByName },
-  { method: "GET", path: "/v1/files/:id", browser: true, auth: "either", handle: getFile },
-  { method: "GET", path: "/v1/files/:id/content", browser: true, auth: "either", handle: getFileContent },
+  { method: "GET", path: "/v1/files/:id", browser: true, auth: "either", allowedInExternalRoom: true, handle: getFile },
+  {
+    method: "GET",
+    path: "/v1/files/:id/content",
+    browser: true,
+    auth: "either",
+    allowedInExternalRoom: true,
+    handle: getFileContent,
+  },
   { method: "GET", path: "/v1/playgrounds/:id", browser: true, auth: "source", handle: getPlayground },
 ]);

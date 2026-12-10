@@ -22,6 +22,7 @@ import {
   type ReachResolution,
 } from "../reach/reach.ts";
 import type { ResolvedRoomAudience } from "../reach/room-audience.ts";
+import { withFreshScopeAudience } from "../resolution/scope-membership.ts";
 import { type SandboxHandle } from "../sandbox/sandbox.ts";
 import type {
   SurfaceToolDeps,
@@ -793,6 +794,14 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
               " to connect their Slack (signing in there identifies them; no link needs minting) " +
               "instead of concluding the message doesn't exist; " +
               "on an autonomous turn just say what you couldn't search]",
+          };
+        const afterSearch = await withFreshScopeAudience(
+          async () => (await ctx.confirmedExternalAudience?.()) === true || !(await ctx.roomAudience?.())?.internalRoom,
+        );
+        if (afterSearch)
+          return {
+            ok: false,
+            message: "live search across Slack requires an all-internal conversation; search this conversation instead",
           };
         if (result.note && !result.messages?.length) return { ok: false, message: result.note };
         return withCoverage({

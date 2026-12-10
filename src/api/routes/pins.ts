@@ -90,6 +90,6 @@ async function removePin(ctx: ApiCtx): Promise<void> {
 
 export const pinRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: "/v1/pins", auth: "either", handle: addPin },
-  { method: "GET", path: "/v1/pins", auth: "either", handle: listPins },
+  { method: "GET", path: "/v1/pins", auth: "either", allowedInExternalRoom: true, handle: listPins },
   { method: "DELETE", path: "/v1/pins/:id", auth: "either", handle: removePin },
 ];

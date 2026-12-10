@@ -554,7 +554,6 @@ export interface ToolContextDeps {
   workdir?: string;
   listSkills?: (source?: string) => Promise<SkillResolution[]>;
   useSkill?: (name: string, path: string, sandboxId?: string, source?: string) => Promise<SkillResult>;
-  roomScopeId?: ScopeId;
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
   personaScopeId?: ScopeId;
@@ -738,7 +737,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const externalRoomScope =
     deps.externalRoomScope ??
     (deps.controlClaims ? capabilityRoomScope(deps.controlClaims) : undefined) ??
-    [deps.audienceScopeId, deps.roomScopeId, writableScopeId].find((scope): scope is ScopeId => isSharedScope(scope));
+    [deps.audienceScopeId, writableScopeId].find((scope): scope is ScopeId => isSharedScope(scope));
   const assertDefaultComputerAllowed = async (fallback?: string): Promise<void> => {
     if (fallback !== undefined && deps.accessSandboxResource) {
       await accessSandbox(fallback);

@@ -241,21 +241,41 @@ type ScopeAudience =
 
 export type ScopeAudienceLookup = (scope: ScopeId) => Promise<ScopeAudience>;
 
-export type ScopeAudienceCache = Map<ScopeId, Promise<ScopeAudience>>;
+export interface ScopeAudienceCache {
+  scopes: Map<ScopeId, Promise<ScopeAudience>>;
+  runMembers: Map<string, Promise<Principal[] | undefined>>;
+}
 
 const scopeAudienceCache = new AsyncLocalStorage<ScopeAudienceCache>();
 
 export function createScopeAudienceCache(): ScopeAudienceCache {
-  return new Map();
+  return { scopes: new Map(), runMembers: new Map() };
 }
 
 export function withScopeAudienceCache<T>(fn: () => Promise<T>, cache?: ScopeAudienceCache): Promise<T> {
   if (!cache && scopeAudienceCache.getStore()) return fn();
-  return scopeAudienceCache.run(cache ?? new Map(), fn);
+  return scopeAudienceCache.run(cache ?? createScopeAudienceCache(), fn);
 }
 
 export function withFreshScopeAudience<T>(fn: () => Promise<T>): Promise<T> {
-  return scopeAudienceCache.run(new Map(), fn);
+  return scopeAudienceCache.run(createScopeAudienceCache(), fn);
+}
+
+export function cachedRunMembers(
+  runId: string,
+  load: () => Promise<Principal[] | undefined>,
+): Promise<Principal[] | undefined> {
+  const cached = scopeAudienceCache.getStore()?.runMembers;
+  if (!cached) return load();
+  let pending = cached.get(runId);
+  if (!pending) {
+    pending = load().catch((err) => {
+      if (cached.get(runId) === pending) cached.delete(runId);
+      throw err;
+    });
+    cached.set(runId, pending);
+  }
+  return pending;
 }
 
 function classifyRosterMembers(
@@ -290,7 +310,7 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
     return { status: "unverifiable", listed: true };
   }
   return function scopeAudience(scope): Promise<ScopeAudience> {
-    const cached = scopeAudienceCache.getStore();
+    const cached = scopeAudienceCache.getStore()?.scopes;
     if (!cached) return readAudience(scope);
     let pending = cached.get(scope);
     if (!pending) {

@@ -14,6 +14,7 @@ import {
 } from "../sandbox/sandbox-resources.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
+import { withFreshScopeAudience } from "../resolution/scope-membership.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { sleep, withTimeout } from "../util/async.ts";
 import { createSweeper } from "../util/sweeper.ts";
@@ -966,10 +967,11 @@ export function createSwarmService(deps: {
         }
         if (messages.length || Date.now() >= deadline) return messages;
         await sleep(Math.min(200, deadline - Date.now()));
-        ({ auth, swarm } = await load(caller));
+        ({ auth, swarm } = await withFreshScopeAudience(() => load(caller)));
       }
     },
     authorizes: async (claims) => {
+      if ((await deps.confirmedExternal?.({ ...claims, exp: 0 })) === true) return false;
       const run = claims.runId ? await runs.get(claims.runId) : null;
       if (!run) return deps.authorize(claims);
       const { actorId, scopeId, scopeVersion } = claims;

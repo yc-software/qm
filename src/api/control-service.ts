@@ -503,7 +503,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   ): Promise<ControlOk<{ cron: Cron; ownFire: boolean }> | ControlErr<"not_found" | "forbidden">> {
     const ownFire = allowOwnFire && capability.threadRef?.startsWith(`cron:${id}:fire:`) === true;
     const allowed = ownFire
-      ? await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))
+      ? (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
+        !(await confirmedExternalAudience(capability))
       : await inInternalRoom(capability);
     if (!allowed) return { ok: false, code: "not_found", message: `no cron ${id}` };
     const cron = await app.getCron(id);
