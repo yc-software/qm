@@ -12,7 +12,7 @@ import {
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { Check, TriangleAlert } from "lucide";
 import { icon } from "./icons";
-import { brandMark, brandName } from "./ui";
+import { brandName } from "./ui";
 import { mountConnectionPicker, type ConnectionService } from "./connection-picker";
 import { connectionActions, connectionCard, type ConnectionOutcome } from "./connection-card";
 import { suggestedActivities } from "./suggested-activities";
@@ -540,10 +540,7 @@ export class OnboardingWelcome extends LitElement {
     );
     return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
         ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>
-          Welcome to ${brandName()}!
-          <img src=${`${this.base}qm.png`} alt="" />${brandMark()}
-        </h1>
+        <h1>Welcome to ${brandName()}! <img src=${`${this.base}qm.png`} alt="" /></h1>
         <p class="welcome-what">
           <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
             What is this?
