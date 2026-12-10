@@ -234,6 +234,8 @@ test("feature flags search people by name, enable on pick and list who has it", 
   assert.deepEqual(names(card + ' [role="alert"]'), []);
   type(admin, "#feature-flag-search", "an");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
+  type(admin, "#feature-flag-search", "org-wide");
+  assert.deepEqual(names(card + " .project-member-name"), ["org-wide"]);
   type(admin, "#feature-flag-name", "alpha", "change");
   type(admin, "#feature-flag-search", "annex");
   click(admin, card + " .project-member-result");
@@ -256,7 +258,7 @@ test("an org owner can target a roster member or an eligible team", async () => 
       "/scopes/org:acme": {
         featureFlags: [
           { featureName: "solo", label: "Solo", personalOnly: true },
-          { featureName: "pilot", label: "Pilot", teamTarget: "members" },
+          { featureName: "pilot", label: "Pilot", personalOnly: true, teamTarget: "members" },
           { featureName: "team_scopes", label: "Team scopes", orgOnly: true },
         ],
       },

@@ -33,6 +33,7 @@ function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
 function canAdd(scopeId: string, row: ReturnType<typeof feature>): boolean {
+  if (scopeId === page.orgScope) return page.fullAdmin;
   if (scopeId.startsWith("personal:")) return true;
   if (scopeId.startsWith("team:")) return !!row?.teamTarget;
   return page.fullAdmin && row?.personalOnly !== true;
