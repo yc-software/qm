@@ -164,6 +164,14 @@ disposable test deployment: the test redeems real links for its configured admin
   signed portal identity. It caches the answer ~60s, retries once, and **fails closed**: an
   outage or malformed answer counts as not-admin and is not cached. There is **no portal id
   list**; the only place an admin is named is the core's `ADMIN_GRANTS`.
+- **Impersonation never acts on a connect or drop link.** On `/connect/redeem/:id`,
+  `/connect/:provider/self-connect`, `/drop/:id/form`, `/drop/:id` and the connector OAuth
+  callback, a valid `portal_impersonate` cookie travels to core inside the signed portal identity
+  (`p` is the person, `imp` is the admin). Core refuses every signed request whose verified identity carries an
+  impersonation and records `impersonate.denied` with both people; its `detail` says whether the
+  admin grant still holds (`impersonating`) or not (`not_admin`). The portal shows the
+  "Unavailable while impersonating" card, whose button ends the impersonation. The portal's own
+  calls to core and deployed apps under `/d/` never carry an impersonation.
 - **Non-admin users need no per-id config.** `PORTAL_EXPECTED_TEAM_ID` pins the workspace, so any
   verified member is a valid user.
 - **CSRF / open-redirect.** Every non-GET requires a same-origin `Origin`; `returnTo` is reduced

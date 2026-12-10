@@ -594,7 +594,7 @@ describe("canonical portal claims retain proof of the original sign-in", () => {
         fetch(`${base}/v1/sessions/missing?viewer=another-person`, {
           headers: { "x-portal-identity": impersonation },
         });
-      assert.equal((await impersonate()).status, 404);
+      assert.equal((await impersonate()).status, 403);
       await app.principalLinks.unlink(OIDC);
       assert.equal((await impersonate()).status, 401);
       assert.equal((await get()).status, 401);
