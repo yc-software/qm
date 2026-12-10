@@ -209,6 +209,11 @@ test("mirror room gate and bot-authored MPIM turns persist negative group roster
   invalidateTarget = "G_OTHER";
   await mirror.mirrorMessageEvent(ev("1.4"), counted);
   assert.equal(okCalls, 4);
+  state.failMembers = true;
+  const pendingObs = directory.channelMembership(client, "G_FAIL", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now());
+  await assert.rejects(gate("G_FAIL"), /unavailable/);
+  await pendingObs;
+  state.failMembers = false;
   const ext = { name: "ext", is_private: true, is_ext_shared: true };
   const ch = { channelId: "C_EXT", name: "ext", isPrivate: true, isExternal: true };
   await store.replaceChannels([ch], [{ channelId: "C_EXT", principalId: "U_ONE" }], 10);
