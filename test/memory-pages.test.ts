@@ -553,6 +553,11 @@ test("a model reply becomes page changes; the model sees only open pages and ask
   );
   const before = await outline(memory);
   const replace = { pages: [{ title: "Travel" }], remove_pages: ["Travel"] };
+  assert.deepEqual(
+    [replace, replace].map((reply) => refuse(reply)?.split(" and also")[0]),
+    ['This reply removes the page "Travel"', undefined],
+    "a reply that removes a page and lists its title is refused once, in case the listing was not asked for",
+  );
   const replaced = await carryOut(model(replace), "x");
   assert.deepEqual(
     (await outline(memory)).pages.at(-1),
@@ -576,7 +581,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
       (reply) => refuse(reply)?.split(" is marked")[0],
     ),
     ['The page "Channel"', undefined, undefined],
-    "a page that is deleted with its last fact cannot be kept by listing it, only replaced by also removing it",
+    "a page that is deleted with its last fact cannot be kept by listing it; told so, the reply may replace it",
   );
   const partial = marked.pages.map((page) => ({ ...page, veiled: true, deletedWhenEmptied: true as const }));
   await proposePageChanges(capture, { ...request, notebook: { ...marked, pages: partial } });

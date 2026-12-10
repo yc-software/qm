@@ -108,6 +108,9 @@ const unkept = (title: string, partial?: boolean) =>
     ? `This reply removes every fact this person may see on the page "${title}", so the page is no longer listed for them. It keeps the facts they may not see, so its title stays taken: no page of that title can be made, in this reply or a later one, while those facts are on it. Call reply again without it in "pages", and tell the person so.`
     : `The page "${title}" is marked "deleted_when_emptied" and this reply takes its last fact, so the page is deleted with it and cannot stay in "pages". Call reply again without it in "pages", and say the page is deleted. Only if the person asked for a new page of that title, name the old page in remove_pages and keep the title in "pages": that deletes the old page and makes a new, empty one.`;
 
+const unasked = (title: string) =>
+  `This reply removes the page "${title}" and also lists that title in "pages", which makes a new, empty page of that title in its place. Send this reply again as it is only if the person asked for a new page of that title. If they did not, call reply again without it in "pages".`;
+
 const filedOn = (changes: readonly PageChange[]): Set<string> =>
   new Set(changes.flatMap((change) => ("page" in change && change.page ? [change.page] : [])));
 
@@ -164,7 +167,8 @@ function proposedChanges(
     };
     const current = refs.get(normalizeClaim(typeof raw.was === "string" && raw.was.trim() ? flatText(raw.was) : title));
     const old = notebook.pages.find((page) => page.id === current && dropped.has(page.id) && !page.veiled);
-    if (old) remade.set(create(title, { kind: old.kind, ...fields }), old.id);
+    if (old && normalizeClaim(old.title) === normalizeClaim(title))
+      remade.set(create(title, { kind: old.kind, ...fields }), old.id);
     else if (!current) create(title, fields);
     else {
       refs.set(normalizeClaim(title), current);
@@ -257,7 +261,7 @@ export async function proposePageChanges(
       },
       titles,
     );
-  const refused = (reply: Record<string, unknown>): string | undefined => {
+  const refused = (reply: Record<string, unknown>, told: Set<string>): string | undefined => {
     if (stuck(reply)) return REOPENED;
     let changes: PageChange[];
     try {
@@ -279,7 +283,17 @@ export async function proposePageChanges(
         !filed.has(page.id) &&
         (removed.has(page.id) || page.facts.every((fact) => leaving.has(fact.id))),
     );
-    if (doomed) return unkept(doomed.title, doomed.veiled);
+    const made = new Set(
+      changes.flatMap((change) => (change.type === "page" && "key" in change ? [normalizeClaim(change.title)] : [])),
+    );
+    const swapped = notebook.pages.find(
+      (page) => removed.has(page.id) && made.has(normalizeClaim(page.title)) && !told.has(page.id),
+    );
+    const stopped = doomed ?? swapped;
+    if (stopped) {
+      told.add(stopped.id);
+      return doomed ? unkept(doomed.title, doomed.veiled) : unasked(stopped.title);
+    }
     const [title] = changes.flatMap((change) => {
       if (change.type !== "page" || !change.summary) return [];
       const page = "key" in change ? change.key : change.id;
@@ -288,6 +302,7 @@ export async function proposePageChanges(
     return title && unsummarised(title);
   };
   for (;;) {
+    const told = new Set<string>();
     const reply = await ask(
       model,
       system,
@@ -305,7 +320,7 @@ export async function proposePageChanges(
         })),
         unfiled: list(UNFILED),
       },
-      (sent) => (isObj(sent) ? refused(sent) : undefined),
+      (sent) => (isObj(sent) ? refused(sent, told) : undefined),
     );
     if (reply.undo === true && input.undo) return { explanation: "", changes: [], undo: true };
     if (stuck(reply)) throw malformed("open", reply.open);
