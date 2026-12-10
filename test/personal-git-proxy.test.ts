@@ -115,15 +115,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     if (init.method === "GET") {
       const answer = url.includes("/compare/")
         ? { merge_base_commit: { sha: currentBase } }
-        : { base: { sha: currentBase }, node_id: "PR1" };
+        : { base: { sha: currentBase } };
       return { status: 200, text: async () => JSON.stringify(answer) };
     }
     writes.push({ url, body: init.body });
-    if (url.endsWith("/graphql"))
-      return {
-        status: 200,
-        text: async () => JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: { id: "Q1" } } } }),
-      };
     return { status: mergeAnswer.status, text: async () => JSON.stringify(mergeAnswer.body) };
   };
   const deps = {
@@ -213,18 +208,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   turn++;
   assert.equal((await run()).status, 200);
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
-  mergeAnswer = { status: 405, body: { message: "Changes must be made through the merge queue" } };
   turn++;
   request.surface = "slack";
   assert.equal((await run()).status, 200);
-  assert.deepEqual(JSON.parse(writes.at(-1)!.body!).variables, {
-    input: { pullRequestId: "PR1", expectedHeadOid: sha },
-  });
   assert.deepEqual(await run(), {
     status: 409,
     response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
   });
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 2);
 });
 
 test("a personal GitHub handle reaches github.com through the git proxy for its owner only", async () => {

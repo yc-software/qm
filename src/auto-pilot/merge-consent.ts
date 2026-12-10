@@ -3,6 +3,8 @@ import type { MergeTarget } from "./merge-gate.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import type { RunStore } from "../runs/run-store.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
 
 const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
 
@@ -27,18 +29,6 @@ async function judgeMergeConsent(
   return { consent: consent === true, reason: typeof reason === "string" ? reason : "" };
 }
 
-const ENQUEUE = `mutation($input: EnqueuePullRequestInput!) {
-  enqueuePullRequest(input: $input) { mergeQueueEntry { id } }
-}`;
-
-export function needsMergeQueue(status: number, body: string): boolean {
-  return status === 405 && /merge queue/i.test(body);
-}
-
-export function enqueueRequest(pullRequestId: string, sha: string): string {
-  return JSON.stringify({ query: ENQUEUE, variables: { input: { pullRequestId, expectedHeadOid: sha } } });
-}
-
 async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
   threadRef: string,
@@ -53,13 +43,36 @@ async function chatBefore(
   return before.map((item) => `${item.kind === "AgentMessage" ? "QM" : "Person"}: ${item.text ?? ""}`).join("\n\n");
 }
 
-export async function judgeChatReply(
-  sessions: Pick<SessionStore, "getByThread" | "getItems">,
-  ask: AskReviewer,
-  threadRef: string,
-  runId: string,
+export async function chatMergeConsent(
+  deps: {
+    runs: Pick<RunStore, "get">;
+    sessions: Pick<SessionStore, "getByThread" | "getItems">;
+    ask?: AskReviewer;
+  },
+  claims: Pick<CapabilityClaims, "chatReply" | "runId" | "runLeaseToken" | "threadRef">,
   target: MergeTarget,
-  reply: string,
-): Promise<{ consent: boolean; reason: string }> {
-  return judgeMergeConsent(ask, target, await chatBefore(sessions, threadRef, runId), reply);
+): Promise<{ consent: true } | { refusal: Record<string, string> }> {
+  const refuse = (reason?: string) => ({
+    refusal: {
+      error: "merge_consent_required",
+      pullRequest: describeMerge(target),
+      ...(reason ? { reason } : {}),
+      message: `Ask the person in plain words whether to merge ${target.owner}/${target.repo}#${target.number}, naming it, and end your turn. Their next message in this chat decides; on that turn, send this same request again.`,
+    },
+  });
+  const run = claims.runId ? await deps.runs.get(claims.runId) : undefined;
+  if (
+    !claims.chatReply ||
+    !deps.ask ||
+    !run ||
+    run.sessionId !== claims.threadRef ||
+    run.status !== "running" ||
+    !run.leaseToken ||
+    run.leaseToken !== claims.runLeaseToken ||
+    (run.leaseExpiresAt ?? 0) <= Date.now()
+  )
+    return refuse();
+  const chat = await chatBefore(deps.sessions, run.sessionId, run.id);
+  const judged = await judgeMergeConsent(deps.ask, target, chat, run.request.text);
+  return judged.consent ? { consent: true } : refuse(judged.reason);
 }

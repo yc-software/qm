@@ -99,7 +99,6 @@ export interface MergeTarget {
   repo: string;
   number: number;
   sha: string;
-  pullRequestId?: string;
 }
 
 type MergeDenial = string | { reason: string; consent: MergeTarget };
@@ -134,7 +133,7 @@ export async function autoPilotMergeDenial(
   const prefix = `/repos/${merge.repo}`;
   const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
-  const pr = read.json as { base?: { sha?: string }; node_id?: unknown };
+  const pr = read.json as { base?: { sha?: string } };
   const base = pr.base?.sha;
   if (!base || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
@@ -149,9 +148,5 @@ export async function autoPilotMergeDenial(
   if (!requireConsent && mergeable(record)) return null;
   const reason = `auto-pilot holds this merge: commit ${head} needs a person to approve this merge.`;
   const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
-  const pullRequestId = typeof pr.node_id === "string" ? pr.node_id : undefined;
-  return {
-    reason,
-    consent: { owner, repo, number: Number(merge.pull), sha: head, ...(pullRequestId ? { pullRequestId } : {}) },
-  };
+  return { reason, consent: { owner, repo, number: Number(merge.pull), sha: head } };
 }

@@ -18,7 +18,7 @@ import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import { autoPilotMergeDenial, type MergeTarget } from "../auto-pilot/merge-gate.ts";
-import { describeMerge, enqueueRequest, needsMergeQueue } from "../auto-pilot/merge-consent.ts";
+import { describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
 export interface BrokerFetchResponse {
@@ -467,18 +467,11 @@ export async function brokerCredentialCall(opts: {
         rec.host,
       );
     const { consent } = held;
-    let merged = await request(parsed, {
+    const merged = await request(parsed, {
       method,
       headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
       ...(typeof body.body === "string" ? { body: body.body } : {}),
     });
-    const relayed = merged.json as { status?: number; body?: string };
-    if (consent.pullRequestId && needsMergeQueue(relayed.status ?? 0, relayed.body ?? ""))
-      merged = await request(new URL("https://api.github.com/graphql"), {
-        method: "POST",
-        headers: brokerRequestHeaders(rec, { "content-type": "application/json" }, actor),
-        body: enqueueRequest(consent.pullRequestId, consent.sha),
-      });
     const status = (merged.json as { status?: number }).status ?? merged.status;
     opts.audit?.({
       principalId: claims.actorId,

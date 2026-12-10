@@ -96,7 +96,6 @@ test("only a person's own web or Slack message can answer a merge question", () 
   assert.equal(answersPersonInChat({ ...reply, origin: { kind: "ambient", live: true } }, "channel"), true);
   for (const patch of [
     { origin: { kind: "automation" as const } },
-    { surface: "voice" },
     { botActor: true },
     { approval: { id: "a", decision: "approve" } },
     { proactiveOpener: true },
