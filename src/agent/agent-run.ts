@@ -1188,13 +1188,10 @@ export function createAgent(opts?: AgentOptions): Agent {
       if (!primary)
         throw new Error(`no configured credential can serve ${input.runtime?.modelId ?? baseModelId()} for a summary`);
       return withRefusalFallback(
+        "compaction",
         primary,
         () => fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys),
         summarize,
-        (fallback, error) =>
-          console.error(
-            `[pi] compaction failed on ${primary.modelId}; retrying on fallback ${fallback.modelId}: ${error.message}`,
-          ),
       );
     },
 
@@ -1243,7 +1240,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         );
         return fallback && fallback.model.cost.input <= primary.model.cost.input ? fallback : undefined;
       };
-      return withRefusalFallback(primary, cheaper, async (route) => {
+      return withRefusalFallback("page selector", primary, cheaper, async (route) => {
         const reply = await oneShot("pi-memory_pages", route.model, route.keys, systemPrompt, prompt, {
           modelGateway: route.gateway,
           purpose: "memory_pages",

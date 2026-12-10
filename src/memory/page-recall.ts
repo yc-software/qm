@@ -171,7 +171,7 @@ export function startPageRecall(opts: {
     const candidates = pages.indexed.filter((page) => !attached.has(page.id));
     if (!candidates.length) return skip("no_pages");
     if (!opts.select) return skip("no_model");
-    const prompt = `Query:\n${opts.message}\n\nPages:\n${candidates.map((page) => `${page.id}: ${flatText(page.title)}: ${flatText(page.summary)}`).join("\n")}`;
+    const prompt = `Pages:\n${candidates.map((page) => `${page.id}: ${flatText(page.title)}: ${flatText(page.summary)}`).join("\n")}\n\nQuery:\n${opts.message}`;
     const answer = await opts.select(PAGE_SELECTOR_PROMPT, prompt, opts.signal);
     if (!answer) return skip("no_model");
     const selected = parseSelection(answer.reply, candidates);
@@ -199,7 +199,7 @@ export function startPageRecall(opts: {
         "## Memory pages recalled for this message",
         ...pages.map((page) => pageBlock(page, opts.labels)),
       ].join("\n\n");
-      return { text, body: { memoryPages: record.attached, memoryPageRecall: { ...record } } };
+      return { text, body: { memoryPages: record.attached } };
     },
   };
 }
