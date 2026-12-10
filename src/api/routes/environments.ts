@@ -57,7 +57,25 @@ async function attachEnvironment(ctx: ApiCtx): Promise<void> {
 }
 
 export const environmentRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "GET", path: "/v1/environments", auth: "either", handle: listEnvironments },
-  { method: "POST", path: "/v1/environments", auth: "either", handle: createEnvironment },
-  { method: "POST", path: "/v1/environments/attach", auth: "either", handle: attachEnvironment },
+  {
+    method: "GET",
+    path: "/v1/environments",
+    auth: "either",
+    internalAudience: "deny-external",
+    handle: listEnvironments,
+  },
+  {
+    method: "POST",
+    path: "/v1/environments",
+    auth: "either",
+    internalAudience: "deny-external",
+    handle: createEnvironment,
+  },
+  {
+    method: "POST",
+    path: "/v1/environments/attach",
+    auth: "either",
+    internalAudience: "deny-external",
+    handle: attachEnvironment,
+  },
 ];

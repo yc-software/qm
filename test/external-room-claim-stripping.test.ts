@@ -23,7 +23,9 @@ import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
 import { createDirectory } from "../src/slack/directory.ts";
 import { resolveChannelMembership } from "../src/slack/identity.ts";
 import { resolveTurnContext } from "../src/resolution/turn-context.ts";
-import { withScopeAudienceCache } from "../src/resolution/scope-membership.ts";
+import { createScopeAudience, withScopeAudienceCache } from "../src/resolution/scope-membership.ts";
+import { createSlackCoreClient } from "../src/api/slack-core-client.ts";
+import { mintTurnCapabilities } from "../src/core/orchestrator/capability-tokens.ts";
 import { createArtifactAccess } from "../src/core/orchestrator/turn-tools.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { scopeId, personalScope, type Principal } from "../src/types.ts";
@@ -898,5 +900,262 @@ describe("mid-turn stripping of external-room capability claims", () => {
     assert.equal(pinCalledWith?.personAuthority, undefined);
     const openRes = await syscalls.open({ task: "do work" });
     assert.equal(openRes.ok, false);
+    const startRes = await syscalls.start?.({ fork: false, text: "spawn fresh dm" });
+    assert.equal(startRes?.ok, false);
+    const forkRes = await syscalls.start?.({ fork: true });
+    assert.equal(forkRes?.ok, false);
+
+    let roomAudCalls = 0;
+    const internalSyscalls = createSessionSyscalls({
+      mailbox: {} as never,
+      sessions: {
+        get: async () => ({ id: "s1", type: "channel", scopeId: ROOM, threadRef: "slack:C-STRIP:1", createdAt: 1 }),
+        participantsOf: async () => ["U1"],
+      } as never,
+      runs: {} as never,
+      signals: {} as never,
+      steerRun: async () => ({ sent: false }) as never,
+      maxAttempts: 1,
+      advisoryLock: { withLock: async (_k: string, fn: () => Promise<unknown>) => fn() } as never,
+      roomAudience: async () => ((roomAudCalls += 1), { internalRoom: true, members: [], confirmedExternal: false }),
+      conversations: {
+        list: async () => [],
+        canReadRoomSession: async () => false,
+        start: async () => ({ session: { id: "s2", title: "ok" } as never }),
+        pin: async () => ({ status: "ok", scopeId: ROOM, sessionId: "s1", pinned: true }),
+      },
+    }).forTurn({
+      tenant: { id: "00000000-0000-4000-8000-000000000001", slug: "default" } as never,
+      session: { id: "s1", type: "channel", scopeId: ROOM, threadRef: "slack:C-STRIP:1", createdAt: 1 } as never,
+      scopeId: ROOM,
+      capability: { actorId: "U1", scopeId: ROOM, personAuthority: true, internalAudience: true, exp: 0 },
+      confirmedExternalAudience: async () => false,
+      request: {
+        actor: { id: "U1", type: "internal" },
+        conversation: { kind: "channel", channelRef: "C-STRIP", threadRef: "slack:C-STRIP:1", audience: [] },
+        origin: { kind: "human" },
+      } as never,
+    });
+    assert.equal((await internalSyscalls.start?.({ fork: false, text: "ok" }))?.ok, true);
+    assert.equal(roomAudCalls, 0);
+  });
+
+  it("closes boundary routes, transient 503s, group push batching, same-ms ties, job/control gates, and automations", async () => {
+    const t0 = Date.now() + 50_000;
+    await built.directory.replaceGroups(
+      [
+        { groupId: "G-KEEP", principalId: "U1" },
+        { groupId: "G-EXT1", principalId: "U1" },
+        { groupId: "G-EXT2", principalId: "U1" },
+      ],
+      t0,
+      ["G-KEEP", "G-EXT1", "G-EXT2"],
+      ["G-KEEP", "G-EXT1", "G-EXT2"],
+    );
+    assert.equal((await signedPost("/v1/directory", { groupIds: ["G-KEEP"] })).status, 400);
+    assert.equal((await built.directory.roomAudienceStatus("group", "G-KEEP")).status, "internal");
+    const slackClient = createSlackCoreClient({
+      app: built.app,
+      deliveryJobs: {} as never,
+      advisoryLock: {} as never,
+      stagedEnvelopes: {} as never,
+    } as never);
+    await slackClient.pushDirectory({ groupIds: ["G-KEEP"], groupsSyncedAt: t0 + 10 });
+    assert.equal((await built.directory.roomAudienceStatus("group", "G-KEEP")).status, "internal");
+    assert.equal(
+      (await signedPost("/v1/directory", { groupExternalIds: ["G-EXT1", "G-EXT2"], groupsSyncedAt: t0 + 20 })).status,
+      200,
+    );
+    assert.equal((await built.directory.roomAudienceStatus("group", "G-KEEP")).status, "internal");
+    assert.equal((await built.directory.roomAudienceStatus("group", "G-EXT1")).status, "external");
+    assert.equal((await built.directory.roomAudienceStatus("group", "G-EXT2")).status, "external");
+
+    const tieTs = t0 + 30;
+    await built.directory.replaceChannels(
+      [
+        { channelId: "C-STRIP", name: "strip", isPrivate: false, hasConfirmedExternal: true },
+        { channelId: "C-FAIL", name: "fail-pub", isPrivate: false },
+        { channelId: "C-TIE", name: "tie", isPrivate: true, isExternal: false },
+      ],
+      [
+        { channelId: "C-STRIP", principalId: "U1" },
+        { channelId: "C-TIE", principalId: "U1" },
+      ],
+      tieTs,
+      ["C-TIE"],
+      [],
+      false,
+    );
+    assert.equal((await built.directory.roomAudienceStatus("channel", "C-TIE")).status, "internal");
+    await built.directory.replaceChannels(
+      [{ channelId: "C-TIE", name: "tie", isPrivate: true, isExternal: true, hasConfirmedExternal: true }],
+      [{ channelId: "C-TIE", principalId: "U1" }],
+      tieTs,
+      ["C-TIE"],
+      [],
+      true,
+    );
+    assert.equal((await built.directory.roomAudienceStatus("channel", "C-TIE")).status, "external");
+
+    let audCalls = 0;
+    const flakyAudience = createScopeAudience({
+      directory: {
+        channelMember: async () => false,
+        groupMember: async () => false,
+        channelMembership: async () => undefined,
+        groupMembership: async () => undefined,
+        roomAudienceStatus: async () => {
+          audCalls += 1;
+          if (audCalls === 1) throw new Error("transient pg error");
+          return { status: "external" };
+        },
+      },
+    });
+    await withScopeAudienceCache(async () => {
+      await assert.rejects(() => flakyAudience(ROOM), /transient pg error/);
+      assert.deepEqual(await flakyAudience(ROOM), { status: "external" });
+    });
+    assert.equal(audCalls, 2);
+
+    const ROOM_A = scopeId("channel", "C-ROOM-A");
+    const ROOM_B = scopeId("channel", "C-ROOM-B");
+    const roomAToB: capTok.CapabilityClaims = {
+      actorId: "U1",
+      scopeId: ROOM_A,
+      destination: { type: "slack", target: "C-ROOM-B:1", audienceScopeId: ROOM_B },
+      memory: { read: [ROOM_A, ROOM_B, ORG], write: ROOM_A, orgWrite: ORG },
+      exp: Date.now() + 60_000,
+    };
+    assert.deepEqual(capTok.stripExternalRoomClaims(roomAToB).memory, { read: [ROOM_B] });
+
+    const minted = await mintTurnCapabilities({
+      deps: { signingSecret: SECRET, apiBaseUrl: base } as never,
+      input: { origin: { kind: "automation" } } as never,
+      actor: { id: "U1", type: "internal" },
+      conversation: { kind: "dm", threadRef: "cron:1" } as never,
+      session: { id: "sess-auto", ephemeral: false } as never,
+      scopeId: personalScope("U1"),
+      audienceScopeId: undefined,
+      resolution: { securityPolicy: { posture: "balanced", denyPrivateNetworks: false }, orgScopeId: ORG } as never,
+      external: false,
+      strictReadOnly: false,
+      allInternal: true,
+      internalAudience: true,
+      personAuthorityTurn: true,
+      actAsActor: false,
+      useMemory: false,
+      memoryPolicy: { capture: "off" } as never,
+      memoryScopeId: personalScope("U1"),
+      memoryAccess: { read: [personalScope("U1")], write: personalScope("U1") },
+      baseRecallScopes: [personalScope("U1")],
+      ownCredentialsAllowed: false,
+      turnTimezone: undefined,
+      delivery: { candidates: [], defaultKey: undefined } as never,
+      defaultDestination: { type: "slack", target: "C-STRIP:1", audienceScopeId: ROOM },
+      origin: { kind: "automation" } as never,
+      browserModel: undefined,
+      sessionAuth: undefined,
+      connectorEnv: {},
+      turnContextBlocks: {},
+      reviewGate: false,
+    });
+    assert.equal(minted.scopeAttestation.destination?.audienceScopeId, ROOM);
+
+    const extTok = await mint();
+    const unsyncedTok = await mint({ ...scopeClaims(FAIL_PUB) });
+    for (const [m, p, b] of [
+      ["GET", "/v1/swarm", undefined],
+      ["POST", "/v1/swarm", { action: "spawn", requestId: "r1", text: "hi" }],
+      ["POST", "/v1/reach", { recipient: "U2", text: "hi" }],
+      ["GET", "/v1/environments", undefined],
+      ["POST", "/v1/environments", { name: "x" }],
+      ["POST", "/v1/environments/attach", { name: "x" }],
+      ["GET", "/v1/directory/resolve?q=U1", undefined],
+      ["GET", "/v1/directory/teams", undefined],
+      ["GET", "/v1/soul", undefined],
+      ["POST", "/v1/soul", { content: "x" }],
+    ] as const) {
+      const extRes = await req(m, p, extTok, b);
+      assert.equal(extRes.status, 403, m + " " + p);
+      assert.match(await extRes.text(), /externally shared/, m + " " + p);
+      assert.notEqual(await code(m, p, unsyncedTok, b), 403, m + " " + p);
+    }
+    const personalAutoTok = await mint({
+      scopeId: personalScope("U1"),
+      audienceScopeId: undefined,
+      destination: { type: "slack", target: "C-STRIP:1", audienceScopeId: ROOM },
+    });
+    assert.equal(await code("POST", "/v1/skills", personalAutoTok, { name: "x", description: "d", body: "b" }), 403);
+
+    const brokenApp = Object.assign(Object.create(Object.getPrototypeOf(built.app)), built.app, {
+      roomAudience: async () => ({ internalRoom: false, confirmedExternal: false, lookupError: true, members: [] }),
+    });
+    const brokenServer = createServer(brokenApp, {
+      ...testCore(built),
+      signingSecret: SECRET,
+      runs: liveRunStore(built.runs),
+    } as never);
+    await new Promise<void>((resolve) => brokenServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const brokenBase = "http://127.0.0.1:" + (brokenServer.address() as AddressInfo).port;
+      const res503 = await fetch(brokenBase + "/v1/soul", { headers: { "x-agent-capability": extTok } });
+      assert.equal(res503.status, 503);
+    } finally {
+      await new Promise<void>((resolve) => brokenServer.close(() => resolve()));
+    }
+
+    const personalBox = {
+      id: "sb-p",
+      ownerScopeId: personalScope("U1"),
+      sandboxId: "sb-p",
+      backend: "sprites",
+      jobOnly: true,
+    };
+    const autoSb = createTurnSandboxAccess({
+      deps: {
+        sandboxResources: { access: async () => personalBox } as never,
+        config: built.config,
+        isCurrentSharedScopeMember: async () => true,
+      },
+      actor: { id: "U1", type: "internal" },
+      resolution: { writableScopeId: personalScope("U1"), egress: { mode: "open" } } as never,
+      scopeId: personalScope("U1"),
+      confirmedExternalAudience: async () => true,
+    });
+    await assert.rejects(() => autoSb.accessResource("sb-p"));
+    await assert.rejects(() => autoSb.jobComputerPlan(personalBox as never));
+
+    let computerStatusCalled = false;
+    let restartCalled = false;
+    let reachCalled = false;
+    const ctrl = createControlService(built.app);
+    const extToolCtx = createToolContext({
+      roomScopeId: ROOM,
+      writableScopeId: scopeId("channel", "C-ENV-SHARED"),
+      readOnlyScopeIds: [],
+      sandbox: {
+        profile: { backend: "sprites" },
+        computerStatus: async () => ((computerStatusCalled = true), { provisioned: false }),
+        restartComputer: async () => {
+          restartCalled = true;
+        },
+      } as never,
+      control: ctrl,
+      controlClaims: baseClaims(),
+      surface: {
+        reach: async () => ((reachCalled = true), { ok: true }),
+      } as never,
+      confirmedExternalAudience: async () => true,
+      createdBy: "U1",
+    } as never);
+    await assert.rejects(() => extToolCtx.computerStatus(), /externally shared/);
+    await assert.rejects(() => extToolCtx.restartComputer(), /externally shared/);
+    assert.deepEqual([computerStatusCalled, restartCalled], [false, false]);
+    assert.equal("code" in (await extToolCtx.soulRead()), true);
+    const sw = await extToolCtx.soulWrite("hijack");
+    assert.equal("ok" in sw ? sw.ok : false, false);
+    const rr = await extToolCtx.reach("hi", { recipient: "U2" });
+    assert.equal(rr.ok, false);
+    assert.equal(reachCalled, false);
   });
 });

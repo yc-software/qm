@@ -138,6 +138,7 @@ export interface DirectoryStore {
     observedAt?: number,
     confirmedExternal?: boolean,
   ): Promise<boolean>;
+  markGroupsExternal(groupIds: readonly string[], surface: string, observedAt?: number): Promise<boolean>;
   resolveGroupByParticipants(participants: readonly string[], surface: string): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;

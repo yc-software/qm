@@ -244,7 +244,10 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
     if (!cached) return readAudience(scope);
     let pending = cached.get(scope);
     if (!pending) {
-      pending = readAudience(scope);
+      pending = readAudience(scope).catch((err) => {
+        if (cached.get(scope) === pending) cached.delete(scope);
+        throw err;
+      });
       cached.set(scope, pending);
     }
     return pending;

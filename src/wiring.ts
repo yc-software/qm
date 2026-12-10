@@ -134,7 +134,7 @@ import type {
 import type { Cron, Monitor, Webhook } from "./triggers/types.ts";
 import type { Loop, LoopItem, LoopOutput, ShipGrant } from "./loops/types.ts";
 import type { SurfaceContextRequest } from "./reach/reach.ts";
-import { isSharedScope, personalScope, scopeId } from "./types.ts";
+import { personalScope, scopeId } from "./types.ts";
 import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
@@ -195,7 +195,6 @@ import {
   createCanWriteScope,
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
-  createScopeAudience,
   createManagesArtifactHome,
   currentSharedScopesOf,
   currentTeamMemberships,
@@ -1735,6 +1734,8 @@ export function buildApp(
               app.authorizesCapabilityScope(claims)
             );
           },
+          confirmedExternal: (claims) =>
+            app.roomAudience(claims).then((audience) => audience.confirmedExternal === true),
         })
       : undefined;
 
@@ -1993,7 +1994,6 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
-  const scopeAudience = createScopeAudience({ managedGroups, directory, identity });
   const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups, directory, identity });
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
@@ -2168,12 +2168,6 @@ export function buildApp(
   const prepareSessionRequest = async (request: Parameters<RunStore["enqueue"]>[0]["request"]) => {
     const scope = resolution.scopeFor(request.conversation, request.actor);
     if (!(await canActInScope(request, scope))) throw new Error("session actor no longer has scope access");
-    if (
-      request.surfaceOrigin?.audience !== "external" &&
-      isSharedScope(scope) &&
-      (await scopeAudience(scope)).status === "external"
-    )
-      throw new Error("conversation is now externally shared");
     const ref = request.conversation.channelRef;
     if (request.conversation.kind !== "group" || !ref || !managedGroups.recognizes(ref)) return request;
     const version = await managedGroups.version(ref);

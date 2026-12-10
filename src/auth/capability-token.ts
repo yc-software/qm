@@ -119,9 +119,9 @@ export async function hydrateCapabilityMembers<
 function capabilityRoomScope(
   claims: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "destination">,
 ): ScopeId | undefined {
-  if (isSharedScope(claims.scopeId)) return claims.scopeId;
   const audience = claims.audienceScopeId ?? claims.destination?.audienceScopeId;
-  return isSharedScope(audience) ? audience : undefined;
+  if (isSharedScope(audience)) return audience;
+  return isSharedScope(claims.scopeId) ? claims.scopeId : undefined;
 }
 
 export function isRoomScopedCapability(

@@ -18,7 +18,12 @@ import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
 import { readContextFile } from "../resolution/context-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
-import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
+import {
+  SandboxAccessError,
+  type SandboxAccessPlan,
+  type SandboxResource,
+  type SandboxResources,
+} from "../sandbox/sandbox-resources.ts";
 import { posix } from "node:path";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
@@ -376,7 +381,10 @@ export interface ToolContext extends SurfaceToolDeps {
   ): Promise<
     ControlOk<{ webhook: Webhook }> | ControlErr<"not_found" | "forbidden" | "bad_request"> | ControlUnavailable
   >;
-  soulRead(): { effectiveSoul: string; soul: string | null; soulVersion: number } | ControlUnavailable;
+  soulRead():
+    | { effectiveSoul: string; soul: string | null; soulVersion: number }
+    | ControlUnavailable
+    | Promise<{ effectiveSoul: string; soul: string | null; soulVersion: number } | ControlUnavailable>;
   soulWrite(
     content: string,
     expectedVersion?: number,
@@ -721,9 +729,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
   const signOff = inTurnSignOff(deps.authorizeCommand);
   const confirmedExternal = async (): Promise<boolean> => (await deps.confirmedExternalAudience?.()) === true;
+  const roomScope = deps.roomScopeId ?? writableScopeId;
   const externalRoomScope = [deps.roomScopeId, deps.audienceScopeId, writableScopeId].find((scope): scope is ScopeId =>
     isSharedScope(scope),
   );
+  const assertDefaultComputerAllowed = async (fallback?: string): Promise<void> => {
+    if (fallback !== undefined && deps.accessSandboxResource) {
+      await accessSandbox(fallback);
+      return;
+    }
+    if ((writableScopeId !== roomScope || !isSharedScope(roomScope)) && (await confirmedExternal()))
+      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
+  };
   const liveMemoryAccess = async () => {
     const base = deps.memoryAccess ?? { read: [] };
     if (!(await confirmedExternal())) return { access: base, externalNow: false };
@@ -890,9 +907,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             if (!input?.backend || !deps.provisionResource) throw new Error("create requires an available backend");
             if (input.persona && !deps.personaScopeId)
               throw new Error("this conversation has no persona to own a computer");
+            const targetScope = input.persona ? deps.personaScopeId! : writableScopeId;
+            if ((targetScope !== roomScope || !isSharedScope(roomScope)) && (await confirmedExternal()))
+              throw new SandboxAccessError(
+                "shared environment computers are not available in externally shared conversations",
+              );
             const record = await resources.create(
               deps.createdBy,
-              input.persona ? deps.personaScopeId! : writableScopeId,
+              targetScope,
               input.backend,
               input.name,
               undefined,
@@ -928,6 +950,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         return probe(await resources.status(deps.createdBy, sandboxId), () => deps.provisionResource!(access));
       }
       const fallback = (await deps.defaultComputer?.())?.id;
+      await assertDefaultComputerAllowed(fallback);
       if (!deps.sandbox.computerStatus) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "reporting computer status");
       }
@@ -944,6 +967,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         return resources.restart(deps.createdBy, sandboxId, memoryGb);
       }
       if (memoryGb !== undefined) throw new Error("a memory size needs a computer from sandbox list");
+      await assertDefaultComputerAllowed(fallback);
       if (!deps.sandbox.restartComputer) {
         throw new CapabilityUnsupportedError(deps.sandbox.profile.backend, "restarting the computer");
       }
@@ -1589,15 +1613,28 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     webhookList: () => controlOp((c, cl) => c.listWebhooks(cl)),
     webhookDisable: (id) => controlOp((c, cl) => c.disableWebhook(id, cl)),
     webhookUpdate: (id, patch) => controlOp((c, cl) => c.updateWebhook(id, patch, cl)),
-    soulRead() {
-      if (!deps.control || !deps.controlClaims) return CONTROL_UNAVAILABLE;
+    async soulRead() {
+      if (!deps.control || !deps.controlClaims || (await confirmedExternal())) return CONTROL_UNAVAILABLE;
       return deps.control.readSoul(deps.controlClaims);
     },
-    soulWrite: (content, expectedVersion) => controlOp(async (c, cl) => c.writeSoul(content, cl, expectedVersion)),
+    soulWrite: (content, expectedVersion) =>
+      controlOp(async (c, cl) =>
+        (await confirmedExternal())
+          ? {
+              ok: false as const,
+              code: "soul_update_denied" as const,
+              message: "guidance cannot be updated in externally shared conversations",
+            }
+          : c.writeSoul(content, cl, expectedVersion),
+      ),
     shareArtifact: (req) => controlOp((c, cl) => c.shareArtifact(req, cl, signOff)),
 
     post: (text, opts, files, sandboxId) => surfaceOp((s) => s.post(text, opts, files, sandboxId)),
-    reach: (text, target, files, sandboxId) => surfaceOp((s) => s.reach(text, target, files, sandboxId)),
+    reach: async (text, target, files, sandboxId) => {
+      if (await confirmedExternal())
+        return { ok: false as const, message: "reach is not available in externally shared conversations" };
+      return surfaceOp((s) => s.reach(text, target, files, sandboxId));
+    },
     react: (input) => surfaceOp((s) => s.react(input)),
     edit: (input) => surfaceOp((s) => s.edit(input)),
     delete: (input) => surfaceOp((s) => s.delete(input)),

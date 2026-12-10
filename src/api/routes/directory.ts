@@ -81,7 +81,6 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     !Array.isArray(b.members) &&
     !Array.isArray(b.channels) &&
     !Array.isArray(b.groupMembers) &&
-    !Array.isArray(b.groupIds) &&
     !Array.isArray(b.groupExternalIds)
   ) {
     return sendJson(res, 400, {
@@ -172,13 +171,11 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     channelCount = channels.length;
   }
   let groupMemberCount: number | undefined;
-  if (Array.isArray(b.groupMembers) || Array.isArray(b.groupIds)) {
-    const groupMembers = Array.isArray(b.groupMembers)
-      ? b.groupMembers.filter(
-          (m): m is { groupId: string; principalId: string } =>
-            isObj(m) && typeof m.groupId === "string" && typeof m.principalId === "string",
-        )
-      : [];
+  if (Array.isArray(b.groupMembers)) {
+    const groupMembers = b.groupMembers.filter(
+      (m): m is { groupId: string; principalId: string } =>
+        isObj(m) && typeof m.groupId === "string" && typeof m.principalId === "string",
+    );
     const groupIds = Array.isArray(b.groupIds)
       ? b.groupIds.filter((groupId): groupId is string => typeof groupId === "string")
       : undefined;
@@ -201,9 +198,8 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     );
     groupMemberCount = groupMembers.length;
   } else if (Array.isArray(b.groupExternalIds)) {
-    const syncedAt = numOrUndef(b.groupsSyncedAt) ?? Date.now();
     const groupExternalIds = b.groupExternalIds.filter((id): id is string => typeof id === "string" && id.length > 0);
-    for (const groupId of groupExternalIds) await app.registerGroupRoster(groupId, undefined, syncedAt, true);
+    await app.markGroupsExternal(groupExternalIds, numOrUndef(b.groupsSyncedAt));
     groupMemberCount = 0;
   }
   return sendJson(res, 200, {
@@ -409,6 +405,7 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "query.principalId",
     auth: "either",
+    internalAudience: "deny-external",
     handle: teamsFor,
   },
   {
@@ -424,6 +421,7 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "either",
+    internalAudience: "deny-external",
     handle: resolveDirectory,
   },
   {

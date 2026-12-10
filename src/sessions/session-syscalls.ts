@@ -791,7 +791,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
 
       async function confirmedExternal(): Promise<boolean> {
         if (binding.request.surfaceOrigin?.audience === "external") return false;
-        if ((await binding.confirmedExternalAudience?.()) === true) return true;
+        if (binding.confirmedExternalAudience) return (await binding.confirmedExternalAudience()) === true;
         return (
           isRoomScopedCapability(binding.capability) &&
           (await deps.roomAudience(binding.capability)).confirmedExternal === true
@@ -1066,111 +1066,113 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (binding.session.sideChat && !binding.session.sideChat.expanded)
             return { ok: false, message: "Side chats cannot launch subagents. Open this chat as a session first." };
           return lock
-            .withLock("session-tree-admission", async (): Promise<SessionOpenResult> => {
-              if (binding.request.swarm || binding.session.threadRef.startsWith("swarm:"))
-                throw new Error("swarm workers coordinate through the swarm API");
-              const caller = await currentCaller();
-              if (binding.request.privateSessionMessage)
-                throw new Error("private session messages cannot delegate new work");
-              if (await confirmedExternal())
-                return {
-                  ok: false,
-                  message: "subagents cannot be launched after an external participant joins this conversation.",
-                };
-              const task = input.task?.trim();
-              if (!task)
-                return { ok: false, message: "open requires a task: the full instruction the subagent works from." };
-              const threadRef = `${SUBAGENT_THREAD_PREFIX}${
-                input.requestId
-                  ? hashId([binding.session.id, binding.request.runId ?? "", input.requestId], 40)
-                  : randomUUID()
-              }`;
-              const fingerprint = hashId([canonicalJson(input)], 40);
-              const existing = await deps.sessions.getByThread(threadRef);
-              if (existing?.spawnMeta?.openFingerprint && existing.spawnMeta.openFingerprint !== fingerprint)
-                throw new Error("the requestId was already used for different work");
-              const initialRun = await deps.runs.getByDedupKey(`subagent-open:${threadRef}`);
-              if (existing && initialRun)
-                return {
-                  ok: true,
-                  sessionId: existing.id,
-                  title: visibleTitle(existing),
-                  ...(existing.spawnMeta?.isolation ? { isolation: existing.spawnMeta.isolation } : {}),
-                };
-              const runtime =
-                existing?.spawnMeta ??
-                (await openRuntime(
-                  input,
-                  parentRuntime(binding.request, binding.switchedRuntime?.()),
-                  async (choice) => {
-                    await deps.validateRuntime?.({ ...input, ...choice }, binding.scopeId);
-                  },
-                  async () => deps.defaultModel?.(binding.scopeId),
-                ));
-              const child = await deps.sessions.getOrCreateByThread(
-                threadRef,
-                binding.session.type,
-                binding.scopeId,
-                binding.session.channelName,
-                binding.session.surface ?? binding.request.surface,
-              );
-              const title = existing ? visibleTitle(existing) : input.name?.trim() || autoTitle(task);
-              const readOnly = input.readOnly || binding.request.readOnly;
-              const isolation = existing?.spawnMeta
-                ? existing.spawnMeta.isolation
-                : childIsolation({
-                    requested: input.isolation,
-                    parent: binding.session.spawnMeta?.isolation,
-                    childId: child.id,
-                    title,
+            .withLock("session-tree-admission", () =>
+              withScopeAudienceCache(async (): Promise<SessionOpenResult> => {
+                if (binding.request.swarm || binding.session.threadRef.startsWith("swarm:"))
+                  throw new Error("swarm workers coordinate through the swarm API");
+                const caller = await currentCaller();
+                if (binding.request.privateSessionMessage)
+                  throw new Error("private session messages cannot delegate new work");
+                if (await confirmedExternal())
+                  return {
+                    ok: false,
+                    message: "subagents cannot be launched after an external participant joins this conversation.",
+                  };
+                const task = input.task?.trim();
+                if (!task)
+                  return { ok: false, message: "open requires a task: the full instruction the subagent works from." };
+                const threadRef = `${SUBAGENT_THREAD_PREFIX}${
+                  input.requestId
+                    ? hashId([binding.session.id, binding.request.runId ?? "", input.requestId], 40)
+                    : randomUUID()
+                }`;
+                const fingerprint = hashId([canonicalJson(input)], 40);
+                const existing = await deps.sessions.getByThread(threadRef);
+                if (existing?.spawnMeta?.openFingerprint && existing.spawnMeta.openFingerprint !== fingerprint)
+                  throw new Error("the requestId was already used for different work");
+                const initialRun = await deps.runs.getByDedupKey(`subagent-open:${threadRef}`);
+                if (existing && initialRun)
+                  return {
+                    ok: true,
+                    sessionId: existing.id,
+                    title: visibleTitle(existing),
+                    ...(existing.spawnMeta?.isolation ? { isolation: existing.spawnMeta.isolation } : {}),
+                  };
+                const runtime =
+                  existing?.spawnMeta ??
+                  (await openRuntime(
+                    input,
+                    parentRuntime(binding.request, binding.switchedRuntime?.()),
+                    async (choice) => {
+                      await deps.validateRuntime?.({ ...input, ...choice }, binding.scopeId);
+                    },
+                    async () => deps.defaultModel?.(binding.scopeId),
+                  ));
+                const child = await deps.sessions.getOrCreateByThread(
+                  threadRef,
+                  binding.session.type,
+                  binding.scopeId,
+                  binding.session.channelName,
+                  binding.session.surface ?? binding.request.surface,
+                );
+                const title = existing ? visibleTitle(existing) : input.name?.trim() || autoTitle(task);
+                const readOnly = input.readOnly || binding.request.readOnly;
+                const isolation = existing?.spawnMeta
+                  ? existing.spawnMeta.isolation
+                  : childIsolation({
+                      requested: input.isolation,
+                      parent: binding.session.spawnMeta?.isolation,
+                      childId: child.id,
+                      title,
+                      readOnly,
+                    });
+                const meta: SpawnMeta = {
+                  ...sessionContextOf({
+                    ...binding.request,
+                    surface: binding.request.surface ?? binding.session.surface ?? "web",
+                    origin: caller.origin,
                     readOnly,
-                  });
-              const meta: SpawnMeta = {
-                ...sessionContextOf({
-                  ...binding.request,
-                  surface: binding.request.surface ?? binding.session.surface ?? "web",
+                    model: runtime.model,
+                    thinkingLevel: runtime.thinkingLevel,
+                    fastMode: runtime.fastMode,
+                    text: "",
+                  }),
                   origin: caller.origin,
-                  readOnly,
-                  model: runtime.model,
-                  thinkingLevel: runtime.thinkingLevel,
-                  fastMode: runtime.fastMode,
-                  text: "",
-                }),
-                origin: caller.origin,
-                openFingerprint: fingerprint,
-                ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
-                ...(isolation ? { isolation } : {}),
-                ...(input.persistent ? { persistent: true } : {}),
-              };
-              if (!existing?.spawnMeta) {
-                await deps.sessions.setParentSession(child.id, binding.session.id);
-                await deps.sessions.setSpawnMeta(child.id, meta);
-              }
-              await deps.sessions.addParticipants(
-                [child.id],
-                [
-                  binding.request.actor.id,
-                  ...(binding.request.sessionParticipantIds ?? [
-                    ...binding.request.conversation.audience.map((p) => p.id),
-                    ...(binding.request.conversation.publishMembers ?? []).map((p) => p.id),
-                  ]),
-                ],
-              );
-              await deps.sessions.updateTitle(child.id, title);
-              const text = renderSubagentTask({ title, parentTitle: callerTitle, task });
-              const request = {
-                ...childRunRequest(child, meta, text, task),
-                sessionSenderId: binding.session.id,
-                ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
-              };
-              await deps.runs.enqueue({
-                sessionId: child.threadRef,
-                dedupKey: `subagent-open:${threadRef}`,
-                request: deps.prepareRequest ? await deps.prepareRequest(request) : request,
-                maxAttempts: deps.maxAttempts,
-              });
-              return { ok: true, sessionId: child.id, title, ...(isolation ? { isolation } : {}) };
-            })
+                  openFingerprint: fingerprint,
+                  ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
+                  ...(isolation ? { isolation } : {}),
+                  ...(input.persistent ? { persistent: true } : {}),
+                };
+                if (!existing?.spawnMeta) {
+                  await deps.sessions.setParentSession(child.id, binding.session.id);
+                  await deps.sessions.setSpawnMeta(child.id, meta);
+                }
+                await deps.sessions.addParticipants(
+                  [child.id],
+                  [
+                    binding.request.actor.id,
+                    ...(binding.request.sessionParticipantIds ?? [
+                      ...binding.request.conversation.audience.map((p) => p.id),
+                      ...(binding.request.conversation.publishMembers ?? []).map((p) => p.id),
+                    ]),
+                  ],
+                );
+                await deps.sessions.updateTitle(child.id, title);
+                const text = renderSubagentTask({ title, parentTitle: callerTitle, task });
+                const request = {
+                  ...childRunRequest(child, meta, text, task),
+                  sessionSenderId: binding.session.id,
+                  ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
+                };
+                await deps.runs.enqueue({
+                  sessionId: child.threadRef,
+                  dedupKey: `subagent-open:${threadRef}`,
+                  request: deps.prepareRequest ? await deps.prepareRequest(request) : request,
+                  maxAttempts: deps.maxAttempts,
+                });
+                return { ok: true, sessionId: child.id, title, ...(isolation ? { isolation } : {}) };
+              }),
+            )
             .catch((error): SessionOpenResult => ({ ok: false, message: errMessage(error) }));
         },
 
@@ -1470,39 +1472,41 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           return liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle);
         },
         async search(input) {
-          const caller = await currentCaller();
-          const refusal = sidebarRefusal();
-          if (refusal) throw new Error(refusal);
-          const search = deps.conversations?.search;
-          if (!search) throw new Error("session search isn't available on this deployment.");
-          if (caller.conversation.kind !== "dm" && !caller.conversation.publishMembers?.length)
-            throw new Error("search requires the complete principal set for a shared conversation");
-          const audience = await liveAudience();
-          const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
-          const combined = [
-            ...(audience?.members ?? []),
-            caller.actor,
-            ...caller.conversation.audience,
-            ...(caller.conversation.publishMembers ?? []),
-          ];
-          const principals = uniquePrincipals(combined);
-          if (
-            !audience ||
-            caller.surfaceOrigin?.audience === "external" ||
-            combined.some((p) => p.type !== "internal") ||
-            !principals.length ||
-            (destination !== undefined &&
-              destination.audienceScopeId !== binding.scopeId &&
-              !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
-          )
-            throw new Error("search requires an all-internal conversation");
-          if (!input.query.trim()) throw new Error("search requires a query");
-          return search({
-            query: input.query,
-            principals,
-            ...(input.limit !== undefined ? { limit: input.limit } : {}),
-            botActor: caller.botActor,
-            capability: await liveCapability(),
+          return withScopeAudienceCache(async () => {
+            const caller = await currentCaller();
+            const refusal = sidebarRefusal();
+            if (refusal) throw new Error(refusal);
+            const search = deps.conversations?.search;
+            if (!search) throw new Error("session search isn't available on this deployment.");
+            if (caller.conversation.kind !== "dm" && !caller.conversation.publishMembers?.length)
+              throw new Error("search requires the complete principal set for a shared conversation");
+            const audience = await liveAudience();
+            const destination = caller.origin?.kind === "automation" ? caller.origin.destination : undefined;
+            const combined = [
+              ...(audience?.members ?? []),
+              caller.actor,
+              ...caller.conversation.audience,
+              ...(caller.conversation.publishMembers ?? []),
+            ];
+            const principals = uniquePrincipals(combined);
+            if (
+              !audience ||
+              caller.surfaceOrigin?.audience === "external" ||
+              combined.some((p) => p.type !== "internal") ||
+              !principals.length ||
+              (destination !== undefined &&
+                destination.audienceScopeId !== binding.scopeId &&
+                !ownPrivateConversation(caller.actor.id, binding.scopeId, destination.audienceScopeId))
+            )
+              throw new Error("search requires an all-internal conversation");
+            if (!input.query.trim()) throw new Error("search requires a query");
+            return search({
+              query: input.query,
+              principals,
+              ...(input.limit !== undefined ? { limit: input.limit } : {}),
+              botActor: caller.botActor,
+              capability: await liveCapability(),
+            });
           });
         },
         async list(input) {
@@ -1573,40 +1577,47 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           return mutatePin("unpin", input);
         },
         async start(input) {
-          try {
-            await currentCaller();
-          } catch (error) {
-            return { ok: false, message: errMessage(error) };
-          }
-          const conversations = deps.conversations;
-          if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
-          const refusal = sidebarRefusal();
-          if (refusal) return { ok: false, message: refusal };
-          if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot create sessions." };
-          if (binding.request.botActor)
-            return { ok: false, message: "a turn doing a Slack bot's work cannot create sessions." };
-          const text = input.text?.trim();
-          if (!input.fork && !text)
-            return { ok: false, message: "new requires `text`: the new session's first message." };
-          if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
-          const out = await conversations
-            .start(binding.request.actor.id, {
-              scopeId: binding.scopeId,
-              origin: binding.request.origin,
-              sessionSenderId: binding.session.id,
-              ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
-              ...(input.fork ? { forkOf: binding.session.id } : {}),
-              ...(text ? { text } : {}),
-              ...(input.title?.trim() ? { title: input.title.trim() } : {}),
-            })
-            .catch((error: unknown) => ({ error: errMessage(error) }));
-          if ("error" in out) return { ok: false, message: out.error };
-          return {
-            ok: true,
-            sessionId: out.session.id,
-            title: out.session.title?.trim() || "Untitled",
-            ...(out.refused ? { refused: out.refused } : {}),
-          };
+          return withScopeAudienceCache(async () => {
+            try {
+              await currentCaller();
+            } catch (error) {
+              return { ok: false, message: errMessage(error) };
+            }
+            if (await confirmedExternal())
+              return {
+                ok: false,
+                message: "sessions cannot be created after an external participant joins this conversation.",
+              };
+            const conversations = deps.conversations;
+            if (!conversations) return { ok: false, message: "sessions aren't available on this deployment." };
+            const refusal = sidebarRefusal();
+            if (refusal) return { ok: false, message: refusal };
+            if (binding.request.readOnly) return { ok: false, message: "a read-only turn cannot create sessions." };
+            if (binding.request.botActor)
+              return { ok: false, message: "a turn doing a Slack bot's work cannot create sessions." };
+            const text = input.text?.trim();
+            if (!input.fork && !text)
+              return { ok: false, message: "new requires `text`: the new session's first message." };
+            if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+            const out = await conversations
+              .start(binding.request.actor.id, {
+                scopeId: binding.scopeId,
+                origin: binding.request.origin,
+                sessionSenderId: binding.session.id,
+                ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
+                ...(input.fork ? { forkOf: binding.session.id } : {}),
+                ...(text ? { text } : {}),
+                ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              })
+              .catch((error: unknown) => ({ error: errMessage(error) }));
+            if ("error" in out) return { ok: false, message: out.error };
+            return {
+              ok: true,
+              sessionId: out.session.id,
+              title: out.session.title?.trim() || "Untitled",
+              ...(out.refused ? { refused: out.refused } : {}),
+            };
+          });
         },
       };
     },

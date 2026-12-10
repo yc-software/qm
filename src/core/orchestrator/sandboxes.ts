@@ -1,5 +1,12 @@
 import type { Tenant } from "../../tenants/context.ts";
-import type { ChildIsolation, Principal, Resolution, ScopeId, Session } from "../../types.ts";
+import {
+  isSharedScope,
+  type ChildIsolation,
+  type Principal,
+  type Resolution,
+  type ScopeId,
+  type Session,
+} from "../../types.ts";
 import {
   type ProvisionOptions,
   type SandboxHandle,
@@ -235,7 +242,10 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
       backendScopeId: memoryScopeId,
       personUsed: !input.botActor,
     });
-  if (resolution.writableScopeId !== scopeId && (await t.ctx.confirmedExternalAudience?.()) === true)
+  if (
+    (resolution.writableScopeId !== scopeId || !isSharedScope(scopeId)) &&
+    (await t.ctx.confirmedExternalAudience?.()) === true
+  )
     throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
   if (boundSandboxId) await assertDefaultUsable();
   const resource = boundSandboxId ? undefined : await (eager ? turnDefault() : firstDefault());
@@ -483,6 +493,8 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     botMayUse,
   });
   const provisionJobComputer = async (): Promise<SandboxHandle> => {
+    if ((memoryScopeId !== scopeId || !isSharedScope(scopeId)) && (await confirmedExternalAudience?.()) === true)
+      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
     const resources = deps.sandboxResources!;
     const backend = await preferredBackend(resources, memoryScopeId);
     const resource = await resources.create(

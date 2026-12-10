@@ -361,10 +361,10 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
             body.partialChannels,
           )) && applied;
       }
-      if (body.groupMembers || body.groupIds) {
+      if (body.groupMembers) {
         applied =
           (await deps.app.upsertGroups(
-            body.groupMembers ?? [],
+            body.groupMembers,
             body.groupsSyncedAt,
             body.groupIds,
             body.groupRosterIds,
@@ -372,10 +372,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
             body.groupExternalIds,
           )) && applied;
       } else if (body.groupExternalIds?.length) {
-        const syncedAt = body.groupsSyncedAt ?? Date.now();
-        for (const groupId of body.groupExternalIds) {
-          applied = (await deps.app.registerGroupRoster(groupId, undefined, syncedAt, true)) && applied;
-        }
+        applied = (await deps.app.markGroupsExternal(body.groupExternalIds, body.groupsSyncedAt)) && applied;
       }
       return applied;
     },

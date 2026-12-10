@@ -582,9 +582,13 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
-  roomAudience(
-    capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; confirmedExternal?: boolean; members: Principal[]; publicRoom?: boolean }>;
+  roomAudience(capability: CapabilityClaims): Promise<{
+    internalRoom: boolean;
+    confirmedExternal?: boolean;
+    lookupError?: boolean;
+    members: Principal[];
+    publicRoom?: boolean;
+  }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
@@ -753,6 +757,7 @@ export interface App {
     observedAt: number,
     confirmedExternal?: boolean,
   ): Promise<boolean>;
+  markGroupsExternal(groupIds: readonly string[], observedAt?: number): Promise<boolean>;
   setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;

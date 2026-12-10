@@ -286,5 +286,5 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
 }
 
 export const reachRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/reach", auth: "either", handle: reachNow },
+  { method: "POST", path: "/v1/reach", auth: "either", internalAudience: "deny-external", handle: reachNow },
 ];

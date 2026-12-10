@@ -147,6 +147,7 @@ async function verifyCapability(
   pathname: string,
   required: { aud: string; bearer?: true } | null,
   tenant: Tenant | undefined,
+  denyExternal = false,
 ): Promise<CapabilityClaims | null> {
   const requiredAud = required?.aud ?? null;
   const capToken = capabilityToken(req, required?.bearer === true);
@@ -215,14 +216,29 @@ async function verifyCapability(
     !capability.externalSlack &&
     capability.deployment === undefined &&
     isRoomScopedCapability(capability) &&
-    (capability.aud === SANDBOX_MODEL_AUD || hasExternalStrippableClaims(capability)) &&
-    (await app.roomAudience?.(capability))?.confirmedExternal === true
+    (capability.aud === SANDBOX_MODEL_AUD || denyExternal || hasExternalStrippableClaims(capability))
   ) {
-    if (capability.aud === SANDBOX_MODEL_AUD) {
-      sendJson(res, 403, { error: { message: "model requests are not available in externally shared conversations" } });
+    const audience = await app.roomAudience?.(capability);
+    if (audience?.lookupError) {
+      sendJson(res, 503, { error: "service_unavailable", message: "unable to verify conversation audience" });
       return null;
     }
-    return stripExternalRoomClaims(capability);
+    if (audience?.confirmedExternal === true) {
+      if (capability.aud === SANDBOX_MODEL_AUD) {
+        sendJson(res, 403, {
+          error: { message: "model requests are not available in externally shared conversations" },
+        });
+        return null;
+      }
+      if (denyExternal) {
+        sendJson(res, 403, {
+          error: "forbidden",
+          message: "this operation is not available in externally shared conversations",
+        });
+        return null;
+      }
+      return stripExternalRoomClaims(capability);
+    }
   }
   return capability;
 }
@@ -259,7 +275,16 @@ async function gate(
   if (isPublicRoute) {
     void isPublicRoute;
   } else if (requiredAud || capToken) {
-    capability = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant);
+    capability = await verifyCapability(
+      req,
+      res,
+      wiring,
+      method,
+      pathname,
+      requiredAuth,
+      tenant,
+      route?.internalAudience === "deny-external",
+    );
     if (!capability) return null;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
@@ -314,7 +339,7 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+  if (capability && route.internalAudience === true && !(await wiring.app.roomAudience(capability)).internalRoom) {
     sendJson(res, 403, {
       error: "internal_audience_required",
       message: "this operation requires an all-internal conversation",
@@ -777,7 +802,16 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (raw) {
       const routeAuth = raw.route.auth;
       if (typeof routeAuth === "object") {
-        const capability = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
+        const capability = await verifyCapability(
+          req,
+          res,
+          wiring,
+          base.method,
+          base.pathname,
+          routeAuth,
+          base.tenant,
+          raw.route.internalAudience === "deny-external",
+        );
         if (!capability) return void req.resume();
         base.capability = capability;
       }

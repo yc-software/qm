@@ -41,8 +41,18 @@ export function createDirectorySync(deps: {
   q: PgPool["q"];
   pool: PgPool["pool"];
   orgId: string;
-}): Pick<DirectoryStore, "replace" | "replaceChannels" | "setWorkspace" | "replaceGroups" | "upsertGroup"> {
+}): Pick<
+  DirectoryStore,
+  "replace" | "replaceChannels" | "setWorkspace" | "replaceGroups" | "upsertGroup" | "markGroupsExternal"
+> {
   const { q, pool, orgId } = deps;
+
+  async function inGroupTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    return withPgTransaction(await pool(), async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
+      return fn(client);
+    });
+  }
 
   async function swapIfChanged(
     hashCol: string,
@@ -173,9 +183,12 @@ export function createDirectorySync(deps: {
         hash,
         syncedAt,
         async (client, storedSyncedAt) => {
+          const internalRosterIds = [...(rosterIds ?? [])].filter(
+            (channelId) => byId.get(channelId)?.isExternal !== true && !confirmedExternalIds.has(channelId),
+          );
           const protectedRows = await client.query(
-            "SELECT channel_id FROM directory_channels WHERE org_id = $1 AND (observed_at > $2 OR (observed_at = $2 AND ($3 OR NOT roster_known OR has_confirmed_external) AND channel_id = ANY($5::text[]))) AND (NOT $3 OR channel_id = ANY($4::text[]))",
-            [orgId, syncedAt ?? null, partial, [...listedIds], [...(rosterIds ?? [])]],
+            "SELECT channel_id FROM directory_channels WHERE org_id = $1 AND (observed_at > $2 OR (observed_at = $2 AND ($3 OR NOT roster_known OR is_external OR has_confirmed_external) AND channel_id = ANY($5::text[]))) AND (NOT $3 OR channel_id = ANY($4::text[]))",
+            [orgId, syncedAt ?? null, partial, [...listedIds], internalRosterIds],
           );
           const protectedIds = new Set(protectedRows.rows.map((row) => row.channel_id as string));
           if (partial && storedSyncedAt >= syncedAt!) {
@@ -382,8 +395,7 @@ export function createDirectorySync(deps: {
       const ids = new Set(principalIds?.filter(Boolean));
       const known = principalIds !== undefined && confirmedExternal !== true;
       if (!groupId || (observedAt === undefined && !ids.size && !confirmedExternal)) return false;
-      return withPgTransaction(await pool(), async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
+      return inGroupTx(async (client) => {
         const roster = await client.query(
           `SELECT g.roster_known, g.has_confirmed_external, g.observed_at, m.principal_id FROM directory_groups g
            LEFT JOIN directory_group_members m USING (tenant_id, org_id, group_id)
@@ -451,6 +463,73 @@ export function createDirectorySync(deps: {
             [orgId, Date.now()],
           );
         return !sameStampConflict || !known;
+      });
+    },
+
+    async markGroupsExternal(groupIds, surface, observedAt = Date.now()) {
+      const ids = [...new Set(groupIds.filter(Boolean))];
+      if (!ids.length) return true;
+      return inGroupTx(async (client) => {
+        const existing = await client.query(
+          "SELECT group_id, roster_known, has_confirmed_external, observed_at FROM directory_groups WHERE org_id = $1 AND group_id = ANY($2::text[])",
+          [orgId, ids],
+        );
+        const priorById = new Map(
+          existing.rows.map((r) => [
+            String(r.group_id),
+            {
+              rosterKnown: r.roster_known === true,
+              hasConfirmedExternal: r.has_confirmed_external === true,
+              observedAt: r.observed_at == null ? null : Number(r.observed_at),
+            },
+          ]),
+        );
+        const hasMissing = ids.some((id) => !priorById.has(id));
+        const newerSync =
+          hasMissing && surface === SLACK
+            ? (
+                await client.query("SELECT 1 FROM directory_sync WHERE org_id = $1 AND groups_synced_at >= $2", [
+                  orgId,
+                  observedAt,
+                ])
+              ).rowCount
+            : 0;
+        const writableIds: string[] = [];
+        let allSatisfied = true;
+        for (const id of ids) {
+          const prior = priorById.get(id);
+          if (!prior) {
+            if (newerSync) allSatisfied = false;
+            else writableIds.push(id);
+            continue;
+          }
+          if (prior.observedAt !== null && prior.observedAt > observedAt) {
+            if (prior.rosterKnown || !prior.hasConfirmedExternal) allSatisfied = false;
+            continue;
+          }
+          writableIds.push(id);
+        }
+        if (writableIds.length) {
+          await client.query(
+            `INSERT INTO directory_groups (org_id, group_id, roster_known, has_confirmed_external, surface, observed_at)
+             SELECT $1, id, FALSE, TRUE, $3, $4 FROM unnest($2::text[]) AS id
+             ON CONFLICT (tenant_id, org_id, group_id) DO UPDATE SET
+               roster_known = FALSE,
+               has_confirmed_external = TRUE,
+               observed_at = EXCLUDED.observed_at`,
+            [orgId, writableIds, surface, observedAt],
+          );
+          await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = ANY($2::text[])", [
+            orgId,
+            writableIds,
+          ]);
+          if (surface === SLACK)
+            await client.query(
+              "UPDATE directory_sync SET groups_hash = '', updated_at = $2 WHERE org_id = $1 AND groups_hash IS NOT NULL",
+              [orgId, Date.now()],
+            );
+        }
+        return allSatisfied;
       });
     },
   };

@@ -16,7 +16,7 @@ import {
 import type { AdminRole } from "../../admin/admin-grant-store.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { resolveTurnContext } from "../../resolution/turn-context.ts";
-import type { EgressPolicy, ScopeId, Session } from "../../types.ts";
+import { isSharedScope, type EgressPolicy, type ScopeId, type Session } from "../../types.ts";
 import { ambientTenant } from "../../tenants/context.ts";
 import { swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
@@ -90,6 +90,7 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
     actorId: actor.id,
     scopeId,
     ...(audienceScopeId ? { audienceScopeId } : {}),
+    ...(isSharedScope(turn.defaultDestination?.audienceScopeId) ? { destination: turn.defaultDestination } : {}),
     ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
     ...(conversation.publishMembers ? { members: conversation.publishMembers } : {}),
     ...(internalAudience ? { internalAudience: true } : {}),

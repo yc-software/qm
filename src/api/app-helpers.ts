@@ -466,9 +466,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudience(rawCapability: CapabilityClaims) {
-    const deny = (confirmedExternal: boolean) => ({
+    const deny = (confirmedExternal: boolean, lookupError = false) => ({
       internalRoom: false,
       confirmedExternal,
+      ...(lookupError ? { lookupError: true as const } : {}),
       publicRoom: true,
       members: [] as Principal[],
       audienceSets: async () => [] as Set<ScopeId>[],
@@ -525,7 +526,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             : [],
       };
     } catch (error) {
-      return reportFailureAs("resolve room audience", deny(false))(error);
+      return reportFailureAs("resolve room audience", deny(false, true))(error);
     }
   }
 

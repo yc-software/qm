@@ -263,6 +263,7 @@ export function createSwarmService(deps: {
   sandboxes: SandboxResources;
   lock: AdvisoryLock;
   authorize(claims: Pick<CapabilityClaims, "actorId" | "scopeId" | "scopeVersion" | "members">): Promise<boolean>;
+  confirmedExternal?(claims: CapabilityClaims): Promise<boolean>;
   signals?: Pick<RunSignalStore, "send">;
   defaults?: SwarmSettings;
   sweepProcesses?: () => Promise<unknown>;
@@ -366,6 +367,8 @@ export function createSwarmService(deps: {
       }))
     )
       throw new Error("scope access denied");
+    if (caller.kind === "agent" && (await deps.confirmedExternal?.(caller.claims)) === true)
+      throw new Error("swarms are not available in externally shared conversations");
     if (swarm) {
       if (swarm.scopeId !== session.scopeId || !swarm.participants.includes(actorId))
         throw new Error("swarm access denied");

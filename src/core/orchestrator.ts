@@ -2735,9 +2735,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           if (input.shutdown?.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
           const segmentHistory = continuation?.history ?? history;
           const segmentFullHistory = continuation?.fullHistory ?? segmentHistory;
-          const [freshBody, mcpTools] = continuation
-            ? await withFreshScopeAudience(async () => [await buildFreshBody(), await liveMcpTools()] as const)
-            : ([await buildFreshBody(), await liveMcpTools()] as const);
+          const [freshBody, mcpTools] =
+            continuation || !primarySegment
+              ? await withFreshScopeAudience(async () => [await buildFreshBody(), await liveMcpTools()] as const)
+              : ([await buildFreshBody(), await liveMcpTools()] as const);
           if (
             continuation &&
             (compactionEpoch(segmentHistory) > currentPromptState.promptSnapshot.epoch ||
@@ -3173,7 +3174,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               );
             contextRecovered ||= recovery;
             turnAbort.signal.throwIfAborted();
-            const note = recovery && !sessionTurn && !automatedTurn ? await liveNote() : "";
+            const note = recovery && !sessionTurn && !automatedTurn ? await withFreshScopeAudience(liveNote) : "";
             segment = await runAgentSegment(
               runtimeSwitchNote("choice" in segment.runtimeHandoff ? segment.runtimeHandoff.choice : undefined) +
                 (note && `\n${note}\n`) +
@@ -3207,25 +3208,27 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ...(inbound.images.length ? { images: inbound.images } : {}),
             });
         primarySegment = false;
-        result = await deliverAddressedReply(
-          {
-            deps,
-            input,
-            session,
-            action: resumeSurfaceNudge ? "nudge" : replyAction(result),
-            spine,
-            ackText: () => spineAckText,
-            defaultDestination,
-            postKeys,
-            postProvenance,
-            surfaceName,
-            inbound,
-            replyCheck,
-            filterHistory,
-            historyWindow,
-            runAgentTurn,
-          },
-          result,
+        result = await withoutScopeAudienceCache(() =>
+          deliverAddressedReply(
+            {
+              deps,
+              input,
+              session,
+              action: resumeSurfaceNudge ? "nudge" : replyAction(result),
+              spine,
+              ackText: () => spineAckText,
+              defaultDestination,
+              postKeys,
+              postProvenance,
+              surfaceName,
+              inbound,
+              replyCheck,
+              filterHistory,
+              historyWindow,
+              runAgentTurn,
+            },
+            result,
+          ),
         );
 
         const stagedAttachments = attachStaging.staged();
@@ -3256,33 +3259,38 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
         const onTurnEnd = ephemeral ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
-        startMemoryCapture({
-          tenant,
-          deps,
-          input,
-          actor,
-          session,
-          scopeId,
-          memoryScopeId: notebookScopeId,
-          audienceScopeId,
-          shownRoomSources: context.shownRoomSources,
-          memoryPolicy,
-          pendingCaptures,
-          onTurnEnd,
-          pausing,
-          cancelStopped,
-          personConversationTurn,
-          useMemory,
-          turnInput,
-          reply,
-          ...(!external &&
-          isSharedScope(notebookScopeId) &&
-          !effectiveSurface?.capabilities.mirrored &&
-          importedOverheard.length
-            ? { overheard: importedOverheard }
-            : {}),
-          spine,
-        });
+        const skipCapture =
+          (notebookScopeId !== scopeId || !isSharedScope(scopeId)) &&
+          (await withFreshScopeAudience(checkConfirmedExternal));
+        withoutScopeAudienceCache(() =>
+          startMemoryCapture({
+            tenant,
+            deps,
+            input,
+            actor,
+            session,
+            scopeId,
+            memoryScopeId: notebookScopeId,
+            audienceScopeId,
+            shownRoomSources: context.shownRoomSources,
+            memoryPolicy,
+            pendingCaptures,
+            onTurnEnd,
+            pausing,
+            cancelStopped,
+            personConversationTurn,
+            useMemory: useMemory && !skipCapture,
+            turnInput,
+            reply,
+            ...(!external &&
+            isSharedScope(notebookScopeId) &&
+            !effectiveSurface?.capabilities.mirrored &&
+            importedOverheard.length
+              ? { overheard: importedOverheard }
+              : {}),
+            spine,
+          }),
+        );
 
         const tail = async (): Promise<void> => {
           try {

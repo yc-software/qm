@@ -1,6 +1,6 @@
 import { atLeast } from "../../personas/persona-schema.ts";
 import { isSideChatAnchor } from "../../sessions/side-chat.ts";
-import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import { isRoomScopedCapability, type CapabilityClaims } from "../../auth/capability-token.ts";
 import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import {
@@ -81,7 +81,7 @@ function isGrant(b: unknown): b is Grant {
 
 function sharedSkillCreateBlock(capability: ApiCtx["capability"]): string | null {
   if (!capability) return null;
-  if (parseScopeId(capability.scopeId).kind === "personal") return null;
+  if (parseScopeId(capability.scopeId).kind === "personal" && !isRoomScopedCapability(capability)) return null;
   if (carriesPersonAuthority(capability)) return null;
   return SHARED_SKILL_REFUSAL;
 }
@@ -1636,8 +1636,22 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: "/v1/share", auth: "either", handle: shareArtifact },
   { method: "GET", path: "/v1/surface-config", auth: "source", handle: getSurfaceConfig },
   { method: "GET", path: "/v1/custom-emoji", browser: true, actor: "person", auth: "source", handle: getCustomEmoji },
-  { method: "GET", path: "/v1/soul", actor: "query.principalId", auth: "either", handle: getSoul },
-  { method: "POST", path: "/v1/soul", actor: "body.actorId", auth: "either", handle: postSoul },
+  {
+    method: "GET",
+    path: "/v1/soul",
+    actor: "query.principalId",
+    auth: "either",
+    internalAudience: "deny-external",
+    handle: getSoul,
+  },
+  {
+    method: "POST",
+    path: "/v1/soul",
+    actor: "body.actorId",
+    auth: "either",
+    internalAudience: "deny-external",
+    handle: postSoul,
+  },
   ...withActor("body.principalId", [
     { method: "PUT", path: "/v1/ui-state", browser: true, auth: "source", handle: putUiState },
     { method: "PUT", path: "/v1/runtime-config", browser: true, auth: "either", handle: putRuntimeConfig },

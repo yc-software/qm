@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import {
+  isSharedScope,
   parseScopeId,
   personalScope,
   type CommandPolicy,
@@ -581,8 +582,8 @@ export function createTurnSandboxAccess(ctx: {
     openOverride?: () => Promise<boolean>,
     externalOverride?: () => Promise<boolean>,
   ): Promise<boolean> => {
-    if (target === scopeId) return true;
-    if (target === writableScopeId || target === resolution.personaScopeId) {
+    if (target === scopeId && isSharedScope(scopeId)) return true;
+    if (target === scopeId || target === writableScopeId || target === resolution.personaScopeId) {
       const checkExternal = externalOverride ?? confirmedExternalAudience;
       return checkExternal ? !(await checkExternal()) : true;
     }
@@ -650,6 +651,11 @@ export function createTurnSandboxAccess(ctx: {
   };
   const jobComputerPlan = async (resource: SandboxResource): Promise<SandboxAccessPlan> => {
     if (botMayUse && !(await botMayUse(resource))) throw new BotComputerRefusedError();
+    if (
+      (resource.ownerScopeId !== scopeId || !isSharedScope(scopeId)) &&
+      (await confirmedExternalAudience?.()) === true
+    )
+      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
     return { resource, crossScope: false, egress: resolution.egress, commandPolicy: null };
   };
   return { accessResource, usableResources, jobComputerPlan };
