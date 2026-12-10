@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import type { ScopeId } from "../types.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { MemoryPageRefused } from "./facts.ts";
 import { createNotebookMemory, type FactStore, type FactStoreTx, type MemoryService } from "./memory-service.ts";
 import { notebookPages, type MemoryPage, type PageKind } from "./pages.ts";
 import { factFromRow, queryRoomNotes } from "./room-notes-sql.ts";
@@ -16,6 +17,11 @@ function page(row: Row): MemoryPage {
     updatedAt: Number(row.updated_at),
   };
 }
+
+const titleTaken = (title: string | undefined) => (error: unknown) => {
+  if ((error as { constraint?: unknown }).constraint !== "memory_pages_live_title") throw error;
+  throw new MemoryPageRefused(`A memory page titled "${title}" already exists. Nothing was changed.`, { cause: error });
+};
 
 const FACT = "id, text, sensitivity, sources, source_unknown, author, session_id, page_id, created_at, updated_at";
 const LIVE = `SELECT ${FACT} FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
@@ -111,31 +117,24 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
       },
       pages: async () => (await client.query(PAGES, [scopeId])).rows.map(page),
       async insertPage(p, at) {
-        const { rows } = await client.query(
-          `INSERT INTO memory_pages(scope_id, kind, title, summary, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $5) RETURNING id`,
-          [scopeId, p.kind, p.title, p.summary, at],
-        );
+        const { rows } = await client
+          .query(
+            `INSERT INTO memory_pages(scope_id, kind, title, summary, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $5) RETURNING id`,
+            [scopeId, p.kind, p.title, p.summary, at],
+          )
+          .catch(titleTaken(p.title));
         return String((rows[0] as Row).id);
       },
       async updatePage(id, patch, at) {
-        await client.query(
-          `UPDATE memory_pages SET kind = COALESCE($3, kind), title = COALESCE($4, title),
-             summary = COALESCE($5, summary), updated_at = $6
-           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NULL`,
-          [scopeId, id, patch.kind ?? null, patch.title ?? null, patch.summary ?? null, at],
-        );
-      },
-      async removePage(id, at) {
-        await client.query(
-          `UPDATE memory_pages SET deleted_at = $3, summary = ''
-           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NULL`,
-          [scopeId, id, at],
-        );
-        await client.query(
-          "UPDATE memory_facts SET deleted_at = $3 WHERE scope_id = $1 AND page_id = $2 AND deleted_at IS NULL",
-          [scopeId, id, at],
-        );
+        await client
+          .query(
+            `UPDATE memory_pages SET kind = COALESCE($3, kind), title = COALESCE($4, title),
+               summary = COALESCE($5, summary), updated_at = $6
+             WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NULL`,
+            [scopeId, id, patch.kind ?? null, patch.title ?? null, patch.summary ?? null, at],
+          )
+          .catch(titleTaken(patch.title));
       },
       async dropEmptyPages(at) {
         const { rows } = await client.query(

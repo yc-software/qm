@@ -17,7 +17,7 @@ import { personalScope } from "../src/types.ts";
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-mem-")) }));
-type Asked = { unfiled: { facts: Array<{ id: string }> } };
+type Asked = { unfiled: { facts?: Array<{ id: string }> } };
 let modelReply: unknown = {};
 let modelAsked: Asked[] = [];
 const core = createServer(built.app, {
@@ -206,7 +206,7 @@ test("Organize works through a large backlog a pass at a time, each pass startin
   const filed: string[] = [];
   let pass = await pages("ivy", "/organize", {});
   for (;;) {
-    const shown = modelAsked.at(-1)!.unfiled.facts.map((fact) => fact.id);
+    const shown = modelAsked.at(-1)!.unfiled.facts!.map((fact) => fact.id);
     filed.push(...shown);
     assert.equal(shown.length, 1, "a fact as long as the model's budget fills a pass");
     if (!pass.book.next) break;
@@ -214,6 +214,14 @@ test("Organize works through a large backlog a pass at a time, each pass startin
     pass = await pages("ivy", "/organize", { after: pass.book.next });
   }
   assert.equal(new Set(filed).size, 3, "a pass that files nothing does not hide the facts after it");
+  modelAsked = [];
+  modelReply = { open: ["unfiled"] };
+  const read = await pages("ivy", "/instruct", { instruction: "Forget gamma", pageId: "unfiled" });
+  assert.deepEqual(
+    [read.status, modelAsked.map((sent) => sent.unfiled.facts?.length)],
+    [200, [undefined, 1, 1, 1]],
+    "a typed request reads a list too long for one request whole, a part at a time",
+  );
   assert.equal((await pages("ivy", "/organize", { after: "soon" })).status, 400);
 });
 

@@ -68,6 +68,7 @@ import {
   type TurnLlmRequestRecord,
   type AgentTurnInput,
   type AgentTurnResult,
+  type ReplyTool,
   REPLY_CHECK_LIMITS,
   replyCheckPrompt,
 } from "./agent.ts";
@@ -288,8 +289,18 @@ export async function oneShot(
     purpose?: ModelRequestPurpose;
     thinkingLevel?: ModelThinkingLevel;
     recordLlmRequest?: (rec: TurnLlmRequestRecord) => void | Promise<void>;
+    reply?: ReplyTool;
   },
 ): Promise<string | undefined> {
+  let replied: string | undefined;
+  const replyTool = opts?.reply && {
+    ...opts.reply,
+    label: opts.reply.name,
+    execute: async (_callId: string, args: unknown) => {
+      replied = JSON.stringify(args);
+      return { content: [{ type: "text" as const, text: "Received." }], details: {}, terminate: true };
+    },
+  };
   const modelRuntime = await buildModelRuntime(keys, opts?.modelGateway, opts?.purpose);
   const { resourceLoader, settingsManager, cwd, agentDir, ephemeralCwd } = await createIsolatedResources(
     prefix,
@@ -301,7 +312,7 @@ export async function oneShot(
       modelRuntime,
       resourceLoader,
       settingsManager,
-      customTools: [],
+      customTools: replyTool ? [replyTool] : [],
       noTools: "builtin",
       sessionManager: SessionManager.inMemory(),
       ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
@@ -335,7 +346,7 @@ export async function oneShot(
       await recorded;
     }
     if (opts?.signal?.aborted) return undefined;
-    return piLastAssistantTextOrThrow(session) ?? "";
+    return replied ?? piLastAssistantTextOrThrow(session) ?? "";
   } finally {
     removeIsolatedDirs({ agentDir, ephemeralCwd });
   }
@@ -1199,6 +1210,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       prompt: string,
       purpose?: ModelRequestPurpose,
       signal?: AbortSignal,
+      reply?: ReplyTool,
     ): Promise<string | undefined> {
       const route = await utilityRoute();
       if (!route) return undefined;
@@ -1206,6 +1218,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         modelGateway: route.gateway,
         purpose,
         signal,
+        ...(reply ? { reply } : {}),
       });
     },
 

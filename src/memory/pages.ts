@@ -138,13 +138,8 @@ async function applyPageChanges(
     keys.set(ref, id);
     pages.set(id, { ...draft, id, updatedAt: at });
     if (draft.summary) settle.set(id, draft.summary);
-    undo.push({ type: "removePage", id });
     return id;
   };
-  const titled = (title: string, except?: string): boolean =>
-    [...[...pages.values()].filter((page) => page.id !== except), ...drafts.values()].some(
-      (page) => normalizeClaim(page.title) === normalizeClaim(title),
-    );
   const again = ({ id, kind, title, summary }: MemoryPage): PageChange => ({
     type: "page",
     key: id,
@@ -177,8 +172,6 @@ async function applyPageChanges(
     switch (change.type) {
       case "page": {
         const { kind, title, summary } = change;
-        if (title && titled(title, "id" in change ? change.id : undefined))
-          throw new MemoryPageRefused(`A memory page titled "${title}" already exists. Nothing was changed.`);
         if ("key" in change) {
           drafts.set(change.key, { kind: change.kind, title: change.title, summary: summary ?? "" });
           break;
@@ -203,7 +196,10 @@ async function applyPageChanges(
       case "removePage": {
         const page = pages.get((await pageOf(change.id))!)!;
         const gone = facts.filter((fact) => fact.pageId === page.id);
-        await tx.removePage(page.id, at);
+        await tx.remove(
+          gone.map((fact) => fact.id),
+          at,
+        );
         pages.delete(page.id);
         facts = facts.filter((fact) => fact.pageId !== page.id);
         if (gone.length) {

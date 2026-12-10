@@ -1,6 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ArrowUp, Copy, Pencil, Trash2 } from "lucide";
 import "./memory.css";
+import { plural } from "./admin/activity";
 import { composerInput, imeComposing, resizeComposerInput } from "./composer-input";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
@@ -197,8 +198,6 @@ async function change(label: string, run: () => Promise<Outcome>): Promise<void>
   outcome = next;
   show(openId, false);
 }
-
-const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 function instruct(): void {
   const instruction = draft.trim();

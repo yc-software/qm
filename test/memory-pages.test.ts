@@ -62,16 +62,15 @@ test("page changes file, reword and remove facts in one batch, and the returned 
 
 test("removing a page forgets its facts, and restoring it brings back only the facts removed with it", async () => {
   const { memory, united, aisle } = await seeded();
-  const [created] = await memory.changePages!(
+  await memory.changePages!(
     scope,
     [
       { type: "page", key: "t", kind: "topic", title: "Travel", summary: "" },
       { type: "move", ids: [united, aisle], page: "t" },
     ],
     by,
-  ).then((undo) => undo.filter((change) => change.type === "removePage"));
-  assert.equal(created?.type, "removePage");
-  const pageId = created!.type === "removePage" ? created!.id : "";
+  );
+  const pageId = (await memory.pages!(scope))[0]!.id;
   await memory.delete!(scope, [aisle], by);
 
   const undo = await memory.changePages!(scope, [{ type: "removePage", id: pageId }], by);
@@ -146,6 +145,7 @@ test("a change that cannot apply leaves the whole batch unapplied", async () => 
       [
         { type: "edit", id: united, text: "Flies Delta" },
         { type: "page", key: "again", kind: "area", title: "travel", summary: "" },
+        { type: "move", ids: [united], page: "again" },
       ],
       by,
     ),
@@ -227,7 +227,8 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     ],
     by,
   );
-  const mixedId = undo.flatMap((change) => (change.type === "removePage" ? [change.id] : [])).at(-1)!;
+  void undo;
+  const mixedId = (await base.pages!(scope)).find((page) => page.title === "Mixed")!.id;
   const view = disclosedMemory(base, {
     actor: { id: "alice", type: "internal" },
     targetScope: scope,
@@ -343,8 +344,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     asked.length = 0;
     const notebook = await pagedNotebook(memory, scope);
     const filing = organize ? { filing: notebook.unfiled } : {};
-    const recall = async () => [String(Number(billing) + 1)];
-    const proposal = await proposePageChanges(using, { subject: "the person", request, notebook, recall, ...filing });
+    const proposal = await proposePageChanges(using, { subject: "the person", request, notebook, ...filing });
     return memory.changePages!(scope, proposal.changes, by);
   };
   await carryOut(
@@ -378,23 +378,29 @@ test("a model reply becomes page changes; the model sees only open pages and ask
         pages: [{ title: "Travel", summary: "How Alice flies and clears security." }],
         add: [{ page: "Travel", text: "Has TSA PreCheck" }],
       },
+      {},
+      {},
+      {},
     ),
     "I have PreCheck now, like before",
   );
+  const tea = String(Number(billing) + 1);
+  const none = { count: 2, listed: 0, facts: [] };
   assert.deepEqual(
     asked.map((sent) => [sent.unfiled, ...sent.pages.map((page) => page.facts ?? page.count)]),
     [
       [{ count: 2 }, 1, 2],
-      [
-        { count: 2, listed: 1, facts: [{ id: String(Number(billing) + 1), text: "Likes tea" }] },
-        1,
-        [
-          { id: united, text: "Flies United" },
-          { id: aisle, text: "Prefers aisle seats" },
-        ],
-      ],
+      [none, 1, [{ id: united, text: "Flies United" }]],
+      [none, 1, [{ id: aisle, text: "Prefers aisle seats" }]],
+      [{ count: 2, listed: 1, facts: [{ id: tea, text: "Likes tea" }] }, 1, []],
+      [{ count: 2, listed: 1, facts: [{ id: String(Number(tea) + 1), text: "Reads the news" }] }, 1, []],
     ],
-    "pages are closed until the model asks for one, and an unfiled list too long for one request shows the facts recall finds for it and says how many",
+    "pages are closed until the model asks for one, and open facts too many for one request are sent a part at a time",
+  );
+  assert.equal(
+    asked[2]!.pages[1]!.summary,
+    "How Alice flies and clears security.",
+    "a later part sees an earlier one's summary",
   );
   assert.equal((await outline(memory)).pages[1]!.summary, "How Alice flies and clears security.");
   await memory.changePages!(scope, undo, by);
@@ -411,7 +417,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     PageProposalFailed,
   );
   await assert.rejects(
-    proposePageChanges(model(undefined, { open: ["Nowhere"], explanation: "Opening it." }), request),
+    proposePageChanges(model(undefined, { open: ["Nowhere"] }), request),
     PageProposalFailed,
     "a reply that only asks for a page it cannot be shown is not an answer",
   );

@@ -134,16 +134,7 @@ async function instructPages(ctx: ApiCtx): Promise<void> {
   if (!model) return;
   const notebook = await pagedNotebook(access.memory, access.scope);
   const viewing = typeof pageId === "string" ? { viewing: pageId } : {};
-  const recall = async (query: string) => {
-    const unfiled = new Set(notebook.unfiled.map((fact) => fact.id));
-    const facts = ((await access.memory.facts?.(access.scope)) ?? []).filter((fact) => unfiled.has(fact.id));
-    const found = await access.memory.recall(access.scope, {
-      query,
-      disclosedFacts: Promise.resolve(new Map([[access.scope, facts]])),
-    });
-    return found.flatMap((candidate) => (candidate.id ? [candidate.id] : []));
-  };
-  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, recall, ...viewing });
+  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, ...viewing });
 }
 
 async function organizePages(ctx: ApiCtx): Promise<void> {

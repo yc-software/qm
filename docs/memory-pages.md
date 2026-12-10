@@ -33,30 +33,28 @@ facts are classified like any other write, and a reworded fact keeps its provena
 The web UI's **Tell QM what to change** bar sends the request to the utility model
 (`src/memory/page-proposal.ts`), turns its reply into changes and applies them; a question
 about what the notebook holds is answered instead. **Organize** files unfiled facts the same
-way, a pass at a time. Both return the undo list, which the page offers as **Undo**.
+way, a pass at a time. Both return the undo list, which the page offers as **Undo**. The
+model answers by calling a declared `reply` tool whose fields are the changes: asked for JSON
+in text, 8 of 72 live requests came back as tool-call markup that could not be read.
 
 The model is shown every page's title, kind, summary and fact count, and the facts of open
-pages only: the page the person has open, and any page the model asks to see before it
-answers. A request therefore costs the pages it concerns, not the whole notebook, and it can
-only name facts the model was shown.
+lists only: the page (or the unfiled list) the person has open, when it is no longer than an
+Organize pass, and any list the model asks to see before it answers. A request therefore
+costs the pages it concerns, not the whole notebook, and it can only name facts the model was
+shown. (A 1,251-fact page listed up front cost 111,203 input tokens to rename.) A list the
+model asks for is shown whole. When the open facts are more than the
+utility model's prompt budget holds, the request is carried out a part at a time, each part
+seeing the next facts and the pages and summaries the parts before it made, and the changes
+of all parts are applied together.
 
-One request carries at most one **pass** of unfiled facts: 8,192 tokens of fact text, or less
-where the utility model's own prompt budget or reply limit is smaller. The size comes from
-Organize, where it was measured: on a 5,001-fact notebook, passes of 8,192 tokens took 10 to
-21 seconds each and every one succeeded, while passes sized by the model's limits alone (about
-2,400 facts) were answered with a question, were cut off, or ran for minutes. For a typed
-request the same size is a choice about cost, not a measured need: a request reads the pages
-it concerns, and filing a long unfiled list is what Organize is for.
-
-- An Organize pass takes the next unfiled facts in id order, starting after the fact named by
-  `after`. A fact longer than a pass goes in a pass of its own. The answer carries `next`
-  while facts remain, and the page repeats passes until there is none, so a pass that files
-  nothing does not hold back the facts after it.
-- A typed request that opens the unfiled list is shown all of it when it fits in a pass.
-  When it does not, it is shown the unfiled facts that the notebook's own recall returns for
-  the request (the search a turn uses: by meaning where an embedding model is set up, the
-  most recent facts otherwise), as many as fit, and the model is told how many of the unfiled
-  facts it was shown so that it can say so.
+An Organize pass is 8,192 tokens of fact text, or less where the utility model's own prompt
+budget or reply limit is smaller. The size was measured: in live runs on 1,500- and
+5,001-fact notebooks, passes of 8,192 tokens took 5 to 104 seconds each, while passes sized by
+the model's limits alone (about 2,400 facts) were answered with a question, were cut off, or
+ran for minutes. A pass takes the next unfiled facts in id order, starting after the fact
+named by `after`, and a fact longer than a pass goes in a pass of its own. The answer carries
+`next` while facts remain, and the page repeats passes until there is none, so a pass that
+files nothing does not hold back the facts after it.
 
 ## Summaries
 
@@ -79,7 +77,8 @@ A reader sees a page's facts under the same per-fact rules as everywhere else. A
 facts the reader may only partly see is listed without its summary. That reader may retitle
 it and change the facts they see; they cannot set its summary, the undo list they are handed
 carries none, and deleting the page removes only the facts they see. A page none of whose
-facts they may see is not listed and cannot be named in a change.
+facts they may see is not listed and cannot be named in a change. Its title is still taken:
+titles are unique in a scope, so a new page with that title is refused as already existing.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see
 every fact it brings back.
@@ -92,4 +91,5 @@ write holders.
 `pages` and `changePages` are optional `MemoryService` methods. The built-in notebook
 implements them, and the provider router sends them to the provider that manages the scope
 (the first route with `manage` enabled, see [memory providers](./memory-providers.md)). A
-provider that keeps its own pages can serve the same web UI by implementing both.
+provider that keeps its own pages can serve the same web UI by implementing both. Where the
+managing provider has none, the view lists every fact as unfiled and a change is refused.
