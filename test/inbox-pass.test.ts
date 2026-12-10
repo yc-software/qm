@@ -566,7 +566,7 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
       {
         ts: "1762275400.000001",
         user: "U_JOSH",
-        channel: { id: "D1", is_im: true, is_mpim: false },
+        channel: { id: "D1", is_im: true, is_mpim: false, name: "U_JOSH" },
         permalink: "https://acme.slack.com/archives/D1/p1762275400000001",
       },
       { ts: "1762275400.000002", user: "U_REGAN", channel: { id: "D1" } },
@@ -922,11 +922,19 @@ test("a never-read Slack backlog drains a few reads per fire behind moved thread
     sourceAt: clock - 1000,
     sourcePayload: { title: "#eng", slack: { channelId: "C1", ts: key, threadTs: key, isDirectMessage: false } },
   });
-  await items.ingest([thread("5.1"), thread("6.1")]);
+  await items.ingest([thread("3.1"), thread("4.1"), thread("5.1"), thread("6.1")]);
   const verdict = { state: "resolved" as const, reason: "seen", waitingTs: null, lastSeenTs: "7.1", at: 1 };
   for (const item of (await items.byLoop(loop.id)).filter((row) => row.sourceKey.startsWith("C1")))
-    await items.recordVerdict(item.id, { verdict, sourcePayload: item.sourcePayload!, sourceAt: clock - 1000 });
+    await items.recordVerdict(item.id, {
+      verdict: { ...verdict, lastSeenTs: item.sourceKey === "C1:3.1" ? "9" : "7.1" },
+      sourcePayload: item.sourcePayload!,
+      sourceAt: clock - 1000,
+    });
+  const byKey = new Map((await items.byLoop(loop.id)).map((item) => [item.sourceKey, item.id]));
+  await items.returnToWork(byKey.get("C1:3.1")!, "look again");
+  await items.skip(byKey.get("C1:4.1")!, "You are no longer a member of this Slack channel.");
   const mirrored = [
+    { container: "C1", sub: "4.1", ts: "8.1", authorId: "U_JOSH" },
     { container: "C1", sub: "5.1", ts: "8.1", authorId: "U_JOSH" },
     { container: "C1", sub: "6.1", ts: "8.1", authorId: "U_REGAN" },
   ];
@@ -961,10 +969,10 @@ test("a never-read Slack backlog drains a few reads per fire behind moved thread
   const fires: number[] = [];
   for (let fire = 0; fire < 4; fire++)
     fires.push((await pass({ ...loop, lastScanAt: clock }, { discover: true })).checked);
-  assert.deepEqual(fires, [12, 12, 7, 0]);
-  assert.deepEqual([reads[0], reads[1], reads[2]], ["C1:5.1", "D29", "D28"]);
+  assert.deepEqual(fires, [12, 12, 8, 0]);
+  assert.deepEqual([...reads.slice(0, 2).sort(), reads[2]], ["C1:3.1", "C1:5.1", "D29"]);
   assert.equal(new Set(reads).size, reads.length);
-  assert.ok(!reads.includes("C1:6.1"));
+  assert.ok(!reads.includes("C1:6.1") && !reads.includes("C1:4.1"));
   hits = clock;
   const cut = await pass({ ...loop, lastScanAt: clock }, { discover: true });
   assert.deepEqual([cut.checked, cut.scanned, cut.deferred], [12, false, 18]);

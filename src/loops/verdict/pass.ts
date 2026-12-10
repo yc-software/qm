@@ -60,6 +60,10 @@ function requeued(item: LoopItem): boolean {
   return item.verdict !== undefined && item.status === "queued";
 }
 
+function unreachable(item: LoopItem): boolean {
+  return item.status === "skipped" && item.parkedReason !== undefined;
+}
+
 function channelThread(item: LoopItem): boolean {
   const slack = isObj(item.sourcePayload?.slack) ? item.sourcePayload.slack : undefined;
   return slack !== undefined && typeof slack.threadTs === "string" && slack.isDirectMessage !== true;
@@ -110,7 +114,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       return false;
     }
     const { conversation } = outcome;
-    if (!changedSinceLastLook(item, conversation)) return false;
+    if (!changedSinceLastLook(item, conversation) && !requeued(item)) return false;
     if (isResolved(item) && onlyOwnerSince(item, conversation.messages)) return false;
     const lastSeenTs = newestTs(conversation)!;
     const previousDraft = draftOf(item)?.body;
@@ -178,7 +182,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       ? await deps
           .activity(
             loop.owner,
-            ledger.filter((item) => item.verdict && !searched(item)),
+            ledger.filter((item) => item.verdict && !unreachable(item) && !searched(item)),
           )
           .catch((error: unknown) => {
             record(
