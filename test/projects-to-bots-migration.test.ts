@@ -59,8 +59,8 @@ const [FUT, PAST, SPK, EXT, MATE, EXPM] = [
   "expm-ext@acme.test",
 ];
 const ISO = new Date(PAST).toISOString();
-const MIGRATION_0036A = readFileSync(
-  new URL("../db/migrations/0036a-adopt-project-computers.sql", import.meta.url),
+const MIGRATION_0036_UPGRADE = readFileSync(
+  new URL("../db/migrations/0036-upgrade-project-computers.sql", import.meta.url),
   "utf8",
 );
 const MIGRATION_0037 = readFileSync(
@@ -1130,7 +1130,7 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
   it("adopts project computers the one-shot upgrade missed, then moves them with the project", async () => {
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
-    const adopt = async () => withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036A));
+    const adopt = async () => withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
     const [one, two] = [ps("one"), ps("two")];
     const [e2bOne, awsTwo, spritesTwo] = [
       legacySandboxId(one, "e2b"),
