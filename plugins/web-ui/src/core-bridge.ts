@@ -419,6 +419,7 @@ export interface TranscriptPage {
   session?: CoreSession;
   items: Item[];
   earlierItems?: number;
+  replacedSeqs?: number[];
   pins?: SessionPin[];
   goal?: GoalStripState;
   runtime?: TurnRuntime;
@@ -2244,8 +2245,9 @@ export function userItemMessage(item: Item): HistoryUserMessage | null {
   const attachments = Array.isArray(item.body.attachments) ? (item.body.attachments as UserAttachment[]) : [];
   if (!text && !attachments.length) return null;
   const mail = subagentMailOf(item.text);
-  const { name, speakerId } = item.body;
+  const { name } = item.body;
   const ts = messageTs(item);
+  const speakerId = item.body.speakerId || (ts ? item.author : null);
   return {
     role: "user",
     ...(item.turnId !== null ? { runId: item.turnId } : {}),

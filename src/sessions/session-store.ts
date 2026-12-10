@@ -507,6 +507,7 @@ export interface SessionStore {
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
+  replacedReceiptSeqs(sessionId: string, sinceSeq: number): Promise<number[]>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;

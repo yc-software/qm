@@ -53,6 +53,8 @@ for (const backend of ["memory", "postgres"] as const) {
       await sessions.removeParticipant(session.id, "alice");
       await sessions.addParticipant(session.id, "bob");
       const event = await sessions.append(writer, { kind: "UserMessage", text: "Receipt text", externalId: "100.123" });
+      assert.deepEqual(await sessions.replacedReceiptSeqs(session.id, event.seq), [receipt.seq]);
+      assert.deepEqual(await sessions.replacedReceiptSeqs(session.id, receipt.seq), []);
       const page = await source.forRender(session.id, { limit: 1 });
       assert.deepEqual(
         page.items.map((e) => e.seq),

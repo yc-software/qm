@@ -38,7 +38,14 @@ test("Slack conversations show directory Slack photos on messages and in the hea
         text: "yo",
         body: { name: "Regan", speakerId: "regan@example.com" },
       }),
-      item("UserMessage", { seq: 3, createdAt: 3, text: "again", body: { name: "Eve", speakerId: "eve@example.com" } }),
+      item("UserMessage", {
+        seq: 3,
+        createdAt: 3,
+        text: "again",
+        author: "eve@example.com",
+        externalId: "3.0",
+        body: { name: "Eve" },
+      }),
       item("Retraction", { seq: 4, createdAt: 4, body: { action: "edited", ts: "1.0", text: "hi!", name: "Eve" } }),
     ],
   });

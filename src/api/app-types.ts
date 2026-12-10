@@ -418,6 +418,7 @@ export interface App {
     session: Session;
     items: TranscriptItem[];
     earlierItems?: number;
+    replacedSeqs?: number[];
     pins?: SessionPinView[];
     goal?: GoalView;
     runtime?: TurnRuntime;

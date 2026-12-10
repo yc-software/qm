@@ -73,17 +73,17 @@ const storedPreview = (item: Item, maxLen: number): string => pgTextSafe(userMes
 export const lockSession = (client: PoolClient, sessionId: string) =>
   client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [sessionId]);
 
+const receiptItem = (item: string): string =>
+  `${item}.kind = 'UserMessage' AND COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
+const receivedCopy = (received: string, receipt: string): string =>
+  `${received}.tenant_id = ${receipt}.tenant_id AND ${received}.session_id = ${receipt}.session_id
+    AND ${received}.external_id = ${receipt}.external_id
+    AND ${received}.kind = 'UserMessage' AND NOT (${receiptItem(received)})`;
+
 function transcriptItemPredicate(alias: string): string {
-  const receipt = (item: string): string => `COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
   return `NOT (
-    ${alias}.kind = 'UserMessage' AND ${receipt(alias)}
-    AND (
-      SELECT 1 FROM items received
-      WHERE received.tenant_id = ${alias}.tenant_id AND received.session_id = ${alias}.session_id
-        AND received.kind = 'UserMessage' AND received.external_id = ${alias}.external_id
-        AND NOT ${receipt("received")}
-      LIMIT 1
-    ) IS NOT NULL
+    ${receiptItem(alias)}
+    AND (SELECT 1 FROM items received WHERE ${receivedCopy("received", alias)} LIMIT 1) IS NOT NULL
   )`;
 }
 
@@ -97,6 +97,7 @@ export function createSessionItems(deps: {
   | "appendEdit"
   | "appendCopies"
   | "countItemsBefore"
+  | "replacedReceiptSeqs"
   | "latestToolSteps"
   | "latestItemSeq"
   | "goals"
@@ -281,6 +282,17 @@ export function createSessionItems(deps: {
       }
       const rows = await q(sql, params);
       return Number(rows[0]?.n ?? 0);
+    },
+
+    async replacedReceiptSeqs(sessionId, sinceSeq) {
+      const rows = await q(
+        `SELECT receipt.seq FROM items received
+           JOIN items receipt ON ${receiptItem("receipt")} AND ${receivedCopy("received", "receipt")}
+          WHERE received.tenant_id = ${TENANT} AND received.session_id = $1 AND received.seq >= $2 AND receipt.seq < $2
+          ORDER BY receipt.seq`,
+        [sessionId, sinceSeq],
+      );
+      return rows.map((row) => Number(row.seq));
     },
 
     async latestToolSteps(turnIds) {

@@ -732,12 +732,13 @@ export function createSessionMethods(
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);
       let limit = tailWindowLimit(window);
-      const [initialRead, pinRecords, goals, latestPromptAt, run] = await Promise.all([
+      const [initialRead, replacedSeqs, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTranscript({
           limit,
           beforeSeq: window?.beforeSeq,
           sinceSeq: window?.sinceSeq,
         }),
+        window?.sinceSeq === undefined ? [] : deps.sessions.replacedReceiptSeqs(sessionId, window.sinceSeq),
         deps.sessions.listPins(sessionId),
         deps.sessions.goals([sessionId]),
         participantSession && window?.beforeSeq === undefined
@@ -769,6 +770,7 @@ export function createSessionMethods(
         items: w.items,
         ...(latestPromptAt !== undefined ? { latestPromptAt } : {}),
         ...(earlier > 0 ? { earlierItems: earlier } : {}),
+        ...(replacedSeqs.length ? { replacedSeqs } : {}),
         ...(pins.length ? { pins } : {}),
         ...(goal ? { goal: goalView(goal) } : {}),
         ...(runtime ? { runtime } : {}),
