@@ -235,6 +235,8 @@ test("a bot whose name has a word starting with the query leads the results and 
     { id: "b0", name: "Fuzzq", description: "Matches mid-word only" },
     { id: "b1", name: "Zzq Bot", description: "Counts sheep" },
   ];
+  type("z");
+  assert.doesNotMatch(results(), /Bots/, "one letter is not a name yet");
   type("zzq");
   await fire();
   requests[0]!.resolve({ hits: [hit("chat1")] });

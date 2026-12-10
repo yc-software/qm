@@ -10,7 +10,7 @@ import { allConversations, mainConversation } from "./conversations";
 import { focusedPaneConversation } from "./split";
 import { loadMessageTranscript, messageEntrySeqs } from "./message-link.ts";
 import { openSession, revealSessionSurface, sessionsState } from "./sessions";
-import { isTouch } from "./viewport";
+import { focusComposerOnArrival } from "./pane-focus";
 
 export async function showLinkedSession(
   linked: CoreSession,
@@ -45,7 +45,7 @@ export async function openSessionAtMessage(
       focused.state.inheritedMessages.some((m) => messageEntrySeqs(m).includes(seq));
     if (shown) {
       if (seq !== null) focused.revealEntry(seq);
-      if (!isTouch()) focused.composer.focusComposerEnd();
+      focusComposerOnArrival(host);
       return true;
     }
   }

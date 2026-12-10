@@ -26,11 +26,7 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   personasState.list = [{ id: "p1", name: "Atlas", description: "Books travel", icon: { kind: "emoji", value: "🧭" } }];
   const host = dom.window.document.createElement("div");
   const draw = (): void => render(html`${route.button()}${route.notice()}`, host);
-  const route = createBotRoute(
-    draw,
-    () => false,
-    () => {},
-  );
+  const route = createBotRoute(draw, () => false);
   const pick = (name: string): void => {
     host.querySelector<HTMLButtonElement>(".route-bot")!.click();
     assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, false);
@@ -114,15 +110,13 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
     description: "",
   }));
   const { document, KeyboardEvent, InputEvent } = dom.window;
-  const host = document.createElement("div");
+  const host = document.createElement("form");
+  host.className = "composer-wrap";
   const composer = document.createElement("textarea");
-  document.body.append(composer, host);
-  const draw = (): void => render(route.button(), host);
-  const route = createBotRoute(
-    draw,
-    () => false,
-    () => composer.focus(),
-  );
+  composer.className = "composer-input";
+  document.body.append(host);
+  const draw = (): void => render([composer, route.button()], host);
+  const route = createBotRoute(draw, () => false);
   draw();
   const filter = host.querySelector<HTMLInputElement>(".route-filter input")!;
   const menu = host.querySelector<HTMLElement>(".route-menu")!;
@@ -150,4 +144,6 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
   assert.match(menu.textContent ?? "", /No bots match “zzz”/);
   press("Escape");
   assert.deepEqual([route.target()?.name, menu.hidden, document.activeElement], ["Cron Watcher", true, composer]);
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  assert.equal(filter.dispatchEvent(enter), false, "Enter in the filter of a closed menu still cannot submit");
 });

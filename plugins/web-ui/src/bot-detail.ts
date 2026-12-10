@@ -22,8 +22,7 @@ import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
 import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
-import { focusPaneComposer } from "./pane-focus";
-import { isTouch } from "./viewport";
+import { focusComposerOnArrival } from "./pane-focus";
 import { tip } from "./tooltip";
 import { relTime, workingWave } from "./ui";
 import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
@@ -254,5 +253,5 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     },
     () => persona.crons ?? [],
   );
-  if (fresh && !isTouch()) focusPaneComposer(host);
+  if (fresh) focusComposerOnArrival(host);
 }

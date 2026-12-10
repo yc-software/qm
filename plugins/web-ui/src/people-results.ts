@@ -96,6 +96,7 @@ export function optionRowTpl(row: {
   label: string;
   detail?: string;
   end?: unknown;
+  current?: boolean;
   hover: () => void;
   pick: () => void;
 }): TemplateResult {
@@ -106,6 +107,7 @@ export function optionRowTpl(row: {
     id=${row.id}
     class="slash-option ${row.active ? "active" : ""}"
     aria-selected=${row.active}
+    aria-current=${row.current ? "true" : nothing}
     @mousedown=${(event: MouseEvent) => event.preventDefault()}
     @mousemove=${row.hover}
     @click=${row.pick}

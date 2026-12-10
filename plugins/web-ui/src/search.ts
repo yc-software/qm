@@ -20,7 +20,7 @@ import { matchText, rankMatches } from "./search-match";
 import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
 import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
-import { restoreFocus } from "./pane-focus";
+import { restoreDialogFocus } from "./dialog-focus";
 import { botAvatarTpl } from "./bot-presence";
 import type { PersonaView } from "./bot-types";
 import { viewPersona } from "./personas";
@@ -84,7 +84,7 @@ const searchState = {
 };
 
 let host: HTMLDivElement | null = null;
-let opener: Element | null = null;
+let opener: HTMLElement | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let previewTimer: ReturnType<typeof setTimeout> | null = null;
 let inflight: AbortController | null = null;
@@ -117,7 +117,7 @@ function clearResults(): void {
 
 export function openChatSearch(): void {
   if (searchState.open) return;
-  opener = document.activeElement;
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   searchState.open = true;
   searchState.query = "";
   searchState.previewKey = "";
@@ -139,7 +139,7 @@ function closeChatSearch(): void {
   inflight = null;
   stopPeekLoad();
   draw();
-  restoreFocus(opener);
+  restoreDialogFocus(opener, () => null);
   opener = null;
 }
 
@@ -241,7 +241,7 @@ function chatEntries(): ChatEntry[] {
 
 function botRows(): Row[] {
   const q = searchState.query.trim();
-  if (!q) return [];
+  if (q.length < MIN_SERVER_QUERY) return [];
   return rankMatches(personasState.list, (bot) => bot.name, q)
     .filter(({ match }) => match.wordStarts)
     .map(({ item: bot, match }): Row => ({ kind: "bot", key: `bot:${bot.id}`, bot, ranges: match.ranges }));

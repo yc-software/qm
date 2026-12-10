@@ -1,3 +1,5 @@
+import { isTouch } from "./viewport.ts";
+
 type Selection = { start: number | null; end: number | null; direction: "forward" | "backward" | "none" | null };
 
 function isTextControl(
@@ -91,9 +93,6 @@ export function focusPaneComposer(pane: HTMLElement | undefined): void {
   }, 0);
 }
 
-export function restoreFocus(to: Element | null): boolean {
-  if (!(to instanceof HTMLElement) || !to.isConnected || to.closest("[hidden]") || to === to.ownerDocument.body)
-    return false;
-  to.focus({ preventScroll: true });
-  return true;
+export function focusComposerOnArrival(pane: HTMLElement | null | undefined): void {
+  if (pane && !isTouch()) focusPaneComposer(pane);
 }

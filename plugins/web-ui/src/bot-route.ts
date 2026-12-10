@@ -5,9 +5,9 @@ import type { PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
 import { imeComposing } from "./composer-input";
 import { setBotRouting } from "./core-bridge";
+import { restoreDialogFocus } from "./dialog-focus";
 import { api } from "./core-fetch";
 import { icon } from "./icons";
-import { restoreFocus } from "./pane-focus";
 import { optionRowTpl } from "./people-results";
 import { personaById } from "./personas";
 import { rankMatches } from "./search-match";
@@ -39,12 +39,12 @@ interface BotChoice {
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
-export function createBotRoute(redraw: () => void, closeOtherMenus: () => void, focusComposer: () => void): BotRoute {
+export function createBotRoute(redraw: () => void, closeOtherMenus: () => void): BotRoute {
   const listId = `route-menu-${++routeMenus}`;
   const optionId = (bot: PersonaView | null): string => `${listId}-${bot?.id ?? "none"}`;
   let query = "";
   let highlighted = 0;
-  let opener: Element | null = null;
+  let opener: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = "";
   let request = 0;
@@ -102,29 +102,29 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => void, 
   const matches = (): Array<PersonaView | null> =>
     rankMatches([null, ...personasState.list], (bot) => bot?.name ?? NO_BOT, query).map(({ item }) => item);
 
-  const focusWithin = (): boolean =>
-    Boolean(document.getElementById(listId)?.closest(".route-pick")?.contains(document.activeElement));
-
-  function putCursorBack(): void {
-    if (!restoreFocus(opener)) focusComposer();
-    opener = null;
+  function heldFocus(): HTMLElement | null {
+    const control = document.getElementById(listId)?.closest<HTMLElement>(".route-pick");
+    return control?.contains(document.activeElement) ? control : null;
   }
 
+  const messageBox = (control: HTMLElement): HTMLElement | null | undefined =>
+    control.closest(".composer-wrap")?.querySelector<HTMLElement>(".composer-input");
+
   function choose(botId: string | null): void {
-    const within = focusWithin();
+    const held = heldFocus();
     const suggested = chosen === undefined ? target() : null;
     declined = botId === null && suggested ? suggested.name : null;
     chosen = botId;
     stop();
     closeFormMenus();
     redraw();
-    if (within) putCursorBack();
+    if (held) messageBox(held)?.focus();
   }
 
   function close(): void {
-    const within = focusWithin();
+    const held = heldFocus();
     closeFormMenus();
-    if (within) putCursorBack();
+    if (held) restoreDialogFocus(opener, () => messageBox(held));
   }
 
   function toggle(e: Event): void {
@@ -133,7 +133,8 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => void, 
     if (!control) return;
     if (control.classList.contains("open")) return close();
     const filter = control.querySelector<HTMLInputElement>(".route-filter input");
-    opener = document.activeElement;
+    const focused = document.activeElement;
+    opener = focused instanceof HTMLElement && control.closest(".composer-wrap")?.contains(focused) ? focused : null;
     query = "";
     if (filter) filter.value = "";
     const picked = target()?.id ?? null;
@@ -250,6 +251,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => void, 
                 active: index === at,
                 lead: entry ? botAvatarTpl(entry, 20) : icon(MessageSquare, 15),
                 label: entry?.name ?? NO_BOT,
+                current: (entry?.id ?? null) === (bot?.id ?? null),
                 end: (entry?.id ?? null) === (bot?.id ?? null) ? icon(Check, 15) : undefined,
                 hover: () => hover(index),
                 pick: () => choose(entry?.id ?? null),
