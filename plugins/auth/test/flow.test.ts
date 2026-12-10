@@ -621,7 +621,7 @@ test("the per-mailbox send limit holds when the client address changes", async (
 
 test("a live brandName accessor overrides the env default on pages and emails", async (t) => {
   let live = "";
-  const h = await startHarness({ brandName: () => live || "qm" });
+  const h = await startHarness({ brandName: () => live || "QM" });
   t.after(() => h.close());
 
   const { challenge } = pkcePair();

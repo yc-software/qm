@@ -19,6 +19,7 @@ import { createSelfApiCall } from "../tools/self-api.ts";
 import { scopeTeamsToTurn } from "../teams/teams.ts";
 import { externalSlackRequestAllowed, currentExternalSlackRun } from "../resolution/external-slack.ts";
 import { appEditSlug } from "../../plugins/chassis/src/app-edit.ts";
+import { DEFAULT_SELF_LABEL } from "../../plugins/chassis/src/branding.ts";
 import { desktopComputerTool } from "../../plugins/chassis/src/desktop-computer.ts";
 import { DESKTOP_PERSON_ONLY_TEXT, desktopCallFor } from "../surfaces/desktop-calls.ts";
 import {
@@ -1140,7 +1141,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const toolSurface = destinationSurface ?? effectiveSurface ?? deps.surfaces.get(surfaceName || "slack");
       const effectiveGatewayContext = input.gatewayContext ?? inheritedContext?.gatewayContext;
       const branding = await resolveBranding(deps.config, resolution.orgScopeId, deps.brandingDefault);
-      const productName = branding.selfLabel ?? "QM";
+      const productName = branding.selfLabel ?? DEFAULT_SELF_LABEL;
       const botName = cleanBrandingLabel(persona?.persona.name, Infinity) ?? productName;
       const orgName = branding.orgName ?? "this organization";
       const rawHandle = cleanBrandingLabel(effectiveGatewayContext?.botHandle?.replace(/^@/, ""), 40);

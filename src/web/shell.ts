@@ -6,7 +6,7 @@ import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
-import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
+import { DEFAULT_SELF_LABEL, injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
 import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { linkedFileId } from "../../plugins/chassis/src/file-link.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
@@ -215,7 +215,7 @@ export function createWebShell(
   }
 
   async function manifest(res: ServerResponse): Promise<void> {
-    const name = (await branding()).selfLabel || "QM";
+    const name = (await branding()).selfLabel || DEFAULT_SELF_LABEL;
     const body = {
       name,
       short_name: name,

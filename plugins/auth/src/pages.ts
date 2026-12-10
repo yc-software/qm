@@ -52,8 +52,6 @@ const SENT_ICON = `<svg viewBox="0 0 24 24"><path d="M21 4 3 11l7 3 3 7z"/><path
 const ALERT_ICON = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/></svg>`;
 const LOCK_ICON = `<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
 
-const wordmark = (brandName: string): string => (brandName === "qm" ? "QM" : brandName);
-
 function page(o: {
   title: string;
   brandName: string;
@@ -71,12 +69,12 @@ function page(o: {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>${escapeHtml(o.title)} · ${escapeHtml(wordmark(o.brandName))}</title>
+<title>${escapeHtml(o.title)} · ${escapeHtml(o.brandName)}</title>
 ${STYLE}
 </head>
 <body>
   <main>
-    ${harbourScene(wordmark(o.brandName))}
+    ${harbourScene(o.brandName)}
     <section class="card" aria-labelledby="t">
       ${o.icon ? `<div class="icon${o.warn ? " warn" : ""}" aria-hidden="true">${o.icon}</div>` : ""}
       <h1 id="t">${escapeHtml(o.heading)}</h1>
@@ -127,7 +125,7 @@ export function signInPage(o: {
         <label for="password">Password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
         <button class="btn${o.trustedSignInLabel ? " alternative" : ""}" type="submit">Sign in with password</button>
-        <p class="note">Password sign-in is meant for getting started. Once ${escapeHtml(wordmark(o.brandName))} is set up, your administrator should switch to email links or an identity provider.</p>
+        <p class="note">Password sign-in is meant for getting started. Once ${escapeHtml(o.brandName)} is set up, your administrator should switch to email links or an identity provider.</p>
       </form>`
     : "";
   let msg = "Enter your work email and we'll send you a one-time sign-in link.";
@@ -137,7 +135,7 @@ export function signInPage(o: {
   return page({
     title: "Sign in",
     brandName: o.brandName,
-    heading: `Sign in to ${wordmark(o.brandName)}`,
+    heading: `Sign in to ${o.brandName}`,
     msg,
     body: `${trusted}${passwordForm}${o.password && o.emailLink ? `<div class="divider">OR</div>` : ""}${emailForm}`,
     help: o.emailLink
@@ -170,7 +168,7 @@ export function confirmSignInPage(o: { brandName: string; trustedSignInLabel?: s
     brandName: o.brandName,
     trustedSignInLabel: o.trustedSignInLabel,
     icon: LOCK_ICON,
-    heading: `Finish signing in to ${wordmark(o.brandName)}`,
+    heading: `Finish signing in to ${o.brandName}`,
     msg: "Confirm below to complete sign-in. Your link is spent the moment you confirm, so do it in the browser you want to be signed in to.",
     body: `<p class="reason" id="no-token" hidden><strong>Nothing to confirm</strong>This page did not receive a sign-in link. Open the link from your email directly, in a browser with JavaScript enabled, or ask for a fresh one.</p>
       <noscript><p class="reason"><strong>JavaScript required</strong>The last step of sign-in reads your link out of the page address so it never reaches a server log. Enable JavaScript for this page, then reopen the link.</p></noscript>

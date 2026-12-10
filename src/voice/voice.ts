@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
+import { DEFAULT_SELF_LABEL } from "../../plugins/chassis/src/branding.ts";
 
 export const LIVE_MODEL = "gpt-live-1";
 export const DEFAULT_LIVE_VOICE = "marin";
@@ -167,7 +168,7 @@ export async function createLiveVoice(
   caller: Caller,
   briefing?: string,
   voice = DEFAULT_LIVE_VOICE,
-  name = "QM",
+  name = DEFAULT_SELF_LABEL,
 ): Promise<{ session: { id: string }; transport: { type: "webrtc"; sdp: string } }> {
   const data = (await openai(
     "live/sessions",

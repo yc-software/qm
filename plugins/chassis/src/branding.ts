@@ -1,3 +1,5 @@
+export const DEFAULT_SELF_LABEL = "QM";
+
 export interface OrgBranding {
   orgName?: string;
   accent?: string;

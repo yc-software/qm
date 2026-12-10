@@ -1,6 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SELF_LABEL } from "../../chassis/src/branding.ts";
 import { escapeHtml, json } from "../../chassis/src/http.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
@@ -9,7 +10,7 @@ let brandSource: () => string | undefined = () => undefined;
 export function setCardBrandSource(source: () => string | undefined): void {
   brandSource = source;
 }
-export const brandLabel = (): string => brandSource()?.trim() || "QM";
+export const brandLabel = (): string => brandSource()?.trim() || DEFAULT_SELF_LABEL;
 
 export { HARBOUR_SCENE_PATH as CARD_SCENE_PATH };
 const CARD_SCENE_FILE = fileURLToPath(

@@ -542,7 +542,7 @@ export class OnboardingWelcome extends LitElement {
         ${greeting ? html`<p>${greeting}</p>` : nothing}
         <h1>
           Welcome to ${brandName()}!
-          ${brandName() === "QM" ? html`<img src=${`${this.base}qm.png`} alt="" />` : brandMark()}
+          <img src=${`${this.base}qm.png`} alt="" />${brandMark()}
         </h1>
         <p class="welcome-what">
           <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>

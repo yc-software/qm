@@ -313,6 +313,9 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   flex-basis: 1.3em;
   object-fit: contain;
 }
+:root[data-brand-mark] .welcome-hero h1 > img {
+  display: none;
+}
 .welcome-section {
   margin-bottom: clamp(20px, 3vh, 32px);
   text-align: center;

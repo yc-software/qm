@@ -10,6 +10,7 @@ import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
 import { externalMemberActive, validEmail, type ExternalMember } from "../../../identity/external-members.ts";
+import { DEFAULT_SELF_LABEL } from "../../../../plugins/chassis/src/branding.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
@@ -277,7 +278,7 @@ async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
           to: email,
           ...renderInviteEmail({
             to: email,
-            brandName: branding.selfLabel ?? "QM",
+            brandName: branding.selfLabel ?? DEFAULT_SELF_LABEL,
             invitedBy: actor.id,
             signInUrl,
             expiresAt: member.expiresAt,
