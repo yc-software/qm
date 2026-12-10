@@ -7,15 +7,12 @@ for (const query of [
   new URLSearchParams({ threadRef: SESSION.threadRef }),
   new URLSearchParams({ threadRef: "missing", fallbackThreadRef: SESSION.threadRef }),
 ]) {
-  test(`the thread link ${query} opens its accessible session`, async () => {
+  test(`the thread link ${query} opens its accessible session`, async (t) => {
     const h = await harness({ path: `/s?${query}`, listSessions: [SESSION] });
-    try {
-      await h.boot();
-      assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
-      assert.equal(location.pathname, `/s/${SESSION.id}`);
-    } finally {
-      await h.close();
-    }
+    t.after(() => h.close());
+    await h.boot();
+    assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
+    assert.equal(location.pathname, `/s/${SESSION.id}`);
   });
 }
 
