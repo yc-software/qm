@@ -389,7 +389,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     ? botMayUseComputers(deps.swarms, { actorId: actor.id, threadRef: session.threadRef, sessionId: session.id })
     : undefined;
   const assertDefaultUsable = async (sandboxId = boundSandboxId): Promise<void> => {
-    if (externalRoom && (await confirmedExternalAudience?.()) === true) {
+    if ((await confirmedExternalAudience?.()) === true) {
       if (resolution.writableScopeId !== externalRoom || memoryScopeId !== externalRoom) {
         throw new SandboxAccessError(
           "shared environment computers are not available in externally shared conversations",

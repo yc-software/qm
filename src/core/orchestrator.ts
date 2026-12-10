@@ -1296,6 +1296,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         scopeId,
         persona,
       });
+      if (defaultDestination && !liveRuntimeClaims.destination) {
+        liveRuntimeClaims = { ...liveRuntimeClaims, destination: defaultDestination };
+        externalRoomScope = capabilityRoomScope(liveRuntimeClaims);
+        confirmedExternalAudience ??= bindConfirmedExternal();
+      }
 
       await deps.skillsReady?.();
       const skillSources = tracePhase(

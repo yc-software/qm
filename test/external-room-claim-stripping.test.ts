@@ -1323,6 +1323,24 @@ describe("mid-turn stripping of external-room capability claims", () => {
     await assert.rejects(() => coldSb.provision(), SandboxAccessError);
     assert.equal(coldProvisioned, false);
     await assert.rejects(() => coldSb.provisionJobComputer(), SandboxAccessError);
+    const omittedRoomSb = createTurnSandboxes({
+      tenant: testTenant,
+      deps: {
+        sandbox: { profile: { backend: "sprites" } },
+        sandboxResources: { get: async (id: string) => ({ id, ownerScopeId: personalScope("U1"), jobOnly: false }) },
+      } as never,
+      input: { surface: "slack" } as never,
+      actor: { id: "U1", type: "internal" },
+      session: { id: "s1", threadRef: "slack:C-STRIP:1" } as never,
+      resolution: { writableScopeId: personalScope("U1"), egress: undefined } as never,
+      scopeId: personalScope("U1"),
+      memoryScopeId: personalScope("U1"),
+      transferId: "t4",
+      turnSessionKey: "k4",
+      connectorEnv: {},
+      confirmedExternalAudience: async () => true,
+    } as never);
+    await assert.rejects(() => omittedRoomSb.assertDefaultUsable("sb-personal"), SandboxAccessError);
     const roomAccess = createTurnSandboxAccess({
       actor: { id: "U1", type: "internal" },
       scopeId: ROOM,
