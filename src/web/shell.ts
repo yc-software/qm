@@ -170,7 +170,11 @@ export function createWebShell(
     let release: string;
     try {
       release = await releases.live();
-      html = await releases.document(name);
+      html = await releases.document(name).catch((error: unknown) => {
+        if (name === "index.html") throw error;
+        console.log(`[web] live release ${release} has no ${name} (${errMessage(error)}); serving index.html`);
+        return releases.document("index.html");
+      });
     } catch (error) {
       return unavailable(res, name, error);
     }
