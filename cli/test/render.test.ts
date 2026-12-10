@@ -426,6 +426,10 @@ function cloud(t: TestContext, d: Deployment) {
       state.services.get("srv-acme-minio")!.serviceDetails.disk!.sizeGB = body.sizeGB;
       return empty();
     }
+    if (path === "/sandbox-groups" && method === "GET")
+      return Response.json([{ sandboxGroup: { id: "sbg-acme", name: "qm", region: "oregon", isDefault: true } }]);
+    if (path === "/sandboxes" && method === "GET") return Response.json([]);
+    if (path === "/shared-filesystems" && method === "GET") return Response.json([]);
     if (path === "/logs")
       return Response.json({
         logs: [{ id: "log-a", timestamp: "2026-09-12T00:00:00Z", message: "ready" }],
@@ -483,23 +487,16 @@ test("Render accepts null empty lists for projects, Postgres, and services", asy
   assert.equal(c.services.size, 2);
 });
 
-test("Render appRegion changes the app creation default without moving deployment resources", async (t) => {
+test("Render doctor checks Sandboxes and Shared Filesystems permissions", async (t) => {
   const d = deployment(t);
   const c = cloud(t, d);
-  await d.backend.up({ dryRun: false });
-  const resources = { ...d.saved().services };
-  d.ctx.config.render!.appRegion = "virginia";
-  await d.backend.up({ dryRun: false });
-  assert.deepEqual(d.saved().services, resources);
-  assert.equal(c.envs.get("srv-acme-core")!.RENDER_APP_REGION, "virginia");
-  assert.equal(c.envs.get("srv-acme-core")!.RENDER_REGION, "oregon");
-  assert.equal(c.database?.region, "oregon");
-  for (const service of c.services.values()) assert.equal(service.serviceDetails.region, "oregon");
-  d.ctx.config.env.core = { ...d.ctx.config.env.core, RENDER_APP_REGION: "ohio" };
-  assert.ok(renderConfigErrors(d.ctx.config, []).some((error) => /RENDER_APP_REGION=virginia/.test(error.message)));
-  delete d.ctx.config.env.core.RENDER_APP_REGION;
-  d.ctx.config.secretEnv = { core: { RENDER_APP_REGION: "CUSTOM_APP_REGION" } };
-  assert.ok(renderConfigErrors(d.ctx.config, []).some((error) => /RENDER_APP_REGION.*secretEnv/.test(error.message)));
+  for (const blocked of ["/owners/tea-acme", "/sandbox-groups", "/shared-filesystems"]) {
+    c.intercept = (call) =>
+      call.path === blocked ? Response.json({ message: "forbidden" }, { status: 403 }) : undefined;
+    await assert.rejects(async () => d.backend.doctor!(), /Sandboxes and Shared Filesystems read\/write permissions/);
+  }
+  c.intercept = undefined;
+  await d.backend.doctor!();
 });
 
 test("Render rejects a non-array list with a clear error", async (t) => {
@@ -529,9 +526,6 @@ test("Render creates one project and wires MinIO credentials, URLs, Postgres, an
   assert.notEqual(minio.MINIO_ROOT_PASSWORD, core.AWS_SECRET_ACCESS_KEY);
   assert.equal(core.AWS_ACCESS_KEY_ID, "qm-storage");
   assert.equal(core.AWS_ENDPOINT_URL_S3, "https://acme-minio-assigned.onrender.com");
-  assert.equal(core.RENDER_PROJECT_ID, "prj-acme");
-
-  assert.equal(core.RENDER_ENVIRONMENT_ID, "evm-acme");
   assert.equal(core.DATABASE_URL, "postgresql://qm:private-password@pg/qm");
   assert.equal(core.PUBLIC_API_URL, "https://acme-core-assigned.onrender.com");
   assert.equal(minio.MINIO_API_CORS_ALLOW_ORIGIN, "https://acme-core-assigned.onrender.com");
@@ -821,8 +815,6 @@ test("Render builds QM services and MinIO from Git", async (t) => {
     dockerfilePath: "deploy/core/Dockerfile",
     dockerContext: ".",
   });
-  assert.equal(c.envs.get("srv-acme-core")!.RENDER_DEPLOY_REPO, "https://github.com/acme/qm");
-  assert.equal(c.envs.get("srv-acme-core")!.RENDER_DEPLOY_BRANCH, "render-test");
   c.services.get("srv-acme-minio")!.serviceDetails.plan = "starter";
   c.services.get("srv-acme-core")!.serviceDetails.plan = "pro";
   const mark = c.calls.length;
@@ -1168,7 +1160,16 @@ test("Render stops services and resumes them while retaining database and disk",
   const d = deployment(t);
   const c = cloud(t, d);
   await d.backend.up({ dryRun: false });
+  c.intercept = (call) =>
+    call.path === "/sandboxes" && call.method === "GET"
+      ? Response.json([{ sandbox: { id: "sbx-active-1", name: "qm-app-1", status: "running" } }])
+      : undefined;
   await d.backend.down({});
+  c.intercept = undefined;
+  assert.equal(
+    c.calls.some((call) => call.path === "/sandboxes" && call.method === "GET"),
+    true,
+  );
   assert.equal(c.services.get("srv-acme-minio")!.suspended, "suspended");
   assert.ok(c.database);
   assert.equal(c.services.size, 2);
@@ -1181,52 +1182,22 @@ test("Render stops services and resumes them while retaining database and disk",
   );
 });
 
-test("Render shutdown ignores app services outside the saved project", async (t) => {
+test("Render shutdown ignores services outside the saved deployment", async (t) => {
   const d = deployment(t);
   const c = cloud(t, d);
   await d.backend.up({ dryRun: false });
-  const app = {
+  const other = {
     ...c.services.get("srv-acme-core")!,
     id: "srv-other-project-app",
     name: "qm-app-other",
     type: "private_service",
     environmentId: "evm-other-project",
   };
-  c.services.set(app.id, app);
-  c.envs.set(app.id, { QM_DEPLOYMENT_ID: "00000000-0000-4000-8000-000000000002" });
+  c.services.set(other.id, other);
   const mark = c.calls.length;
   await d.backend.down({});
-  assert.equal(app.suspended, "not_suspended");
-  assert.ok(c.calls.slice(mark).every((call) => !call.path.startsWith(`/services/${app.id}`)));
-});
-
-test("Render protects published apps in owner environments before shutdown or purge", async (t) => {
-  const d = deployment(t);
-  const c = cloud(t, d);
-  await d.backend.up({ dryRun: false });
-  const app = {
-    ...c.services.get("srv-acme-core")!,
-    id: "srv-published-app",
-    name: "qm-app-a1",
-    environmentId: "evm-owner",
-    type: "web_service",
-  };
-  c.projects.get("prj-acme")!.environmentIds.push("evm-owner");
-  c.services.set(app.id, app);
-  c.envs.set(app.id, { QM_DEPLOYMENT_ID: "00000000-0000-4000-8000-000000000001" });
-  for (const environmentId of ["evm-acme", "evm-owner"]) {
-    app.environmentId = environmentId;
-    for (const purge of [false, true]) {
-      const mark = c.calls.length;
-      await assert.rejects(async () => d.backend.down({ purge }), /Published apps still use this deployment/);
-      assert.deepEqual(writes(c.calls.slice(mark)), []);
-      assert.equal(d.saved().pendingPurge, undefined);
-    }
-  }
-  app.suspended = "suspended";
-  await assert.rejects(async () => d.backend.down({ purge: true }), /Published apps still use this deployment/);
-  await d.backend.down({});
-  assert.ok(c.database);
+  assert.equal(other.suspended, "not_suspended");
+  assert.ok(c.calls.slice(mark).every((call) => !call.path.startsWith(`/services/${other.id}`)));
 });
 
 test("Render purge resumes partial deletion and retains the project", async (t) => {

@@ -31,8 +31,6 @@ function deployment(t: TestContext, change?: (raw: ScaffoldConfig) => void) {
 const connections = {
   databaseUrl: "postgres://qm:password@postgres/qm",
   coreUrl: "http://core-assigned:8080",
-  projectId: "prj-acme",
-  environmentId: "evm-production",
 };
 
 test("Render rejects services that require TCP ingress", (t) => {
@@ -92,10 +90,8 @@ test("Render uses Git builds for all services and rejects image overrides", (t) 
   );
   assert.ok(workloads.every((workload) => workload.source));
   const core = renderServiceEnv(config, "core", new Map(), connections);
-  assert.equal(core.RENDER_DEPLOY_REPO, config.render!.source.repo);
-  assert.equal(core.RENDER_DEPLOY_BRANCH, "main");
-  assert.equal(config.render!.appRegion, undefined);
-  assert.equal(core.RENDER_APP_REGION, config.render!.region);
+  assert.equal(core.RENDER_REGION, "oregon");
+  assert.equal(core.RENDER_WORKSPACE_ID, config.render!.workspaceId);
   config.imageOverrides.core = "example.test/core:custom";
   assert.ok(renderConfigErrors(config, []).some((error) => /remove imageOverrides/.test(error.message)));
 });
@@ -147,22 +143,24 @@ test("Render init selects managed MinIO without generated infrastructure files o
     );
 });
 
-test("Render appRegion accepts supported regions without changing the core region", (t) => {
+test("Render rejects non-Oregon regions and retired appRegion at config load", (t) => {
   const { path, raw } = deployment(t);
-  for (const appRegion of ["oregon", "ohio", "virginia", "frankfurt", "singapore"]) {
-    writeFileSync(path, JSON.stringify({ ...raw, render: { ...raw.render, appRegion } }));
-    const config = loadConfigAt(path).config;
-    assert.equal(config.render!.appRegion, appRegion);
-    assert.equal(config.render!.region, "oregon");
-    const core = renderServiceEnv(config, "core", new Map(), connections);
-    assert.equal(core.RENDER_APP_REGION, appRegion);
-    assert.equal(core.RENDER_REGION, "oregon");
-    assert.equal(renderServiceEnv(config, "reports", new Map(), connections).RENDER_APP_REGION, undefined);
+  writeFileSync(path, JSON.stringify({ ...raw, render: { ...raw.render, region: "oregon" } }));
+  assert.equal(loadConfigAt(path).config.render!.region, "oregon");
+  assert.equal(
+    renderConfigErrors(loadConfigAt(path).config, []).some((item) => /Oregon/.test(item.message)),
+    false,
+  );
+  for (const region of ["ohio", "virginia", "frankfurt", "singapore", "us-east-1", ""]) {
+    writeFileSync(path, JSON.stringify({ ...raw, render: { ...raw.render, region } }));
+    assert.throws(() => loadConfigAt(path), /Oregon region on Render/);
   }
-  for (const appRegion of ["us-east-1", "Virginia", "", null, 3, {}]) {
-    writeFileSync(path, JSON.stringify({ ...raw, render: { ...raw.render, appRegion } }));
-    assert.throws(() => loadConfigAt(path), /render.appRegion must be a Render region/);
+  for (const region of [null, 3]) {
+    writeFileSync(path, JSON.stringify({ ...raw, render: { ...raw.render, region } }));
+    assert.throws(() => loadConfigAt(path), /render\.region must be a Render region/);
   }
+  writeFileSync(path, JSON.stringify({ ...raw, render: { ...raw.render, appRegion: "oregon" } }));
+  assert.throws(() => loadConfigAt(path), /unknown render\.appRegion/);
 });
 
 test("Render core receives scoped storage credentials and assigned URLs", (t) => {
@@ -185,8 +183,6 @@ test("Render core receives scoped storage credentials and assigned URLs", (t) =>
   assert.equal(core.AWS_ENDPOINT_URL_S3, "https://minio-assigned.onrender.com");
   assert.equal(core.AWS_SESSION_TOKEN, "");
   assert.equal(core.S3_BUCKET, "qm-storage");
-  assert.equal(core.RENDER_PROJECT_ID, connections.projectId);
-  assert.equal(core.RENDER_ENVIRONMENT_ID, connections.environmentId);
   assert.equal(core.PUBLIC_API_URL, config.apiUrl);
   assert.equal(core.PUBLIC_WEB_URL, config.publicUrl);
   assert.equal(core.DATABASE_URL, connections.databaseUrl);
