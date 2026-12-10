@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLocalDurableByteStore } from "../src/files/durable-byte-store.ts";
@@ -15,7 +15,6 @@ import {
   parkedOutputKey,
 } from "../src/sessions/tool-output.ts";
 import { scopeId } from "../src/types.ts";
-import { testTenant } from "./support/test-tenant.ts";
 import type { Item, NewItem } from "../src/sessions/items.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
@@ -308,118 +307,3 @@ test("latest visible prompt excludes hidden continuations and automatic wakes", 
     assert.equal(await store.latestVisiblePromptAt(session.id, "alice"), receipt.createdAt);
   });
 });
-
-test(
-  "migration 0040 clears untracked deltas, backfills compactions, and does not block concurrent appends",
-  { skip },
-  async () => {
-    await withSchema("mig_0040", async ({ raw, store }) => {
-      const session = await store.getOrCreateByThread("ch:mig0040", "channel", scopeId("channel", "C1"));
-      const other = await store.getOrCreateByThread("ch:mig0040-other", "channel", scopeId("channel", "C1"));
-      const writer = { sessionId: session.id };
-      const pre = await store.append(writer, {
-        kind: "UserMessage",
-        author: "U_PRE",
-        text: "pre",
-        body: {
-          name: "Pre Speaker",
-          environmentLabels: {
-            speakers: [{ id: "U_JOIN", name: "Joined Speaker" }],
-            credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
-          },
-          screenedLabels: { speakers: [{ id: "U_PRE", name: "Pre Speaker" }], credentials: [] },
-          environment: 'Added to "Credentials › Alice":\n- `env:1` — old',
-        },
-      });
-      const compaction = await store.append(writer, {
-        kind: "ContextCompaction",
-        throughSeq: pre.seq,
-        text: "summary",
-      });
-      const delta = await store.append(writer, {
-        kind: "UserMessage",
-        text: "delta",
-        body: {
-          environment: 'Added to "Credentials › Alice":\n- `env:2` — leak',
-          memoryRecall: { facts: ["f1"] },
-          conversationHeader: "hdr",
-          appSource: { rev: 1 },
-        },
-      });
-      const leftDelta = await store.append(writer, {
-        kind: "UserMessage",
-        text: "left",
-        body: { environment: 'Left: Departed Person.\nRemoved all of "Credentials › Leak".' },
-      });
-      const ordinary = await store.append(writer, {
-        kind: "UserMessage",
-        text: "ok",
-        body: {
-          environment: "Local time: 2026-12-09",
-          screenedLabels: { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] },
-        },
-      });
-      const tenantId = (await raw.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
-      await raw.query("INSERT INTO prompt_snapshots (tenant_id, id, json) VALUES ($1, $2, '{}'::jsonb)", [
-        tenantId,
-        session.id,
-      ]);
-      const sql = await readFile(
-        new globalThis.URL("../db/migrations/0040-clear-untracked-environment-deltas.sql", import.meta.url),
-        "utf8",
-      );
-      const guardEnd = sql.indexOf("END $$;") + "END $$;".length;
-      const autocommit = await raw.connect();
-      try {
-        await autocommit.query("SET LOCAL qm.migration_0040 = 'on'");
-        await assert.rejects(
-          autocommit.query(sql.slice(sql.indexOf("DO $$"), guardEnd)),
-          /migration 0040 must run inside a transaction/,
-        );
-      } finally {
-        autocommit.release();
-      }
-      const concurrent = await raw.connect();
-      const client = await raw.connect();
-      try {
-        await concurrent.query("BEGIN");
-        await concurrent.query(
-          "INSERT INTO items (tenant_id, session_id, seq, created_at, kind, text, body) VALUES ($1, $2, 1, NOW(), 'UserMessage', 'live', '{}'::jsonb)",
-          [tenantId, other.id],
-        );
-        await client.query("BEGIN");
-        await client.query(sql);
-        await client.query("COMMIT");
-        await concurrent.query("COMMIT");
-      } finally {
-        concurrent.release();
-        client.release();
-      }
-      const items = await store.getItems(session.id);
-      const compacted = items.find((i) => i.seq === compaction.seq);
-      assert.deepEqual(compacted?.body.environmentLabels, {
-        speakers: [
-          { id: "U_JOIN", name: "Joined Speaker" },
-          { id: "U_PRE", name: "Pre Speaker" },
-        ],
-        credentials: [{ id: "c_pre", ownerId: "U_PRE", label: "svc_pre" }],
-      });
-      assert.equal(compacted?.body.screenedLabels, undefined);
-      assert.equal(compacted?.body.lastUserAt, pre.createdAt);
-      assert.ok(typeof items.find((i) => i.seq === pre.seq)?.body.environment === "string");
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.environment, undefined);
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.memoryRecall, undefined);
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.conversationHeader, undefined);
-      assert.equal(items.find((i) => i.seq === delta.seq)?.body.appSource, undefined);
-      assert.equal(items.find((i) => i.seq === leftDelta.seq)?.body.environment, undefined);
-      assert.ok(typeof items.find((i) => i.seq === ordinary.seq)?.body.environment === "string");
-      const state = await store.screeningState(testTenant, session.id, true);
-      assert.deepEqual(state.screened, { speakers: [{ id: "U_NEW", name: "Kept Speaker" }], credentials: [] });
-      assert.equal((await raw.query("SELECT 1 FROM prompt_snapshots WHERE id = $1", [session.id])).rowCount, 0);
-      await assert.rejects(
-        raw.query("UPDATE items SET text = 'x' WHERE session_id = $1 AND seq = $2", [session.id, ordinary.seq]),
-        /UPDATE on items is forbidden/,
-      );
-    });
-  },
-);

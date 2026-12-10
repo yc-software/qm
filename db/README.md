@@ -46,9 +46,7 @@ Migration `0036-upgrade-project-routes` runs between those two. An older upgrade
 
 ## Clearing untracked environment deltas (0040)
 
-Migration 0040 clears pre-upgrade replayable `items.body.environment` deltas that lack `environmentLabels` (including credential, roster, ask-resolution, and `Joined:`/`Left:` notes), resets their `prompt_snapshots` rows so the next turn re-emits and screens current labels cleanly, and backfills `environmentLabels` and `lastUserAt` onto the latest pre-upgrade `ContextCompaction` row per session. It scopes its `items` update exception to its own transaction via `SET LOCAL qm.migration_0040 = 'on'` rather than toggling table triggers, so concurrent `INSERT`s are not blocked.
-
-Because the migration ledger records 0040 once, drain and stop previous-release writers before applying it so old instances do not write new untracked deltas or unbackfilled compactions after it finishes. If you roll back to a previous release and old writers create additional old-format rows, apply the idempotent SQL in `db/migrations/0040-clear-untracked-environment-deltas.sql` manually inside a transaction before returning to the new release.
+Migration 0040 is a finished one-shot. It cleared some replayable environment notes, reset the affected prompt snapshots (the next turn re-sends the full prompt) and added `environmentLabels` and `lastUserAt` to the latest compaction rows. Current code no longer reads those two fields, so the migration needs no follow-up on any database, applied or not.
 
 ## Adding a change
 

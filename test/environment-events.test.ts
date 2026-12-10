@@ -10,7 +10,6 @@ import {
 import { type Item, storedItem } from "../src/sessions/items.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { addConversationBlocks } from "../src/core/orchestrator/turn-prompt.ts";
-import { promptChanges } from "../src/core/orchestrator/prompt-snapshot.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 
 const member = (principalId: string, displayName = principalId.toLowerCase(), slackId?: string) => ({
@@ -57,13 +56,6 @@ test("sandbox providers render the default first, and point at sandbox list only
   assert.match(line, /sandbox list/);
   assert.doesNotMatch(renderSandboxProviders(["e2b"], "e2b", false), /sandbox list/);
   assert.equal(renderSandboxProviders([]), "");
-  const removed = promptChanges(
-    "## Credentials\n### Untrusted Owner\n- `env:1` — svc\n## MCP\n### Untrusted Server\n- tool\n",
-    "## Credentials\n## MCP\n",
-  );
-  assert.match(removed, /Removed all of "Credentials"\./);
-  assert.match(removed, /Removed all of "MCP"\./);
-  assert.doesNotMatch(removed, /Untrusted Owner|Untrusted Server/);
 });
 
 test("sandbox providers name which computers sit behind the egress proxy and which clients fail there", () => {
@@ -212,7 +204,7 @@ test("when the revision this session last saw has been pruned, the notice points
   );
 });
 
-test("addConversationBlocks omits credentials with unscreened service and strips edited account labels while keeping actor labels", async () => {
+test("addConversationBlocks strips unscreened non-actor credential account labels while keeping handles and actor labels", async () => {
   const scope = scopeId("channel", "C1");
   const cred = (id: string, ownerId: string, service: string, accountLabel: string) => ({
     id,
@@ -225,20 +217,14 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     createdAt: 0,
     updatedAt: 0,
   });
-  const [own, ok, late, edited, serviceEdited] = [
+  const [own, ok, late, edited] = [
     cred("1", "U1", "github", "own-acct"),
     cred("2", "U2", "linear", "team-ok"),
     cred("3", "U2", "stripe", "unscreened-late"),
     cred("4", "U2", "vercel", "edited-after"),
-    cred("5", "U2", "changed-svc", "team-ok"),
   ];
-  const sharedConnector = {
-    ...cred("6", "U2", "github", ""),
-    managed: "connector" as const,
-    host: "github.com",
-  };
   const blocks: Record<string, string> = {};
-  const shared = [ok, late, edited, serviceEdited, sharedConnector];
+  const shared = [ok, late, edited];
   const grants = shared.map((credential) => ({
     grant: {
       id: credential.id,
@@ -259,20 +245,12 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     scopeId: scope,
     external: false,
     turnContextBlocks: blocks,
-    credentialDescriptions: [
-      ...[own, ok, late, edited, serviceEdited].map((c) => ({
-        handle: `${c.service}:${c.id}`,
-        ownerId: c.ownerId,
-        credentialId: c.id,
-        description: c.service,
-      })),
-      {
-        handle: "connector:github.com",
-        ownerId: "U2",
-        credentialId: sharedConnector.id,
-        description: "github.com connector",
-      },
-    ],
+    credentialDescriptions: [own, ...shared].map((c) => ({
+      handle: `${c.service}:${c.id}`,
+      ownerId: c.ownerId,
+      credentialId: c.id,
+      description: c.service,
+    })),
     openOwnerKeychain: true,
     scopeKeychainGrants: async () => grants,
     rosterMembers: undefined,
@@ -289,15 +267,14 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       asks: [],
     },
     keychainNames: [{ id: "U2" }],
-    screenedCredentials: new Map([
-      ["2", { service: "linear", label: "linear (team-ok)" }],
-      ["4", { service: "vercel", label: "vercel (before-edit)" }],
-      ["5", { service: "orig-svc", label: "orig-svc (team-ok)" }],
+    screenedAccountLabels: new Map([
+      ["2", "linear (team-ok)"],
+      ["4", "vercel (before-edit)"],
     ]),
   });
   const text = blocks["Credentials"] ?? "";
   assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
-  assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
-  assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
-  assert.ok(!text.includes("changed-svc"));
+  assert.ok(text.includes("`stripe:3` — stripe;") && text.includes("`vercel:4` — vercel;"));
+  assert.ok(!text.includes("unscreened-late") && !text.includes("edited-after"));
+  assert.match(text, /account labels are withheld.*handles still work/);
 });

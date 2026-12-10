@@ -155,14 +155,7 @@ export function compactTranscript(history: Item[]): string {
     if (text) push(`${label}: ${text}${files.length ? ` (files: ${files.join(", ")})` : ""}`);
     else if (ov && ovFiles.length) push(`${label}: (shared file) (files: ${ovFiles.join(", ")})`);
     else if (!ov) {
-      const fields = {
-        ...itemFields(item),
-        memoryRecall: undefined,
-        memoryRecallOutcomes: undefined,
-        screenedLabels: undefined,
-        environmentLabels: undefined,
-        rosterSnapshot: undefined,
-      };
+      const fields = { ...itemFields(item), memoryRecall: undefined, memoryRecallOutcomes: undefined };
       push(`${label}:${item.isError === true ? " [isError]" : ""} ${JSON.stringify(fields)}`);
     }
     if (item.kind === "ToolCall" && item.callId && !recorded.has(item.callId))

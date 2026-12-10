@@ -60,9 +60,11 @@ function rowToItem(r: Record<string, unknown>): Item {
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
 const ITEM_FROM = "items i";
-const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
-  WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
-    AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const retainedFrom = (tenant: string, session: string): string =>
+  `coalesce((SELECT c.through_seq + 1 FROM items c
+    WHERE c.tenant_id = ${tenant} AND c.session_id = ${session} AND c.kind = 'ContextCompaction'
+      AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const RETAINED_FROM = retainedFrom(TENANT, "$1");
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -439,99 +441,37 @@ export function createSessionItems(deps: {
 
     async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
       const speakerExpr =
-        "NULLIF(BTRIM(COALESCE(NULLIF(BTRIM(u.body ->> 'speakerId'), ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
-      const latestCompaction = `SELECT c.seq, c.through_seq, c.kind, c.created_at, c.author, c.hidden, c.body
-        FROM items c
-        WHERE c.tenant_id = $1 AND c.session_id = $2
-          AND c.kind = 'ContextCompaction'
-          AND c.through_seq IS NOT NULL AND c.text IS NOT NULL
-        ORDER BY c.seq DESC LIMIT 1`;
-      const [screenedRows, labelRows] = await Promise.all([
+        "COALESCE(NULLIF(i.body ->> 'speakerId', ''), CASE WHEN i.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(i.body ->> 'name'), '') IS NOT NULL THEN i.author END)";
+      const [screenedRows, speakerRows] = await Promise.all([
         db.forTenant(tenant).q(
           `SELECT i.body -> 'screenedLabels' AS screened_labels
            FROM items i
            WHERE i.tenant_id = $1 AND i.session_id = $2
-             AND (
-               ${userTurn("i")}
-               OR i.kind = 'AgentMessage'
-             )
+             AND ${userTurn("i")}
              AND i.body ? 'screenedLabels'
            ORDER BY i.seq DESC LIMIT 1`,
           [tenant.id, sessionId],
         ),
-        db.forTenant(tenant).q(
-          `WITH compaction AS (${latestCompaction}),
-           window_items AS (
-             SELECT i.kind, i.created_at, i.author, i.hidden, i.body
-             FROM items i
-             WHERE i.tenant_id = $1 AND i.session_id = $2
-               AND i.seq >= COALESCE((SELECT through_seq + 1 FROM compaction), 0)
-               AND ${userTurn("i")}
-               AND NOT (i.body @> '{"slackReplyReceipt":true}')
-             UNION ALL
-             SELECT c.kind, c.created_at, c.author, c.hidden, c.body
-             FROM compaction c
-           )
-           SELECT DISTINCT 'speaker'::text AS kind, speaker_id AS id, NULL::text AS owner_id, name AS label, NULL::double precision AS last_user_at
-           FROM (
-             SELECT ${speakerExpr} AS speaker_id, NULLIF(BTRIM(u.body ->> 'name'), '') AS name
-             FROM window_items u
-             WHERE $3::boolean AND u.kind <> 'ContextCompaction'
-             UNION ALL
-             SELECT NULLIF(BTRIM(s ->> 'id'), ''), NULLIF(BTRIM(s ->> 'name'), '')
-             FROM window_items u,
-               LATERAL jsonb_array_elements(
-                 CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'speakers') = 'array'
-                   THEN u.body -> 'environmentLabels' -> 'speakers'
-                   ELSE '[]'::jsonb
-                 END
-               ) AS s
-           ) speakers
-           WHERE speaker_id IS NOT NULL AND name IS NOT NULL
-           UNION ALL
-           SELECT DISTINCT 'credential'::text AS kind,
-             NULLIF(BTRIM(c ->> 'id'), '') AS id,
-             NULLIF(BTRIM(c ->> 'ownerId'), '') AS owner_id,
-             NULLIF(BTRIM(c ->> 'label'), '') AS label,
-             NULL::double precision AS last_user_at
-           FROM window_items u,
-             LATERAL jsonb_array_elements(
-               CASE WHEN jsonb_typeof(u.body -> 'environmentLabels' -> 'credentials') = 'array'
-                 THEN u.body -> 'environmentLabels' -> 'credentials'
-                 ELSE '[]'::jsonb
-               END
-             ) AS c
-           WHERE NULLIF(BTRIM(c ->> 'id'), '') IS NOT NULL
-             AND NULLIF(BTRIM(c ->> 'ownerId'), '') IS NOT NULL
-             AND NULLIF(BTRIM(c ->> 'label'), '') IS NOT NULL
-           UNION ALL
-           SELECT 'meta'::text AS kind, NULL::text, NULL::text, NULL::text,
-             MAX(
-               CASE
-                 WHEN u.kind <> 'ContextCompaction' THEN ${msOf("u.created_at")}
-                 WHEN jsonb_typeof(u.body -> 'lastUserAt') = 'number' THEN (u.body ->> 'lastUserAt')::double precision
-               END
-             ) AS last_user_at
-           FROM window_items u`,
-          [tenant.id, sessionId, includeSpeakers],
-        ),
+        includeSpeakers
+          ? db.forTenant(tenant).q(
+              `SELECT DISTINCT
+                 ${speakerExpr} AS speaker_id,
+                 NULLIF(BTRIM(i.body ->> 'name'), '') AS name
+               FROM items i
+               WHERE i.tenant_id = $1 AND i.session_id = $2
+                 AND ${userTurn("i")}
+                 AND NOT (i.body @> '{"slackReplyReceipt":true}')`,
+              [tenant.id, sessionId],
+            )
+          : Promise.resolve([]),
       ]);
-      const speakers: Array<{ id: string; name: string }> = [];
-      const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
-      let lastUserAt: number | undefined;
-      for (const row of labelRows) {
-        if (row.kind === "speaker") speakers.push({ id: row.id as string, name: row.label as string });
-        else if (row.kind === "credential")
-          credentials.push({ id: row.id as string, ownerId: row.owner_id as string, label: row.label as string });
-        else if (row.kind === "meta" && row.last_user_at != null) lastUserAt = Number(row.last_user_at);
-      }
+      const speakers = speakerRows.flatMap((row) =>
+        typeof row.speaker_id === "string" && row.speaker_id && typeof row.name === "string" && row.name
+          ? [{ id: row.speaker_id, name: row.name }]
+          : [],
+      );
       const raw = screenedRows[0]?.screened_labels;
-      return {
-        speakers,
-        credentials,
-        ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}),
-        ...(lastUserAt !== undefined ? { lastUserAt } : {}),
-      };
+      return { speakers, ...(raw && typeof raw === "object" ? { screened: raw as ScreenedLabels } : {}) };
     },
 
     async getItem(sessionId, seq): Promise<Item | undefined> {
