@@ -3,7 +3,7 @@ import { ArrowUp, Copy, Pencil, Trash2 } from "lucide";
 import "./memory.css";
 import { plural } from "./admin/activity";
 import { composerInput, imeComposing, resizeComposerInput } from "./composer-input";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { icon } from "./icons";

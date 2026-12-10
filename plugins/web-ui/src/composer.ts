@@ -29,8 +29,6 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
   editQueuedRun,
   MAX_ATTACHMENT_BYTES,
   MAX_FILES_PER_MESSAGE,
@@ -53,6 +51,7 @@ import {
   botRouting,
   switchedDefault,
 } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { approvalCall, approvalHeading } from "./approval-call";
 import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";

@@ -1,4 +1,4 @@
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { sendInStartedChat, startPrivateChat } from "./new-chat";
 import { onPinsChange, pinsState } from "./app-pins";
 import { reportHandledError } from "./browser-errors";
