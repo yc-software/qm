@@ -142,6 +142,12 @@ export function stripExternalMemoryAccess<T extends NonNullable<CapabilityClaims
   };
 }
 
+const strippedExternalClaims = new WeakSet<CapabilityClaims>();
+
+export function isStrippedExternalClaims(claims: CapabilityClaims): boolean {
+  return strippedExternalClaims.has(claims);
+}
+
 export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityClaims {
   const {
     members: _members,
@@ -156,11 +162,11 @@ export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityCla
     memory,
     ...rest
   } = claims;
-  if (!memory) return rest;
-  return {
-    ...rest,
-    memory: stripExternalMemoryAccess(memory, capabilityRoomScope(claims)),
-  };
+  const stripped: CapabilityClaims = memory
+    ? { ...rest, memory: stripExternalMemoryAccess(memory, capabilityRoomScope(claims)) }
+    : { ...rest };
+  strippedExternalClaims.add(stripped);
+  return stripped;
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };

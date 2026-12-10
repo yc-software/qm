@@ -71,7 +71,7 @@ export interface TurnSandboxContext {
   connectorEnv: Record<string, string>;
   egressTokenForTurn: string | undefined;
   egressTokenForPolicy: (policy: Resolution["egress"]) => Promise<string | undefined>;
-  openResourceAccess?: () => Promise<boolean>;
+  openResourceAccess?: boolean;
   confirmedExternalAudience?: () => Promise<boolean>;
   visibleSkillsForTurn: (sources?: readonly string[]) => Promise<SkillResolution[]>;
   reviewGate: boolean;

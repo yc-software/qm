@@ -1737,9 +1737,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorEnv,
         egressTokenForTurn,
         egressTokenForPolicy,
-        ...(!external && (personAuthorityTurn || openOwnerKeychain)
-          ? { openResourceAccess: async () => !(await checkConfirmedExternal()) }
-          : {}),
+        openResourceAccess: !external && (personAuthorityTurn || openOwnerKeychain),
         confirmedExternalAudience: checkConfirmedExternal,
         visibleSkillsForTurn,
         reviewGate,

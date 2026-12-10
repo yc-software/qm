@@ -146,7 +146,7 @@ async function verifyCapability(
   required: { aud: string; bearer?: true } | null,
   tenant: Tenant | undefined,
   route?: Pick<Route, "admin" | "allowedInExternalRoom">,
-): Promise<{ capability: CapabilityClaims; confirmedExternal: boolean } | null> {
+): Promise<CapabilityClaims | null> {
   const requiredAud = required?.aud ?? null;
   const capToken = capabilityToken(req, required?.bearer === true);
   if (!capToken) {
@@ -219,7 +219,7 @@ async function verifyCapability(
     if (audience?.confirmedExternal === true) {
       if (
         (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) ||
-        (!route?.admin && route?.allowedInExternalRoom !== true)
+        (route?.allowedInExternalRoom !== true && !(route?.admin && route.admin.agent !== "anyone"))
       ) {
         sendJson(res, 403, {
           error: "internal_audience_required",
@@ -227,10 +227,10 @@ async function verifyCapability(
         });
         return null;
       }
-      return { capability: stripExternalRoomClaims(capability), confirmedExternal: true };
+      return stripExternalRoomClaims(capability);
     }
   }
-  return { capability, confirmedExternal: false };
+  return capability;
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -273,9 +273,8 @@ async function gate(
   if (isPublicRoute) {
     void isPublicRoute;
   } else if (requiredAud || capToken) {
-    const verified = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant, route);
-    if (!verified) return null;
-    capability = verified.capability;
+    capability = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant, route);
+    if (!capability) return null;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
@@ -285,13 +284,6 @@ async function gate(
         const denied = await capabilityAdminDenied(route.admin, params, url, capability, deps.config);
         if (denied) {
           sendJson(res, 403, { error: "forbidden", message: denied });
-          return null;
-        }
-        if (verified.confirmedExternal && route.allowedInExternalRoom !== true) {
-          sendJson(res, 403, {
-            error: "internal_audience_required",
-            message: "this operation is not available in externally shared conversations",
-          });
           return null;
         }
       }
@@ -798,7 +790,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (raw) {
       const routeAuth = raw.route.auth;
       if (typeof routeAuth === "object") {
-        const verified = await verifyCapability(
+        base.capability = await verifyCapability(
           req,
           res,
           wiring,
@@ -808,8 +800,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
           base.tenant,
           raw.route,
         );
-        if (!verified) return void req.resume();
-        base.capability = verified.capability;
+        if (!base.capability) return void req.resume();
       }
       await run(raw.route, raw.params, base);
       return;

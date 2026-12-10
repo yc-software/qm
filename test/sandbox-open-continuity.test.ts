@@ -116,7 +116,7 @@ function fixture(
     },
     scopeId: source,
     memoryScopeId: source,
-    ...(authority ? { openResourceAccess: async () => true } : {}),
+    openResourceAccess: authority,
     egressTokenForTurn: "synthetic-source-egress",
     egressTokenForPolicy: async (policy: unknown) => {
       egressClaims.push(policy);

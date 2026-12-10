@@ -167,19 +167,22 @@ function auditBrainRefusal(ctx: Pick<ApiCtx, "deps" | "tenant">, drop: SecretDro
   });
 }
 
-function dropScopeAuthorized(ctx: ApiCtx, rec: SecretDropRecord, claims?: CapabilityClaims): Promise<boolean> {
+async function dropScopeAuthorized(ctx: ApiCtx, rec: SecretDropRecord, claims?: CapabilityClaims): Promise<boolean> {
   const audienceScopeId = rec.audienceScopeId;
-  if (!audienceScopeId || !isSharedScope(audienceScopeId)) return Promise.resolve(true);
-  return ctx.app
-    .authorizesCapabilityScope(
-      scopeAuthorizationClaims({
-        ...claims,
-        actorId: rec.ownerId,
-        scopeId: audienceScopeId,
-        scopeVersion: rec.scopeVersion,
-      }),
-    )
-    .catch(reportFailureAs("secret drop: conversation membership check", false));
+  if (!audienceScopeId || !isSharedScope(audienceScopeId)) return true;
+  try {
+    const authClaims = {
+      ...claims,
+      actorId: rec.ownerId,
+      scopeId: audienceScopeId,
+      scopeVersion: rec.scopeVersion,
+    };
+    if (!(await ctx.app.authorizesCapabilityScope(scopeAuthorizationClaims(authClaims)))) return false;
+    const audience = await ctx.app.roomAudience({ ...authClaims, exp: claims?.exp ?? 0 });
+    return !audience.confirmedExternal && !audience.lookupError;
+  } catch (error) {
+    return reportFailureAs("secret drop: conversation membership check", false)(error);
+  }
 }
 
 async function dropLinkClaims(

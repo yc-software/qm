@@ -772,7 +772,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
       updatedAt: 1,
     };
     const roomBox = { ...personalBox, id: "sb-room", ownerScopeId: ROOM, sandboxId: "sb-room", name: "room-box" };
-    let openChecks = 0;
+    let externalChecks = 0;
     const sbAccess = createTurnSandboxAccess({
       deps: {
         sandboxResources: {
@@ -784,7 +784,8 @@ describe("mid-turn stripping of external-room capability claims", () => {
       actor: { id: "U1", type: "internal" },
       resolution: { writableScopeId: ROOM, egress: { mode: "open" } } as never,
       scopeId: ROOM,
-      openResourceAccess: async () => (openChecks++, !externalJoined),
+      openResourceAccess: true,
+      confirmedExternalAudience: async () => (externalChecks++, externalJoined),
     });
     externalJoined = false;
     const extraBoxes = [
@@ -797,7 +798,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
       ),
       ["sb-personal", "sb-room", "sb-other-1", "sb-other-2"],
     );
-    assert.equal(openChecks, 1);
+    assert.equal(externalChecks, 1);
     assert.equal((await sbAccess.accessResource("sb-personal")).crossScope, true);
     externalJoined = true;
     assert.deepEqual(
@@ -834,7 +835,6 @@ describe("mid-turn stripping of external-room capability claims", () => {
     assert.equal(await envCtx.memoryAdd(["secret"]), null);
 
     let envExtChecks = 0;
-    let sameScopeOpenChecks = 0;
     const envBox = { ...personalBox, id: "sb-env", ownerScopeId: ENV, sandboxId: "sb-env" };
     const personaBox = { ...personalBox, id: "sb-persona", ownerScopeId: PERSONA, sandboxId: "sb-persona" };
     const envSb = createTurnSandboxAccess({
@@ -848,14 +848,14 @@ describe("mid-turn stripping of external-room capability claims", () => {
       actor: { id: "U1", type: "internal" },
       resolution: { writableScopeId: ENV, personaScopeId: PERSONA, egress: { mode: "open" } } as never,
       scopeId: ROOM,
-      openResourceAccess: async () => (sameScopeOpenChecks++, true),
+      openResourceAccess: true,
       confirmedExternalAudience: async () => (envExtChecks++, externalJoined),
     });
     assert.deepEqual(
       (await envSb.usableResources([roomBox as never])).map((r) => r.id),
       ["sb-room"],
     );
-    assert.deepEqual([sameScopeOpenChecks, envExtChecks], [0, 0]);
+    assert.equal(envExtChecks, 0);
     externalJoined = true;
     assert.deepEqual(
       (await envSb.usableResources([roomBox as never, envBox as never, personaBox as never])).map((r) => r.id),
@@ -1047,14 +1047,11 @@ describe("mid-turn stripping of external-room capability claims", () => {
       ["PUT", "/v1/skills/s1", { body: "x" }],
       ["GET", "/v1/soul", undefined],
       ["POST", "/v1/soul", { content: "x" }],
-      ["POST", "/v1/conversations/s1", { title: "hijacked" }],
-      ["DELETE", "/v1/conversations/s1", undefined],
     ] as const) {
       const extRes = await req(m, p, extTok, b);
       assert.equal(extRes.status, 403, m + " " + p);
       assert.match(await extRes.text(), /externally shared/, m + " " + p);
-      if (p !== "/v1/skills/s1" && !p.startsWith("/v1/conversations/"))
-        assert.notEqual(await code(m, p, unsyncedTok, b), 403, m + " " + p);
+      if (p !== "/v1/skills/s1") assert.notEqual(await code(m, p, unsyncedTok, b), 403, m + " " + p);
     }
     const personalAutoTok = await mint({
       scopeId: personalScope("U1"),

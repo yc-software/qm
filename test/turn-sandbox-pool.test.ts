@@ -124,7 +124,7 @@ function fixture(
     turnSessionKey: "s",
     connectorEnv: over.reviewGate ? { AGENT_API_TOKEN: "turn", AUTO_PILOT_REVIEW_TOKEN: "review" } : {},
     egressTokenForPolicy: async () => undefined,
-    openResourceAccess: async () => true,
+    openResourceAccess: true,
     visibleSkillsForTurn: async () => [],
     reviewGate: over.reviewGate === true,
   } as unknown as TurnSandboxContext);

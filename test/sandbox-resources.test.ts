@@ -1421,7 +1421,7 @@ test("a computer that acts as its creator is made and used only by them, private
       resolution: { writableScopeId: scopeId, egress: undefined } as never,
       scopeId,
       ...(audienceScopeId ? { audienceScopeId } : {}),
-      openResourceAccess: async () => true,
+      openResourceAccess: true,
     });
   const theirs = await resources.create("admin", personalScope("admin"), "local");
   await assert.rejects(turn("admin", "channel:team").accessResource(theirs.id), refused);

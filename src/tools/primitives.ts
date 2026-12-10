@@ -117,7 +117,6 @@ import {
   stripExternalRoomClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
-import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
@@ -1311,91 +1310,86 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
     },
 
-    memorySearch: (q: string, limit?: number, scope?: ScopeId) =>
-      withScopeAudienceCache(async () => {
-        const { access, externalNow } = await liveMemoryAccess();
-        if (externalNow && scope !== undefined && !access.read.includes(scope)) return null;
-        const search = deps.context
-          ? (report: OutcomeReport) => deps.context!.searchMemory(q, limit, scope, report, deps.sessionId)
-          : memory &&
-            ((report: OutcomeReport) =>
-              searchNotebooks(memory, access.read, q, limit, scope, {
-                actorId: deps.createdBy,
-                ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
-                ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
-                report,
-              }));
-        if (!search) return null;
-        const { value, problems } = await withProviders("search", search);
-        return value === null ? null : { ...(value ?? { hits: [] }), problems };
-      }),
+    async memorySearch(q: string, limit?: number, scope?: ScopeId) {
+      const { access, externalNow } = await liveMemoryAccess();
+      if (externalNow && scope !== undefined && !access.read.includes(scope)) return null;
+      const search = deps.context
+        ? (report: OutcomeReport) => deps.context!.searchMemory(q, limit, scope, report, deps.sessionId)
+        : memory &&
+          ((report: OutcomeReport) =>
+            searchNotebooks(memory, access.read, q, limit, scope, {
+              actorId: deps.createdBy,
+              ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+              ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+              report,
+            }));
+      if (!search) return null;
+      const { value, problems } = await withProviders("search", search);
+      return value === null ? null : { ...(value ?? { hits: [] }), problems };
+    },
 
-    memoryRead: (scope?: ScopeId): Promise<string | null> =>
-      withScopeAudienceCache(async () => {
-        const { access, externalNow } = await liveMemoryAccess();
-        const target = scope ?? access.write ?? deps.memoryScopeId;
-        if (!memory || !target) return null;
-        const allowed = canReadNotebook(access, target);
-        if ((externalNow || !deps.context) && !allowed) return null;
-        const body = deps.context
-          ? ((await deps.context.readMemory(target)) ??
-            (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
-          : await readNotebook(memory, target);
-        if (body === null || !body.trim()) return body;
-        return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
-      }),
+    async memoryRead(scope?: ScopeId): Promise<string | null> {
+      const { access, externalNow } = await liveMemoryAccess();
+      const target = scope ?? access.write ?? deps.memoryScopeId;
+      if (!memory || !target) return null;
+      const allowed = canReadNotebook(access, target);
+      if ((externalNow || !deps.context) && !allowed) return null;
+      const body = deps.context
+        ? ((await deps.context.readMemory(target)) ??
+          (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+        : await readNotebook(memory, target);
+      if (body === null || !body.trim()) return body;
+      return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
+    },
 
-    memoryAdd: (facts: string[]) =>
-      withScopeAudienceCache(async () => {
-        const { access } = await liveMemoryAccess();
-        const write = access.write;
-        if (!memory || !write) return null;
-        const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
-        return writeFacts(
-          memory,
-          write,
-          facts,
-          turnAuthority(deps.createdBy, access),
-          {
-            ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
-            mode: "explicit",
-            ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
-            conversationScopeId: writableScopeId,
-            ...(sources ? { sources } : {}),
-          },
-          deps.runId,
-        );
-      }),
-
-    memoryEdit: (edits: MemoryEdit[]): Promise<true | null> =>
-      withScopeAudienceCache(async () => {
-        const { access } = await liveMemoryAccess();
-        const write = access.write;
-        if (!memory?.edit || !write) return null;
-        const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
-        await memory.edit(write, edits, turnAuthority(deps.createdBy, access), {
+    async memoryAdd(facts: string[]) {
+      const { access } = await liveMemoryAccess();
+      const write = access.write;
+      if (!memory || !write) return null;
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
+      return writeFacts(
+        memory,
+        write,
+        facts,
+        turnAuthority(deps.createdBy, access),
+        {
           ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+          mode: "explicit",
+          ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
           conversationScopeId: writableScopeId,
           ...(sources ? { sources } : {}),
-        });
-        return true;
-      }),
+        },
+        deps.runId,
+      );
+    },
 
-    memoryDelete: (ids: string[], callId: string) =>
-      withScopeAudienceCache(async () => {
-        const { access, externalNow } = await liveMemoryAccess();
-        const write = access.write;
-        if (!memory?.delete || !write) return null;
-        const approve = (refs: string[]) => signOffForget(refs, signOff);
-        return forgetFacts(
-          memory,
-          write,
-          ids,
-          turnAuthority(deps.createdBy, access, deps.personAuthority === true && !externalNow),
-          { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
-          deps.sessionId && `${deps.sessionId}:${callId}`,
-        );
-      }),
+    async memoryEdit(edits: MemoryEdit[]): Promise<true | null> {
+      const { access } = await liveMemoryAccess();
+      const write = access.write;
+      if (!memory?.edit || !write) return null;
+      const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
+      await memory.edit(write, edits, turnAuthority(deps.createdBy, access), {
+        ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+        conversationScopeId: writableScopeId,
+        ...(sources ? { sources } : {}),
+      });
+      return true;
+    },
+
+    async memoryDelete(ids: string[], callId: string) {
+      const { access, externalNow } = await liveMemoryAccess();
+      const write = access.write;
+      if (!memory?.delete || !write) return null;
+      const approve = (refs: string[]) => signOffForget(refs, signOff);
+      return forgetFacts(
+        memory,
+        write,
+        ids,
+        turnAuthority(deps.createdBy, access, deps.personAuthority === true && !externalNow),
+        { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
+        deps.sessionId && `${deps.sessionId}:${callId}`,
+      );
+    },
 
     ...(deps.humanTurn ? { humanTurn: true } : {}),
     ...(deps.sessionSyscalls ? { sessionSyscalls: deps.sessionSyscalls } : {}),

@@ -38,6 +38,7 @@ import { deployRef, encodeRef, parseRef, skillRef } from "../acl/resource-ref.ts
 import type { Skill } from "../skills/skill-store.ts";
 import {
   hydrateCapabilityMembers,
+  isStrippedExternalClaims,
   scopeAuthorizationClaims,
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
@@ -489,6 +490,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     });
     const isNonInternal = (member: Principal) =>
       member.type !== "internal" || !deps.identity.isInternal(deps.identity.classify(member.id));
+    if (isStrippedExternalClaims(rawCapability)) return deny(true);
     try {
       await deps.identity.refresh?.();
       const capability = await hydrateCapabilityMembers(rawCapability, cachedRuns);
@@ -544,8 +546,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudienceSets(capability: CapabilityClaims) {
-    const { internalRoom, confirmedExternal, audienceSets } = await roomAudience(capability);
-    return { internalRoom, confirmedExternal, audienceSets: await audienceSets() };
+    const audience = await roomAudience(capability);
+    return {
+      internalRoom: audience.internalRoom,
+      confirmedExternal: audience.confirmedExternal || ("lookupError" in audience && audience.lookupError === true),
+      audienceSets: await audience.audienceSets(),
+    };
   }
 
   function grantsReachRoom(

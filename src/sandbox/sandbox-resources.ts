@@ -572,7 +572,7 @@ export function createTurnSandboxAccess(ctx: {
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
   externalRoomScope?: ScopeId;
-  openResourceAccess?: () => Promise<boolean>;
+  openResourceAccess?: boolean;
   confirmedExternalAudience?: () => Promise<boolean>;
   botMayUse?: (resource: SandboxResource) => Promise<boolean>;
 }) {
@@ -580,19 +580,15 @@ export function createTurnSandboxAccess(ctx: {
   const writableScopeId = resolution.writableScopeId;
   const externalRoom =
     ctx.externalRoomScope ?? [ctx.audienceScopeId, scopeId].find((scope): scope is ScopeId => isSharedScope(scope));
-  const canUseSandboxScope = async (
-    target: ScopeId,
-    openOverride?: () => Promise<boolean>,
-    externalOverride?: () => Promise<boolean>,
-  ): Promise<boolean> => {
+  const canUseSandboxScope = async (target: ScopeId, externalOverride?: () => Promise<boolean>): Promise<boolean> => {
+    const checkExternal = externalOverride ?? confirmedExternalAudience;
     if (target === scopeId || target === writableScopeId || target === resolution.personaScopeId) {
       if (externalRoom && target === externalRoom) return true;
-      const checkExternal = externalOverride ?? confirmedExternalAudience;
       return checkExternal ? !(await checkExternal()) : true;
     }
     if (actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember || !openResourceAccess)
       return false;
-    if (!(await (openOverride ? openOverride() : openResourceAccess()))) return false;
+    if (checkExternal && (await checkExternal())) return false;
     const personal = personalScope(actor.id);
     for (const scope of new Set([scopeId, target])) {
       if (scope === personal) {
@@ -632,15 +628,13 @@ export function createTurnSandboxAccess(ctx: {
     };
   };
   const usableResources = async (records: readonly SandboxResource[]): Promise<SandboxResource[]> => {
-    let openChecked: Promise<boolean> | undefined;
-    const openOnce = () => (openChecked ??= openResourceAccess ? openResourceAccess() : Promise.resolve(false));
     let externalChecked: Promise<boolean> | undefined;
     const externalOnce = () =>
       (externalChecked ??= confirmedExternalAudience ? confirmedExternalAudience() : Promise.resolve(false));
     const scopes = new Map<ScopeId, Promise<boolean>>();
     const canUse = (scope: ScopeId) => {
       let decision = scopes.get(scope);
-      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope, openOnce, externalOnce)));
+      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope, externalOnce)));
       return decision;
     };
     const usable: SandboxResource[] = [];

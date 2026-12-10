@@ -52,7 +52,7 @@ or non-internal participant in a shared room mid-turn, internal room claims (`pe
 `members`, `keychainMembers`, `credentials`, `actAsActor`, `ownerConnections`,
 `internalAudience`, `browserModel`, `browserAccount`, and non-room `memory`) are stripped on
 subsequent requests, confirmed-external room tokens are restricted to room-scoped memory,
-read-only skill/file/conversation/pin reads, file uploads, and surface context routes (all other
+conversation, read-only skill/file/pin reads, file uploads, and surface context routes (all other
 HTTP routes return `403`), and transient audience-lookup failures fail closed (HTTP `503` and
 in-process external-room restriction) until the room is confirmed all-internal again. Steps that
 need the person's sign-off raise an approval card instead of reading the token.

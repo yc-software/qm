@@ -943,6 +943,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
         return (
           isUnsolicitedAmbient() &&
+          !(await confirmedExternal()) &&
           (await sameTree(current, target)) &&
           (!deps.reaches || (await deps.reaches(target, binding.request, binding.session)))
         );
