@@ -155,7 +155,7 @@ const sessionSecret = randomBytes(32).toString("hex");
 process.env.CORE_SIGNING_SECRET = secret;
 process.env.PORTAL_SESSION_SECRET = sessionSecret;
 process.env.PORTAL_LOCAL_AUTH_BYPASS = interactive ? "1" : "0";
-process.env.PORTAL_DEV_PRINCIPAL = actor;
+if (interactive) process.env.PORTAL_DEV_PRINCIPAL = actor;
 const { built, stop } = await startQm(
   {
     ...loadConfig({}),

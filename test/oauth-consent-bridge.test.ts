@@ -7,8 +7,6 @@ import { createServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
-import { signRequest } from "../src/auth/source-auth.ts";
-import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -17,6 +15,7 @@ import { signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const SECRET = "consent-bridge-secret".repeat(3);
 
@@ -79,16 +78,8 @@ const consentTok = async (actorId: string, opts: { scopeId?: string } = {}) => {
 const coreRedeemPath = (connectPath: string): string =>
   connectPath.replace(/^\/connect\/redeem\//, "/v1/connectors/oauth/consent/redeem/");
 
-async function redeem(base: string, path: string, clicker?: string): Promise<Response> {
-  const ts = Math.floor(Date.now() / 1000);
-  const headers: Record<string, string> = {
-    "x-timestamp": String(ts),
-    "x-signature": signRequest(SECRET, ts, `GET\n${path}\n`),
-    ...(clicker
-      ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: clicker, exp: Date.now() + 60_000 }, SECRET) }
-      : {}),
-  };
-  return fetch(`${base}${path}`, { headers, redirect: "manual" });
+function redeem(base: string, path: string, clicker?: string): Promise<Response> {
+  return fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, clicker), redirect: "manual" });
 }
 
 async function mint(base: string, cap: string, body: Record<string, unknown>): Promise<Response> {

@@ -781,14 +781,17 @@ test("drop and connect links open in the workspace that minted them, as the sign
 
   principalTenants = [{ id: beta }];
   coreCalls.length = 0;
-  for (const path of [
-    "/drop/minted-in-alpha/form?t=tok",
-    "/connect/redeem/minted-in-alpha?p=google",
-    "/v1/connectors/oauth/google/callback?code=c&state=minted-in-alpha",
-  ]) {
+  for (const [path, phrase] of [
+    ["/drop/minted-in-alpha/form?t=tok", /link belongs to a different workspace/],
+    ["/connect/redeem/minted-in-alpha?p=google", /link belongs to a different workspace/],
+    [
+      "/v1/connectors/oauth/google/callback?code=c&state=minted-in-alpha",
+      /connection belongs to a different workspace/,
+    ],
+  ] as const) {
     const elsewhere = await fetch(`${base}${path}`, { headers: { cookie } });
     assert.equal(elsewhere.status, 403);
-    assert.match(await elsewhere.text(), /belongs to a different workspace/);
+    assert.match(await elsewhere.text(), phrase);
   }
   assert.deepEqual(legs(), []);
   canonicalAs = undefined;

@@ -10,8 +10,6 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createInsecureTestServer, createServer } from "../src/api/server.ts";
 import { PROVIDERS, createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
-import { signRequest } from "../src/auth/source-auth.ts";
-import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { envKey, withOperatorTokenFallback } from "../src/credentials/connector-token.ts";
@@ -22,6 +20,7 @@ import { testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { personalScope } from "../src/types.ts";
+import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const CATALOG_HOSTS = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
@@ -74,14 +73,6 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
 });
 
 const SECRET = "invariant-secret".repeat(3);
-async function callbackHeaders(pathWithQuery: string, principalId: string): Promise<Record<string, string>> {
-  const ts = Math.floor(Date.now() / 1000);
-  return {
-    "x-timestamp": String(ts),
-    "x-signature": signRequest(SECRET, ts, `GET\n${pathWithQuery}\n`),
-    [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: principalId, exp: Date.now() + 60_000 }, SECRET),
-  };
-}
 const resolveClient = createSecretClientResolver(
   createEnvSecretSource({ GOOGLE_OAUTH_CLIENT_ID: "gid", GOOGLE_OAUTH_CLIENT_SECRET: "gsecret" }),
 );
@@ -111,7 +102,7 @@ test("cross-org — the callback rejects sealed state minted for a different org
       { secret: SECRET },
     );
     const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
-    const res = await fetch(`${base}${path}`, { headers: await callbackHeaders(path, "U1") });
+    const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /different org/);
     assert.equal(exchanged, false, "exchange must NOT run for a foreign-org state");
@@ -137,7 +128,7 @@ test("empty-token guard — an adapter returning no access token fails the conne
       { secret: SECRET },
     );
     const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
-    const res = await fetch(`${base}${path}`, { headers: await callbackHeaders(path, "U1") });
+    const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /empty access token/);
     assert.equal(

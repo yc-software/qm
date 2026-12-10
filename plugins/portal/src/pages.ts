@@ -163,6 +163,14 @@ export function connectWrongAccountHtml(o: { provider: string; label?: string })
   });
 }
 
+export function connectOtherWorkspaceHtml(): string {
+  return connectPage({
+    title: "This connection belongs to a different workspace",
+    body: "Sign in to the workspace where you started this connection, then start connecting again.",
+    icon: LOCK_ICON,
+  });
+}
+
 export function connectErrorHtml(detail: string): string {
   return connectPage({ title: "Can't connect", body: detail });
 }

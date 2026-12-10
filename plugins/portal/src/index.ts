@@ -21,6 +21,7 @@ import {
   cardPage,
   connectErrorHtml,
   connectImpersonatingHtml,
+  connectOtherWorkspaceHtml,
   connectPage,
   connectSignInRequiredHtml,
   connectWrongAccountHtml,
@@ -506,10 +507,8 @@ async function handleConnectorCallback(
   req: IncomingMessage,
   res: ServerResponse,
   o: {
-    pathname: string;
-    search: string;
+    url: URL;
     provider: string;
-    state: string;
     session: SessionClaims | null;
     staleSession: SessionClaims | null;
   },
@@ -519,14 +518,14 @@ async function handleConnectorCallback(
   if (impersonationFor(o.session, req.headers.cookie, impersonateKey, Date.now())) {
     return sendHtml(res, 403, connectImpersonatingHtml());
   }
-  const path = withSourceAuthNonce(`${o.pathname}${o.search}`, CORE_SIGNING_SECRET);
+  const path = withSourceAuthNonce(`${o.url.pathname}${o.url.search}`, CORE_SIGNING_SECRET);
   let r: Response;
   try {
-    const state = o.state.trim();
+    const state = (o.url.searchParams.get("state") ?? "").trim();
     const identity = state
       ? await linkIdentity(req, o.session, { kind: "oauth_flow", id: state })
       : portalIdentityHeaders(o.session.sub, o.session.t);
-    if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    if (!identity) return sendHtml(res, 403, connectOtherWorkspaceHtml());
     r = await fetch(`${CORE}${path}`, {
       headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
       redirect: "manual",
@@ -546,9 +545,10 @@ async function handleConnectorCallback(
   }
   const body = await r.text();
   if (r.status >= 400) {
-    let data: { error?: string; provider?: string; label?: string };
+    let data: { error?: string; provider?: string; label?: string } = {};
     try {
-      data = JSON.parse(body) as { error?: string; provider?: string; label?: string };
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === "object") data = parsed as typeof data;
     } catch {
       data = {};
     }
@@ -1098,10 +1098,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const callbackParams: Record<string, string> = {};
   if (method === "GET" && CONNECTOR_OAUTH_CALLBACK.test(method, pathname, callbackParams)) {
     return handleConnectorCallback(req, res, {
-      pathname,
-      search: url.search,
+      url,
       provider: callbackParams.provider ?? "",
-      state: url.searchParams.get("state") ?? "",
       session,
       staleSession,
     });

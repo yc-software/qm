@@ -173,10 +173,11 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
         resource: provider,
         scopeLabel: state.principalId,
       });
+      const label = oauthProvider(provider)?.label;
       return sendJson(res, 403, {
         error: "wrong_recipient",
         provider,
-        ...(oauthProvider(provider)?.label ? { label: oauthProvider(provider)!.label } : {}),
+        ...(label ? { label } : {}),
         message: "signed-in account does not match the account that started this connection",
       });
     }
