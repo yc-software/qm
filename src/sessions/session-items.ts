@@ -1,3 +1,4 @@
+import { readMessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { rosterIds } from "../directory/person.ts";
 import { type PgPool, type PoolClient, withPgTransaction } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
@@ -23,6 +24,7 @@ import {
   ROOM_SOURCES_FIELD,
   storedItem,
   TENANT,
+  typedBy,
   USER_KINDS,
   userTurn,
 } from "./items.ts";
@@ -227,6 +229,7 @@ export function createSessionItems(deps: {
                              ELSE turns + $4 END,
                 first_user_preview = CASE WHEN first_user_preview IS NULL AND turns = 0 AND messages = $5
                                           THEN $6 ELSE first_user_preview END,
+                first_user_source = COALESCE(first_user_source, $10::jsonb),
                 last_user_preview = COALESCE($7, last_user_preview),
                 last_user_activity = CASE WHEN $8::boolean THEN GREATEST(COALESCE(last_user_activity, 0), $2::bigint)
                                           ELSE last_user_activity END
@@ -241,6 +244,8 @@ export function createSessionItems(deps: {
           lastUser ? storedPreview(lastUser, LAST_PREVIEW_LEN) : null,
           items.some(isUserItem),
           jsonbStringify(items),
+          jsonbStringify(readMessageSource(userTurns.find((item) => typedBy(item) && item.body.source)?.body.source)) ??
+            null,
         ],
       )
       .catch((err: unknown) => {

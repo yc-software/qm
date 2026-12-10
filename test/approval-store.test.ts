@@ -9,6 +9,7 @@ import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
 import { expireStaleApprovals, expiredApprovalNote } from "../src/core/approval-requester.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 
@@ -161,7 +162,7 @@ test("automation approvals route through the fallback route and generic-chat des
   const auto = {
     ...record("cron:c1:1"),
     request: {
-      ...record("cron:c1:1").request!,
+      ...withoutClient(record("cron:c1:1").request!),
       surface: "cron",
       origin: { kind: "automation" as const },
     },

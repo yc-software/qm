@@ -8,7 +8,7 @@ import { isOverheard, type Item } from "../../sessions/items.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { ACTIVITY_FIELDS } from "../../suggestions/activities.ts";
-import { scopeId, type TurnRequest } from "../../types.ts";
+import { scopeId, type TurnRequest, type TurnRequestFields } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import {
@@ -137,7 +137,7 @@ async function wake(
   opened: Opened,
   step: "start" | "stop",
   text: string,
-  extra: Partial<TurnRequest>,
+  extra: Partial<TurnRequestFields>,
 ): Promise<{ refused: string } | { runId: string | undefined }> {
   const result = await ctx.app.turn({ ...(await meetingTurn(ctx, opened, text)), ...extra, async: true });
   if (result.status === "refused") return { refused: result.reason ?? "refused" };

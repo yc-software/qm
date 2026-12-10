@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, request, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { isChatApiRoute, parseAllowedOrigins } from "../src/cors.ts";
 import { startWithFakeCore, type CoreHit } from "./fake-core.ts";
@@ -58,7 +58,7 @@ test("an allowlisted origin's preflight for a chat route is answered without a s
   assert.equal(r.headers.get("access-control-allow-origin"), EMBEDDER);
   assert.equal(r.headers.get("access-control-allow-credentials"), "true");
   assert.match(r.headers.get("access-control-allow-methods") ?? "", /POST/);
-  assert.equal(r.headers.get("access-control-allow-headers"), "content-type");
+  assert.equal(r.headers.get("access-control-allow-headers"), "content-type, x-qm-client");
   assert.equal(r.headers.get("vary"), "Origin");
 });
 
@@ -107,6 +107,12 @@ test("reads of the chat API carry the CORS grant, including a signed-out 401 the
   });
   assert.equal(session.status, 200);
   assert.equal(session.headers.get("access-control-allow-origin"), EMBEDDER);
+  const models = await fetch(`${base}/api/runtime-config`, {
+    headers: { cookie: sessionCookie("U1"), origin: EMBEDDER },
+  });
+  assert.equal(models.status, 200);
+  assert.equal(models.headers.get("access-control-allow-origin"), EMBEDDER);
+  assert.equal(models.headers.get("access-control-allow-credentials"), "true");
   const signedOut = await fetch(`${base}/me`, { headers: { origin: EMBEDDER } });
   assert.equal(signedOut.status, 401);
   assert.equal(signedOut.headers.get("access-control-allow-origin"), EMBEDDER);
@@ -119,6 +125,13 @@ test("CSRF still holds: an allowlisted origin cannot write outside the chat API,
   });
   assert.equal(outside.status, 403);
   assert.equal(outside.headers.get("access-control-allow-origin"), null);
+  const modelChoice = await fetch(`${base}/api/runtime-config`, {
+    method: "PUT",
+    headers: { cookie: sessionCookie("U1"), origin: EMBEDDER, "content-type": "application/json" },
+    body: JSON.stringify({ modelId: "m1" }),
+  });
+  assert.equal(modelChoice.status, 403);
+  assert.equal(modelChoice.headers.get("access-control-allow-origin"), null);
   const stranger = await fetch(`${base}/api/turn`, {
     method: "POST",
     headers: { cookie: sessionCookie("U1"), origin: STRANGER },
@@ -162,6 +175,25 @@ test("the chat API route set is exact on method and shape", () => {
   assert.ok(!isChatApiRoute("GET", "/api/runs/r1/events/extra"));
   assert.ok(!isChatApiRoute("POST", "/api/sessions/s1"));
   assert.ok(!isChatApiRoute("POST", "/api/sessions/s1/share"));
+  assert.ok(!isChatApiRoute("GET", "/api/runtime-config/"));
+  assert.ok(!isChatApiRoute("GET", "/api/files/f1/content/"));
+  assert.ok(!isChatApiRoute("GET", "/api/runs//events"));
+  assert.ok(isChatApiRoute("GET", "/api/sessions/a%2Fb/approvals"));
+});
+
+test("dot segments are resolved before the route set is consulted", async () => {
+  const grant = (path: string) =>
+    new Promise<string | undefined>((resolve, reject) => {
+      const req = request(base, { path, headers: { cookie: sessionCookie("U1"), origin: EMBEDDER } }, (res) => {
+        res.resume();
+        resolve(res.headers["access-control-allow-origin"]);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  assert.equal(await grant("/api/sessions/s1/../../memory"), undefined);
+  assert.equal(await grant("/api/files/by-name/%2e%2e/by-name/content"), undefined);
+  assert.equal(await grant("/api/memory/../sessions"), EMBEDDER);
 });
 
 test("boot refuses allowlist entries that would trust untrusted or downgraded origins", async () => {

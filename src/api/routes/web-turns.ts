@@ -1,7 +1,7 @@
 import { canContinueLinkedOnWeb, LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
-import { clientSurfaceOf } from "../../../plugins/chassis/src/client-surface.ts";
+import { clientSurfaceOf, surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
@@ -352,7 +352,7 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
   }
   if (!samePerson(record.cardTo, user) && !(await visibleApprovalThread(ctx, user, threadRef, record.sessionId)))
     return sendJson(res, 404, { error: "not_found" });
-  const { idempotencyKey: _stored, ...replay } = request;
+  const { idempotencyKey: _stored, clientSurface: _storedClient, surface, ...replay } = request;
   const idempotencyKey = namespacedSendKey(user, p.idempotencyKey);
   const linked =
     p.approved && replay.linkedWebContinuation && (await maySendToLinkedChat(ctx, user, threadRef))
@@ -362,8 +362,8 @@ async function webApproval(ctx: ApiCtx): Promise<void> {
     ctx,
     {
       ...replay,
+      ...surfaceClient(surface, clientSurfaceOf(ctx.req.headers)),
       approval: approvalOf({ ...p, requestId }),
-      clientSurface: clientSurfaceOf(ctx.req.headers),
       ...(idempotencyKey ? { idempotencyKey } : {}),
     },
     { ...linked, ...(replay.surfaceOrigin ? { surfaceOrigin: replay.surfaceOrigin } : {}) },

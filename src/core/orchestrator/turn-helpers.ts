@@ -367,7 +367,10 @@ export function deliveryCandidatesFor(
 
 export function resolveTurnDelivery(turn: {
   deps: Pick<OrchestratorDeps, "signingSecret" | "apiBaseUrl">;
-  input: OrchestratorInput;
+  input: Pick<
+    OrchestratorInput,
+    "surface" | "deliveryTarget" | "deliveryCandidates" | "surfaceOrigin" | "surfaceTools" | "origin"
+  >;
   scopeId: ScopeId;
   persona: PersonaForTurn | null;
 }) {

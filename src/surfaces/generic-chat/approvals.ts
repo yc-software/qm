@@ -215,8 +215,9 @@ export function createGenericChatApprovals(deps: {
         return deleteGenericChatMessage(deps, where, click.messageId);
       if (!samePerson(request.actor.externalId, click.actor.externalId)) return tell(APPROVAL_REQUESTER_ONLY);
       const decision = approvalDecision(command);
+      const { clientSurface: _client, ...replayed } = replayableTurn(request);
       const queued = await deps.app.turn({
-        ...replayableTurn(request),
+        ...replayed,
         surface: request.surface,
         actor: click.actor,
         approval: {

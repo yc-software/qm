@@ -1,3 +1,4 @@
+import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
@@ -2564,6 +2565,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
+        const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)
             ? {
@@ -2573,6 +2575,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 externalId: messageTs ?? entryTs ?? null,
                 body: {
                   ...(inboundIssues.length ? { environment: environmentNote(inboundIssuesNote(inboundIssues)) } : {}),
+                  ...(inputSource ? { source: inputSource } : {}),
                   ...(personSpoke ? { speakerId: actor.id } : {}),
                   ...(actor.displayName?.trim() ? { name: actor.displayName.trim() } : {}),
                   ...(input.displayText?.trim() ? { display: input.displayText } : {}),
@@ -2797,6 +2800,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 if (labelsToStore) body.screenedLabels = labelsToStore;
                 if (environmentLabels) body.environmentLabels = environmentLabels;
                 if (guidance) body.guidanceSnapshot = guidance.record;
+                if (inputSource && !syntheticPrompt && !continuation) body.source = inputSource;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
                 if (header.record !== undefined) body.conversationHeader = header.record;

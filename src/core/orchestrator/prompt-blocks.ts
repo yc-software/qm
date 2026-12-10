@@ -1,4 +1,4 @@
-import type { ClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
+import type { ClientSurface, ClientSurfaceSnapshot } from "../../../plugins/chassis/src/client-surface.ts";
 import cronstrue from "cronstrue";
 import { CronPattern } from "croner";
 import { retainedSnapshot } from "../../agent/context-snapshot.ts";
@@ -377,14 +377,8 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   desktop: "Client: desktop app",
   browser: "Client: browser",
   ios: "Client: iOS app",
+  embedded: "Client: embedded chat panel, no other QM pages",
 };
-
-interface ClientSurfaceSnapshot {
-  client: ClientSurface;
-  sessionId: string;
-  desktopClientId?: string;
-  desktopName?: string;
-}
 
 export function clientLine(snapshot: Pick<ClientSurfaceSnapshot, "client" | "desktopName">): string {
   const machine = snapshot.client === "desktop" && snapshot.desktopName ? ` on ${snapshot.desktopName}` : "";

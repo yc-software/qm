@@ -20,6 +20,7 @@ import { testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { personalScope } from "../src/types.ts";
+import type { NonWebTurn } from "./support/turn-extra.ts";
 
 const CATALOG_HOSTS = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
@@ -190,7 +191,7 @@ test("F1/F3 — a live DM receives only its requested connector; a channel recei
   assert.match(await failedTurnError(built, turn("channel", selected)), /not available/);
 });
 
-function wake(text: string, readOnly: boolean): TurnRequest {
+function wake(text: string, readOnly: boolean): NonWebTurn {
   return {
     surface: "cron",
     actor: { externalId: "U1" },

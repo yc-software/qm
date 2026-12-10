@@ -24,6 +24,7 @@ import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-datab
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -296,7 +297,7 @@ test("no wake once the parent already consumed the completion", async () => {
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 });
 
-async function delegatedHumanRig(context: Partial<OrchestratorInput> = {}) {
+async function delegatedHumanRig(context: InputExtra = {}) {
   const r = await rig();
   const parent = await r.runs.enqueue({
     sessionId: r.room.threadRef,
@@ -653,7 +654,7 @@ for (const addressed of [true, false]) {
       skipMemory: true,
       turnWallClockMs: 120000,
     };
-    const transient: Partial<OrchestratorInput> = {
+    const transient: InputExtra = {
       runId: "old-run",
       attempt: 3,
       runLeaseToken: "old-lease",

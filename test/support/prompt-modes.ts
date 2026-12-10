@@ -23,6 +23,7 @@ import { createPostgresMemoryService } from "../../src/memory/postgres-memory-se
 import { createPostgresSessionStore } from "../../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./test-database.ts";
 import { createPostgresGrantStore } from "../../src/acl/postgres-grant-store.ts";
+import type { InputExtra } from "./turn-extra.ts";
 
 export const ORG = "default-org";
 
@@ -129,7 +130,7 @@ export const channelConversation: Conversation = {
   audience: [actor],
 };
 
-export const slackDm = (text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
+export const slackDm = (text: string, extra: InputExtra = {}): OrchestratorInput => ({
   surface: "slack",
   actor,
   conversation: dmConversation,
@@ -138,7 +139,7 @@ export const slackDm = (text: string, extra: Partial<OrchestratorInput> = {}): O
   origin: extra.origin ?? { kind: "direct" },
 });
 
-export const spineChannelTurn = (text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
+export const spineChannelTurn = (text: string, extra: InputExtra = {}): OrchestratorInput => ({
   surface: "slack",
   actor,
   conversation: channelConversation,
