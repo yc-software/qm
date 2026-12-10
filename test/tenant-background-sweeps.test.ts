@@ -243,7 +243,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
 
   it("expired uploads are settled under their tenant and an orphaned S3 upload is checked against its owner", async () => {
     const store = createPostgresFileUploadStore(db.appDatabaseUrl);
-    const upload = (id: string, state: FileUpload["state"], expiresAt: number): FileUpload => ({
+    const upload = (id: string, state: FileUpload["state"], expiresAt: number, blobKey?: string): FileUpload => ({
       id,
       actorId: "U1",
       scopeId: scopeId("personal", "U1"),
@@ -253,18 +253,25 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       partSize: 1,
       checksums: [],
       uploadId: `u-${id}`,
+      ...(blobKey ? { blobKey } : {}),
       state,
       expiresAt,
       createdAt: 1,
       lastActivityAt: 1,
     });
-    const expiredA = "a".repeat(32);
-    const expiredB = "b".repeat(32);
-    const heldB = "c".repeat(32);
-    const orphan = "d".repeat(32);
+    const [expiredA, expiredB, heldB, legacyHeld, orphan] = ["a", "b", "c", "e", "d"].map((c) => c.repeat(32)) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
     await withTenant(a, () => store.insert(upload(expiredA, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(expiredB, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(heldB, "completing", Date.now() + 3_600_000)));
+    await withTenant(b, () => store.insert(upload(expiredB, "pending", 1, uploadBlobKey(b, expiredB))));
+    await withTenant(b, () =>
+      store.insert(upload(heldB, "completing", Date.now() + 3_600_000, uploadBlobKey(b, heldB))),
+    );
+    await withTenant(b, () => store.insert(upload(legacyHeld, "completing", Date.now() + 3_600_000)));
     const aborted: Pair[] = [];
     const service = createDirectFileUploads({
       bucket: "bucket",
@@ -277,6 +284,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
               Uploads: [
                 { Key: uploadBlobKey(b, heldB), UploadId: `u-${heldB}`, Initiated: new Date(0) },
                 { Key: uploadBlobKey(a, heldB), UploadId: `u-orphan-${heldB}`, Initiated: new Date(0) },
+                { Key: `files/uploads/${legacyHeld}`, UploadId: `u-${legacyHeld}`, Initiated: new Date(0) },
                 { Key: uploadBlobKey(a, orphan), UploadId: `u-${orphan}`, Initiated: new Date(0) },
                 { Key: `files/uploads/${orphan}`, UploadId: "u-legacy", Initiated: new Date(0) },
               ],
@@ -292,7 +300,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     assert.deepEqual(
       sorted(aborted),
       sorted([
-        [uploadBlobKey(a, expiredA), a],
+        [`files/uploads/${expiredA}`, a],
         [uploadBlobKey(b, expiredB), b],
         [uploadBlobKey(a, heldB), "unbound"],
         [uploadBlobKey(a, orphan), "unbound"],
@@ -306,8 +314,9 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
         [expiredA, a, "aborted"],
         [expiredB, b, "aborted"],
         [heldB, b, "completing"],
+        [legacyHeld, b, "completing"],
       ],
-      [[expiredA, expiredB, heldB]],
+      [[expiredA, expiredB, heldB, legacyHeld]],
     );
   });
 

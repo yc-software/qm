@@ -18,7 +18,7 @@ import {
   type FileArtifact,
   type FileArtifactStore,
 } from "./file-artifact-store.ts";
-import { UPLOAD_BLOB_PREFIX, parseUploadBlobKey, uploadBlobKey } from "./durable-byte-store.ts";
+import { UPLOAD_BLOB_PREFIX, parseUploadBlobKey } from "./durable-byte-store.ts";
 import { FileUploadError, type FileUpload, type FileUploadStore } from "./file-upload-store.ts";
 import { safeAttachmentName, mimeFromName } from "../core/attachments.ts";
 import { createSweeper } from "../util/sweeper.ts";
@@ -80,9 +80,20 @@ export function createDirectFileUploads(options: {
       }));
   const now = options.now ?? Date.now;
   const { store, files } = options;
-  const keyFor = (tenant: Tenant, id: string) =>
-    `${options.prefix ?? ""}${uploadBlobKey(explicitTenantId(tenant), id)}`;
-  const target = (tenant: Tenant, id: string) => ({ Bucket: options.bucket, Key: keyFor(tenant, id) });
+  const legacyKey = (id: string) => `${UPLOAD_BLOB_PREFIX}${id}`;
+  const blobKeyFor = (tenant: Tenant, row: FileUpload): string => {
+    const tenantId = explicitTenantId(tenant);
+    if (row.blobKey === undefined) return legacyKey(row.id);
+    const parsed = parseUploadBlobKey(row.blobKey);
+    if (!parsed || parsed.id !== row.id || (parsed.tenantId && parsed.tenantId !== tenantId))
+      throw new FileUploadError("invalid upload storage key", 409);
+    return row.blobKey;
+  };
+  const keyFor = (blobKey: string) => `${options.prefix ?? ""}${blobKey}`;
+  const target = (tenant: Tenant, row: FileUpload) => ({
+    Bucket: options.bucket,
+    Key: keyFor(blobKeyFor(tenant, row)),
+  });
   async function requireRow(id: string): Promise<FileUpload> {
     const row = await store.get(id);
     if (!row) throw new FileUploadError("upload not found", 404);
@@ -90,9 +101,7 @@ export function createDirectFileUploads(options: {
   }
   async function verifyObject(tenant: Tenant, row: FileUpload): Promise<boolean> {
     try {
-      const head = (await client.send(
-        new HeadObjectCommand({ ...target(tenant, row.id), ChecksumMode: "ENABLED" }),
-      )) as {
+      const head = (await client.send(new HeadObjectCommand({ ...target(tenant, row), ChecksumMode: "ENABLED" }))) as {
         ContentLength?: number;
         ChecksumSHA256?: string;
         Metadata?: Record<string, string>;
@@ -115,7 +124,7 @@ export function createDirectFileUploads(options: {
     do {
       const result = (await client.send(
         new ListPartsCommand({
-          ...target(tenant, row.id),
+          ...target(tenant, row),
           UploadId: row.uploadId,
           ...(marker ? { PartNumberMarker: marker } : {}),
         }),
@@ -166,6 +175,7 @@ export function createDirectFileUploads(options: {
         id,
         partSize: FILE_UPLOAD_PART_SIZE,
         uploadId: "",
+        blobKey: legacyKey(id),
         state: "pending",
         createdAt: now(),
         lastActivityAt: now(),
@@ -184,7 +194,7 @@ export function createDirectFileUploads(options: {
         return existing;
       }
       if (await files.get(id, { includeDisabled: true })) throw new FileUploadError("request ID already used", 409);
-      const uploadTarget = target(tenant, id);
+      const uploadTarget = target(tenant, row);
       const created = (await client.send(
         new CreateMultipartUploadCommand({
           ...uploadTarget,
@@ -209,8 +219,9 @@ export function createDirectFileUploads(options: {
     get: (id) => store.get(id),
     list: (actorId) => store.active(actorId, now()),
     async sign(tenant, id, partNumber) {
-      const uploadTarget = target(tenant, id);
+      explicitTenantId(tenant);
       const row = await requireRow(id);
+      const uploadTarget = target(tenant, row);
       if (row.state !== "pending" || row.expiresAt <= now())
         throw new FileUploadError("upload is not pending or has expired", 409);
       if (!Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > row.checksums.length)
@@ -237,7 +248,7 @@ export function createDirectFileUploads(options: {
       };
     },
     async complete(tenant, id) {
-      const blobKey = uploadBlobKey(explicitTenantId(tenant), id);
+      explicitTenantId(tenant);
       let row = await requireRow(id);
       if (row.state === "complete") {
         const artifact = await files.get(id, { includeDisabled: true });
@@ -250,6 +261,7 @@ export function createDirectFileUploads(options: {
       if (row.state !== "pending" && row.state !== "completing")
         throw new FileUploadError("upload cannot be completed", 409);
       if (row.state === "pending" && row.expiresAt <= now()) throw new FileUploadError("upload expired", 409);
+      const blobKey = blobKeyFor(tenant, row);
       if (!(await verifyObject(tenant, row))) {
         let parts: Part[];
         try {
@@ -268,7 +280,7 @@ export function createDirectFileUploads(options: {
         try {
           await client.send(
             new CompleteMultipartUploadCommand({
-              ...target(tenant, row.id),
+              ...target(tenant, row),
               UploadId: row.uploadId,
               ChecksumType: "COMPOSITE",
               ChecksumSHA256: multipartChecksum(row.checksums),
@@ -320,9 +332,10 @@ export function createDirectFileUploads(options: {
       return artifact;
     },
     async abort(tenant, id) {
-      const uploadTarget = target(tenant, id);
+      explicitTenantId(tenant);
       let row = await requireRow(id);
       if (row.state === "aborted" || row.state === "failed") return;
+      const uploadTarget = target(tenant, row);
       if (row.state === "pending") {
         if (!(await store.transition(id, ["pending"], "aborting"))) row = await requireRow(id);
         else row = { ...row, state: "aborting" };
@@ -376,7 +389,8 @@ export function createDirectFileUploads(options: {
             !upload.Key.startsWith(prefix)
           )
             continue;
-          const parsed = parseUploadBlobKey(upload.Key.slice(prefix.length));
+          const blobKey = upload.Key.slice(prefix.length);
+          const parsed = parseUploadBlobKey(blobKey);
           if (!parsed) continue;
           const held = await claimThenBind(
             async () => {
@@ -385,13 +399,21 @@ export function createDirectFileUploads(options: {
             },
             async (claimed) => {
               const row = await store.get(claimed);
-              return row?.state === "completing" && row.uploadId === upload.UploadId;
+              return (
+                row?.state === "completing" &&
+                row.uploadId === upload.UploadId &&
+                (row.blobKey ?? legacyKey(row.id)) === blobKey
+              );
             },
           );
           if (held.includes(true)) continue;
-          await client.send(
-            new AbortMultipartUploadCommand({ Bucket: options.bucket, Key: upload.Key, UploadId: upload.UploadId }),
-          );
+          try {
+            await client.send(
+              new AbortMultipartUploadCommand({ Bucket: options.bucket, Key: upload.Key, UploadId: upload.UploadId }),
+            );
+          } catch (error) {
+            if (!(error instanceof Error) || error.name !== "NoSuchUpload") throw error;
+          }
         }
         keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
         uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;

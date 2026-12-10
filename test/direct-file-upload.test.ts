@@ -5,7 +5,6 @@ import { createDirectFileUploads, multipartChecksum, FILE_UPLOAD_PART_SIZE } fro
 import { FileUploadError, type FileUpload, type FileUploadStore } from "../src/files/file-upload-store.ts";
 import { createMemoryDurableByteStore, uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { scopeId } from "../src/types.ts";
-import { withTenant } from "../src/tenants/context.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { TEST_TENANT, testTenant } from "./support/test-tenant.ts";
@@ -194,7 +193,8 @@ test("completion recovers a lost S3 response and is idempotent", async () => {
   const file = await f.service.complete(testTenant, row.id);
   assert.equal(file.sizeBytes, 3);
   assert.equal(file.sha256, null);
-  assert.equal(file.blobKey, uploadBlobKey(TEST_TENANT, row.id));
+  assert.equal(row.blobKey, `files/uploads/${row.id}`);
+  assert.equal(file.blobKey, `files/uploads/${row.id}`);
   assert.equal((await f.service.complete(testTenant, row.id)).id, file.id);
   assert.equal(f.calls.filter((c) => c.name === "CompleteMultipartUploadCommand").length, 1);
   await assert.rejects(f.service.abort(testTenant, row.id), /completion/);
@@ -341,23 +341,38 @@ test("missing multipart upload and object become terminal instead of retrying fo
   await assert.rejects(f.service.complete(testTenant, row.id), /no longer available/);
 });
 
-test("same requestId across tenants uses distinct storage keys", async () => {
-  const otherId = "22222222-2222-4222-8222-222222222222";
-  const sharedId = "e".repeat(32);
-  const [a, b] = [fixture(), fixture()];
-  const rowA = await a.service.begin(testTenant, { ...a.input, requestId: sharedId });
-  await a.service.sign(testTenant, sharedId, 1);
-  a.uploadParts(rowA);
-  const fileA = await a.service.complete(testTenant, sharedId);
-  await withTenant(otherId, async (t) => {
-    await b.service.begin(t, { ...b.input, requestId: sharedId });
-    await b.service.sign(t, sharedId, 1);
-    await b.service.abort(t, sharedId);
-  });
-  const keysA = new Set(a.calls.map((c) => c.input.Key).filter(Boolean));
-  const keysB = new Set(b.calls.map((c) => c.input.Key).filter(Boolean));
-  assert.deepEqual([...keysA], [uploadBlobKey(TEST_TENANT, sharedId)]);
-  assert.deepEqual([...keysB], [uploadBlobKey(otherId, sharedId)]);
-  assert.equal(fileA.blobKey, uploadBlobKey(TEST_TENANT, sharedId));
-  assert.notEqual([...keysA][0], [...keysB][0]);
+test("missing blobKey resumes on the legacy layout; saved tenant-scoped keys work and reject mismatches", async () => {
+  for (const [id, blobKey] of [
+    ["c".repeat(32), undefined],
+    ["d".repeat(32), uploadBlobKey(TEST_TENANT, "d".repeat(32))],
+  ] as const) {
+    const f = fixture();
+    const row: FileUpload = {
+      ...f.input,
+      id,
+      partSize: FILE_UPLOAD_PART_SIZE,
+      uploadId: `up-${id}`,
+      ...(blobKey ? { blobKey } : {}),
+      state: "pending",
+      createdAt: 1_000,
+      lastActivityAt: 1_000,
+      expiresAt: 86_401_000,
+    };
+    const expected = blobKey ?? `files/uploads/${id}`;
+    await f.store.insert(row);
+    await f.service.sign(testTenant, id, 1);
+    f.uploadParts(row);
+    assert.equal((await f.service.complete(testTenant, id)).blobKey, expected);
+    assert.deepEqual([...new Set(f.calls.map((c) => c.input.Key).filter(Boolean))], [expected]);
+    if (!blobKey) {
+      const bad = "e".repeat(32);
+      await f.store.insert({ ...row, id: bad, blobKey: uploadBlobKey("22222222-2222-4222-8222-222222222222", bad) });
+      for (const op of [
+        () => f.service.sign(testTenant, bad, 1),
+        () => f.service.complete(testTenant, bad),
+        () => f.service.abort(testTenant, bad),
+      ])
+        await assert.rejects(op, /invalid upload storage key/);
+    }
+  }
 });

@@ -200,7 +200,10 @@ test(
       (e: unknown) => e instanceof FileUploadError && e.status === 409,
     );
     assert.deepEqual(await uploads.active(actorId, at), []);
-    for (const blobKey of [`files/uploads/${id}`, uploadBlobKey("22222222-2222-4222-8222-222222222222", id)]) {
+    for (const [blobKeyFor, expected] of [
+      [(uid: string) => `files/uploads/${uid}`, "complete"],
+      [(uid: string) => uploadBlobKey("22222222-2222-4222-8222-222222222222", uid), "completing"],
+    ] as const) {
       const uid = randomUUID().replaceAll("-", "");
       await uploads.insert({ ...upload, id: uid, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
       await files.publish({
@@ -209,11 +212,11 @@ test(
         ownerScopeId: home,
         createdBy: actorId,
         path: `artifacts/${uid}/file`,
-        blobKey: blobKey.replace(id, uid),
+        blobKey: blobKeyFor(uid),
         sha256: null,
         direction: "out",
       });
-      assert.equal((await uploads.get(uid))?.state, "completing");
+      assert.equal((await uploads.get(uid))?.state, expected);
     }
   },
 );
