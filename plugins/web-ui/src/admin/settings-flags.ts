@@ -53,7 +53,7 @@ function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
   const term = state.query.trim().toLowerCase();
   if (!state.open && !term) return [];
   const enabledScopes = new Set(enabled);
-  return state.choices
+  const choices = state.choices
     .filter((choice) => canAdd(choice.scopeId, row))
     .filter((choice) => !enabledScopes.has(choice.scopeId))
     .filter((choice) =>
@@ -63,19 +63,18 @@ function matches(enabled: readonly string[], row: ReturnType<typeof feature>) {
       (a, b) =>
         Number(b.label.toLowerCase() === term) - Number(a.label.toLowerCase() === term) ||
         Number(b.scopeId.startsWith("personal:")) - Number(a.scopeId.startsWith("personal:")),
-    )
-    .slice(0, LISTED_PEOPLE)
-    .map((choice) => {
-      const team = choice.scopeId.startsWith("team:");
-      const principal = choice.principalId !== choice.label ? choice.principalId : undefined;
-      return {
-        principalId: choice.scopeId,
-        scopeId: choice.scopeId,
-        displayName: choice.label,
-        detail: team ? teamTargetDetail(row?.teamTarget) : principal,
-        type: team ? "team" : "scope",
-      };
-    });
+    );
+  return (term ? choices : choices.slice(0, LISTED_PEOPLE)).map((choice) => {
+    const team = choice.scopeId.startsWith("team:");
+    const principal = choice.principalId !== choice.label ? choice.principalId : undefined;
+    return {
+      principalId: choice.scopeId,
+      scopeId: choice.scopeId,
+      displayName: choice.label,
+      detail: team ? teamTargetDetail(row?.teamTarget) : principal,
+      type: team ? "team" : "scope",
+    };
+  });
 }
 export function loadFlags(data: any, scope: string) {
   const view = page;

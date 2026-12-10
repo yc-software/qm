@@ -205,6 +205,11 @@ test("feature flags search people by name, enable on pick and list who has it", 
             users: [
               { scopeId: "personal:ann", label: "Ann" },
               { scopeId: "personal:bo", label: "Bo" },
+              ...Array.from({ length: 10 }, (_, i) => ({
+                scopeId: `personal:pat${i}`,
+                principalId: `pat${i}@example.test`,
+                label: "Pat",
+              })),
             ],
           },
     "/api/scope-labels": { labels: { "personal:bo": "personal:bo" }, names: { "personal:bo": "Bo" } },
@@ -236,6 +241,8 @@ test("feature flags search people by name, enable on pick and list who has it", 
   assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
   type(admin, "#feature-flag-search", "org-wide");
   assert.deepEqual(names(card + " .project-member-name"), ["org-wide"]);
+  type(admin, "#feature-flag-search", "pat");
+  assert.equal(names(card + " .project-member-result").length, 10);
   type(admin, "#feature-flag-name", "alpha", "change");
   type(admin, "#feature-flag-search", "annex");
   click(admin, card + " .project-member-result");
