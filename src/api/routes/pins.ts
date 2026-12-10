@@ -15,13 +15,17 @@ export async function conversationRef(ctx: ApiCtx): Promise<string | null> {
     sendJson(res, 400, { error: "no_conversation", message: "this token isn't bound to a conversation" });
     return null;
   }
+  const externalScope = capability.confirmedExternal === true ? capabilityRoomScope(capability) : undefined;
+  if (capability.confirmedExternal === true && !externalScope) {
+    sendJson(res, 403, { error: "forbidden", message: "this conversation is no longer accessible" });
+    return null;
+  }
   const topLevel = !isSubagentThreadRef(capability.threadRef);
   if (topLevel && capability.botActor !== true && capability.confirmedExternal !== true) return capability.threadRef;
   const sessions = ctx.deps.sessions;
   const session = await sessions?.getByThread(capability.threadRef);
   if (topLevel) {
-    const externalScope = capability.confirmedExternal === true ? capabilityRoomScope(capability) : undefined;
-    if (externalScope && session && session.scopeId !== externalScope) {
+    if (externalScope && (!session || session.scopeId !== externalScope)) {
       sendJson(res, 403, { error: "forbidden", message: "this conversation is no longer accessible" });
       return null;
     }
@@ -32,7 +36,7 @@ export async function conversationRef(ctx: ApiCtx): Promise<string | null> {
   const root = session && sessions ? await sessionTreeRoot(sessions, session) : null;
   if (
     !root ||
-    root.scopeId !== capability.scopeId ||
+    root.scopeId !== (externalScope ?? capability.scopeId) ||
     !sessionVisibleTo(capability, root) ||
     !(await sessions!.getForParticipant(root.id, capability.actorId))
   ) {

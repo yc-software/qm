@@ -1081,15 +1081,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw error;
       });
       if (
-        (requested.length > 0 ||
-          execOpts?.sandboxId !== undefined ||
-          scratch ||
-          scratchOnly ||
-          writableScopeId !== externalRoomScope ||
-          handle.resourceId !== undefined) &&
-        (await withFreshScopeAudience(confirmedExternal))
+        requested.length > 0 ||
+        execOpts?.sandboxId !== undefined ||
+        scratch ||
+        scratchOnly ||
+        writableScopeId !== externalRoomScope ||
+        handle.resourceId !== undefined
       ) {
-        await withScopeAudienceCache(async () => {
+        await withFreshScopeAudience(async () => {
+          if (!(await confirmedExternal())) return;
           if (execOpts?.sandboxId !== undefined && !scratchOnly) {
             await accessSandbox(execOpts.sandboxId);
           } else if (scratch || scratchOnly) {

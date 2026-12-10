@@ -1355,6 +1355,24 @@ describe("mid-turn stripping of external-room capability claims", () => {
     await assert.rejects(() => omittedRoomSb.provisionScratch(), SandboxAccessError);
 
     let runExt = false;
+    let liveReads = 0;
+    const liveAud = createScopeAudience({
+      directory: {
+        channelMember: async () => false,
+        groupMember: async () => false,
+        channelMembership: async () => undefined,
+        groupMembership: async () => undefined,
+        roomAudienceStatus: async () => (
+          (liveReads += 1),
+          runExt
+            ? { status: "external" as const }
+            : {
+                status: "internal" as const,
+                members: [{ principalId: "U1", displayName: "U1", type: "internal" as const }],
+              }
+        ),
+      },
+    });
     const execCtx = createToolContext({
       externalRoomScope: ROOM,
       writableScopeId: sharedEnv,
@@ -1365,10 +1383,30 @@ describe("mid-turn stripping of external-room capability claims", () => {
       } as never,
       provision: async () => ({ id: "h-shared", backend: "sprites" }) as never,
       commandPolicy: () => ({ rules: [] }) as never,
-      confirmedExternalAudience: async () => runExt,
+      confirmedExternalAudience: async () => (await liveAud(ROOM)).status === "external",
       createdBy: "U1",
     } as never);
-    await assert.rejects(() => execCtx.execute("cat secret"), SandboxAccessError);
+    await withScopeAudienceCache(async () => {
+      assert.equal((await liveAud(ROOM)).status, "internal");
+      await assert.rejects(() => execCtx.execute("cat secret"), SandboxAccessError);
+    });
+    assert.equal(liveReads, 2);
+
+    const roomPinSess = await built.sessions.getOrCreateByThread("slack:C-STRIP:pin-room", "channel", ROOM);
+    const envPinSess = await built.sessions.getOrCreateByThread("slack:C-STRIP:pin-env", "channel", sharedEnv);
+    await built.sessions.addParticipant(envPinSess.id, "U1");
+    const envPinChild = await built.sessions.getOrCreateByThread(
+      "agent:main:subagent:pin-env-child",
+      "channel",
+      sharedEnv,
+    );
+    await built.sessions.setParentSession(envPinChild.id, envPinSess.id);
+    const roomPinTok = await mint({ scopeId: ROOM, threadRef: roomPinSess.threadRef });
+    const envPinTok = await mint({ scopeId: sharedEnv, audienceScopeId: ROOM, threadRef: envPinSess.threadRef });
+    const envChildPinTok = await mint({ scopeId: sharedEnv, audienceScopeId: ROOM, threadRef: envPinChild.threadRef });
+    assert.equal(await code("GET", "/v1/pins", roomPinTok), 200);
+    assert.equal(await code("GET", "/v1/pins", envPinTok), 403);
+    assert.equal(await code("GET", "/v1/pins", envChildPinTok), 403);
 
     let pollExt = false;
     let pollFinished = 0;
