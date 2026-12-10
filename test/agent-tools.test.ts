@@ -3690,15 +3690,29 @@ test("quarantined mail remains pending for release and mailbox failures preserve
   assert.ok(JSON.stringify(third).includes("data"));
 });
 
-test("conversation coordinators cannot execute commands through any command tool", async () => {
+test("conversation coordinators run only short foreground commands themselves", async () => {
   for (const sandboxResources of [false, true]) {
     for (const options of [{ surfaceTools: true, delegateWork: true }, { delegateWork: true }]) {
-      const ref: ToolContextRef = { current: fakeToolContext() };
+      const sink: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] } = {};
+      const tc = fakeToolContext(sink);
+      let backgroundStarts = 0;
+      tc.backgroundStart = async () => {
+        backgroundStarts++;
+        return { processId: "bg-1", output: "", cursor: 0, status: { state: "running" }, reattached: false };
+      };
+      const ref: ToolContextRef = { current: tc };
       const tools = createAgentTools(ref, {
         ...options,
         sandboxResources,
       });
-      for (const name of ["execute", "background"]) assert.ok(!tools.some((tool) => tool.name === name));
+      assert.ok(!tools.some((tool) => tool.name === "background"));
+      const execute = tools.find((tool) => tool.name === "execute")!;
+      await call(execute, { command: "curl -sS https://example.test", purpose: "Minting a link" });
+      assert.equal(sink.lastExecOpts?.timeoutSeconds, 30);
+      await call(execute, { command: "npm test", timeout_seconds: 600, purpose: "Running tests" });
+      assert.equal(sink.lastExecOpts?.timeoutSeconds, 30);
+      await call(execute, { command: "npm run dev", background: true, purpose: "Starting server" });
+      assert.equal(backgroundStarts, 0);
       const sandbox = tools.find((tool) => tool.name === "sandbox")!;
       assert.match(
         textOut(await call(sandbox, { action: "exec", command: "echo forbidden" })),

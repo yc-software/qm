@@ -16,6 +16,7 @@ import { text, type ToolKit } from "./kit.ts";
 import { BACKGROUND_LIST_LIMIT } from "../../connectors/background-exec-broker.ts";
 
 const POLL_SLICE_SECONDS = 60;
+const COORDINATOR_EXEC_MAX_SEC = 30;
 
 function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }): string {
   return s.state === "exited" ? `exited ${s.code}` : "running";
@@ -23,8 +24,16 @@ function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }):
 
 export function computerTools(kit: ToolKit) {
   const { ref, opts, logResult, recordCall, recordResult, blockOnApproval } = kit;
-  const execTimeoutSec = Math.round((opts?.execTimeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 1000);
-  const execCeilingSec = Math.round((opts?.execTimeoutCeilingMs ?? CONFIG_DEFAULTS.execTimeoutMaxSec * 1000) / 1000);
+  const quickOnly = opts?.delegateWork === true;
+  const foregroundOnly = quickOnly || opts?.ephemeral === true;
+  const configuredCeilingSec = Math.round(
+    (opts?.execTimeoutCeilingMs ?? CONFIG_DEFAULTS.execTimeoutMaxSec * 1000) / 1000,
+  );
+  const execCeilingSec = quickOnly ? Math.min(configuredCeilingSec, COORDINATOR_EXEC_MAX_SEC) : configuredCeilingSec;
+  const execTimeoutSec = Math.min(
+    Math.round((opts?.execTimeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 1000),
+    execCeilingSec,
+  );
   const bgTtlSec = Math.round((opts?.backgroundJobTtlMs ?? CONFIG_DEFAULTS.backgroundJobTtlSec * 1000) / 1000);
   const bgTtlMaxSec = Math.round((opts?.backgroundJobTtlMaxMs ?? CONFIG_DEFAULTS.backgroundJobTtlMaxSec * 1000) / 1000);
   const bgTtlMin = Math.round(bgTtlSec / 60);
@@ -38,8 +47,10 @@ export function computerTools(kit: ToolKit) {
   const adoptSandbox = opts?.botActor ? "pass its sandbox_id" : "set it default";
   const EXECUTE_TIMEOUT_GUIDANCE =
     "Commands run under bash, or POSIX sh where the computer has no bash. " +
-    `Timeout default ${execTimeoutSec}s, max ${execCeilingSec}s: raise \`timeout_seconds\` for builds/installs/tests, lower it for quick commands. ` +
-    "For anything longer, and for servers, use background:true (never a shell ampersand) and the background tool. " +
+    (quickOnly
+      ? `Commands stop after ${execCeilingSec}s here, so run only quick ones and open a subagent for anything longer. `
+      : `Timeout default ${execTimeoutSec}s, max ${execCeilingSec}s: raise \`timeout_seconds\` for builds/installs/tests, lower it for quick commands. ` +
+        "For anything longer, and for servers, use background:true (never a shell ampersand) and the background tool. ") +
     `On hangs or unexplained transport errors use sandbox status/restart; if that fails twice, create a fresh sandbox, ${adoptSandbox}, and recover work from git or Files.`;
 
   const executeBaseParams = {
@@ -62,7 +73,7 @@ export function computerTools(kit: ToolKit) {
     timeout_seconds: Type.Optional(
       Type.Integer({
         minimum: 1,
-        description: `Seconds until kill (exit 124); default ${execTimeoutSec}, max ${execCeilingSec}. With background:true, the job lifetime (default ${bgTtlSec}, max ${bgTtlMaxSec}).`,
+        description: `Seconds until kill (exit 124); default ${execTimeoutSec}, max ${execCeilingSec}.${foregroundOnly ? "" : ` With background:true, the job lifetime (default ${bgTtlSec}, max ${bgTtlMaxSec}).`}`,
       }),
     ),
 
@@ -95,13 +106,13 @@ export function computerTools(kit: ToolKit) {
       ...scopeNote,
       ...(params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {}),
     });
-    const requestedTimeout = params.timeout_seconds ?? execTimeoutSec;
+    const requestedTimeout = Math.min(params.timeout_seconds ?? execTimeoutSec, execCeilingSec);
     const timeoutSeconds = ref.turnClock?.capSeconds(requestedTimeout) ?? requestedTimeout;
     const cappedTimeout = timeoutSeconds < requestedTimeout;
     try {
       const execOpts = {
         ...(params.sandbox_id !== undefined ? { sandboxId: params.sandbox_id } : {}),
-        ...(params.timeout_seconds !== undefined || cappedTimeout ? { timeoutSeconds } : {}),
+        ...(params.timeout_seconds !== undefined || cappedTimeout || quickOnly ? { timeoutSeconds } : {}),
         ...(route?.scratch ? { scratch: true } : {}),
         ...(params.credentials?.length ? { credentials: params.credentials } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
@@ -189,12 +200,13 @@ export function computerTools(kit: ToolKit) {
     callId: string,
     params: Parameters<typeof runScopedExecute>[1] & { background?: boolean; sandbox_id?: string },
   ) => {
-    return params.background && !opts?.ephemeral
+    return params.background && !foregroundOnly
       ? runBackgroundExecute(callId, params)
       : runScopedExecute(callId, params);
   };
 
-  const { background: _bg, sandbox_id: _sb, ...ephemeralExecParams } = executeBaseParams;
+  const { background: _bg, ...foregroundExecParams } = executeBaseParams;
+  const { sandbox_id: _sb, ...ephemeralExecParams } = foregroundExecParams;
   const execute = defineTool({
     name: "execute",
     label: "execute",
@@ -205,7 +217,7 @@ export function computerTools(kit: ToolKit) {
     parameters: opts?.ephemeral
       ? Type.Object(ephemeralExecParams)
       : Type.Object({
-          ...executeBaseParams,
+          ...(quickOnly ? foregroundExecParams : executeBaseParams),
           scope: Type.Optional(
             Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
               description: "Which computer runs this; see the tool description.",
