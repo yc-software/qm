@@ -22,6 +22,7 @@ struct ChatView: View {
   @State private var startingSideChat = false
   @State private var followsLatest = true
   @State private var transcriptLaidOut = false
+  @State private var readerScrolling = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
   // rises above it. While dictating, the transcript's inset stays at the closed height and
   // the transcript is lifted instead, so it moves on the panel's own spring.
@@ -81,11 +82,16 @@ struct ChatView: View {
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
       guard transcriptLaidOut else { return }
-      if followsLatest, !current.nearLatest, current.sizeChanged(since: previous) {
+      if followsLatest, !readerScrolling, !current.nearLatest,
+        current.sizeChanged(since: previous)
+      {
         proxy.scrollTo("transcript", anchor: .bottom)
       } else {
         followsLatest = current.nearLatest
       }
+    }
+    .onScrollPhaseChange { _, phase in
+      readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
     }
     .defaultScrollAnchor(initialSequence == nil ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
