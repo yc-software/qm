@@ -166,11 +166,13 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     channelCount = channels.length;
   }
   let groupMemberCount: number | undefined;
-  if (Array.isArray(b.groupMembers)) {
-    const groupMembers = b.groupMembers.filter(
-      (m): m is { groupId: string; principalId: string } =>
-        isObj(m) && typeof m.groupId === "string" && typeof m.principalId === "string",
-    );
+  if (Array.isArray(b.groupMembers) || Array.isArray(b.groupExternalIds)) {
+    const groupMembers = Array.isArray(b.groupMembers)
+      ? b.groupMembers.filter(
+          (m): m is { groupId: string; principalId: string } =>
+            isObj(m) && typeof m.groupId === "string" && typeof m.principalId === "string",
+        )
+      : [];
     const groupIds = Array.isArray(b.groupIds)
       ? b.groupIds.filter((groupId): groupId is string => typeof groupId === "string")
       : undefined;

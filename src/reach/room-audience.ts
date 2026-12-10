@@ -16,7 +16,6 @@ export interface SurfaceSearchRoom {
 
 export interface ResolvedRoomAudience {
   internalRoom: boolean;
-  confirmedExternal?: boolean;
   inOwnPrivate: boolean;
   publicRoom: boolean;
   roomScope?: ScopeId;
@@ -34,7 +33,7 @@ export type ChannelForRoomVerdict = "ok" | "not_visible" | "room_not_visible" | 
 export interface RoomAudienceApp {
   roomAudience(
     capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; confirmedExternal?: boolean; members: Principal[]; publicRoom?: boolean }>;
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   directoryMembersFor(ids: string[]): Promise<Map<string, DirectoryMember>>;
   channelMemberships(channelIds: readonly string[], principalId: string): Promise<Map<string, ChannelMembershipFacts>>;
   channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
@@ -67,8 +66,8 @@ export async function resolveRoomAudience(
     directoryByPrincipal: new Map(),
   };
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-  const { internalRoom, confirmedExternal, members, publicRoom: resolvedPublic } = await app.roomAudience(capability);
-  if (!internalRoom) return { ...denied, ...(confirmedExternal ? { confirmedExternal: true } : {}) };
+  const { internalRoom, members, publicRoom: resolvedPublic } = await app.roomAudience(capability);
+  if (!internalRoom) return denied;
   const publicRoom = !inOwnPrivate && resolvedPublic !== false;
   const needsMembers = !inOwnPrivate && !publicRoom;
   const ids = [

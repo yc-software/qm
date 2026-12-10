@@ -70,6 +70,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   skills?: SkillStore;
   auditLog?: AuditLog;
   currentScopeMembers?: CurrentScopeMembers;
+  confirmedExternalAudience?: () => Promise<boolean>;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
 };
@@ -171,8 +172,11 @@ export async function resolveTurnContext(input: ContextInput) {
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
     currentScopeMembers: input.currentScopeMembers,
+    ...(input.confirmedExternalAudience ? { confirmedExternalAudience: input.confirmedExternalAudience } : {}),
     ...(parseScopeId(input.targetScope).kind === "personal" ? { memberRooms: freshRooms } : {}),
   };
+  const externalNow = async (): Promise<boolean> =>
+    input.external === true || (await input.confirmedExternalAudience?.()) === true;
   const memory = disclosedMemory(input.memory, disclosure);
   const forRooms = (rooms: () => Promise<RecallRooms>) =>
     disclosure.memberRooms ? disclosedMemory(input.memory, { ...disclosure, memberRooms: rooms }) : memory;
@@ -317,8 +321,10 @@ export async function resolveTurnContext(input: ContextInput) {
       report?: MemoryRecallContext["report"],
       sessionId?: string,
     ) => {
-      const rooms = await freshRooms();
-      if (scope !== undefined && !read.includes(scope) && !rooms.has(scope)) return null;
+      const isExt = await externalNow();
+      const allowedRead = isExt ? read.filter((candidate) => candidate === memoryScopeId) : read;
+      const rooms = isExt ? new Map() : await freshRooms();
+      if (scope !== undefined && !allowedRead.includes(scope) && !rooms.has(scope)) return null;
       const context = {
         query,
         ...reader,
@@ -329,7 +335,7 @@ export async function resolveTurnContext(input: ContextInput) {
       const [base, roomHits] = await Promise.all([
         searchNotebooks(
           forRooms(async () => rooms),
-          read,
+          allowedRead,
           query,
           count,
           scope,
@@ -356,11 +362,13 @@ export async function resolveTurnContext(input: ContextInput) {
         base?.replayHits?.push(line);
       }
       if (scope && hits.length && (rooms.has(scope) || sharingSources.includes(scope))) recordRead(scope, "memory");
-      return hits.length || read.length || rooms.size ? (base ?? { hits }) : null;
+      return hits.length || allowedRead.length || rooms.size ? (base ?? { hits }) : null;
     },
     readMemory: async (scope: ScopeId): Promise<string | null> => {
-      const rooms = await freshRooms();
-      if (!read.includes(scope)) {
+      const isExt = await externalNow();
+      const allowedRead = isExt ? read.filter((candidate) => candidate === memoryScopeId) : read;
+      const rooms = isExt ? new Map() : await freshRooms();
+      if (!allowedRead.includes(scope)) {
         if (!rooms.has(scope)) return null;
         const rows = await readRoomItems({
           tenant: input.tenant,
@@ -384,21 +392,25 @@ export async function resolveTurnContext(input: ContextInput) {
     listFiles: () => handles,
     personaSkillScopes,
     listSkills: async (sources?: readonly string[]) => {
-      const sharingSources = input.external
-        ? []
-        : await sharingSourcesForTurn({ ...input, posture: resolution.sharingPosture });
-      const skillScopes = [
-        ...new Set([
-          memoryScopeId,
-          ...resolution.readOnlyScopeIds.filter((scope) => scope !== resolution.orgScopeId),
-          ...sharingSources,
-          ...(!input.external ? [resolution.orgScopeId] : []),
-        ]),
-      ].filter((scope) => loadsScopeContext(input.actor.id, scope, input.ownScopeBotWork));
-      const readable = sources?.every((source) => skillScopes.some((scope) => scope === source))
-        ? skillScopes
-        : [...new Set([...skillScopes, ...(await personaSkillScopes())])];
-      const grantedSkills: GrantedSkillRef[] = input.external
+      const isExt = await externalNow();
+      const sharingSources = isExt ? [] : await sharingSourcesForTurn({ ...input, posture: resolution.sharingPosture });
+      const skillScopes = (
+        isExt
+          ? [memoryScopeId]
+          : [
+              ...new Set([
+                memoryScopeId,
+                ...resolution.readOnlyScopeIds.filter((scope) => scope !== resolution.orgScopeId),
+                ...sharingSources,
+                resolution.orgScopeId,
+              ]),
+            ]
+      ).filter((scope) => loadsScopeContext(input.actor.id, scope, input.ownScopeBotWork));
+      const readable =
+        isExt || sources?.every((source) => skillScopes.some((scope) => scope === source))
+          ? skillScopes
+          : [...new Set([...skillScopes, ...(await personaSkillScopes())])];
+      const grantedSkills: GrantedSkillRef[] = isExt
         ? []
         : (
             await input.acl
@@ -422,10 +434,12 @@ export async function resolveTurnContext(input: ContextInput) {
         skillSources: [...new Set([...skillScopes, ...grantedSkills.map((grant) => grant.ownerScopeId)])],
       };
     },
-    readFile: (path: string) =>
-      readContextFile(path, handles, input.files, (grant) => {
+    readFile: async (path: string) => {
+      if (await externalNow()) return null;
+      return readContextFile(path, handles, input.files, (grant) => {
         if (grant.carried) recordRead(grant.ownerScopeId, grant.fileId);
-      }),
+      });
+    },
   };
 }
 

@@ -25,17 +25,19 @@ import {
 import {
   CONTROL_PLANE_AUD,
   hasExternalStrippableClaims,
+  isRoomScopedCapability,
   scopeAuthorizationClaims,
   stripExternalRoomClaims,
   type CapabilityClaims,
 } from "../auth/capability-token.ts";
+import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import { bootTenant } from "../tenants/boot.ts";
 import { capabilityToken, identityTenant, requestCapability, withRequestTenant } from "./request-tenant.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../auth/portal-identity.ts";
 import { errMessage } from "../util/errors.ts";
-import { canonicalScopeId, isSharedScope, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { canonicalScopeId, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { verificationKeys } from "../auth/signed-token.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
@@ -101,13 +103,10 @@ function canonicalPath(req: IncomingMessage, pathname: string): boolean {
   return (req.url ?? "/").split("?", 1)[0] === pathname && !pathname.split("%").slice(1).some(needlessEscape);
 }
 
-type RequestRoomAudience = Awaited<ReturnType<App["roomAudience"]>>;
-
 interface GateResult {
   body: unknown;
   capability: CapabilityClaims | null;
   actor: PortalIdentity | null;
-  audience?: RequestRoomAudience;
 }
 
 interface Wiring {
@@ -131,29 +130,6 @@ declare module "fastify" {
 
 const rawBodies = new WeakMap<IncomingMessage, string>();
 
-interface VerifiedCapability {
-  capability: CapabilityClaims;
-  audience?: RequestRoomAudience;
-}
-
-function withRequestAudience(app: App, g: Pick<GateResult, "capability" | "audience">): App {
-  if (!g.audience || !g.capability) return app;
-  const cached = g.audience;
-  const cap = g.capability;
-  return new Proxy(app, {
-    get(target, prop, receiver) {
-      if (prop === "roomAudience") {
-        return (claims: CapabilityClaims) => (claims === cap ? Promise.resolve(cached) : target.roomAudience(claims));
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-  });
-}
-
-function isRoomScopedCapability(claims: CapabilityClaims): boolean {
-  return isSharedScope(claims.scopeId) || isSharedScope(claims.audienceScopeId ?? claims.destination?.audienceScopeId);
-}
-
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
@@ -162,8 +138,7 @@ async function verifyCapability(
   pathname: string,
   required: { aud: string; bearer?: true } | null,
   tenant: Tenant | undefined,
-  checkInternalAudience = false,
-): Promise<VerifiedCapability | null> {
+): Promise<CapabilityClaims | null> {
   const requiredAud = required?.aud ?? null;
   const capToken = capabilityToken(req, required?.bearer === true);
   if (!capToken) {
@@ -227,19 +202,15 @@ async function verifyCapability(
     });
     return null;
   }
-  if (capability.externalSlack) return { capability };
-  const stripEligible =
+  if (
+    !capability.externalSlack &&
     capability.deployment === undefined &&
     isRoomScopedCapability(capability) &&
-    hasExternalStrippableClaims(capability);
-  if (!checkInternalAudience && !stripEligible) return { capability };
-  const audience = await app.roomAudience?.(capability);
-  const effective =
-    stripEligible && audience?.confirmedExternal === true ? stripExternalRoomClaims(capability) : capability;
-  return {
-    capability: effective,
-    ...(audience ? { audience } : {}),
-  };
+    hasExternalStrippableClaims(capability) &&
+    (await app.roomAudience?.(capability))?.confirmedExternal === true
+  )
+    return stripExternalRoomClaims(capability);
+  return capability;
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -266,24 +237,12 @@ async function gate(
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
   const requiredAud = requiredAuth?.aud ?? null;
   let capability: CapabilityClaims | null = null;
-  let audience: RequestRoomAudience | undefined;
   const capToken = capabilityToken(req, false);
   if (isPublicRoute) {
     void isPublicRoute;
   } else if (requiredAud || capToken) {
-    const verified = await verifyCapability(
-      req,
-      res,
-      wiring,
-      method,
-      pathname,
-      requiredAuth,
-      tenant,
-      route?.internalAudience === true,
-    );
-    if (!verified) return null;
-    capability = verified.capability;
-    audience = verified.audience;
+    capability = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant);
+    if (!capability) return null;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
@@ -314,7 +273,7 @@ async function gate(
   ) {
     return null;
   }
-  if (!route) return { body: {}, capability, actor: null, ...(audience ? { audience } : {}) };
+  if (!route) return { body: {}, capability, actor: null };
   let body: unknown = {};
   if (raw) {
     try {
@@ -337,15 +296,12 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (capability && route.internalAudience) {
-    audience ??= await wiring.app.roomAudience(capability);
-    if (!audience.internalRoom) {
-      sendJson(res, 403, {
-        error: "internal_audience_required",
-        message: "this operation requires an all-internal conversation",
-      });
-      return null;
-    }
+  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+    sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: "this operation requires an all-internal conversation",
+    });
+    return null;
   }
   if (
     capability &&
@@ -430,7 +386,7 @@ async function gate(
       }
     }
   }
-  return { body, capability, actor, ...(audience ? { audience } : {}) };
+  return { body, capability, actor };
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {
@@ -562,7 +518,6 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       if (found) {
         const ctx: ApiCtx = {
           ...base,
-          app: withRequestAudience(base.app, g),
           body: g.body,
           capability: g.capability,
           actor: g.actor,
@@ -642,7 +597,6 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     const base = baseCtx(request.raw, reply.raw, wiring, url);
     const ctx: ApiCtx = {
       ...base,
-      app: withRequestAudience(base.app, g),
       body: g.body,
       capability: g.capability,
       actor: g.actor,
@@ -735,7 +689,9 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     }
     const raw = findRoute(rawRoutes, base.method, base.pathname);
     const matched = raw ? null : findRoute(apiRoutes, base.method, base.pathname);
-    await inRequestTenant(req, res, base, raw ?? matched, () => serve(req, res, base, raw, matched));
+    await inRequestTenant(req, res, base, raw ?? matched, () =>
+      withScopeAudienceCache(() => serve(req, res, base, raw, matched)),
+    );
   }
 
   async function inRequestTenant(
@@ -793,10 +749,9 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (raw) {
       const routeAuth = raw.route.auth;
       if (typeof routeAuth === "object") {
-        const verified = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
-        if (!verified) return void req.resume();
-        base.app = withRequestAudience(base.app, verified);
-        base.capability = verified.capability;
+        const capability = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
+        if (!capability) return void req.resume();
+        base.capability = capability;
       }
       await run(raw.route, raw.params, base);
       return;

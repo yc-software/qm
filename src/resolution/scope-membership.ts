@@ -176,7 +176,7 @@ export function withSpeakerMembership(
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;
 
-export type ScopeAudience =
+type ScopeAudience =
   { status: "internal"; members: Principal[] } | { status: "external" } | { status: "unverifiable"; listed: boolean };
 
 export type ScopeAudienceLookup = (scope: ScopeId) => Promise<ScopeAudience>;
@@ -185,6 +185,10 @@ const scopeAudienceCache = new AsyncLocalStorage<Map<ScopeId, Promise<ScopeAudie
 
 export function withScopeAudienceCache<T>(fn: () => Promise<T>): Promise<T> {
   if (scopeAudienceCache.getStore()) return fn();
+  return scopeAudienceCache.run(new Map(), fn);
+}
+
+export function withFreshScopeAudience<T>(fn: () => Promise<T>): Promise<T> {
   return scopeAudienceCache.run(new Map(), fn);
 }
 
@@ -197,6 +201,17 @@ function internalPrincipal(deps: ScopeMembershipDeps, id: string, displayName?: 
     ...(classified?.teamIds ? { teamIds: [...classified.teamIds] } : {}),
     ...(displayName ? { displayName } : {}),
   };
+}
+
+function classifyRosterMembers(
+  deps: ScopeMembershipDeps,
+  roster: ReadonlyArray<{ principalId: string; displayName?: string; type: string }>,
+): ScopeAudience {
+  if (roster.some((member) => member.type !== "internal")) return { status: "external" };
+  const members = roster.map((member) => internalPrincipal(deps, member.principalId, member.displayName));
+  return members.some((member) => member === null)
+    ? { status: "external" }
+    : { status: "internal", members: members as Principal[] };
 }
 
 export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLookup {
@@ -213,21 +228,18 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
         : { status: "internal", members: members as Principal[] };
     }
 
-    const roster = await deps.directory?.conversationMembers?.(kind, ref);
-    if (roster?.length) {
-      if (roster.some((member) => member.type !== "internal")) return { status: "external" };
-      const members = roster.map((member) => internalPrincipal(deps, member.principalId, member.displayName));
-      return members.some((member) => member === null)
-        ? { status: "external" }
-        : { status: "internal", members: members as Principal[] };
+    if (deps.directory?.roomAudienceStatus) {
+      const status = await deps.directory.roomAudienceStatus(kind, ref);
+      if (status.status === "internal") return classifyRosterMembers(deps, status.members);
+      if (status.status === "external") return { status: "external" };
+      if (status.status === "unlisted") return { status: "unverifiable", listed: false };
+      if (status.rosterIds?.some((id) => internalPrincipal(deps, id) === null)) return { status: "external" };
+      return { status: "unverifiable", listed: true };
     }
 
-    if (!deps.directory?.roomAudienceStatus) return { status: "unverifiable", listed: false };
-    const status = await deps.directory.roomAudienceStatus(kind, ref);
-    if (status.status === "external") return { status: "external" };
-    if (status.status === "unlisted") return { status: "unverifiable", listed: false };
-    if (status.rosterIds?.some((id) => internalPrincipal(deps, id) === null)) return { status: "external" };
-    return { status: "unverifiable", listed: true };
+    const roster = await deps.directory?.conversationMembers?.(kind, ref);
+    if (roster?.length) return classifyRosterMembers(deps, roster);
+    return { status: "unverifiable", listed: false };
   }
   return function scopeAudience(scope): Promise<ScopeAudience> {
     const cached = scopeAudienceCache.getStore();
@@ -242,27 +254,22 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
 }
 
 export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComplete = false): CurrentScopeMembers {
+  if (requireComplete) {
+    const scopeAudience = createScopeAudience(deps);
+    return async function currentCompleteScopeMembers(scope): Promise<Principal[] | undefined> {
+      const audience = await scopeAudience(scope);
+      return audience.status === "internal" ? audience.members : undefined;
+    };
+  }
   return async function currentScopeMembers(scope): Promise<Principal[] | undefined> {
     const { kind, ref } = parseScopeId(scope);
     if (kind !== "channel" && kind !== "group") return undefined;
 
     if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
       const memberIds = await deps.managedGroups.members(ref);
-      const members = (memberIds ?? []).map((id) => internalPrincipal(deps, id));
-      if (requireComplete && (!memberIds?.length || members.some((member) => member === null))) return undefined;
-      return members.filter((member): member is Principal => member !== null);
-    }
-
-    if (requireComplete) {
-      const cached = scopeAudienceCache.getStore()?.get(scope);
-      if (cached) {
-        const audience = await cached;
-        return audience.status === "internal" ? audience.members : undefined;
-      }
-      const roster = await deps.directory?.conversationMembers?.(kind, ref);
-      if (!roster?.length || roster.some((member) => member.type !== "internal")) return undefined;
-      const members = roster.map((member) => internalPrincipal(deps, member.principalId, member.displayName));
-      return members.some((member) => member === null) ? undefined : (members as Principal[]);
+      return (memberIds ?? [])
+        .map((id) => internalPrincipal(deps, id))
+        .filter((member): member is Principal => member !== null);
     }
 
     if (!deps.directory?.list || !deps.directory.rosterPrincipalIds) return undefined;

@@ -3,7 +3,7 @@ import { deflateRaw, inflateRaw } from "node:zlib";
 import { orgId as configOrgId } from "../config.ts";
 import { boundTenant, isTenantId } from "../tenants/context.ts";
 import type { CandidateDestination, Destination, EgressPolicy, Principal, ScopeId } from "../types.ts";
-import { isSystemActor, parseScopeId } from "../types.ts";
+import { isSharedScope, isSystemActor, parseScopeId } from "../types.ts";
 import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
@@ -116,6 +116,24 @@ export async function hydrateCapabilityMembers<
   return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
+export function isRoomScopedCapability(
+  claims: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "destination">,
+): boolean {
+  return isSharedScope(claims.scopeId) || isSharedScope(claims.audienceScopeId ?? claims.destination?.audienceScopeId);
+}
+
+export function stripExternalMemoryAccess<T extends NonNullable<CapabilityClaims["memory"]>>(
+  memory: T,
+  roomScope: ScopeId,
+): Omit<T, "orgWrite" | "write" | "read"> & { read: ScopeId[]; write?: ScopeId } {
+  const { orgWrite: _orgWrite, write, read, ...remaining } = memory;
+  return {
+    ...remaining,
+    read: read.filter((scope) => scope === roomScope),
+    ...(write === roomScope ? { write } : {}),
+  };
+}
+
 export function hasExternalStrippableClaims(claims: CapabilityClaims): boolean {
   return (
     claims.memory?.orgWrite !== undefined ||
@@ -127,7 +145,9 @@ export function hasExternalStrippableClaims(claims: CapabilityClaims): boolean {
     claims.actAsActor !== undefined ||
     claims.personAuthority !== undefined ||
     claims.ownerConnections !== undefined ||
-    claims.internalAudience !== undefined
+    claims.internalAudience !== undefined ||
+    claims.browserModel !== undefined ||
+    claims.browserAccount !== undefined
   );
 }
 
@@ -140,18 +160,15 @@ export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityCla
     personAuthority: _personAuthority,
     ownerConnections: _ownerConnections,
     internalAudience: _internalAudience,
+    browserModel: _browserModel,
+    browserAccount: _browserAccount,
     memory,
     ...rest
   } = claims;
   if (!memory) return rest;
-  const { orgWrite: _orgWrite, write, read, ...remainingMemory } = memory;
   return {
     ...rest,
-    memory: {
-      ...remainingMemory,
-      read: read.filter((scope) => scope === claims.scopeId),
-      ...(write === claims.scopeId ? { write } : {}),
-    },
+    memory: stripExternalMemoryAccess(memory, claims.scopeId),
   };
 }
 

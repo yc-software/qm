@@ -1,6 +1,5 @@
 import {
   activeRunForThread,
-  api,
   createRunSlot,
   fetchSessionRow,
   fetchTranscript,
@@ -14,6 +13,7 @@ import {
   watchSessionState,
   type RunPoll,
 } from "../core-bridge.ts";
+import { api } from "../core-fetch.ts";
 import { activityLabel } from "../activity-presentation.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { messageWorkTimeline } from "../timeline.ts";

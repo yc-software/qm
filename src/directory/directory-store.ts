@@ -52,7 +52,10 @@ export interface RosterCoverageResult {
 }
 
 export type RoomAudienceStatus =
-  { status: "external" } | { status: "listed"; rosterIds?: string[] } | { status: "unlisted" };
+  | { status: "internal"; members: DirectoryMember[] }
+  | { status: "external" }
+  | { status: "listed"; rosterIds?: string[] }
+  | { status: "unlisted" };
 
 export function rosterCoverageKey(surface: string, id: string): string {
   return `${surface}\0${id}`;

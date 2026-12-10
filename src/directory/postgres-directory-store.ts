@@ -191,7 +191,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       kind === "group"
         ? `SELECT grp.roster_known, FALSE AS is_external, grp.has_confirmed_external,
                   roster.principal_id AS roster_principal_id,
-                  member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
+                  member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
            FROM directory_groups grp
            LEFT JOIN directory_group_members roster
              ON roster.org_id = grp.org_id AND roster.group_id = grp.group_id
@@ -201,7 +201,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
            ORDER BY roster.principal_id`
         : `SELECT channel.roster_known, channel.is_external, channel.has_confirmed_external,
                   roster.principal_id AS roster_principal_id,
-                  member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
+                  member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
            FROM directory_channels channel
            LEFT JOIN directory_channel_members roster
              ON roster.org_id = channel.org_id AND roster.channel_id = channel.channel_id
@@ -221,7 +221,9 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const rosterRows = rows.filter((row) => row.roster_principal_id != null);
     if (!rosterRows.length) return { status: "listed" };
     if (rosterRows.some((row) => row.principal_id != null && row.type !== "internal")) return { status: "external" };
-    return { status: "listed", rosterIds: rosterRows.map((row) => row.roster_principal_id as string) };
+    if (rosterRows.some((row) => !row.principal_id))
+      return { status: "listed", rosterIds: rosterRows.map((row) => row.roster_principal_id as string) };
+    return { status: "internal", members: rosterRows.map(memberRow) };
   }
 
   async function readGroupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>> {
@@ -490,11 +492,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     roomAudienceStatus: readRoomAudienceStatus,
 
     async conversationMembers(kind, id) {
-      if (kind === "group") return (await readGroupRosters([id])).get(id);
-      const rows = await readConversationRows("channel", id);
-      if (!rows.length || !rosterCoversAudience(rows[0]!)) return undefined;
-      if (rows.some((row) => !row.roster_principal_id || !row.principal_id)) return undefined;
-      return rows.map(memberRow);
+      const status = await readRoomAudienceStatus(kind, id);
+      return status.status === "internal" ? status.members : undefined;
     },
 
     groupRosters: readGroupRosters,

@@ -161,7 +161,7 @@ export type ControlErr<C extends string> = { ok: false; code: C; message: string
 
 export interface ControlService {
   inInternalRoom(claims: CapabilityClaims): Promise<boolean>;
-  confirmedExternalAudience?(claims: CapabilityClaims): Promise<boolean>;
+  confirmedExternalAudience(claims: CapabilityClaims): Promise<boolean>;
   roomAudience(claims: CapabilityClaims): Promise<ResolvedRoomAudience>;
   createCron(req: CronCreateRequest, claims: CapabilityClaims): Promise<CronCreateResult>;
   listCrons(claims: CapabilityClaims, tenant: Tenant): Promise<{ crons: Cron[]; visible: VisibleCron[] }>;
@@ -477,10 +477,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     (await app.roomAudience(capability)).confirmedExternal === true;
   const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
     if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
-      const { confirmedExternal } = await app.roomAudience(capability);
       return {
         internalRoom: false,
-        ...(confirmedExternal ? { confirmedExternal: true } : {}),
         inOwnPrivate: false,
         publicRoom: true,
         members: [],

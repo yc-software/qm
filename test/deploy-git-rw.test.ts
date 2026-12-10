@@ -463,8 +463,8 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       assert.deepEqual([await refsStatus(url), await refsStatus(url, "git-receive-pack")], [200, 200]);
     }
     let reads = 0;
-    const orig = f.directory.conversationMembers!.bind(f.directory);
-    f.directory.conversationMembers = (...a) => ((reads += 1), orig(...a));
+    const orig = f.directory.roomAudienceStatus!.bind(f.directory);
+    f.directory.roomAudienceStatus = (...a) => ((reads += 1), orig(...a));
     const count = async () => ((reads = 0), assert.equal((await get("/v1/apps", u1Tok)).status, 200), reads);
     const baseReads = await count();
     await Promise.all([0, 1, 2].map((i) => mk(scopeId("personal", "U1"), `a${i}`)));

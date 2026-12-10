@@ -401,9 +401,9 @@ test("shared search hides personal sidebar titles, filters Slack rooms before li
     members: principals,
     exp: Date.now() + CAPABILITY_TTL_MS,
   };
-  const origMembers = built.directory.conversationMembers.bind(built.directory);
+  const origStatus = built.directory.roomAudienceStatus.bind(built.directory);
   let rosterReads = 0;
-  built.directory.conversationMembers = async (kind, id) => (rosterReads++, origMembers(kind, id));
+  built.directory.roomAudienceStatus = async (kind, id) => (rosterReads++, origStatus(kind, id));
   const found = await built.app.search({ query: "lantern", principals, capability: c1Claims, limit: 5 });
   assert.equal(rosterReads, 1);
   const staleSearch = await built.app.search({

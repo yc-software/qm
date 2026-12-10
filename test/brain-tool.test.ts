@@ -399,7 +399,7 @@ test("the same member recalls only the room and company sources in an internal c
   await turn(
     [
       async ({ tools }) => {
-        const rosters = t.mock.method(built.directory, "conversationMembers");
+        const rosters = t.mock.method(built.directory, "roomAudienceStatus");
         const teamReads = t.mock.method(built.teams!, "forTurn");
         const modelSearch = async () => (await tools.memorySearch("handbook"))!.hits.join("\n");
         reads.push(await modelSearch());
@@ -619,8 +619,8 @@ test("an internal room reads its own and the company's sources as scope reads th
   assert.equal(acme.calls.length, dmCalls);
 
   const rosterReads: string[] = [];
-  const roster = built.directory.conversationMembers!.bind(built.directory);
-  built.directory.conversationMembers = (kind, ref) => (rosterReads.push(ref), roster(kind, ref));
+  const roster = built.directory.roomAudienceStatus!.bind(built.directory);
+  built.directory.roomAudienceStatus = (kind, ref) => (rosterReads.push(ref), roster(kind, ref));
   const next = (await turn([], room("C1", "atlas-room")))!;
   assert.deepEqual(rosterReads, ["C1"]);
   assert.equal(next.history.match(/room brain lookup result not retained/g)?.length, 3);

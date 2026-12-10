@@ -25,6 +25,7 @@ export interface MemoryDisclosure {
   config?: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: CurrentScopeMembers;
+  confirmedExternalAudience?: () => Promise<boolean>;
 }
 
 export function memoryDisclosurePolicy(input: MemoryDisclosure) {
@@ -37,16 +38,19 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
     }
     return decision;
   };
+  const externalNow = () => once("external", async () => (await input.confirmedExternalAudience?.()) === true);
   let currentAudience: Promise<readonly Principal[]> | undefined;
   let memberRooms: Promise<ReadonlyMap<ScopeId, unknown>> | undefined;
-  const audience = () =>
-    (currentAudience ??=
-      input.targetScope === personalScope(input.actor.id)
-        ? Promise.resolve(input.audience)
-        : (input
-            .currentScopeMembers?.(input.targetScope)
-            .then((members) => members ?? [])
-            .catch(swallowAs("memory disclosure: audience", [])) ?? Promise.resolve([])));
+  const audience = async () =>
+    (await externalNow())
+      ? []
+      : (currentAudience ??=
+          input.targetScope === personalScope(input.actor.id)
+            ? Promise.resolve(input.audience)
+            : (input
+                .currentScopeMembers?.(input.targetScope)
+                .then((members) => members ?? [])
+                .catch(swallowAs("memory disclosure: audience", [])) ?? Promise.resolve([])));
   const native = (scope: ScopeId) => input.nativeScopes.includes(scope);
   const sharedRoom = isSharedScope(input.targetScope);
   function entitled(person: Principal, scope: ScopeId): Promise<boolean> {
@@ -61,6 +65,7 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
     });
   }
   async function allEntitled(scope: ScopeId, members = input.audience): Promise<boolean> {
+    if (await externalNow()) return false;
     return members.length > 0 && (await Promise.all(members.map((person) => entitled(person, scope)))).every(Boolean);
   }
   async function narrow(scope: ScopeId): Promise<boolean> {
@@ -68,6 +73,7 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   }
   function sourceAllowed(source: ScopeId): Promise<boolean> {
     return once(`source:${source}`, async () => {
+      if (await externalNow()) return false;
       if (input.memberRooms && isSharedScope(source)) return (await (memberRooms ??= input.memberRooms())).has(source);
       if (!(await entitled(input.actor, source))) return false;
       if (
@@ -139,7 +145,8 @@ async function mayReadBoundSource(access: MemoryDisclosure, scope: ScopeId): Pro
     actor.type !== "internal" ||
     sharedRead.members.some((p) => p.type !== "internal") ||
     !access.nativeScopes.includes(scope) ||
-    !(scope === targetScope || kind === "org" || kind === "team")
+    !(scope === targetScope || kind === "org" || kind === "team") ||
+    (await access.confirmedExternalAudience?.()) === true
   )
     return false;
   const operation = readEvidence.getStore();

@@ -18,6 +18,7 @@ import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
 import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { sleep } from "../../util/async.ts";
+import { withFreshScopeAudience } from "../../resolution/scope-membership.ts";
 
 import { awaitContextOutcome, SURFACE_FILE_WAIT_MS } from "../surface-context-puller.ts";
 
@@ -245,22 +246,23 @@ async function awaitOutcome(
   const outcome = await awaitContextOutcome(app, requestId, { waitMs, pollMs: FULFILL_POLL_MS });
   if (outcome.status === "done" || outcome.status === "failed") {
     const cap = ctx.capability!;
-    if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(cap)))) {
-      return sendJson(res, 403, {
-        error: "forbidden",
-        message: "the acting user is not currently authorized for this conversation",
-      });
-    }
-    if (
-      !(await verifySurfaceAccessOrReject(
+    const allowed = await withFreshScopeAudience(async () => {
+      if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(cap)))) {
+        sendJson(res, 403, {
+          error: "forbidden",
+          message: "the acting user is not currently authorized for this conversation",
+        });
+        return false;
+      }
+      return verifySurfaceAccessOrReject(
         ctx,
         cap,
         access.requiresInternalRoom,
         access.channelId,
         access.channelName ? `#${access.channelName}` : undefined,
-      ))
-    )
-      return;
+      );
+    });
+    if (!allowed) return;
   }
   if (outcome.status === "done") return onDone(outcome.result);
   if (outcome.status === "failed") {

@@ -4,7 +4,7 @@ import type { AdminPage } from "./admin/sections";
 import { card, pageHeader, skeletonCards, table } from "./admin/shared";
 import { spendAsOf, spendCustomRange, spendWindow, spendWindowTabs } from "./admin/spend";
 import { spendChart } from "./admin/spend-chart";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { cronScheduleSummary } from "./cron-format";
 import type { CronView } from "./crons";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";

@@ -399,6 +399,10 @@ export function createDirectory(deps: {
       item: "group DM",
     });
     for (const group of groups) {
+      if (isExternallyShared(group.info)) {
+        groupExternalIds.push(group.id);
+        continue;
+      }
       const roster = rosters.get(group.id);
       if (!roster) continue;
       if (roster.confirmedExternal) {
@@ -816,7 +820,7 @@ export function createDirectory(deps: {
             channel,
             membership.publishMembers?.map((member) => member.externalId),
             groupObservedAt,
-            membership.confirmedExternal,
+            membership.confirmedExternal || isExternallyShared(info),
           ))
         )
           throw new Error("Slack group membership was not persisted before admission");

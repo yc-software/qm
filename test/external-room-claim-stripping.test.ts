@@ -19,7 +19,11 @@ import { createMcpServerStore } from "../src/mcp/mcp-server-store.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
 import { setPublicOAuthClients } from "../src/connectors/oauth.ts";
 import { createTurnSandboxAccess } from "../src/sandbox/sandbox-resources.ts";
+import { createDirectory } from "../src/slack/directory.ts";
 import { resolveChannelMembership } from "../src/slack/identity.ts";
+import { resolveTurnContext } from "../src/resolution/turn-context.ts";
+import { createArtifactAccess } from "../src/core/orchestrator/turn-tools.ts";
+import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { scopeId, personalScope, type Principal } from "../src/types.ts";
 import * as capTok from "../src/auth/capability-token.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -70,6 +74,14 @@ describe("mid-turn stripping of external-room capability claims", () => {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   const code = (m: string, p: string, t: string, b?: unknown) => req(m, p, t, b).then((r) => r.status);
+  const signedPost = (path: string, body: unknown) => {
+    const raw = JSON.stringify(body);
+    return fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...signedRequestHeaders(SECRET, "POST", path, raw) },
+      body: raw,
+    });
+  };
   const probe = (c: string, b: string, grant: string) =>
     Promise.all([
       code("POST", "/v1/memory/facts", c, { scope: "org", facts: ["org fact"] }),
@@ -184,21 +196,89 @@ describe("mid-turn stripping of external-room capability claims", () => {
       return capTok.verifyCapabilityToken(new URL(form, "http://x").searchParams.get("t")!, SECRET);
     };
 
-    const origConv = built.directory.conversationMembers.bind(built.directory);
-    let convReads = 0;
-    built.directory.conversationMembers = async (k, id) => (convReads++, origConv(k, id));
+    const origStatus = built.directory.roomAudienceStatus.bind(built.directory);
+    let statusReads = 0;
+    built.directory.roomAudienceStatus = async (k, id) => (statusReads++, origStatus(k, id));
     assert.equal(await code("GET", "/v1/apps", cap), 200);
-    assert.equal(convReads, 1);
-    built.directory.conversationMembers = origConv;
+    assert.equal(statusReads, 1);
+
+    const orgSkill = await built.skills.create({
+      scopeId: ORG,
+      createdBy: "U1",
+      manifest: { name: "org-only-skill", description: "org", body: "org body", requiredCapabilities: [] },
+    });
+    const roomSkill = await built.skills.create({
+      scopeId: ROOM,
+      createdBy: "U1",
+      manifest: { name: "room-skill", description: "room", body: "room body", requiredCapabilities: [] },
+    });
+    for (const sk of [orgSkill, roomSkill]) {
+      await built.skills.review(sk.id, "U2", []);
+      await built.skills.publish(sk.id);
+    }
+    const listSkillIds = async (tok: string) =>
+      (((await (await req("GET", "/v1/skills", tok)).json()) as { skills: Array<{ id: string }> }).skills ?? []).map(
+        (s) => s.id,
+      );
+    assert.equal((await listSkillIds(cap)).includes(orgSkill.id), true);
+    assert.equal(await code("GET", `/v1/skills/${orgSkill.id}`, cap), 200);
 
     assert.deepEqual(await probe(cap, brokerCap, "missing"), [200, 200, 200, 200, 404, 200, 200]);
     const beforeTok = await dropToken("demo");
     assert.deepEqual([beforeTok?.personAuthority, beforeTok?.members?.length], [true, 2]);
 
-    await syncChannel([], now + 1000, { hasConfirmedExternal: true, roster: false });
+    assert.equal(
+      (
+        await signedPost("/v1/directory", {
+          channels: [{ channelId: "C-STRIP", name: "strip", isPrivate: false, hasConfirmedExternal: true }],
+          channelMembers: [],
+          channelRosterIds: [],
+          channelsSyncedAt: now + 1000,
+          partialChannels: true,
+          groupMembers: [],
+          groupIds: ["G-HTTP"],
+          groupObservedIds: ["G-HTTP"],
+          groupExternalIds: ["G-HTTP"],
+          groupsSyncedAt: now + 1000,
+        })
+      ).status,
+      200,
+    );
     const listed = (await built.directory.listChannels()).find((c) => c.channelId === "C-STRIP");
     assert.equal(listed?.isExternal, undefined);
+    statusReads = 0;
+    assert.equal(await code("GET", "/v1/composio/slack", cap), 403);
+    assert.equal(statusReads, 1);
+    built.directory.roomAudienceStatus = origStatus;
+
     assert.deepEqual(await probe(cap, brokerCap, grantId), [403, 403, 403, 403, 403, 403, 403]);
+    const deployShareRes = await req("POST", "/v1/shares/deploy/dep-1", cap, { public: true });
+    assert.deepEqual(
+      [deployShareRes.status, ((await deployShareRes.json()) as { error?: string }).error],
+      [403, "internal_audience_required"],
+    );
+    const sbModelTok = await mint({ aud: capTok.SANDBOX_MODEL_AUD, members: undefined, internalAudience: undefined });
+    const brModelTok = await mint({
+      aud: capTok.BROWSER_MODEL_AUD,
+      browserModel: "gpt-6-luna",
+      browserAccount: "personal",
+    });
+    assert.equal(
+      (await fetch(`${base}/v1/sandbox-model/v1/models`, { headers: { authorization: `Bearer ${sbModelTok}` } }))
+        .status,
+      403,
+    );
+    assert.equal(
+      await code("POST", "/v1/browser-model/chat/completions", brModelTok, { model: "gpt-6-luna", messages: [] }),
+      403,
+    );
+    const extSkillIds = await listSkillIds(cap);
+    assert.deepEqual([extSkillIds.includes(orgSkill.id), extSkillIds.includes(roomSkill.id)], [false, true]);
+    assert.equal(await code("GET", `/v1/skills/${orgSkill.id}`, cap), 404);
+    assert.equal(
+      (await built.app.roomAudience(baseClaims(scopeClaims(scopeId("group", "G-HTTP"))))).confirmedExternal,
+      true,
+    );
     assert.equal(
       await code("POST", "/v1/memory/facts", await mint(scopeClaims(personalScope("U1"))), {
         scope: "org",
@@ -228,7 +308,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
       200,
     );
 
-    await built.directory.upsertGroup("G-STRIP", ["U1", "U2"], "slack", now);
+    await built.directory.upsertGroup("G-STRIP", ["U1", "U2"], "slack", now + 3000);
     const groupCap = await mint(scopeClaims(GROUP));
     const groupCode = () => code("GET", "/v1/composio/slack", groupCap);
     assert.equal(await groupCode(), 200);
@@ -266,9 +346,53 @@ describe("mid-turn stripping of external-room capability claims", () => {
       });
     const [guestRes, errRes] = await Promise.all([checkSlack(false), checkSlack(true)]);
     assert.deepEqual([guestRes.confirmedExternal, errRes.confirmedExternal], [true, undefined]);
+
+    const pushedDirs: Array<{ groupExternalIds?: string[] }> = [];
+    const registeredGroups: Array<{ groupId: string; confirmedExternal?: boolean }> = [];
+    const slackDir = createDirectory({
+      core: {
+        invitedExternal: new Set(),
+        holdDirectorySync: async (_k: string, fn: (lost: Promise<void>) => Promise<boolean>) =>
+          fn(new Promise(() => {})),
+        pushDirectory: async (payload: { groupExternalIds?: string[] }) => (pushedDirs.push(payload), true),
+        registerGroupRoster: async (groupId: string, _members: unknown, _at: unknown, confirmedExternal?: boolean) => (
+          registeredGroups.push({ groupId, confirmedExternal }),
+          true
+        ),
+      } as never,
+      ids: { ownTeamId: "T1", botUserId: "UBOT", ownBotId: "B1", identityMode: "slack-id" } as never,
+    });
+    const mpimClient = {
+      async *paginate(method: string, args: { types?: string }) {
+        if (method === "users.list") yield { members: [{ id: "U1", team_id: "T1", real_name: "U1" }] };
+        else if (method === "conversations.members") throw new Error("slack down");
+        else if (args.types === "mpim")
+          yield {
+            channels: [
+              { id: "G-EXT", is_member: true, is_mpim: true, is_ext_shared: true },
+              { id: "G-PEND", is_member: true, is_mpim: true, is_pending_ext_shared: true },
+            ],
+          };
+        else yield { channels: [] };
+      },
+      conversations: { members: async () => Promise.reject(new Error("slack down")) },
+      users: { info: async () => Promise.reject(new Error("slack down")) },
+      bots: { info: async () => ({}) },
+    };
+    await slackDir.forceDirectorySync(mpimClient);
+    assert.deepEqual(pushedDirs.find((p) => p.groupExternalIds)?.groupExternalIds?.sort(), ["G-EXT", "G-PEND"]);
+    await slackDir.channelMembership(
+      mpimClient,
+      "G-EXT",
+      { externalId: "U1", isExternalGuest: false },
+      "U1",
+      { is_mpim: true, is_ext_shared: true },
+      now,
+    );
+    assert.deepEqual(registeredGroups, [{ groupId: "G-EXT", confirmedExternal: true }]);
   });
 
-  it("strips claims in-process across tool context, brokered creds, per-user MCP, and cross-scope sandboxes", async (t) => {
+  it("strips claims in-process across tool context, disclosure, skills, artifacts, MCP, creds, and sandboxes", async (t) => {
     let externalJoined = false;
     const seenActAs: boolean[] = [];
     const seenPersonAuth: Array<boolean | undefined> = [];
@@ -320,22 +444,150 @@ describe("mid-turn stripping of external-room capability claims", () => {
       } as never,
       authorizeCommand: () => true,
     } as never);
-    const runTools = async (id: string) => [
-      await ctx.memoryRead(ORG),
-      await ctx.memorySearch("org", 20, ORG),
-      await ctx.callMcpTool("tool", {}),
-      await ctx.mcpToolNeedsApproval("tool", {}),
-      await ctx.memoryDelete(["f1"], id),
-    ];
-    const preTools = await runTools("c1");
-    assert.match(String(preTools[0]), /org fact/);
-    assert.deepEqual((preTools[1] as { hits: string[] }).hits, ["org fact"]);
+    const personaScope = scopeId("persona", "p1");
+    const { artifact: sharedFile } = await built.files.put({
+      id: "file-personal-secret",
+      ownerScopeId: personalScope("U1"),
+      createdBy: "U1",
+      name: "secret.txt",
+      path: "secret.txt",
+      mimetype: "text/plain",
+      data: Buffer.from("personal secret"),
+      direction: "out",
+    });
+    const { artifact: roomFile } = await built.files.put({
+      id: "file-room-note",
+      ownerScopeId: ROOM,
+      createdBy: "U1",
+      name: "room.txt",
+      path: "room.txt",
+      mimetype: "text/plain",
+      data: Buffer.from("room note"),
+      direction: "out",
+    });
+    const turnCtx = await resolveTurnContext({
+      tenant: testTenant,
+      external: false,
+      actor: { id: "U1", type: "internal" },
+      audience: MEMBERS,
+      acl: built.acl,
+      personAuthority: true,
+      targetScope: ROOM,
+      audienceScopeId: ROOM,
+      config: built.config,
+      sessions: built.sessions,
+      isCurrentSharedScopeMember: async () => true,
+      currentScopeMembers: async () => MEMBERS,
+      confirmedExternalAudience: async () => externalJoined,
+      resolution: {
+        writableScopeId: ROOM,
+        readOnlyScopeIds: [ORG],
+        orgScopeId: ORG,
+        sharingPosture: "open",
+        grantedHandles: [
+          {
+            handlePath: "shared/secret.txt",
+            ownerScopeId: personalScope("U1"),
+            fileId: sharedFile.id,
+            carried: true,
+          },
+        ],
+      } as never,
+      memoryPolicy: { recall: "visible", capture: "on", card: "off" } as never,
+      useMemory: true,
+      ownScopeBotWork: false,
+      memory: {
+        facts: async () => [
+          {
+            id: "f-org",
+            text: "org sourced",
+            sensitivity: "normal",
+            sources: [ORG],
+            sourceUnknown: false,
+            createdAt: Date.now(),
+          },
+        ],
+        read: async () => "org sourced",
+        recall: async () => [],
+        query: async () => [],
+        capture: async () => {},
+      } as never,
+      files: built.files,
+      skills: built.skills,
+    });
+    const personaCtx = createToolContext({
+      tenant: testTenant,
+      createdBy: "U1",
+      writableScopeId: ROOM,
+      audienceScopeId: ROOM,
+      readOnlyScopeIds: [ORG],
+      memoryScopeId: personaScope,
+      memoryAccess: { read: [personaScope, ROOM, ORG], write: personaScope, orgWrite: ORG },
+      grantedHandles: [
+        { handlePath: "shared/secret.txt", ownerScopeId: personalScope("U1"), fileId: sharedFile.id, carried: true },
+      ],
+      context: turnCtx,
+      memory: turnCtx.memory,
+      files: built.files,
+      personAuthority: true,
+      actAsActor: true,
+      confirmedExternalAudience: async () => externalJoined,
+      authorizeCommand: () => true,
+    } as never);
+    const artAccess = createArtifactAccess({
+      tenant: testTenant,
+      deps: { acl: built.acl, files: built.files } as never,
+      conversation: { kind: "channel", audience: MEMBERS } as never,
+      scopeId: ROOM,
+      resolution: { orgScopeId: ORG } as never,
+      provision: async () => ({}) as never,
+      provisionResource: async () => ({}) as never,
+      ownScopeBotWork: false,
+      confirmedExternalAudience: async () => externalJoined,
+    });
+    assert.match((await personaCtx.read("memory/MEMORY.md")).content ?? "", /org sourced/);
+    assert.equal((await personaCtx.read("shared/")).content, "shared/secret.txt");
+    assert.equal((await personaCtx.read("shared/secret.txt")).content, "personal secret");
+    assert.match((await turnCtx.readMemory(ROOM)) ?? "", /org sourced/);
+    assert.equal(
+      (await turnCtx.listSkills()).skills.some((s) => s.skill?.scopeId === ORG),
+      true,
+    );
+    assert.equal(await artAccess.mayReadArtifact(roomFile), true);
+    assert.equal(await ctx.callMcpTool("tool", {}), "ok");
+    assert.equal(await ctx.mcpToolNeedsApproval("tool", {}), false);
+    assert.match(String(await ctx.memoryRead(ORG)), /org fact/);
+    assert.deepEqual(((await ctx.memorySearch("org", 20, ORG)) as { hits: string[] }).hits, ["org fact"]);
+    await ctx.memoryDelete(["f1"], "c1");
+
     externalJoined = true;
-    const postTools = await runTools("c2");
-    assert.deepEqual([postTools[0], postTools[1]], [null, null]);
-    assert.deepEqual(seenActAs, [true, true, false, false]);
+    await assert.rejects(() => personaCtx.read("memory/MEMORY.md"), /memory recall is not enabled/);
+    assert.equal((await personaCtx.read("shared/")).content, "[no files are shared with you]");
+    assert.equal(await turnCtx.readFile("shared/secret.txt"), null);
+    assert.equal(await turnCtx.readMemory(ROOM), "");
+    assert.equal(await turnCtx.readMemory(ORG), null);
+    assert.equal(
+      (await turnCtx.listSkills()).skills.some((s) => s.skill?.scopeId === ORG),
+      false,
+    );
+    assert.deepEqual(
+      [await artAccess.mayReadArtifact(sharedFile), await artAccess.mayReadArtifact(roomFile)],
+      [false, true],
+    );
+    assert.deepEqual([await ctx.memoryRead(ORG), await ctx.memorySearch("org", 20, ORG)], [null, null]);
+    await assert.rejects(() => ctx.callMcpTool("tool", {}), /externally shared/);
+    await assert.rejects(() => ctx.mcpToolNeedsApproval("tool", {}), /externally shared/);
+    await ctx.memoryDelete(["f1"], "c2");
+    assert.deepEqual(seenActAs, [true, true]);
     assert.deepEqual(seenPersonAuth, [true, undefined]);
     assert.equal((await ctx.shareArtifact({ type: "deploy", id: "missing", scope: ROOM })).ok, false);
+    assert.equal(
+      capTok.isRoomScopedCapability({
+        scopeId: personalScope("U1"),
+        destination: { type: "slack", target: "C-STRIP:1", audienceScopeId: ROOM },
+      }),
+      true,
+    );
 
     let brokerCalls = 0;
     const [saved] = await built.keychain!.listByOwner("U1");
@@ -387,6 +639,27 @@ describe("mid-turn stripping of external-room capability claims", () => {
     await assert.rejects(() => brokerCred.resolve!(), /no longer available/);
     assert.equal(brokerCalls, 1);
     await assert.rejects(() => catalog.authorizeOwnerCredentials(), /no longer authorized/);
+    const monitorCatalog = await createCredentialCatalog({
+      tenant: testTenant,
+      deps: { keychain: built.keychain, config: built.config, serviceCreds: built.serviceCreds },
+      input: { origin: { kind: "automation" } },
+      actor: { id: "U1", type: "internal" },
+      conversation: { kind: "dm", threadRef: "mon:1" },
+      internalAudience: true,
+      ownerAuthorityTurn: true,
+      scopeId: personalScope("U1"),
+      environmentId: personalScope("U1"),
+      resolution: { orgScopeId: ORG },
+      isCurrentSharedScopeMember: async () => true,
+      audit: () => {},
+      scopeKeychainGrants: async () => [],
+      serviceAllowed: () => true,
+      aclGrantedServiceCredSlugs: svcMap,
+      grantedServiceCredSlugs: svcMap,
+      orgWideAudience: true,
+      confirmedExternalAudience: async () => externalJoined,
+    } as never);
+    await assert.rejects(() => monitorCatalog.authorizeOwnerCredentials(), /no longer authorized/);
     await assert.rejects(() => catalog.authorizeServiceCredential("svc-api"), /no longer available/);
     await assert.rejects(() => catalog.commandCredentials[0]!.resolve!(), /no longer/);
 
@@ -455,6 +728,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
       updatedAt: 1,
     };
     const roomBox = { ...personalBox, id: "sb-room", ownerScopeId: ROOM, sandboxId: "sb-room", name: "room-box" };
+    let openChecks = 0;
     const sbAccess = createTurnSandboxAccess({
       deps: {
         sandboxResources: {
@@ -466,13 +740,20 @@ describe("mid-turn stripping of external-room capability claims", () => {
       actor: { id: "U1", type: "internal" },
       resolution: { writableScopeId: ROOM, egress: { mode: "open" } } as never,
       scopeId: ROOM,
-      openResourceAccess: async () => !externalJoined,
+      openResourceAccess: async () => (openChecks++, !externalJoined),
     });
     externalJoined = false;
+    const extraBoxes = [
+      { ...personalBox, id: "sb-other-1", ownerScopeId: scopeId("channel", "C-OTHER-1") },
+      { ...personalBox, id: "sb-other-2", ownerScopeId: scopeId("channel", "C-OTHER-2") },
+    ];
     assert.deepEqual(
-      (await sbAccess.usableResources([personalBox as never, roomBox as never])).map((r) => r.id),
-      ["sb-personal", "sb-room"],
+      (await sbAccess.usableResources([personalBox as never, roomBox as never, ...(extraBoxes as never[])])).map(
+        (r) => r.id,
+      ),
+      ["sb-personal", "sb-room", "sb-other-1", "sb-other-2"],
     );
+    assert.equal(openChecks, 1);
     assert.equal((await sbAccess.accessResource("sb-personal")).crossScope, true);
     externalJoined = true;
     assert.deepEqual(

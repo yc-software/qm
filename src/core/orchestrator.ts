@@ -129,6 +129,7 @@ import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
 import {
   CAPABILITY_TTL_MS,
+  isRoomScopedCapability,
   isValidCapabilityTimezone,
   stripExternalRoomClaims,
   type CapabilityClaims,
@@ -979,7 +980,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = (externalNow = false) =>
-        connectorTurn && deps.mcp
+        connectorTurn && (!externalNow || mcpSource !== undefined) && deps.mcp
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, {
               actAsActor: actAsActor && !externalNow,
               botActor: input.botActor,
@@ -1109,6 +1110,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           clean ? { speakers: shownPeople, credentials: unscreenedCredentials } : { speakers: [], credentials: [] },
         );
       const screenedLabels = screenedLabelsFor(screenedClean);
+      let confirmedExternalAudience: (() => Promise<boolean>) | undefined;
+      const checkConfirmedExternal = () => confirmedExternalAudience?.() ?? Promise.resolve(false);
 
       const context = await resolveTurnContext({
         tenant,
@@ -1126,6 +1129,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
         currentScopeMembers: deps.currentScopeMembers,
+        confirmedExternalAudience: checkConfirmedExternal,
         resolution,
         memoryPolicy,
         useMemory,
@@ -1487,7 +1491,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         restoreCommand,
         quarantineReleaseApprovals,
       } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution });
-      let confirmedExternalAudience: (() => Promise<boolean>) | undefined;
       const credentialCatalog = await createCredentialCatalog({
         tenant,
         deps,
@@ -1509,7 +1512,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
-        confirmedExternalAudience: () => confirmedExternalAudience?.() ?? Promise.resolve(false),
+        confirmedExternalAudience: checkConfirmedExternal,
       });
       const {
         connectorEnv,
@@ -1680,10 +1683,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorEnv,
         egressTokenForTurn,
         egressTokenForPolicy,
-        openResourceAccess:
-          !external && (personAuthorityTurn || openOwnerKeychain)
-            ? async () => !(await confirmedExternalAudience?.())
-            : false,
+        ...(!external && (personAuthorityTurn || openOwnerKeychain)
+          ? { openResourceAccess: async () => !(await checkConfirmedExternal()) }
+          : {}),
         visibleSkillsForTurn,
         reviewGate,
       });
@@ -1963,6 +1965,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provision,
           provisionResource,
           ownScopeBotWork,
+          confirmedExternalAudience: checkConfirmedExternal,
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
@@ -1973,14 +1976,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
-        if (!external && conversation.kind !== "dm" && deps.control) {
-          const checkExternal = () =>
-            deps.control!.confirmedExternalAudience
-              ? deps.control!.confirmedExternalAudience(runtimeClaims)
-              : deps.control!.roomAudience(runtimeClaims).then((audience) => audience.confirmedExternal === true);
+        if (!external && deps.control && isRoomScopedCapability(runtimeClaims)) {
           let inflight: Promise<boolean> | undefined;
           confirmedExternalAudience = () =>
-            (inflight ??= checkExternal().finally(() => {
+            (inflight ??= deps.control!.confirmedExternalAudience(runtimeClaims).finally(() => {
               inflight = undefined;
             }));
         }

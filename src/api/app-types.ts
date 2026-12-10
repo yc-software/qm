@@ -777,6 +777,7 @@ export interface App {
     principalId: string,
     ownScopeBotWork: boolean,
     onlyScope?: ScopeId | null,
+    includeOrg?: boolean,
   ): Promise<SkillResolution[]>;
   canManageSkill(skill: Skill, principalId: string, botWork: boolean): Promise<boolean>;
   manageableSkills(

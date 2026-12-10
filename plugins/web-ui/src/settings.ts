@@ -4,7 +4,6 @@ import "./slack-account";
 import "./model-connect";
 import {
   alwaysSteer,
-  api,
   botRouting,
   fetchUiState,
   pinLatestPrompt,
@@ -12,8 +11,8 @@ import {
   setAlwaysSteer,
   setBotRouting,
   setPinLatestPrompt,
-  withBase,
 } from "./core-bridge";
+import { api, withBase } from "./core-fetch";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
@@ -26,14 +25,17 @@ import { notificationsSettingsRow, onNotificationStateChange } from "./notificat
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
-import { importTheme, isPalette, themeCss, themeTokens, type Palette } from "./theme-import";
+import { importTheme, themeTokens, type Palette } from "./theme-import";
 import { answerEmbedder, hasEmbedder, tellEmbedder } from "./embedder";
+import {
+  applyStoredTheme,
+  CUSTOM_THEME_KEY,
+  storedCustomTheme,
+  storedTheme,
+  THEME_KEY,
+  type ThemeChoice,
+} from "./theme";
 
-type ThemeChoice = "light" | "dark" | "system" | "custom";
-
-const THEME_KEY = "theme";
-const CUSTOM_THEME_KEY = "theme:custom";
-const CUSTOM_THEME_STYLE_ID = "custom-theme";
 const THEME_FILE_ACCEPT = ".itermcolors,.plist,.json,.jsonc,application/json,text/xml,application/xml";
 
 const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode }> = [
@@ -44,26 +46,6 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
 
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
-
-function storedTheme(): ThemeChoice {
-  try {
-    const stored = localStorage.getItem(THEME_KEY);
-    if (stored === "light" || stored === "dark") return stored;
-    if (stored === "custom" && storedCustomTheme()) return stored;
-  } catch {
-    void 0;
-  }
-  return "system";
-}
-
-function storedCustomTheme(): Palette | null {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(CUSTOM_THEME_KEY) ?? "null");
-    return isPalette(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 function storeCustomTheme(palette: Palette | null): void {
   try {
@@ -88,25 +70,7 @@ function publishTheme(): void {
 }
 
 export function applyTheme(): void {
-  const choice = storedTheme();
-  const custom = choice === "custom" ? storedCustomTheme() : null;
-  const root = document.documentElement;
-  let styleEl = document.getElementById(CUSTOM_THEME_STYLE_ID);
-  if (custom) {
-    const tokens = themeTokens(custom);
-    if (!styleEl) {
-      styleEl = document.createElement("style");
-      styleEl.id = CUSTOM_THEME_STYLE_ID;
-      document.head.appendChild(styleEl);
-    }
-    styleEl.textContent = themeCss(tokens);
-    root.classList.toggle("dark", tokens.dark);
-    publishTheme();
-    return;
-  }
-  styleEl?.remove();
-  const dark = choice === "system" ? window.matchMedia("(prefers-color-scheme: dark)").matches : choice === "dark";
-  root.classList.toggle("dark", dark);
+  applyStoredTheme();
   publishTheme();
 }
 

@@ -126,9 +126,11 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
   const credentialIdentities = new Map<string, string>();
 
   const authorizeOwnerCredentials = async (): Promise<void> => {
+    if ((await confirmedExternalAudience?.()) === true) {
+      throw new Error("Open speaker keychain access is no longer authorized");
+    }
     if (!openOwnerKeychain) return;
     if (
-      (await confirmedExternalAudience?.()) === true ||
       !(await isCurrentSharedScopeMember(actor.id, scopeId)) ||
       (await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId)) !== "open"
     ) {

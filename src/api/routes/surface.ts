@@ -1028,12 +1028,13 @@ async function listSkills(ctx: ApiCtx): Promise<void> {
   const { principalId, inOwnPrivate, roomScope } = access;
   const ownScopeBotWork = isOwnScopeBotWork(capability);
   const onlyScope = inOwnPrivate ? undefined : (roomScope ?? null);
+  const includeOrg = inOwnPrivate || !capability || (await app.roomAudience(capability)).internalRoom;
   const includeShadowed = url.searchParams.get("includeShadowed") === "1";
-  const resolved = (await app.listVisibleSkills(principalId, ownScopeBotWork, onlyScope)).filter(
+  const resolved = (await app.listVisibleSkills(principalId, ownScopeBotWork, onlyScope, includeOrg)).filter(
     (r): r is SkillResolution & { skill: Skill } => r.skill !== null,
   );
   const org = orgScope(ctx.deps);
-  const inSkillAudience = (scope: ScopeId) => inOwnPrivate || scope === roomScope || scope === org;
+  const inSkillAudience = (scope: ScopeId) => inOwnPrivate || scope === roomScope || (includeOrg && scope === org);
   const archivedAll = (await app.listSkills()).filter(
     (skill) => skill.status === "archived" && inSkillAudience(skill.scopeId),
   );
@@ -1078,14 +1079,23 @@ async function getSkillDetail(ctx: ApiCtx): Promise<void> {
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const ownScopeBotWork = isOwnScopeBotWork(capability);
   const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+  const includeOrg = inOwnPrivate || !capability || (await app.roomAudience(capability)).internalRoom;
   const skill = await app.getSkill(ctx.params.id!);
   const inAudience =
-    skill !== null && (inOwnPrivate || skill.scopeId === roomScope || skill.scopeId === orgScope(ctx.deps));
+    skill !== null &&
+    (inOwnPrivate || skill.scopeId === roomScope || (includeOrg && skill.scopeId === orgScope(ctx.deps)));
   if (
     !skill ||
     !inAudience ||
     (!(await app.canManageSkill(skill, principalId, ownScopeBotWork)) &&
-      !(await app.listVisibleSkills(principalId, ownScopeBotWork, inOwnPrivate ? undefined : (roomScope ?? null)))
+      !(
+        await app.listVisibleSkills(
+          principalId,
+          ownScopeBotWork,
+          inOwnPrivate ? undefined : (roomScope ?? null),
+          includeOrg,
+        )
+      )
         .flatMap((row) => row.shadowed.concat(row.skill ?? []))
         .some((visible) => visible.id === skill.id))
   ) {

@@ -26,11 +26,12 @@ export async function skillVisibilityContext(
   homes: readonly ScopeId[],
   ownScopeBotWork: boolean,
   onlyScope?: ScopeId | null,
+  includeOrg = true,
 ) {
   const org = scopeId("org", orgIdOf());
   if (onlyScope !== undefined) {
     const room = onlyScope && (await h.principalCanAccessCurrentScope(principalId, onlyScope)) ? [onlyScope] : [];
-    const ordered = [...new Set([...room, org])].filter((scope) =>
+    const ordered = [...new Set([...room, ...(includeOrg ? [org] : [])])].filter((scope) =>
       loadsScopeContext(principalId, scope, ownScopeBotWork),
     );
     return { ordered, granted: [] };
@@ -285,7 +286,7 @@ export function createSkillMethods(
     archiveSkill(id) {
       return deps.skills.archive(id);
     },
-    async listVisibleSkills(principalId, ownScopeBotWork, onlyScope) {
+    async listVisibleSkills(principalId, ownScopeBotWork, onlyScope, includeOrg = true) {
       const { ordered, granted } = await skillVisibilityContext(
         deps,
         h,
@@ -293,6 +294,7 @@ export function createSkillMethods(
         onlyScope !== undefined ? [] : (await deps.skills.list()).map((s) => s.scopeId),
         ownScopeBotWork,
         onlyScope,
+        includeOrg,
       );
       return deps.skills.visibleFor(ordered, granted);
     },

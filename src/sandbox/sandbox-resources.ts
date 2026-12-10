@@ -570,16 +570,16 @@ export function createTurnSandboxAccess(ctx: {
   resolution: Resolution;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
-  openResourceAccess?: boolean | (() => Promise<boolean>);
+  openResourceAccess?: () => Promise<boolean>;
   botMayUse?: (resource: SandboxResource) => Promise<boolean>;
 }) {
   const { deps, actor, resolution, scopeId, openResourceAccess, botMayUse } = ctx;
   const writableScopeId = resolution.writableScopeId;
-  const canUseSandboxScope = async (target: ScopeId): Promise<boolean> => {
+  const canUseSandboxScope = async (target: ScopeId, openOverride?: Promise<boolean>): Promise<boolean> => {
     if (target === writableScopeId || target === scopeId || target === resolution.personaScopeId) return true;
-    if (actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember) return false;
-    const open = typeof openResourceAccess === "function" ? await openResourceAccess() : openResourceAccess === true;
-    if (!open) return false;
+    if (actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember || !openResourceAccess)
+      return false;
+    if (!(await (openOverride ?? openResourceAccess()))) return false;
     const personal = personalScope(actor.id);
     for (const scope of new Set([scopeId, target])) {
       if (scope === personal) {
@@ -619,10 +619,12 @@ export function createTurnSandboxAccess(ctx: {
     };
   };
   const usableResources = async (records: readonly SandboxResource[]): Promise<SandboxResource[]> => {
+    let openChecked: Promise<boolean> | undefined;
+    const openOnce = () => (openChecked ??= openResourceAccess ? openResourceAccess() : Promise.resolve(false));
     const scopes = new Map<ScopeId, Promise<boolean>>();
     const canUse = (scope: ScopeId) => {
       let decision = scopes.get(scope);
-      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope)));
+      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope, openOnce())));
       return decision;
     };
     const usable: SandboxResource[] = [];

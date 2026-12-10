@@ -106,7 +106,7 @@ import type { ShareArtifactRequest, ShareArtifactResult } from "../api/artifact-
 import { inTurnSignOff, signOffForget } from "./sign-off.ts";
 import type { Cron, Webhook } from "../triggers/types.ts";
 import type { WebhookPatch } from "../webhooks/webhook-store.ts";
-import { stripExternalRoomClaims, type CapabilityClaims } from "../auth/capability-token.ts";
+import { stripExternalMemoryAccess, stripExternalRoomClaims, type CapabilityClaims } from "../auth/capability-token.ts";
 import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
@@ -720,19 +720,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
   const signOff = inTurnSignOff(deps.authorizeCommand);
   const confirmedExternal = async (): Promise<boolean> => (await deps.confirmedExternalAudience?.()) === true;
-  const livePersonAuthority = async (): Promise<boolean> =>
-    deps.personAuthority === true && !(await confirmedExternal());
-  const liveActAsActor = async (): Promise<boolean> => deps.actAsActor === true && !(await confirmedExternal());
   const liveMemoryAccess = async () => {
     const base = deps.memoryAccess ?? { read: [] };
     if (!(await confirmedExternal())) return { access: base, externalNow: false };
-    const { orgWrite: _orgWrite, write, ...rest } = base;
     return {
-      access: {
-        ...rest,
-        read: rest.read.filter((scope) => scope === writableScopeId),
-        ...(write === writableScopeId ? { write } : {}),
-      },
+      access: stripExternalMemoryAccess(base, writableScopeId),
       externalNow: true,
     };
   };
@@ -742,13 +734,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     return (await confirmedExternal()) ? stripExternalRoomClaims(deps.controlClaims) : deps.controlClaims;
   }
 
-  async function controlOp<R>(
+  function controlOp<R>(
     run: (control: ControlService, claims: CapabilityClaims) => Promise<R>,
   ): Promise<R | ControlUnavailable> {
-    if (!deps.control) return CONTROL_UNAVAILABLE;
-    const claims = await liveControlClaims();
-    if (!claims) return CONTROL_UNAVAILABLE;
-    return run(deps.control, claims);
+    return withScopeAudienceCache(async () => {
+      if (!deps.control) return CONTROL_UNAVAILABLE;
+      const claims = await liveControlClaims();
+      if (!claims) return CONTROL_UNAVAILABLE;
+      return run(deps.control, claims);
+    });
   }
 
   async function assertInternalRoom(action: string): Promise<void> {
@@ -778,68 +772,69 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     });
   };
 
-  const materializeCredentials = async (
+  const materializeCredentials = (
     requested: readonly CommandCredential[],
     handle: SandboxHandle,
     use: "command" | "background",
     signal?: AbortSignal,
-  ) => {
-    const commandEnv: Record<string, string> = {};
-    const addCommandEnv = (key: string, value: string) => {
-      if (DROPPED_PROXY_ENV.has(key) || Object.hasOwn(handle.env ?? {}, key))
-        throw new Error(`requested credentials may not override the computer's environment key: ${key}`);
-      if (Object.hasOwn(commandEnv, key) && commandEnv[key] !== value)
-        throw new Error(`requested credentials provide conflicting environment key: ${key}`);
-      commandEnv[key] = value;
-    };
-    const prepared: Array<{
-      commit?: () => Promise<void>;
-      singleUse?: boolean;
-      files?: ExecutionFileCredential;
-      env: Array<{ key: string; value: string; secret?: boolean }>;
-    }> = [];
-    for (const credential of new Set(requested)) {
-      const materialized = credential.resolve ? await credential.resolve() : { env: credential.env ?? [] };
-      prepared.push(materialized);
-      for (const { key, value } of materialized.env) addCommandEnv(key, value);
-      deps.auditLog?.record(deps.tenant, {
-        at: Date.now(),
-        principalId: deps.createdBy,
-        action: "keychain.materialize",
-        resource: `${credential.handle} (${use})`,
-        scopeLabel: writableScopeId,
-      });
-    }
-    signal?.throwIfAborted();
-    const singleUse = prepared.filter((credential) => credential.singleUse);
-    if (singleUse.length > 1) throw new Error("An execution may use at most one single-use grant");
-    for (const credential of prepared.filter((credential) => !credential.singleUse)) await credential.commit?.();
-    signal?.throwIfAborted();
-    for (const credential of singleUse) await credential.commit?.();
-    const fileCredentials = prepared.flatMap((credential) => (credential.files ? [credential.files] : []));
-    const fileExecution = fileCredentials.length
-      ? await prepareExecutionFiles(deps.sandbox, handle, fileCredentials)
-      : undefined;
-    for (const [key, value] of Object.entries(fileExecution?.env ?? {})) {
-      try {
-        addCommandEnv(key, value);
-      } catch (error) {
-        return withCleanup(
-          () => Promise.reject(error),
-          async () => {
-            const note = await fileExecution!.finish();
-            if (note) console.warn(`${note} The command could not start.`);
-          },
-        );
+  ) =>
+    withScopeAudienceCache(async () => {
+      const commandEnv: Record<string, string> = {};
+      const addCommandEnv = (key: string, value: string) => {
+        if (DROPPED_PROXY_ENV.has(key) || Object.hasOwn(handle.env ?? {}, key))
+          throw new Error(`requested credentials may not override the computer's environment key: ${key}`);
+        if (Object.hasOwn(commandEnv, key) && commandEnv[key] !== value)
+          throw new Error(`requested credentials provide conflicting environment key: ${key}`);
+        commandEnv[key] = value;
+      };
+      const prepared: Array<{
+        commit?: () => Promise<void>;
+        singleUse?: boolean;
+        files?: ExecutionFileCredential;
+        env: Array<{ key: string; value: string; secret?: boolean }>;
+      }> = [];
+      for (const credential of new Set(requested)) {
+        const materialized = credential.resolve ? await credential.resolve() : { env: credential.env ?? [] };
+        prepared.push(materialized);
+        for (const { key, value } of materialized.env) addCommandEnv(key, value);
+        deps.auditLog?.record(deps.tenant, {
+          at: Date.now(),
+          principalId: deps.createdBy,
+          action: "keychain.materialize",
+          resource: `${credential.handle} (${use})`,
+          scopeLabel: writableScopeId,
+        });
       }
-    }
-    return {
-      commandEnv,
-      secretValues: prepared.flatMap((credential) => credential.env),
-      fileExecution,
-      fileCredentials,
-    };
-  };
+      signal?.throwIfAborted();
+      const singleUse = prepared.filter((credential) => credential.singleUse);
+      if (singleUse.length > 1) throw new Error("An execution may use at most one single-use grant");
+      for (const credential of prepared.filter((credential) => !credential.singleUse)) await credential.commit?.();
+      signal?.throwIfAborted();
+      for (const credential of singleUse) await credential.commit?.();
+      const fileCredentials = prepared.flatMap((credential) => (credential.files ? [credential.files] : []));
+      const fileExecution = fileCredentials.length
+        ? await prepareExecutionFiles(deps.sandbox, handle, fileCredentials)
+        : undefined;
+      for (const [key, value] of Object.entries(fileExecution?.env ?? {})) {
+        try {
+          addCommandEnv(key, value);
+        } catch (error) {
+          return withCleanup(
+            () => Promise.reject(error),
+            async () => {
+              const note = await fileExecution!.finish();
+              if (note) console.warn(`${note} The command could not start.`);
+            },
+          );
+        }
+      }
+      return {
+        commandEnv,
+        secretValues: prepared.flatMap((credential) => credential.env),
+        fileExecution,
+        fileCredentials,
+      };
+    });
 
   const selectCredentials = (handles: readonly string[]) =>
     tracePhase("exec.credentials", () => pickCredentials(handles));
@@ -1067,26 +1062,34 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     async read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult> {
       signal?.throwIfAborted();
       if (path === MEMORY_FILE && memory && deps.memoryScopeId) {
-        if (!deps.memoryAccess?.read.includes(deps.memoryScopeId)) {
-          throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
-        }
-        if (deps.context && parseScopeId(writableScopeId).kind === "personal") {
-          const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
-          if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
-          for (const fact of result.facts)
-            for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
-          return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
-        }
-        const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
-        return { content, sourceScopeId: deps.memoryScopeId };
+        const memoryScopeId = deps.memoryScopeId;
+        return withScopeAudienceCache(async () => {
+          const { access } = await liveMemoryAccess();
+          if (!access.read.includes(memoryScopeId)) {
+            throw new Error("memory recall is not enabled for this conversation; use the `memory` tool when enabled");
+          }
+          if (deps.context && parseScopeId(writableScopeId).kind === "personal") {
+            const result = await withAbort(() => readMemoryNotebook(memory, memoryScopeId), signal);
+            if ("content" in result) return { content: result.content, sourceScopeId: memoryScopeId };
+            for (const fact of result.facts)
+              for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
+            return { content: renderFacts(result.facts), sourceScopeId: memoryScopeId };
+          }
+          const content = await withAbort(() => memory.read(memoryScopeId), signal);
+          return { content, sourceScopeId: memoryScopeId };
+        });
       }
       if (posix.normalize(`${path}/`) === "shared/") {
+        if (await confirmedExternal()) return { content: "[no files are shared with you]", sourceScopeId: null };
         const names = [...new Set(deps.grantedHandles.map((handle) => handle.handlePath))].sort();
         return { content: names.length ? names.join("\n") : "[no files are shared with you]", sourceScopeId: null };
       }
-      const sharedFile = deps.context
-        ? await withAbort(() => deps.context!.readFile(path), signal)
-        : await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
+      let sharedFile: Awaited<ReturnType<typeof readContextFile>> = null;
+      if (deps.context) {
+        sharedFile = await withAbort(() => deps.context!.readFile(path), signal);
+      } else if (!(await confirmedExternal())) {
+        sharedFile = await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
+      }
       if (sharedFile && "error" in sharedFile) return { content: sharedFile.error, sourceScopeId: null };
       if (sharedFile) {
         const { grant: granted, bytes } = sharedFile;
@@ -1267,23 +1270,24 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       };
     },
 
-    async setAppPublic(id: string, isPublic: boolean) {
-      await assertInternalRoom("changing an app's public link");
-      const claims = await liveControlClaims();
-      if (claims && !carriesPersonAuthority(claims))
-        throw new Error("changing an app's public link needs its owner's authority");
-      const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
-      const d = await deps.deploy.setAppPublic(id, isPublic, actor);
-      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
+    setAppPublic(id: string, isPublic: boolean) {
+      return withScopeAudienceCache(async () => {
+        await assertInternalRoom("changing an app's public link");
+        const claims = await liveControlClaims();
+        if (claims && !carriesPersonAuthority(claims))
+          throw new Error("changing an app's public link needs its owner's authority");
+        const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
+        const d = await deps.deploy.setAppPublic(id, isPublic, actor);
+        return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
+      });
     },
 
     memorySearch(q: string, limit?: number, scope?: ScopeId) {
       return withScopeAudienceCache(async () => {
         const { access, externalNow } = await liveMemoryAccess();
         if (externalNow && scope !== undefined && !access.read.includes(scope)) return null;
-        const context = externalNow ? undefined : deps.context;
-        const search = context
-          ? (report: OutcomeReport) => context.searchMemory(q, limit, scope, report, deps.sessionId)
+        const search = deps.context
+          ? (report: OutcomeReport) => deps.context!.searchMemory(q, limit, scope, report, deps.sessionId)
           : memory &&
             ((report: OutcomeReport) =>
               searchNotebooks(memory, access.read, q, limit, scope, {
@@ -1305,11 +1309,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         if (!memory || !target) return null;
         const allowed = canReadNotebook(access, target);
         if ((externalNow || !deps.context) && !allowed) return null;
-        const body =
-          deps.context && !externalNow
-            ? ((await deps.context.readMemory(target)) ??
-              (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
-            : await readNotebook(memory, target);
+        const body = deps.context
+          ? ((await deps.context.readMemory(target)) ??
+            (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+          : await readNotebook(memory, target);
         if (body === null || !body.trim()) return body;
         return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
       });
@@ -1349,19 +1352,21 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return true;
     },
 
-    async memoryDelete(ids: string[], callId: string) {
-      const { access } = await liveMemoryAccess();
-      const write = access.write;
-      if (!memory?.delete || !write) return null;
-      const approve = (refs: string[]) => signOffForget(refs, signOff);
-      return forgetFacts(
-        memory,
-        write,
-        ids,
-        turnAuthority(deps.createdBy, access, await livePersonAuthority()),
-        { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
-        deps.sessionId && `${deps.sessionId}:${callId}`,
-      );
+    memoryDelete(ids: string[], callId: string) {
+      return withScopeAudienceCache(async () => {
+        const { access, externalNow } = await liveMemoryAccess();
+        const write = access.write;
+        if (!memory?.delete || !write) return null;
+        const approve = (refs: string[]) => signOffForget(refs, signOff);
+        return forgetFacts(
+          memory,
+          write,
+          ids,
+          turnAuthority(deps.createdBy, access, deps.personAuthority === true && !externalNow),
+          { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
+          deps.sessionId && `${deps.sessionId}:${callId}`,
+        );
+      });
     },
 
     ...(deps.humanTurn ? { humanTurn: true } : {}),
@@ -1384,6 +1389,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       onToolsChanged?: () => void,
     ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
+      const externalNow = await confirmedExternal();
+      if (externalNow && !deps.mcpSource)
+        throw new Error("MCP connectors are not available in an externally shared conversation");
       return deps.mcp.call(
         name,
         args,
@@ -1391,7 +1399,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         approval,
         deps.audienceScopeId,
         {
-          actAsActor: await liveActAsActor(),
+          actAsActor: deps.actAsActor === true && !externalNow,
           botActor: deps.botActor,
           messageId: deps.messageId,
           source: deps.mcpSource,
@@ -1404,36 +1412,41 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.mcpTools?.();
     },
 
-    async lookupBrain(
+    lookupBrain(
       brain: string,
       tool: string,
       args: Record<string, unknown>,
       signal?: AbortSignal,
       shared?: { scope: ScopeId; sourceId: string; endpoint: string },
     ): Promise<string> {
-      const scopeId = shared?.scope ?? deps.memoryScopeId;
-      const { access } = await liveMemoryAccess();
-      if (!memory?.lookup || !scopeId || !access.read.includes(scopeId))
-        throw brainRefused("No brain is connected to this conversation.");
-      return lookupText(
-        await memory.lookup(
-          scopeId,
-          providerRef(brain, tool),
-          args,
-          turnAuthority(deps.createdBy, deps.memoryAccess, await livePersonAuthority()),
-          {
-            ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
-            ...(signal ? { signal } : {}),
-            ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
-          },
-        ),
-      );
+      return withScopeAudienceCache(async () => {
+        const scopeId = shared?.scope ?? deps.memoryScopeId;
+        const { access, externalNow } = await liveMemoryAccess();
+        if (!memory?.lookup || !scopeId || !access.read.includes(scopeId))
+          throw brainRefused("No brain is connected to this conversation.");
+        return lookupText(
+          await memory.lookup(
+            scopeId,
+            providerRef(brain, tool),
+            args,
+            turnAuthority(deps.createdBy, access, deps.personAuthority === true && !externalNow),
+            {
+              ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+              ...(signal ? { signal } : {}),
+              ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
+            },
+          ),
+        );
+      });
     },
 
     async mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
+      const externalNow = await confirmedExternal();
+      if (externalNow && !deps.mcpSource)
+        throw new Error("MCP connectors are not available in an externally shared conversation");
       return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
-        actAsActor: await liveActAsActor(),
+        actAsActor: deps.actAsActor === true && !externalNow,
         botActor: deps.botActor,
         source: deps.mcpSource,
       });

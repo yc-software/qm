@@ -2,7 +2,7 @@ import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { ArrowUpRight, Building2, Check } from "lucide";
 import "./model-connect.css";
-import { api, ApiError } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { reportHandledError } from "./browser-errors";
 import { errMessage } from "../../chassis/src/errors";
 import { burstConfetti } from "./effort-confetti";
