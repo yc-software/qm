@@ -202,8 +202,8 @@ try {
       `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,
       { redirect: "manual" },
     );
-    if (unauth.status !== 401)
-      throw new Error(`web callback route did not refuse unauthenticated callback (HTTP ${unauth.status})`);
+    if (unauth.status !== 302 || !unauth.headers.get("location")?.startsWith("/auth/login?returnTo="))
+      throw new Error(`web callback route did not send unauthenticated callback to sign-in (HTTP ${unauth.status})`);
   }
   const forged = await fetch(
     `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,

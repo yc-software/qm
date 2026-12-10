@@ -20,11 +20,7 @@ import {
   CARD_SCENE_PATH,
   cardPage,
   connectErrorHtml,
-  connectImpersonatingHtml,
-  connectOtherWorkspaceHtml,
   connectPage,
-  connectSignInRequiredHtml,
-  connectWrongAccountHtml,
   connectWrongRecipientHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
@@ -104,7 +100,7 @@ import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-clien
 import { coreClaimStore, claimOnce, ClaimStoreUnavailableError } from "../../chassis/src/claims.ts";
 import { coreEmailAdmission } from "../../chassis/src/external-members.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
-import { errChain, errMessage } from "../../chassis/src/errors.ts";
+import { errMessage } from "../../chassis/src/errors.ts";
 import {
   json,
   escapeHtml,
@@ -128,7 +124,7 @@ import {
   isMissingOrPlaceholder,
 } from "../../chassis/src/env.ts";
 import { isAppGitRoute } from "../../chassis/src/app-git.ts";
-import { compilePath } from "../../chassis/src/router.ts";
+import { createConnectorCallback } from "./connector-callback.ts";
 import { matchPublicPassthrough } from "./public-passthrough.ts";
 
 const PUBLIC_URL = (process.env.PUBLIC_WEB_URL ?? "http://localhost:8097").replace(/\/$/, "");
@@ -501,79 +497,14 @@ async function linkIdentity(
   return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
 }
 
-const CONNECTOR_OAUTH_CALLBACK = compilePath("/v1/connectors/oauth/:provider/callback");
-
-async function handleConnectorCallback(
-  req: IncomingMessage,
-  res: ServerResponse,
-  o: {
-    url: URL;
-    provider: string;
-    session: SessionClaims | null;
-    staleSession: SessionClaims | null;
-  },
-): Promise<void> {
-  if (o.staleSession) return identityUnavailable(req, res);
-  if (!o.session) return sendHtml(res, 401, connectSignInRequiredHtml());
-  if (impersonationFor(o.session, req.headers.cookie, impersonateKey, Date.now())) {
-    return sendHtml(res, 403, connectImpersonatingHtml());
-  }
-  const path = withSourceAuthNonce(`${o.url.pathname}${o.url.search}`, CORE_SIGNING_SECRET);
-  let r: Response;
-  try {
-    const state = (o.url.searchParams.get("state") ?? "").trim();
-    const identity = state
-      ? await linkIdentity(req, o.session, { kind: "oauth_flow", id: state })
-      : portalIdentityHeaders(o.session.sub, o.session.t);
-    if (!identity) return sendHtml(res, 403, connectOtherWorkspaceHtml());
-    r = await fetch(`${CORE}${path}`, {
-      headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
-      redirect: "manual",
-    });
-  } catch (error) {
-    console.warn(`[portal] connector callback failed: ${errChain(error)}`);
-    return sendHtml(
-      res,
-      502,
-      connectErrorHtml("We couldn't reach the connection service. Please try connecting again in a moment."),
-    );
-  }
-  const location = r.headers.get("location");
-  if (r.status >= 300 && r.status < 400 && location) {
-    res.writeHead(r.status, { location, "cache-control": "no-store" });
-    return void res.end();
-  }
-  const body = await r.text();
-  if (r.status >= 400) {
-    let data: { error?: string; provider?: string; label?: string } = {};
-    try {
-      const parsed: unknown = JSON.parse(body);
-      if (parsed && typeof parsed === "object") data = parsed as typeof data;
-    } catch {
-      data = {};
-    }
-    if (r.status === 403 && data.error === "wrong_recipient") {
-      return sendHtml(res, 403, connectWrongAccountHtml({ provider: data.provider || o.provider, label: data.label }));
-    }
-    console.warn(`[portal] connector callback rejected (HTTP ${r.status}): ${body}`);
-    if (r.status === 401) return sendHtml(res, 401, connectSignInRequiredHtml());
-    return sendHtml(
-      res,
-      r.status,
-      connectErrorHtml(
-        data.error === "oauth_denied"
-          ? "Authorization was cancelled. Start connecting again when you're ready."
-          : "We couldn't complete this connection. Please start connecting again.",
-      ),
-    );
-  }
-  sendBuffered(
-    res,
-    r.status,
-    { "content-type": r.headers.get("content-type") ?? "application/json; charset=utf-8", "cache-control": "no-store" },
-    body,
-  );
-}
+const connectorCallback = createConnectorCallback({
+  core: CORE,
+  signingSecret: CORE_SIGNING_SECRET,
+  impersonating: (req, session) => impersonationFor(session, req.headers.cookie, impersonateKey, Date.now()) !== null,
+  identity: async (req, session, link) =>
+    link ? linkIdentity(req, session, link) : portalIdentityHeaders(session.sub, session.t),
+  page: (res, status, html) => sendHtml(res, status, html),
+});
 
 async function handleConsentRedeem(
   req: IncomingMessage,
@@ -1095,21 +1026,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     );
   }
 
-  const callbackParams: Record<string, string> = {};
-  if (method === "GET" && CONNECTOR_OAUTH_CALLBACK.test(method, pathname, callbackParams)) {
-    return handleConnectorCallback(req, res, {
-      url,
-      provider: callbackParams.provider ?? "",
-      session,
-      staleSession,
-    });
-  }
-
   const consentBounce = (): void => {
     if (staleSession) return identityUnavailable(req, res);
     res.writeHead(302, { location: `/auth/login?returnTo=${encodeURIComponent(`${pathname}${url.search}`)}` });
     return void res.end();
   };
+  if (await connectorCallback(req, res, url, session, consentBounce)) return;
   const redeem = /^\/connect\/redeem\/([^/]+)$/.exec(pathname);
   if (method === "GET" && redeem) {
     if (!session) return consentBounce();

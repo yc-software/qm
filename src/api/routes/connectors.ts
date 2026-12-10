@@ -148,8 +148,6 @@ async function connectorProviderStatus(
 
 async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
-  res.setHeader("cache-control", "no-store");
-  res.setHeader("referrer-policy", "no-referrer");
   const actor = personKey(ctx.actor?.p);
   if (!actor) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
   if (ctx.actor?.imp) return refuseImpersonated(res);
@@ -176,7 +174,6 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
       const label = oauthProvider(provider)?.label;
       return sendJson(res, 403, {
         error: "wrong_recipient",
-        provider,
         ...(label ? { label } : {}),
         message: "signed-in account does not match the account that started this connection",
       });

@@ -135,15 +135,6 @@ function selfConnectAction(provider: string, label: string): string {
   return `<a class="btn primary" href="/connect/${encodeURIComponent(provider)}/self-connect">Connect my ${escapeHtml(label)}</a>`;
 }
 
-export function connectSignInRequiredHtml(): string {
-  return connectPage({
-    title: "Sign in required",
-    body: "Sign in to the account that started this connection, then start connecting again.",
-    action: `<a class="btn primary" href="/auth/login">Sign in</a>`,
-    icon: LOCK_ICON,
-  });
-}
-
 export function connectImpersonatingHtml(): string {
   return connectPage({
     title: "Can't connect while impersonating",

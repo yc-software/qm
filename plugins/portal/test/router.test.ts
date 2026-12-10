@@ -78,7 +78,7 @@ const upstream = createServer((req: IncomingMessage, res) => {
     req.url.includes("state=wrong")
   ) {
     res.writeHead(403, { "content-type": "application/json" });
-    return void res.end(JSON.stringify({ error: "wrong_recipient", provider: "google", label: "Google" }));
+    return void res.end(JSON.stringify({ error: "wrong_recipient", label: "Google" }));
   }
   if (req.url?.startsWith("/v1/principals/U-admin-alias/canonical")) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -439,14 +439,16 @@ test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", 
 
 test("the provider callback requires a signed-in session and forwards a verified portal identity to core", async () => {
   const noSession = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
-  assert.equal(noSession.status, 401);
-  assert.match(noSession.headers.get("content-type") ?? "", /text\/html/);
-  assert.match(await noSession.text(), /Sign in required/);
+  assert.equal(noSession.status, 302);
+  assert.equal(
+    noSession.headers.get("location"),
+    `/auth/login?returnTo=${encodeURIComponent("/v1/connectors/oauth/google/callback?code=c&state=s")}`,
+  );
   const withCap = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
     headers: { "x-agent-capability": VALID_AGENT_CAPABILITY },
     redirect: "manual",
   });
-  assert.equal(withCap.status, 401);
+  assert.equal(withCap.status, 302);
   const now = Math.floor(Date.now() / 1000);
   const impKey = deriveKey("router-test-portal-secret", "portal.impersonate.v1");
   const impCookie = `portal_impersonate=${encodeURIComponent(seal({ k: "impersonate", actor: "U1", target: "U2", org: "acme", iat: now, exp: now + 600 }, impKey))}`;
