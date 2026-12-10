@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { App as BoltApp, Receiver } from "@slack/bolt";
 import { isValidSlackRequest } from "@slack/bolt";
-import { createCanvas, loadImage } from "@napi-rs/canvas";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { deriveConnectorKey } from "../connectors/connector-client-store.ts";
 import {
@@ -20,13 +19,13 @@ import {
 } from "../slack/deferred-ack.ts";
 import { sendJson } from "../api/http.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
-import { publicFetch, type AddressFetch } from "../util/network.ts";
+import { publicFetch } from "../util/network.ts";
+import { slackAppIconPng } from "./slack-app-icon.ts";
 import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorizeUrl } from "./slack-manifest.ts";
 
 const MAX_EVENT_BODY_BYTES = 5 * 1024 * 1024;
 const CONFIG_TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const BASE_TARGET = "base";
-const SLACK_APP_ICON_PX = 512;
 
 interface ActiveSlackInstallation {
   kind?: "installation";
@@ -254,28 +253,6 @@ function parseSlackPayload(rawBody: string, contentType: string): Record<string,
     return Object.fromEntries(params.entries());
   }
   return JSON.parse(rawBody) as Record<string, unknown>;
-}
-
-async function slackAppIconPng(fetchImage: AddressFetch, url: string): Promise<Buffer> {
-  const res = await fetchImage(url, { redirect: "follow", signal: AbortSignal.timeout(15_000) });
-  if (!res.ok) throw new Error(`icon image ${url} returned HTTP ${res.status}`);
-  const image = await loadImage(Buffer.from(await res.arrayBuffer()));
-  const side = Math.min(image.width, image.height);
-  const canvas = createCanvas(SLACK_APP_ICON_PX, SLACK_APP_ICON_PX);
-  canvas
-    .getContext("2d")
-    .drawImage(
-      image,
-      (image.width - side) / 2,
-      (image.height - side) / 2,
-      side,
-      side,
-      0,
-      0,
-      SLACK_APP_ICON_PX,
-      SLACK_APP_ICON_PX,
-    );
-  return canvas.encode("png");
 }
 
 export function createSlackInstallationStore(

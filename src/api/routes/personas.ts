@@ -6,7 +6,7 @@ import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
-import type { Icon } from "../../util/icon.ts";
+import { emojiImageUrl, type Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
 import type { Cron } from "../../triggers/types.ts";
@@ -378,10 +378,7 @@ async function routePersona(ctx: ApiCtx): Promise<void> {
 
 async function resolvePersonaIconUrl(ctx: ApiCtx, icon: Icon | undefined): Promise<string | undefined> {
   if (icon?.kind === "image") return icon.url.startsWith("https://") ? icon.url : undefined;
-  if (icon?.kind === "emoji") {
-    const codepoints = Array.from(icon.value, (char) => char.codePointAt(0)!.toString(16).padStart(4, "0"));
-    return `https://fonts.gstatic.com/s/e/notoemoji/latest/${codepoints.join("_")}/512.png`;
-  }
+  if (icon?.kind === "emoji") return emojiImageUrl(icon.value);
   if (icon?.kind !== "custom") return undefined;
   const raw = (await ctx.deps.config.getSlackEmojiCatalogDurable(orgScope(ctx.deps)))?.emoji ?? {};
   const value = raw[icon.name];

@@ -37,3 +37,8 @@ export function validIcon(value: unknown): value is Icon | null {
   if (icon.kind === "image") return validIconKeys(icon, "url") && typeof icon.url === "string" && imageUrl(icon.url);
   return false;
 }
+
+export function emojiImageUrl(emoji: string): string {
+  const codepoints = Array.from(emoji, (char) => char.codePointAt(0)!.toString(16).padStart(4, "0"));
+  return `https://fonts.gstatic.com/s/e/notoemoji/latest/${codepoints.join("_")}/512.png`;
+}
