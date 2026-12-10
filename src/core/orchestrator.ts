@@ -124,7 +124,6 @@ import { appEditTurnPolicy } from "./orchestrator/app-edit.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 import { supportsScopeProfile } from "../sandbox/sandbox.ts";
 import { firedByPoll } from "../triggers/run-trigger.ts";
-import { askResolutionEvents } from "../credentials/keychain.ts";
 import { configuredConnectorProviders } from "../credentials/connector-status.ts";
 import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
@@ -226,7 +225,9 @@ import {
   conversationHeaderEvent,
   currentTimeBlock,
   defaultSandboxLoadLine,
+  environmentLabelsForTurn,
   environmentNote,
+  lastUserTimestamp,
   nextScreenedLabels,
   peopleToScreen,
   previousRoster,
@@ -261,9 +262,11 @@ import {
   conversationRoster,
   finishSystemPrompt,
   forkTurnEvent,
-  keychainAccountLabels,
+  keychainCredentialLabels,
   keychainOwners,
+  mergeCredentialLabels,
   replacesReply,
+  resolveAskNotice,
   rewriteTargets,
   supersedeMarker,
   wakeTurnEvent,
@@ -277,6 +280,7 @@ import {
   createInboundFileScreen,
   createSkillScreen,
   createToolResultScreen,
+  screenConversationLabels,
   screenInboundInput,
   screenedFields,
   type SecurityScreenContext,
@@ -783,7 +787,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         external || !deps.personas
           ? Promise.resolve(null)
           : deps.personas.forTurn(input.personaId ?? thread.kept, actor.id, scopeId);
-      const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona, boundGrants] = await Promise.all([
+      const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
               swallowAs("orchestrator: conversation roster", undefined),
@@ -792,12 +796,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         hasRoster && storedSession ? deps.sessions.latestRosterItem(storedSession.id) : undefined,
         storedSession && securityPolicy.screening !== "off"
           ? deps.sessions.screeningState(tenant, storedSession.id, conversation.kind !== "dm")
-          : { speakers: [], screened: undefined },
+          : { speakers: [], credentials: [], screened: undefined, lastUserAt: undefined },
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
-        strictReadOnly || external
-          ? []
-          : personaRead.then((bound) => credentialGrants(bound && typeof bound === "object" ? bound.scope : undefined)),
       ]);
       const rosterHistory = rosterItem ? [rosterItem] : [];
       const previousNames = previousRoster(rosterHistory);
@@ -810,41 +811,26 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (key && displayName !== undefined && !knownNames.has(key)) knownNames.set(key, displayName);
       }
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
-      const keychainNames = keychainOwners(keychainView, boundGrants, nameOf);
-      const allCredentialLabels = keychainAccountLabels(boundGrants);
-      const otherCredentialLabels = allCredentialLabels.filter((c) => !samePerson(c.ownerId, actor.id));
-      const unscreenedCredentials = unscreenedCredentialLabels(otherCredentialLabels, screeningState.screened);
-      const shownPeople = peopleToScreen(
-        actor.id,
-        rosterMembers,
-        previousNames,
-        keychainNames,
-        screeningState.speakers,
-        screeningState.screened,
-      );
-      const people = [
-        ...new Set([...shownPeople.map((p) => p.name), ...unscreenedCredentials.map((c) => c.label)]),
-      ].sort();
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
-      const heldPeople = new Set(approvalRecord?.people);
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
-        canonicalJson(screenedFields(approvalRecord.request, [])) === canonicalJson(screenedFields(input, []));
+        canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
       const approvalReplaysOwnRequest =
-        !!approvalSession && approvalRecord?.sessionId === approvalSession.id && approvalReplaysFlaggedRequest;
+        !!approvalSession &&
+        approvalRecord?.sessionId === approvalSession.id &&
+        samePerson(approvalRecord.request?.actor.externalId, actor.id) &&
+        approvalReplaysFlaggedRequest;
+      const heldPeople = new Set(approvalReplaysOwnRequest ? approvalRecord?.people : undefined);
       const heldInputAllowedBy =
         approvalReplaysOwnRequest &&
         input.approval?.approved === true &&
         (approvalRecord?.kind === "input" || samePerson(approvalRecord?.allowedInputBy, actor.id))
           ? actor.id
           : undefined;
-      const replaysHeldInput =
-        ((approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy) &&
-        people.every((name) => heldPeople.has(name));
+      const replaysInbound = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
       const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
-      const screenInbound =
-        securityPolicy.screening !== "off" && !replaysHeldInput && input.approval?.approved !== false;
+      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && input.approval?.approved !== false;
       const screenSession: { id?: string } = {};
       const pendingScreenRequests: TurnLlmRequestRecord[] = [];
       const recordScreenRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
@@ -869,16 +855,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             origin: input.origin.kind,
             ...context,
           });
-      const { flaggedScreenedInput, inputUnscreened, screenedClean } = await screenInboundInput({
+      const inboundScreen = await screenInboundInput({
         deps,
         input,
         actor,
         conversation,
-        people,
         scopeId,
         resolution,
         screenInbound,
-        replaysHeldInput,
+        replaysHeldInput: replaysInbound,
         enforceScreen,
         ambientTurn,
         sessionTurn,
@@ -888,23 +873,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         audit,
         approvalGrantsFor,
       });
-      const retainedSpeakers = [
-        ...screeningState.speakers,
-        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
-        ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
-      ];
-      const screenedLabels = nextScreenedLabels(
-        screeningState.screened,
-        { speakers: retainedSpeakers, credentials: allCredentialLabels },
-        screenedClean
-          ? { speakers: shownPeople, credentials: unscreenedCredentials }
-          : { speakers: [], credentials: [] },
-      );
       const sessionMode = {
         ...(input.ephemeral ? { ephemeral: true as const } : {}),
         ...(input.fireAndForget ? { fireAndForget: true as const } : {}),
       };
-      if (flaggedScreenedInput) {
+      const holdScreenedInput = async (
+        flagged: { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] },
+        heldNames: readonly string[],
+      ): Promise<TurnResult> => {
         let type: SessionType = "channel";
         if (conversation.kind === "dm") type = "dm";
         else if (conversation.kind === "group") type = "group";
@@ -921,7 +897,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           await deps.sessions.addParticipant(session.id, actor.id);
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
-        const heldReason = `${flaggedScreenedInput.reason}; flagged sources: ${flaggedScreenedInput.sources.join(", ") || "message"}`;
+        const heldReason = `${flagged.reason}; flagged sources: ${flagged.sources.join(", ") || "message"}`;
         try {
           return await withManagedRosterVersion(async (): Promise<TurnResult> => {
             await reconcileSessionParticipants(session.id);
@@ -929,26 +905,39 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             if (noApprover)
               return unavailableApprovalRefusal(audit, session.id, "security-screen", heldReason, botRequester);
             const held = replayableRequest(input);
-            const heldId = inputApprovalId(session.id, { ...held, origin: { ...held.origin, id: undefined } });
+            const mergedPeople = [...new Set([...heldPeople, ...heldNames])].sort();
+            const heldId = inputApprovalId(session.id, {
+              ...held,
+              origin: { ...held.origin, id: undefined },
+              ...(mergedPeople.length ? { people: mergedPeople } : {}),
+            });
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
               summary: "Let through a message held by the security screen",
               reason: heldReason,
-              ...(people.length ? { people } : {}),
+              ...(mergedPeople.length ? { people: mergedPeople } : {}),
               blocksInput: true,
               kind: "input",
-              classifiedAttachments: flaggedScreenedInput.classifiedAttachments,
+              classifiedAttachments: flagged.classifiedAttachments ?? releasedAttachments,
               approvalKey: `security-screen:${input.surface ?? "unknown"}`,
-              ...(flaggedScreenedInput.onceOnly ? { grantModes: { session: false, always: false } } : {}),
+              ...(flagged.onceOnly ? { grantModes: { session: false, always: false } } : {}),
             });
+            if (
+              approvalReplaysOwnRequest &&
+              approvalRecord?.kind === "input" &&
+              input.approval &&
+              input.approval.requestId !== heldId
+            )
+              await pending.take(input.approval.requestId);
             return { status: "pending_approval", sessionId: session.id, pendingApprovals: [approval] };
           });
         } catch (err) {
           if (err instanceof ProjectRosterChanged) return rosterChanged(session.id);
           throw err;
         }
-      }
+      };
+      if (inboundScreen.flaggedScreenedInput) return await holdScreenedInput(inboundScreen.flaggedScreenedInput, []);
       const notebookOnly =
         input.memoryNotebookOnly === true ||
         delegatedSession?.spawnMeta?.memoryNotebookOnly === true ||
@@ -987,6 +976,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor })
           : undefined;
       const mcpToolsReady = listConnectorTools();
+      mcpToolsReady?.catch(() => {});
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
@@ -1043,6 +1033,71 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution.personaScopeId = persona.scope;
       }
       const scopeKeychainGrants = () => credentialGrants(persona?.scope);
+      const grants = strictReadOnly || external ? [] : await scopeKeychainGrants();
+      const preScreenedAskNotice =
+        storedSession && securityPolicy.screening !== "off" && keychainView
+          ? await resolveAskNotice(
+              deps,
+              keychainView,
+              grants,
+              screeningState.lastUserAt ?? storedSession.createdAt,
+              nameOf,
+            )
+          : undefined;
+      const keychainNames = keychainOwners(keychainView, grants, preScreenedAskNotice?.owners ?? []);
+      const currentCredentialLabels = keychainCredentialLabels(grants);
+      const allCredentialLabels = mergeCredentialLabels(
+        currentCredentialLabels,
+        preScreenedAskNotice?.credentials ?? [],
+        screeningState.credentials,
+      );
+      const otherCredentialLabels = allCredentialLabels.filter((c) => !samePerson(c.ownerId, actor.id));
+      const unscreenedCredentials = unscreenedCredentialLabels(otherCredentialLabels, screeningState.screened);
+      const shownPeople = peopleToScreen(
+        actor.id,
+        rosterMembers,
+        previousNames,
+        keychainNames,
+        screeningState.speakers,
+        screeningState.screened,
+      );
+      const people = [
+        ...new Set([...shownPeople.map((p) => p.name), ...unscreenedCredentials.map((c) => c.label)]),
+      ].sort();
+      const replaysLabelHold = replaysInbound && people.every((name) => heldPeople.has(name));
+      const labelScreen = await screenConversationLabels({
+        deps,
+        input,
+        actor,
+        conversation,
+        people,
+        resolution,
+        screen: securityPolicy.screening !== "off" && !replaysLabelHold && input.approval?.approved !== false,
+        replaysHeldInput: replaysLabelHold,
+        enforceScreen,
+        classifyAs,
+        recordScreenRequest,
+        audit,
+        approvalGrantsFor,
+      });
+      if (labelScreen.flaggedScreenedInput) return await holdScreenedInput(labelScreen.flaggedScreenedInput, people);
+      const inputUnscreened = inboundScreen.inputUnscreened || labelScreen.inputUnscreened;
+      const screenedClean =
+        labelScreen.screenedClean && !inboundScreen.hasUnscreenableAttachment && !inboundScreen.inputUnscreened;
+      const isObservedClean = () => labelScreen.isObservedClean() && inboundScreen.allowsLabelCache();
+      const retainedSpeakers = [
+        ...screeningState.speakers,
+        ...shownPeople,
+        ...(rosterMembers ?? []).map((m) => ({ id: m.principalId, name: m.displayName })),
+        ...keychainNames.flatMap((o) => (o.name?.trim() ? [{ id: o.id, name: o.name.trim() }] : [])),
+      ];
+      const screenedLabelsFor = (clean: boolean) =>
+        nextScreenedLabels(
+          screeningState.screened,
+          { speakers: retainedSpeakers, credentials: allCredentialLabels },
+          clean ? { speakers: shownPeople, credentials: unscreenedCredentials } : { speakers: [], credentials: [] },
+        );
+      const screenedLabels = screenedLabelsFor(screenedClean);
 
       const context = await resolveTurnContext({
         tenant,
@@ -1706,7 +1761,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ephemeral,
           ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
-        await addConversationBlocks({
+        const { manifestEntries } = await addConversationBlocks({
           deps,
           actor,
           conversation,
@@ -1719,7 +1774,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           rosterMembers,
           keychain: keychainView,
           keychainNames,
-          screenedAccountLabels: new Map(otherCredentialLabels.map((c) => [c.id, c.label])),
+          ...(enforceScreen
+            ? {
+                screenedCredentials: new Map(
+                  currentCredentialLabels
+                    .filter((c) => !samePerson(c.ownerId, actor.id))
+                    .map((c) => [c.id, { service: c.service, label: c.label }]),
+                ),
+              }
+            : {}),
         });
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({
@@ -2293,7 +2356,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ],
           input.text,
         );
-        const lastUserAt = visibleHistory.findLast((e) => isUserItem(e) && !isOverheard(e))?.createdAt;
+        const lastUserAt = lastUserTimestamp(visibleHistory);
         const principalDelivered = await recentPrincipalDeliveryNote(deps.deliveries, session.threadRef, lastUserAt);
         const speakerLine = (speaker: Speaker, said: string) =>
           senderLine({ conversationKind: conversation.kind, ownerId: actor.id }, speaker, nameOf, said);
@@ -2351,24 +2414,26 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             frame: modeFrame,
             body: freshBody,
           };
-          const { snapshot: promptSnapshot, changes: promptDelta } = appEdit
-            ? { snapshot: freshPrompt, changes: "" }
+          const {
+            snapshot: promptSnapshot,
+            changes: promptDelta,
+            added: promptDeltaAdded,
+          } = appEdit
+            ? { snapshot: freshPrompt, changes: "", added: [] }
             : await systemPromptSnapshot(deps.promptSnapshots, session.id, freshPrompt, {
                 keepFrame: isResumedRootSession,
                 evicted: historyEvicted(windowed, full),
               });
-          return { promptSnapshot, promptDelta };
+          return { promptSnapshot, promptDelta, promptDeltaAdded };
         };
         let currentPromptState = await resolvePromptState(history, visibleHistory);
         const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
-        const initialAskEvents = deps.keychain
-          ? await askResolutionEvents(
-              keychainView?.asks ?? [],
-              lastUserAt ?? session.createdAt,
-              (ownerId) => nameOf(ownerId) ?? ownerId,
-              deps.keychain.getCredential,
-            )
-          : "";
+        const askNotice =
+          preScreenedAskNotice ??
+          (enforceScreen
+            ? { text: "", owners: [], credentials: [] }
+            : await resolveAskNotice(deps, keychainView, grants, lastUserAt ?? session.createdAt, nameOf));
+        const initialAskEvents = askNotice.text;
         const buildTurnEnvironmentContents = (
           promptSnapshot: PromptSnapshot,
           promptDelta: string,
@@ -2617,7 +2682,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ) {
             currentPromptState = await resolvePromptState(segmentHistory, segmentFullHistory);
           }
-          const { promptSnapshot, promptDelta } = currentPromptState;
+          const { promptSnapshot, promptDelta, promptDeltaAdded } = currentPromptState;
           const clientSurface = clientSurfaceEvent(input.clientSurface, segmentHistory, session.id, {
             desktopClientId: input.desktopClientId,
             desktopName: input.desktopName,
@@ -2657,7 +2722,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             promptDelta,
             clientSurfaceNote: clientSurface.text,
           });
+          const environmentLabels = environment
+            ? environmentLabelsForTurn({
+                promptDeltaAdded,
+                rosterMembers,
+                manifestEntries,
+                askNotice,
+                membershipSpeakers: snapshot.speakers,
+              })
+            : undefined;
           let recordedRecall = false;
+          let recordedCleanLabels = screenedClean;
           const emit: AgentTurnInput["emit"] = async (entry) => {
             stall.progress();
             const stamped = (entry: NewItem): NewItem => {
@@ -2665,6 +2740,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
+              if (isAgentReply(entry) && !recordedCleanLabels && isObservedClean()) {
+                const observedLabels = screenedLabelsFor(true);
+                if (observedLabels) {
+                  body.screenedLabels = observedLabels;
+                  recordedCleanLabels = true;
+                }
+              }
               if (rewrites && replacesReply(entry))
                 Object.assign(body, supersedeMarker(rewrites, [...earlierAttempts, ...emittedEntries]));
               return { ...entry, body };
@@ -2683,7 +2765,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (!recordedRecall && !steered && !overheard) {
                 recordedRecall = true;
                 if (snapshot.record) body.rosterSnapshot = snapshot.record;
-                if (screenedLabels) body.screenedLabels = screenedLabels;
+                const cleanNow = screenedClean || isObservedClean();
+                const labelsToStore = cleanNow ? screenedLabelsFor(true) : screenedLabels;
+                if (cleanNow) recordedCleanLabels = true;
+                if (labelsToStore) body.screenedLabels = labelsToStore;
+                if (environmentLabels) body.environmentLabels = environmentLabels;
                 if (guidance) body.guidanceSnapshot = guidance.record;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
@@ -2744,6 +2830,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 promptSnapshot:
                   promptSnapshot.body === freshBody ? promptSnapshot : { ...promptSnapshot, lastBody: freshBody },
                 promptDelta: "",
+                promptDeltaAdded: [],
               };
             }
             const userMessage = isUserItem(appended);

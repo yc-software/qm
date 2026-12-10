@@ -5786,4 +5786,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-s
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-purge-orphaned-session-runs', 'd75a6f20ee81b0e2c102e986eb7e59d6a54bc1ac3978d352a16df36e4234d156');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-memory-pages', 'f71369c17cdf614a2412086d132ac7377d1e3d2816b5134ae5e205166d673d80');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-memory-pages', 'f71369c17cdf614a2412086d132ac7377d1e3d2816b5134ae5e205166d673d80');

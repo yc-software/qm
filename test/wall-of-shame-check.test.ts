@@ -104,8 +104,14 @@ test("over-testing is counted from the diff, whatever the report says", () => {
     ...reviewed.map((lens) => row(lens)),
     row("Over-testing", "Accept", "Covers an untested path."),
   ]);
-  assert.deepEqual(wallOfShameProblems(spec, security, head, diff("9\t0\ttest/a.test.ts"), true), []);
-  assert.deepEqual(problems(security, diff("9\t0\ttest/a.test.ts")), [overTested(9, 0)]);
+  const mixed = diff("1\t0\tsrc/a.ts", "9\t0\ttest/a.test.ts");
+  assert.deepEqual(wallOfShameProblems(spec, security, head, mixed, true), []);
+  assert.deepEqual(problems(security, mixed), [overTested(9, 1)]);
+  assert.deepEqual(problems(security, diff("9\t0\ttest/a.test.ts")), []);
+  assert.deepEqual(problems(security, diff(...moved)), [overTested(2, 0)]);
+  assert.deepEqual(problems(security, diff("0\t3\tsrc/a.ts", "3\t0\ttest/a.test.ts")), [overTested(3, 0)]);
+  const rejected = body(head, [...reviewed.map((lens) => row(lens)), row("Over-testing", "Request changes")]);
+  assert.deepEqual(problems(rejected, diff("28\t21\ttest/e2e/live.test.ts")), [overTested(7, 0)]);
   const mismarked = spec.replace("### Regex", "### Regex (checked by CI)");
   assert.deepEqual(problems(accepted, "", mismarked), [
     "Regex: marked checked by CI, but this check does not compute it.",
