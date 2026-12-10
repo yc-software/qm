@@ -7,7 +7,7 @@ import {
   proposePageChanges,
   type PageModel,
 } from "../../memory/page-proposal.ts";
-import { isId, pagedNotebook, parsePageChanges, type PageChange } from "../../memory/pages.ts";
+import { isId, memoryPagesOn, pagedNotebook, parsePageChanges, type PageChange } from "../../memory/pages.ts";
 import { atLeast } from "../../personas/persona-schema.ts";
 import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
 import { reportFailure, swallow } from "../../util/errors.ts";
@@ -15,10 +15,6 @@ import { sendJson } from "../http.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 import { audit, isObj } from "./shared.ts";
-
-export async function memoryPagesOn(deps: ApiCtx["deps"], principalId: string): Promise<boolean> {
-  return (await deps.featureFlags.enabled("hybrid_memory", personalScope(principalId))) === true;
-}
 
 interface PageAccess {
   principalId: string;
@@ -39,7 +35,7 @@ async function pageAccess(ctx: ApiCtx, write: boolean): Promise<PageAccess | nul
   };
   const principalId = typeof input.principalId === "string" ? input.principalId : "";
   if (!principalId) return refuse(400, "bad_request", "principalId required");
-  if (!(await memoryPagesOn(ctx.deps, principalId)))
+  if (!(await memoryPagesOn(ctx.deps.featureFlags, principalId)))
     return refuse(403, "feature_disabled", "memory pages are turned off for this person");
   let scope = personalScope(principalId);
   let subject = "the person";

@@ -3,14 +3,17 @@
 A notebook's facts can be filed onto **pages**: a titled group of facts with a kind
 (`profile`, `topic`, `area` or `person`) and a one-sentence summary. Pages are how people
 read and steer memory in the web UI (`/memory` for a person, a bot's **Memory** for its
-`persona:<id>` notebook). They do not change what a turn recalls: facts stay the unit of
-capture, recall, search and disclosure, and a fact that is on no page is simply unfiled.
+`persona:<id>` notebook). Facts stay the unit of capture, search and disclosure, and a fact
+that is on no page is simply unfiled. With `hybrid_memory` on, turns also recall pages (see
+[Recall](#recall)); fact recall then leaves out the facts the Memory pages block shows whole.
 
-Pages are behind the `hybrid_memory` feature flag, checked for the person viewing. With it
-off, `/memory` is the flat fact list, a bot has no **Memory**, and the page routes answer
-403 `feature_disabled`. Turning it off keeps saved pages and the facts filed on them. The
-flag is temporary, for rollout: by 2027-01-15 it is deleted, the Memory view shows pages for
-everyone, and the pages view replaces the flat list in `plugins/web-ui/src/memory.ts`.
+Pages are behind the `hybrid_memory` feature flag, checked for the person viewing and, for
+turns, the person acting. With it off, `/memory` is the flat fact list, a bot has no
+**Memory**, the page routes answer 403 `feature_disabled`, and from the next message turns
+carry no page index and attach no pages. Turning it off keeps saved pages and the facts filed
+on them. The flag is temporary, for rollout: by 2027-01-15 it is deleted, everyone has memory
+pages in the Memory view and in turns, and the pages view replaces the flat list in
+`plugins/web-ui/src/memory.ts`.
 
 ## Storage
 
@@ -118,3 +121,41 @@ implements them, and the provider router sends them to the provider that manages
 (the first route with `manage` enabled, see [memory providers](./memory-providers.md)). A
 provider that keeps its own pages can serve the same web UI by implementing both. Where the
 managing provider has none, the view lists every fact as unfiled and a change is refused.
+
+## Recall
+
+`hybrid_memory` is checked for the person acting on the turn, as `auto_pilot` is. When it is
+on (`src/memory/page-recall.ts`):
+
+- Pages are read from the notebooks fact recall reads for the conversation, through the same
+  disclosure as facts. A veiled page (one with a fact the whole audience may not read) is used
+  as the Memory view shows it to such a reader: its title and the facts the whole audience may
+  read, without its summary. A page with no fact the whole audience may read is left out.
+- The system prompt ends with a **Memory pages** block: one line about using memory pages,
+  then the text of `profile` pages (each clipped to 3,000 characters, with a line saying the
+  memory tool reads the rest; on production turns the share of a reply's facts that a
+  standing page covered rose up to about 3,000 characters and fell at 6,000, so text past that
+  costs tokens without helping), then every other page as one
+  line of title, ID and summary (title and ID alone while the summary is empty), ordered by notebook then page ID. The block holds at most 200
+  page lines and 25 KB; pages that do not fit are counted in one closing line. Profile pages come from every notebook the turn reads: the conversation's own notebook (the person's in a DM, the conversation's in a shared conversation, or instead a bot's own when the bot is pinned to the conversation and everyone in it is internal, or when the bot itself is acting), plus the org and team notebooks. The page routes write only personal and bot notebooks, so today only those can hold profile pages. The 25 KB budget bounds them all together.
+- For a person's message of more than one word (a turn whose origin is `human` or `direct`,
+  which includes impersonated web turns and app-turn API calls that state no origin, and that is not a session-to-session message, other than an approval or an app edit; cron,
+  webhook and other automated turns, subagent and delegated session turns, and live ambient
+  Slack messages get the index but no selector), a selector model (`PI_PAGE_SELECTOR_MODEL`,
+  default `claude-sonnet-5-5`) starts beside the turn and picks up to five listed pages not
+  yet attached, or read with the `memory` tool, in the conversation. If the provider refuses
+  it, the deployment's fallback model is tried once, the same way compaction falls back, but
+  only when its input price is no higher than the selector model's. If no credential serves
+  the selector model, or the fallback is not tried or also fails, the turn gets no pages.
+- At the first model call after the selector finishes, its pages are read again under the
+  same disclosure and appended once, each clipped like profile pages, as a hidden `Wake` item whose `memoryPages`
+  lists their IDs, so later turns skip them. A turn that makes no later call gets none.
+- A fact is shown once per turn. Fact recall leaves out a fact that a profile page in the
+  Memory pages block shows whole (a fact cut by the 3,000-character clip still counts as not
+  shown), matched by notebook and fact ID, without recalling another fact in its place. An
+  appended page leaves out the facts this turn's fact recall shows, before it is clipped, and a
+  picked page left with no fact is not appended. The
+  `memory` tool's reads and searches are never trimmed.
+- The turn's reply records `memoryPageRecall`: pages listed, always on and left out, outcome,
+  skip or failure reason, selector model, latency, and the pages selected and attached.
+- The `memory` tool reads one page in full with `read` and `page`.

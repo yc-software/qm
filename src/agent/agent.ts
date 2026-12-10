@@ -108,6 +108,8 @@ export interface AgentTurnInput {
   ephemeral?: boolean;
   botActor?: boolean;
   memoryNotebookOnly?: boolean;
+  memoryPages?: boolean;
+  pendingMemory?: () => Promise<{ text: string; body: Record<string, unknown> } | undefined>;
   surfaceTools?: boolean;
   delegateWork?: boolean;
   surfaceName?: string;
@@ -240,6 +242,11 @@ export interface ModelUtilities {
     signal?: AbortSignal,
     purpose?: ModelRequestPurpose,
   ): Promise<string | undefined>;
+  pickPages?(
+    systemPrompt: string,
+    prompt: string,
+    signal?: AbortSignal,
+  ): Promise<{ modelId: string; reply?: string } | undefined>;
   screenSecurity?(input: ScreenSecurityInput): Promise<SecurityScreenVerdict | undefined>;
   pickAckEmoji?(text: string, candidates: readonly string[]): Promise<string | undefined>;
   generateTitle?(transcript: string): Promise<string | undefined>;

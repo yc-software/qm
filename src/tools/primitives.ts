@@ -280,6 +280,7 @@ export interface ToolContext extends SurfaceToolDeps {
     scope?: ScopeId,
   ): Promise<{ hits: string[]; replayHits?: string[]; problems: MemoryProviderProblem[] } | null>;
   memoryRead(scope?: ScopeId): Promise<string | null>;
+  memoryPage?(id: string): Promise<string | null>;
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
@@ -548,7 +549,8 @@ export interface ToolContextDeps {
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
   restoreCommand?: (command: string) => void;
   grantedHandles: GrantedHandle[];
-  context?: Pick<TurnContext, "memory" | "readFile" | "searchMemory" | "readMemory" | "shownRoomSources">;
+  context?: Pick<TurnContext, "memory" | "readFile" | "searchMemory" | "readMemory" | "shownRoomSources"> &
+    Partial<Pick<TurnContext, "readPage">>;
   sandboxResources?: SandboxResources;
   invalidateProvision?: () => void;
   deploy: DeployService;
@@ -1279,6 +1281,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (body === null || !body.trim()) return body;
       return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
     },
+
+    memoryPage: async (id: string) => (await deps.context?.readPage?.(id)) ?? null,
 
     async memoryAdd(facts: string[]) {
       const write = deps.memoryAccess?.write;

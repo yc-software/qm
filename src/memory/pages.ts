@@ -1,4 +1,5 @@
-import type { ScopeId } from "../types.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import { personalScope, type ScopeId } from "../types.ts";
 import { isObj } from "../util/objects.ts";
 import { flatText } from "../util/text.ts";
 import {
@@ -328,6 +329,9 @@ export interface PagedNotebook {
   pages: NotebookPage[];
   unfiled: NotebookFact[];
 }
+
+export const memoryPagesOn = (flags: Pick<FeatureFlagStore, "enabled">, principalId: string): Promise<boolean> =>
+  flags.enabled("hybrid_memory", personalScope(principalId));
 
 export async function pagedNotebook(memory: MemoryService, scopeId: ScopeId): Promise<PagedNotebook> {
   const [pages, facts] = await Promise.all([memory.pages?.(scopeId) ?? [], memory.facts?.(scopeId) ?? []]);

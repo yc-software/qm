@@ -19,6 +19,7 @@ export function recallTools(kit: ToolKit) {
       "Reads may span authorized notebooks; writes change only this conversation's notebook. " +
       "search: facts matching every word of `query` across readable notebooks — only a bounded selection is loaded into context, so search before asking. " +
       "read: this notebook with fact #ids (pass `scope` from a search result for another notebook). " +
+      (opts?.memoryPages ? "With `page`, read one memory page by its ID. " : "") +
       "add: short, self-contained facts (preferences, identifiers, ongoing projects, how they work); never secrets, one-off trivia, or anything already recorded elsewhere. " +
       "Save pointers, not data: growing lists and working state belong in a file written with the files tool, with one memory line naming it. Files are this conversation's own; a pointer read from another notebook is a hint of where state lives, not a path you can open. " +
       "edit: replace notebook facts' text by id; a brain copy that search shows as (also <ref>) keeps the old wording until you delete that ref. delete: forget by `ids`. Fix changed facts instead of adding contradictions; delete stale ones.",
@@ -39,6 +40,9 @@ export function recallTools(kit: ToolKit) {
           description: "search/read: notebook scope ID from a search result; omit for all readable / your own.",
         }),
       ),
+      ...(opts?.memoryPages
+        ? { page: Type.Optional(Type.String({ description: "read: a memory page ID from the Memory pages list." })) }
+        : {}),
       facts: Type.Optional(
         Type.Array(
           Type.Object({
@@ -58,6 +62,7 @@ export function recallTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       const action = params.action;
+      const page = "page" in params && typeof params.page === "string" ? params.page.trim() : undefined;
       await recordCall(callId, {
         tool: "memory",
         action,
@@ -66,6 +71,7 @@ export function recallTools(kit: ToolKit) {
         ...(params.limit !== undefined ? { limit: params.limit } : {}),
         ...(params.facts !== undefined ? { facts: params.facts } : {}),
         ...(params.ids !== undefined ? { ids: params.ids } : {}),
+        ...(page !== undefined ? { page } : {}),
       });
       const fail = (error: string) =>
         recordResult(callId, { tool: "memory", action, error }, text(`[error] ${error}`), true);
@@ -118,6 +124,15 @@ export function recallTools(kit: ToolKit) {
             );
           }
           case "read": {
+            if (page) {
+              const shown = (await tc.memoryPage?.(page)) ?? null;
+              return recordResult(
+                callId,
+                { tool: "memory", action, page, found: shown !== null },
+                text(shown ?? `[no memory page ${page} is readable in this conversation]`),
+                shown === null,
+              );
+            }
             const body = await tc.memoryRead(params.scope);
             if (body === null) return unavailable();
             return recordResult(

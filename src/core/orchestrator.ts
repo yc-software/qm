@@ -30,6 +30,8 @@ import {
 import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
+import { loadTurnPages, startPageRecall, unshownOnPages } from "../memory/page-recall.ts";
+import { memoryPagesOn } from "../memory/pages.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
 import {
   requiresDelegation,
@@ -1134,6 +1136,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         surfaceCache: deps.surfaceCache,
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
+      const turnPages = loadTurnPages({
+        on: useMemory && deps.featureFlags ? memoryPagesOn(deps.featureFlags, actor.id) : Promise.resolve(false),
+        memory: context.memory,
+        scopes: baseRecallScopes,
+        labels: context.memoryLabels,
+      }).catch(swallowAs("orchestrator: memory pages", undefined));
       resolution.grantedHandles = context.listFiles();
       const surfaceTool = surfaceName;
       const surfaceHints = effectiveSurface?.promptHints;
@@ -1462,6 +1470,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? undefined
           : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
       void earlyRecall?.catch(() => undefined);
+      const pageRecall =
+        memberText && !input.approval && !appEdit
+          ? startPageRecall({
+              message: memberText,
+              pages: turnPages,
+              history: contextWindow.then((window) => window.items),
+              ...(deps.agent.pickPages ? { select: deps.agent.pickPages.bind(deps.agent) } : {}),
+              memory: context.memory,
+              labels: context.memoryLabels,
+              read: context.pagesRead,
+              signal: AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
+            })
+          : undefined;
 
       audit({
         action: "turn",
@@ -1787,6 +1808,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               }
             : {}),
         });
+        const pages = await turnPages;
+        if (pages) turnContextBlocks["Memory pages"] = pages.block;
         const turnCompactionSettings = await compactionSettings();
         const finished = await finishSystemPrompt({
           deps,
@@ -2260,7 +2283,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const rawEntries = (await turnWindow()).items;
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
-        const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
+        const { recalled: factsRecalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
+        const recalled = unshownOnPages(factsRecalled, await turnPages);
+        pageRecall?.recalled(recalled);
         const partial = isRetry ? (recordedTurn ?? findTrailingPartialTurn(visibleHistory, input.runId)) : null;
         const reconciled = partial ? reconcile(visibleHistory, partial, input.resumeCause) : null;
         if (reconciled?.settleItems.length) {
@@ -2743,6 +2768,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
+              const pageRecallRecord = isAgentReply(entry) ? pageRecall?.record() : undefined;
+              if (pageRecallRecord) body.memoryPageRecall = pageRecallRecord;
               if (isAgentReply(entry) && !recordedCleanLabels && isObservedClean()) {
                 const observedLabels = screenedLabelsFor(true);
                 if (observedLabels) {
@@ -2973,6 +3000,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(ephemeral ? { ephemeral: true } : {}),
             ...(input.botActor ? { botActor: true } : {}),
             ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
+            ...(pages ? { memoryPages: true } : {}),
+            ...(pageRecall ? { pendingMemory: pageRecall.take } : {}),
             surfaceName,
             ...(toolSurface ? { surfacePrompt: surfaceToolPrompt(toolSurface, input) } : {}),
             delegateWork,

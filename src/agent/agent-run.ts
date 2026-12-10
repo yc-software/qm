@@ -59,6 +59,7 @@ import {
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
 import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
+import { PAGE_SELECTOR_MODEL_ID } from "../memory/page-recall.ts";
 import {
   type Agent,
   type CompactInput,
@@ -129,7 +130,7 @@ import {
   FALLBACK_CODES,
   fallbackFailed,
   refusalFallbackNote,
-  routeFailed,
+  withRefusalFallback,
 } from "./turn-fallback.ts";
 import {
   EMPTY_ENDING_MIN_BUDGET_MS,
@@ -147,6 +148,7 @@ export interface AgentOptions {
   routes?: ModelRoutes;
   titleModelId?: string;
   judgeModelId?: string;
+  pageSelectorModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
@@ -165,6 +167,7 @@ export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
     ...(config.judgeModelId ? { judgeModelId: config.judgeModelId } : {}),
+    ...(config.pageSelectorModelId ? { pageSelectorModelId: config.pageSelectorModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -398,6 +401,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(turn.ephemeral ? { ephemeral: true } : {}),
       ...(turn.botActor ? { botActor: true } : {}),
       ...(turn.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
+      ...(turn.memoryPages ? { memoryPages: true } : {}),
       ...(opts?.execTimeoutMs !== undefined ? { execTimeoutMs: opts.execTimeoutMs } : {}),
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
@@ -609,6 +613,26 @@ export function createAgent(opts?: AgentOptions): Agent {
         const steps = createStepRecorder(turn, persist);
         activeSteps = steps;
         entry.ref.emit = steps.emit;
+        const shapeContext = entry.agentSession.agent.transformContext;
+        entry.agentSession.agent.transformContext = async (messages, signal) => {
+          const recalled = await turn.pendingMemory?.().catch(swallowAs("pi: memory pages", undefined));
+          if (recalled) {
+            const message = {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: recalled.text }],
+              timestamp: Date.now(),
+            };
+            messages.push(message);
+            entry.agentSession.agent.state.messages = [...entry.agentSession.agent.state.messages, message];
+            steps.flush();
+            persist(() =>
+              turn.emit({ kind: "Wake", wakeCause: "system", body: { text: recalled.text, ...recalled.body } }),
+            );
+            await thinkTail;
+            if (persistError) throw persistError;
+          }
+          return shapeContext ? shapeContext(messages, signal) : messages;
+        };
         const onMessageEnd = async (message: unknown): Promise<void> => {
           const role = (message as { role?: string }).role;
           if (role === "assistant") steps.assistant(message as AssistantMessage);
@@ -1176,24 +1200,12 @@ export function createAgent(opts?: AgentOptions): Agent {
       const primary = servable(await sessionRoute(input));
       if (!primary)
         throw new Error(`no configured credential can serve ${input.runtime?.modelId ?? baseModelId()} for a summary`);
-      try {
-        return await summarize(primary);
-      } catch (error) {
-        if (!(error instanceof ProviderTurnError)) throw error;
-        const failure = routeFailed(error, primary);
-        const fallback = FALLBACK_CODES.has(error.code)
-          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
-          : undefined;
-        if (!fallback) throw failure;
-        console.error(
-          `[pi] compaction failed on ${primary.modelId}; retrying on fallback ${fallback.modelId}: ${error.message}`,
-        );
-        try {
-          return await summarize(fallback);
-        } catch (fallbackError) {
-          throw fallbackFailed(failure, fallback, fallbackError);
-        }
-      }
+      return withRefusalFallback(
+        "compaction",
+        primary,
+        () => fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys),
+        summarize,
+      );
     },
 
     contextTokenBudget(model?: string, cap?: number): number | undefined {
@@ -1230,6 +1242,31 @@ export function createAgent(opts?: AgentOptions): Agent {
         purpose,
         signal,
         thinkingLevel: "low",
+      });
+    },
+
+    async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
+      const primary = await utilityRoute(opts?.pageSelectorModelId ?? PAGE_SELECTOR_MODEL_ID);
+      if (!primary) return undefined;
+      const cheaper = async () => {
+        const fallback = await fallbackRoute(
+          new Set([primary.modelId, primary.model.id]),
+          currentModelRequestContext().personalKeys,
+        );
+        if (!fallback || fallback.model.cost.input <= primary.model.cost.input) return fallback;
+        console.error(
+          `[pi] page selector fallback ${fallback.modelId} not tried: its input price is above ${primary.modelId}'s`,
+        );
+        return undefined;
+      };
+      return withRefusalFallback("page selector", primary, cheaper, async (route) => {
+        const reply = await oneShot("pi-memory_pages", route.model, route.keys, systemPrompt, prompt, {
+          modelGateway: route.gateway,
+          purpose: "memory_pages",
+          thinkingLevel: "low",
+          ...(signal ? { signal } : {}),
+        });
+        return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
       });
     },
 
