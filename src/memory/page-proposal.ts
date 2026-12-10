@@ -21,6 +21,7 @@ export const ORGANIZE_REQUEST = [
   "File every unfiled fact onto the page where it belongs.",
   "Use an existing page when one fits; create a page when several facts share a subject that no page covers.",
   "Leave a fact unfiled only when it fits nowhere. Do not add, edit or remove facts.",
+  "Choose the pages yourself: this request comes from a button, and nobody can answer a question.",
 ].join(" ");
 
 export async function organizePass(
