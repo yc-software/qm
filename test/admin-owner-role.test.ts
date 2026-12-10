@@ -13,6 +13,7 @@ import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts"
 import { memberBrainId, putMemberBrain } from "../src/memory/registry.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { scopeId, personalScope } from "../src/types.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
@@ -68,6 +69,44 @@ const req = (base: string, method: string, path: string, actor: string, body?: u
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 
+test("an owner can roll out a feature to a team's current members", async () => {
+  const s = await start();
+  const org = `/v1/admin/scopes/${encodeURIComponent(ORG)}`;
+  const flag = (featureName: string, target: string) =>
+    req(s.base, "PUT", `${org}/feature-flags`, OWNER_ACTOR, { featureName, scopeId: target, on: true });
+  const updateTeam = (change: object) => req(s.base, "PUT", `${org}/teams`, OWNER_ACTOR, { id: "pilot", ...change });
+  const eligible = (person: string) =>
+    withTenant(tenant.id, () => s.built.featureFlags.enabled("loop_triage", personalScope(person)));
+  try {
+    assert.equal((await flag("team_scopes", personalScope("rollout-member"))).status, 400);
+    assert.equal((await flag("team_scopes", ORG)).status, 200);
+    assert.equal((await flag("loop_triage", "team:pilot")).status, 400);
+    assert.equal((await updateTeam({ name: "Pilot team", addMembers: ["rollout-member"] })).status, 200);
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=team-picker", OWNER_ACTOR);
+    assert.deepEqual(((await picker.json()) as { teams: unknown }).teams, [
+      { scopeId: "team:pilot", label: "Pilot team" },
+    ]);
+    assert.equal((await flag("loop_triage", "team:pilot")).status, 200);
+    assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
+    assert.equal((await flag("ui_canvas", "team:pilot")).status, 400);
+    assert.equal((await flag("external_app_sharing", "team:pilot")).status, 200);
+    await withTenant(tenant.id, async () => {
+      assert.equal(await s.built.featureFlags.enabled("external_app_sharing", "team:pilot"), true);
+      assert.equal(await s.built.featureFlags.enabled("external_app_sharing", personalScope("rollout-member")), false);
+    });
+    assert.equal(await eligible("rollout-member"), true);
+    assert.equal(await eligible("nonmember"), false);
+    assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);
+    assert.equal(await eligible("rollout-member"), false);
+    assert.equal(await eligible("nonmember"), true);
+    assert.equal((await updateTeam({ remove: true })).status, 200);
+    assert.equal((await updateTeam({ addMembers: ["nonmember"] })).status, 200);
+    assert.equal(await eligible("nonmember"), false);
+  } finally {
+    await s.close();
+  }
+});
+
 test("owner whoami, org management, private-read denial, and privilege-escalation refusal", async () => {
   const s = await start();
   try {
@@ -81,10 +120,28 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
     });
 
     await bill(s.sessions, "dm:bob:secret", "dm", scopeId("personal", "bob"), { costUsd: 1 });
+    await s.built.admin.users.record({ id: "rollout-user", source: "invite", at: Date.now() });
+    await s.built.admin.users.record({ id: "departed", source: "invite", at: Date.now() });
+    await s.built.admin.users.markOffboarded("departed", "owner-pat");
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=picker", OWNER_ACTOR);
+    assert.equal(picker.status, 200);
+    const { users } = (await picker.json()) as { users: { principalId: string; scopeId: string }[] };
+    assert.ok(!users.some((user) => user.principalId === "departed"));
+    const target = users.find((user) => user.principalId === "rollout-user");
+    assert.equal(target?.scopeId, personalScope("rollout-user"));
 
     for (const [method, path, body] of [
       ["GET", `/v1/admin/scopes/${encodeURIComponent(ORG)}`, undefined],
       ["PUT", `/v1/admin/scopes/${encodeURIComponent(ORG)}/soul`, { content: "Be concise." }],
+      [
+        "PUT",
+        `/v1/admin/scopes/${encodeURIComponent(ORG)}/feature-flags`,
+        {
+          featureName: "ui_canvas",
+          scopeId: target?.scopeId,
+          on: true,
+        },
+      ],
       ["POST", `/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, { facts: ["Org fact"] }],
       ["GET", `/v1/admin/memory?scope=${encodeURIComponent(ORG)}`, undefined],
       ["GET", "/v1/admin/users", undefined],
@@ -97,6 +154,9 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       const r = await req(s.base, method, path, OWNER_ACTOR, body);
       assert.equal(r.status, 200, `owner allowed ${method} ${path}: ${await r.text()}`);
     }
+
+    assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), true);
+    assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("owner-pat")), false);
 
     const deniedPaths: Array<[string, string, unknown?]> = [
       ["GET", "/v1/admin/sessions?scope=personal:bob"],
