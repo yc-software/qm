@@ -310,8 +310,12 @@ export function createDirectFileUploads(options: {
         await store.transition(id, ["completing"], "complete");
         throw new FileUploadError("published file was deleted", 410);
       }
-      if (artifact.blobKey !== blobKey || artifact.ownerScopeId !== row.scopeId || artifact.createdBy !== row.actorId)
+      if (artifact.blobKey !== blobKey || artifact.ownerScopeId !== row.scopeId || artifact.createdBy !== row.actorId) {
+        const latest = await store.get(id);
+        if (latest?.state === "complete" && artifact.ownerScopeId === row.scopeId && artifact.createdBy === row.actorId)
+          return artifact;
         throw new FileUploadError("file identity conflict", 409);
+      }
       await store.transition(id, ["completing"], "complete");
       return artifact;
     },

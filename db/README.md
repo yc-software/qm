@@ -50,6 +50,12 @@ Migration 0040 clears pre-upgrade replayable `items.body.environment` deltas tha
 
 Because the migration ledger records 0040 once, drain and stop previous-release writers before applying it so old instances do not write new untracked deltas or unbackfilled compactions after it finishes. If you roll back to a previous release and old writers create additional old-format rows, apply the idempotent SQL in `db/migrations/0040-clear-untracked-environment-deltas.sql` manually inside a transaction before returning to the new release.
 
+## Tenant-scoped upload keys (0044)
+
+Migration 0044 updates `file_artifacts_complete_upload` to match tenant-scoped `files/uploads/<tenant-hex32>/<id>` keys and marks pre-existing unfinished `file_uploads` sessions (`pending`, `completing`, `aborting`) as `failed` once so active quota is released and clients restart on the new key layout. Already-published `file_artifacts` at flat `files/uploads/<id>` keys stay readable and deletable without moving objects, and `sweep()` aborts stranded >24h legacy multipart uploads.
+
+Drain previous-release writers before applying 0044 if you need zero disruption for in-flight uploads; if you roll back to a previous release, recreate the flat `file_artifacts_complete_upload` trigger predicate before returning to old binaries.
+
 ## Adding a change
 
 1. Add `db/migrations/NNNN-what-it-does.sql`, numbered after the last file.
