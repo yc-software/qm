@@ -14,7 +14,6 @@ const TAIL = 6;
 const transcripts = new Map<string, ReturnType<typeof entry>[]>();
 const approvals = new Map<string, Array<{ requestId: string; command: string; reason: string }>>();
 const requests: string[] = [];
-const replaced: number[] = [];
 const failing = new Set<string>();
 const env = await browserEnv({
   fetch: async (input) => {
@@ -38,7 +37,7 @@ const env = await browserEnv({
       const all = transcripts.get(decodeURIComponent(id)) ?? [];
       const since = Number(url.searchParams.get("sinceSeq") ?? 0);
       const items = all.filter((e) => e.seq >= since).slice(-TAIL);
-      return Response.json({ items, earlierItems: all.length - items.length, replacedSeqs: since ? replaced : [] });
+      return Response.json({ items, earlierItems: all.length - items.length });
     }
     return Response.json({ contexts: [], items: [], crons: [] });
   },
@@ -62,7 +61,6 @@ beforeEach(async () => {
   shell.appState.currentView = "chats";
   shell.appState.mainEl = document.querySelector("main");
   requests.length = 0;
-  replaced.length = 0;
   transcripts.clear();
   approvals.clear();
   failing.clear();
@@ -238,8 +236,7 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
   );
   await sessions.openSession(session("a"));
   await settle();
-  transcripts.get("a")!.push(entry(8, "late reply"));
-  replaced.push(7);
+  transcripts.get("a")!.push({ ...entry(8, "late reply"), replacesSeq: 7 });
   requests.length = 0;
   const conv = conversations.allConversations().find((c: any) => c.state.host?.isConnected);
   conv.onDelivery(conv.state.threadRef);

@@ -9,6 +9,7 @@ import type {
   SessionScreeningState,
   SessionStore,
   SessionWriter,
+  TranscriptItem,
 } from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
 import {
@@ -87,6 +88,19 @@ function transcriptItemPredicate(alias: string): string {
   )`;
 }
 
+const TRANSCRIPT_FIELDS = `${ITEM_FIELDS}, receipt.seq AS replaces_seq, receipt.speaker AS receipt_speaker`;
+const TRANSCRIPT_FROM = `${ITEM_FROM} LEFT JOIN LATERAL (
+  SELECT receipt.seq, receipt.body->>'speakerId' AS speaker FROM items receipt
+  WHERE ${receiptItem("receipt")} AND ${receivedCopy("i", "receipt")} LIMIT 1
+) receipt ON true`;
+
+function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {
+  const item = rowToItem(r);
+  if (r.replaces_seq == null) return item;
+  const speakerId = item.body.speakerId ?? r.receipt_speaker;
+  return { ...item, replacesSeq: Number(r.replaces_seq), body: speakerId ? { ...item.body, speakerId } : item.body };
+}
+
 export function createSessionItems(deps: {
   db: PgPool;
   now: () => number;
@@ -97,7 +111,6 @@ export function createSessionItems(deps: {
   | "appendEdit"
   | "appendCopies"
   | "countItemsBefore"
-  | "replacedReceiptSeqs"
   | "latestToolSteps"
   | "latestItemSeq"
   | "goals"
@@ -120,7 +133,8 @@ export function createSessionItems(deps: {
 
   const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    const [fields, from] = opts?.transcript ? [TRANSCRIPT_FIELDS, TRANSCRIPT_FROM] : [ITEM_FIELDS, ITEM_FROM];
+    let sql = `SELECT ${fields} FROM ${from} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -151,7 +165,7 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    return (await q(sql, params)).map(rowToItem).reverse();
+    return (await q(sql, params)).map(rowToTranscriptItem).reverse();
   };
 
   const withSessionLock = async <T>(writer: SessionWriter, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
@@ -282,17 +296,6 @@ export function createSessionItems(deps: {
       }
       const rows = await q(sql, params);
       return Number(rows[0]?.n ?? 0);
-    },
-
-    async replacedReceiptSeqs(sessionId, sinceSeq) {
-      const rows = await q(
-        `SELECT receipt.seq FROM items received
-           JOIN items receipt ON ${receiptItem("receipt")} AND ${receivedCopy("received", "receipt")}
-          WHERE received.tenant_id = ${TENANT} AND received.session_id = $1 AND received.seq >= $2 AND receipt.seq < $2
-          ORDER BY receipt.seq`,
-        [sessionId, sinceSeq],
-      );
-      return rows.map((row) => Number(row.seq));
     },
 
     async latestToolSteps(turnIds) {

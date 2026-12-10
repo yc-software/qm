@@ -277,7 +277,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 export const ENTRY_STRING_BUDGET = 2_000;
 export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
@@ -507,7 +507,6 @@ export interface SessionStore {
   turnRoomSources(tenant: Tenant, sessionId: string, turnId: string): Promise<ScopeId[]>;
   appendDelivery(writer: SessionWriter, item: NewItem): Promise<boolean>;
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
-  replacedReceiptSeqs(sessionId: string, sinceSeq: number): Promise<number[]>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;

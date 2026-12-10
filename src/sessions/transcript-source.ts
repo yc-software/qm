@@ -1,10 +1,9 @@
-import type { Item } from "./items.ts";
-import type { GetItemsOptions, SessionStore } from "./session-store.ts";
+import type { GetItemsOptions, SessionStore, TranscriptItem } from "./session-store.ts";
 
 type TranscriptStore = Pick<SessionStore, "getItems" | "visibleItems" | "countItemsBefore">;
 
 interface TranscriptRead {
-  items: Item[];
+  items: TranscriptItem[];
   earlier: number;
 }
 
