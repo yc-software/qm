@@ -1005,6 +1005,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 if (
                   sender &&
                   sender.scopeId === binding.scopeId &&
+                  (audience || unsolicited || workedWithOutsiders(sender)) &&
                   (!deps.authorize || (await deps.authorize(sender, caller)))
                 ) {
                   if (audience?.inOwnPrivate) {
@@ -1016,7 +1017,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   } else {
                     const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
                     if (
-                      (unsolicited || (!audience && workedWithOutsiders(sender))) &&
+                      (unsolicited || !audience) &&
                       inSameTree &&
                       (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
                     )
