@@ -20,8 +20,7 @@ import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
 import {
-  PersonaChannelPinned,
-  PersonaOwnerRequired,
+  PersonaAccessInvalid,
   type PersonaAccessEntry,
   type Persona,
   type PersonaAccess,
@@ -391,8 +390,7 @@ export function createPersonaService(deps: {
           principalId,
         );
       } catch (e) {
-        if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)
-          return { status: "invalid", message: e.message };
+        if (e instanceof PersonaAccessInvalid) return { status: "invalid", message: e.message };
         throw e;
       }
       return { status: "ok", value: { ...persona, role: "owner" } };
@@ -480,8 +478,7 @@ export function createPersonaService(deps: {
         try {
           await store.replaceAccess(id, checked.entries, principalId);
         } catch (e) {
-          if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)
-            return { status: "invalid", message: e.message };
+          if (e instanceof PersonaAccessInvalid) return { status: "invalid", message: e.message };
           throw e;
         }
         return { status: "ok", value: await store.access(id) };

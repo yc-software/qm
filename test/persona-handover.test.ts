@@ -154,6 +154,19 @@ test("offboarding skips a leaving default admin, and a persona with an owner who
 
 test("a persona access change that would leave no active owner is refused", async () => {
   const { built, personas, ada } = await setup();
+  const owner = ok(await personas.create(CY, { name: "Owner" }));
+  const transfer = (id: string) =>
+    personas.setAccess(ANN, ada.id, [{ scopeId: scopeId("persona", id), role: "owner" }]);
+  assert.equal((await transfer(ada.id)).status, "invalid");
+  assert.equal((await transfer("missing")).status, "invalid");
+  ok(await transfer(owner.id));
+  assert.deepEqual(await built.app.personaHandover!.adoptOrphans(), []);
+  ok(await personas.remove(CY, owner.id));
+  assert.deepEqual(
+    (await built.app.personaHandover!.adoptOrphans()).map((h) => h.persona.id),
+    [ada.id],
+  );
+  ok(await personas.setAccess(ADMIN, ada.id, [{ scopeId: personal(ANN), role: "owner" }]));
   await built.identity.deactivate(DAN);
   const access = (owner: string) => [
     { scopeId: personal(owner), role: "owner" as const },

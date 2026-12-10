@@ -41,7 +41,10 @@ export function createPersonaHandover(deps: {
       owners.set(personaId, [...(owners.get(personaId) ?? []), owner]);
     const orphaned: string[] = [];
     for (const [personaId, grants] of owners) {
-      const active = grants.filter((grant) => activeHolder(grant, deps.isActive)).map(parseScopeId);
+      const active = grants
+        .filter((grant) => activeHolder(grant, deps.isActive))
+        .map(parseScopeId)
+        .filter(({ kind, ref }) => kind !== "persona" || owners.has(ref!));
       const lastOwnersLeave = leaving
         ? active.length > 0 &&
           (await Promise.all(active.map(({ kind, ref }) => kind === "personal" && leaving(ref!)))).every(Boolean)

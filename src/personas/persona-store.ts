@@ -55,7 +55,9 @@ export interface PersonaAccessEntry {
   pinned?: boolean;
 }
 
-export class PersonaChannelPinned extends Error {
+export class PersonaAccessInvalid extends Error {}
+
+export class PersonaChannelPinned extends PersonaAccessInvalid {
   constructor(channel: ScopeId, cause?: unknown) {
     super(`${channel} already has another persona pinned; unpin it there first`, { cause });
   }
@@ -151,19 +153,29 @@ function toVersion(r: Rows[number]): PersonaVersion {
   };
 }
 
-export class PersonaOwnerRequired extends Error {
+export class PersonaOwnerRequired extends PersonaAccessInvalid {
   constructor() {
     super("a persona needs at least one owner");
   }
 }
 
 async function upsertAccessRows(
-  db: { query(sql: string, params?: unknown[]): Promise<unknown> },
+  db: { query(sql: string, params?: unknown[]): Promise<{ rowCount: number | null }> },
   personaId: string,
   access: ReadonlyArray<PersonaAccessEntry>,
   user: string,
 ): Promise<void> {
   if (!access.length) return;
+  const bots = access.flatMap(({ scopeId }) =>
+    scopeId.startsWith("persona:") ? [scopeId.slice("persona:".length)] : [],
+  );
+  if (bots.length) {
+    const found = await db.query("SELECT id FROM personas WHERE id = ANY($1) AND id <> $2 FOR KEY SHARE", [
+      bots,
+      personaId,
+    ]);
+    if (found.rowCount !== bots.length) throw new PersonaAccessInvalid("share with an existing bot other than itself");
+  }
   await db.query(
     `INSERT INTO persona_access (persona_id, grantee_scope_id, role, pinned, granted_by)
      SELECT $1, s, r, p, $5
