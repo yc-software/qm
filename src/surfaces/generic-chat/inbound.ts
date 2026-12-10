@@ -56,6 +56,7 @@ export function createGenericChatInbound(deps: {
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
+    confirmedExternal?: boolean,
   ) => Promise<void | boolean>;
   now?: () => number;
 }) {
@@ -179,7 +180,7 @@ export function createGenericChatInbound(deps: {
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
     if (chat.kind === "group" && (guests > 0 || unlistedGuest || actorConflict || humans.length === 0))
-      await deps.registerGroup(eventContainer(event), undefined, observedAt);
+      await deps.registerGroup(eventContainer(event), undefined, observedAt, guests > 0 || unlistedGuest);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
       console.log(
         `[generic-chat] ignoring chat ${chat.id}: ${guests} member(s) not vouched for as internal, author listed: ${Boolean(listed)}`,

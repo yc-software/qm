@@ -527,11 +527,18 @@ export function createMessagingMethods(
       );
       return applied;
     },
-    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
-      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
+    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds, groupExternalIds) {
+      return deps.directory.replaceGroups(
+        groupMembers,
+        syncedAt,
+        groupIds,
+        groupRosterIds,
+        groupObservedIds,
+        groupExternalIds,
+      );
     },
-    registerGroupRoster(groupId, principalIds, observedAt) {
-      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);
+    registerGroupRoster(groupId, principalIds, observedAt, confirmedExternal) {
+      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt, confirmedExternal);
     },
     async setDirectoryWorkspace(meta) {
       await deps.directory.setWorkspace(meta);

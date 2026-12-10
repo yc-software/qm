@@ -66,7 +66,13 @@ interface DirectoryPush {
     avatarUrl?: string;
     isBot?: boolean;
   }>;
-  channels?: Array<{ channelId: string; name: string; isPrivate?: boolean; isExternal?: boolean }>;
+  channels?: Array<{
+    channelId: string;
+    name: string;
+    isPrivate?: boolean;
+    isExternal?: boolean;
+    hasConfirmedExternal?: boolean;
+  }>;
   channelMembers?: Array<{ channelId: string; principalId: string }>;
   channelRosterIds?: string[];
   channelRevocations?: Array<{ channelId: string; principalId: string }>;
@@ -74,6 +80,7 @@ interface DirectoryPush {
   groupIds?: string[];
   groupRosterIds?: string[];
   groupObservedIds?: string[];
+  groupExternalIds?: string[];
   workspaceUrl?: string;
   appIconUrl?: string;
   membersSyncedAt?: number;
@@ -114,6 +121,7 @@ export interface SlackCoreClient {
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
+    confirmedExternal?: boolean,
   ): Promise<boolean>;
   ackDelivery(
     id: string,
@@ -361,13 +369,14 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
             body.groupIds,
             body.groupRosterIds,
             body.groupObservedIds,
+            body.groupExternalIds,
           )) && applied;
       }
       return applied;
     },
 
-    registerGroupRoster(groupId, principalIds, observedAt) {
-      return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
+    registerGroupRoster(groupId, principalIds, observedAt, confirmedExternal) {
+      return deps.app.registerGroupRoster(groupId, principalIds, observedAt, confirmedExternal);
     },
 
     serveDeliveries(tenant, lane) {

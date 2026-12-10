@@ -42,6 +42,7 @@ interface ChannelRow {
   name: string;
   isPrivate?: boolean;
   isExternal?: boolean;
+  hasConfirmedExternal?: boolean;
 }
 interface ChannelMembershipRow {
   channelId: string;
@@ -288,8 +289,6 @@ export function createDirectory(deps: {
     return rosters;
   }
 
-  const confirmedExternalChannels = new Set<string>();
-
   async function allClassifiedRosters(
     client: any,
     refs: ReadonlyArray<{ id: string; info?: ChannelMeta }>,
@@ -344,10 +343,12 @@ export function createDirectory(deps: {
     channelMembers: ChannelMembershipRow[];
     channelRosterIds: string[];
     channelRevocations: ChannelMembershipRow[];
+    channelExternalIds: Set<string>;
   }> {
     const refs = [...publicChannels, ...privateChannels];
     const channelMembers: ChannelMembershipRow[] = [];
     const channelRosterIds: string[] = [];
+    const channelExternalIds = new Set<string>();
     const channelRevocations = [...invalidations].flatMap(([channelId, principalIds]) =>
       [...principalIds].map((principalId) => ({ channelId, principalId })),
     );
@@ -359,8 +360,7 @@ export function createDirectory(deps: {
     });
     for (const channel of refs) {
       const roster = rosters.get(channel.id);
-      if (roster?.confirmedExternal) confirmedExternalChannels.add(channel.id);
-      else if (roster?.complete) confirmedExternalChannels.delete(channel.id);
+      if (roster?.confirmedExternal) channelExternalIds.add(channel.id);
       const internalIds = roster && directoryChannelMembers(roster.actors, roster.complete, channel.info);
       if (!internalIds) continue;
       const revoked = invalidations.get(channel.id);
@@ -369,7 +369,7 @@ export function createDirectory(deps: {
         if (!revoked?.has(principalId)) channelMembers.push({ channelId: channel.id, principalId });
       }
     }
-    return { channelMembers, channelRosterIds, channelRevocations };
+    return { channelMembers, channelRosterIds, channelRevocations, channelExternalIds };
   }
 
   async function listBotGroupDms(client: any) {
@@ -389,17 +389,28 @@ export function createDirectory(deps: {
   async function computeGroupMembership(
     client: any,
     groups: Array<{ id: string; info: ChannelMeta }>,
-  ): Promise<{ groupMembers: GroupMembershipRow[]; groupRosterIds: string[] }> {
+  ): Promise<{ groupMembers: GroupMembershipRow[]; groupRosterIds: string[]; groupExternalIds: string[] }> {
     const groupMembers: GroupMembershipRow[] = [];
-    const rosters = await allInternalRosters(client, groups, {
+    const groupRosterIds: string[] = [];
+    const groupExternalIds: string[] = [];
+    const rosters = await allClassifiedRosters(client, groups, {
       plural: "group DMs",
       authz: "group-DM-send",
       item: "group DM",
     });
-    for (const [id, internalIds] of rosters) {
-      for (const pid of internalIds) groupMembers.push({ groupId: id, principalId: pid });
+    for (const group of groups) {
+      const roster = rosters.get(group.id);
+      if (!roster) continue;
+      if (roster.confirmedExternal) {
+        groupExternalIds.push(group.id);
+        continue;
+      }
+      const internalIds = allInternalChannelMembers(roster.actors, roster.complete, group.info);
+      if (!internalIds) continue;
+      groupRosterIds.push(group.id);
+      for (const pid of internalIds) groupMembers.push({ groupId: group.id, principalId: pid });
     }
-    return { groupMembers, groupRosterIds: [...rosters.keys()] };
+    return { groupMembers, groupRosterIds, groupExternalIds };
   }
 
   let lastFullRosterFetchAt: number | undefined;
@@ -420,6 +431,7 @@ export function createDirectory(deps: {
     groupIds?: string[];
     groupRosterIds?: string[];
     groupObservedIds?: string[];
+    groupExternalIds?: string[];
     fetchedAt: number;
     groupsFetchedAt?: number;
     fullRosterFetchedAt?: number;
@@ -452,7 +464,8 @@ export function createDirectory(deps: {
       channelId: channel.id,
       name: channel.name,
       ...(channel.info.is_private ? { isPrivate: true } : {}),
-      ...(isExternallyShared(channel.info) || confirmedExternalChannels.has(channel.id) ? { isExternal: true } : {}),
+      ...(isExternallyShared(channel.info) ? { isExternal: true } : {}),
+      ...(computed?.channelExternalIds.has(channel.id) ? { hasConfirmedExternal: true } : {}),
     }));
     let groups:
       | {
@@ -460,6 +473,7 @@ export function createDirectory(deps: {
           groupIds: string[];
           groupRosterIds: string[];
           groupObservedIds?: string[];
+          groupExternalIds: string[];
           groupsFetchedAt: number;
         }
       | undefined;
@@ -568,6 +582,7 @@ export function createDirectory(deps: {
                     groupIds: fetched.groupIds,
                     groupRosterIds: fetched.groupRosterIds,
                     groupObservedIds: fetched.groupObservedIds,
+                    ...(fetched.groupExternalIds?.length ? { groupExternalIds: fetched.groupExternalIds } : {}),
                     groupsSyncedAt: fetched.groupsFetchedAt,
                   }
                 : {}),
@@ -801,6 +816,7 @@ export function createDirectory(deps: {
             channel,
             membership.publishMembers?.map((member) => member.externalId),
             groupObservedAt,
+            membership.confirmedExternal,
           ))
         )
           throw new Error("Slack group membership was not persisted before admission");
@@ -809,15 +825,14 @@ export function createDirectory(deps: {
       if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
         return { audience: [actor, externalMarker()] };
       const memberIds = membership.directoryMemberIds;
-      if (membership.confirmedExternal) confirmedExternalChannels.add(channel);
-      else if (memberIds) confirmedExternalChannels.delete(channel);
       const applied = await core.pushDirectory({
         channels: [
           {
             channelId: channel,
             name: info.name,
             isPrivate: info.is_private,
-            isExternal: isExternallyShared(info) || membership.confirmedExternal === true,
+            isExternal: isExternallyShared(info),
+            ...(membership.confirmedExternal ? { hasConfirmedExternal: true } : {}),
           },
         ],
         channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),

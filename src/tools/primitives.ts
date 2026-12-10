@@ -107,6 +107,7 @@ import { inTurnSignOff, signOffForget } from "./sign-off.ts";
 import type { Cron, Webhook } from "../triggers/types.ts";
 import type { WebhookPatch } from "../webhooks/webhook-store.ts";
 import { stripExternalRoomClaims, type CapabilityClaims } from "../auth/capability-token.ts";
+import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
@@ -722,6 +723,19 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const livePersonAuthority = async (): Promise<boolean> =>
     deps.personAuthority === true && !(await confirmedExternal());
   const liveActAsActor = async (): Promise<boolean> => deps.actAsActor === true && !(await confirmedExternal());
+  const liveMemoryAccess = async () => {
+    const base = deps.memoryAccess ?? { read: [] };
+    if (!(await confirmedExternal())) return { access: base, externalNow: false };
+    const { orgWrite: _orgWrite, write, ...rest } = base;
+    return {
+      access: {
+        ...rest,
+        read: rest.read.filter((scope) => scope === writableScopeId),
+        ...(write === writableScopeId ? { write } : {}),
+      },
+      externalNow: true,
+    };
+  };
 
   async function liveControlClaims(): Promise<CapabilityClaims | undefined> {
     if (!deps.controlClaims) return undefined;
@@ -1263,50 +1277,54 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
     },
 
-    async memorySearch(q: string, limit?: number, scope?: ScopeId) {
-      const context = deps.context;
-      const search = context
-        ? (report: OutcomeReport) => context.searchMemory(q, limit, scope, report, deps.sessionId)
-        : memory &&
-          ((report: OutcomeReport) =>
-            searchNotebooks(memory, deps.memoryAccess?.read ?? [], q, limit, scope, {
-              actorId: deps.createdBy,
-              ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
-              ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
-              report,
-            }));
-      if (!search) return null;
-      const { value, problems } = await withProviders("search", search);
-      return value === null ? null : { ...(value ?? { hits: [] }), problems };
+    memorySearch(q: string, limit?: number, scope?: ScopeId) {
+      return withScopeAudienceCache(async () => {
+        const { access, externalNow } = await liveMemoryAccess();
+        if (externalNow && scope !== undefined && !access.read.includes(scope)) return null;
+        const context = externalNow ? undefined : deps.context;
+        const search = context
+          ? (report: OutcomeReport) => context.searchMemory(q, limit, scope, report, deps.sessionId)
+          : memory &&
+            ((report: OutcomeReport) =>
+              searchNotebooks(memory, access.read, q, limit, scope, {
+                actorId: deps.createdBy,
+                ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+                ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+                report,
+              }));
+        if (!search) return null;
+        const { value, problems } = await withProviders("search", search);
+        return value === null ? null : { ...(value ?? { hits: [] }), problems };
+      });
     },
 
-    async memoryRead(scope?: ScopeId): Promise<string | null> {
-      const target = scope ?? deps.memoryAccess?.write ?? deps.memoryScopeId;
-      if (!memory || !target) return null;
-      let access = deps.memoryAccess ?? { read: [] };
-      if (access.orgWrite !== undefined && target === access.orgWrite && (await confirmedExternal())) {
-        const { orgWrite: _orgWrite, ...withoutOrgWrite } = access;
-        access = withoutOrgWrite;
-      }
-      const allowed = canReadNotebook(access, target);
-      if (!deps.context && !allowed) return null;
-      const body = deps.context
-        ? ((await deps.context.readMemory(target)) ??
-          (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
-        : await readNotebook(memory, target);
-      if (body === null || !body.trim()) return body;
-      return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
+    memoryRead(scope?: ScopeId): Promise<string | null> {
+      return withScopeAudienceCache(async () => {
+        const { access, externalNow } = await liveMemoryAccess();
+        const target = scope ?? access.write ?? deps.memoryScopeId;
+        if (!memory || !target) return null;
+        const allowed = canReadNotebook(access, target);
+        if ((externalNow || !deps.context) && !allowed) return null;
+        const body =
+          deps.context && !externalNow
+            ? ((await deps.context.readMemory(target)) ??
+              (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
+            : await readNotebook(memory, target);
+        if (body === null || !body.trim()) return body;
+        return scope !== undefined ? `### ${target}\n${quotedData(body)}` : quotedData(body);
+      });
     },
 
     async memoryAdd(facts: string[]) {
-      const write = deps.memoryAccess?.write;
+      const { access } = await liveMemoryAccess();
+      const write = access.write;
       if (!memory || !write) return null;
       const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
       return writeFacts(
         memory,
         write,
         facts,
-        turnAuthority(deps.createdBy, deps.memoryAccess),
+        turnAuthority(deps.createdBy, access),
         {
           ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
           mode: "explicit",
@@ -1319,10 +1337,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async memoryEdit(edits: MemoryEdit[]): Promise<true | null> {
-      const write = deps.memoryAccess?.write;
+      const { access } = await liveMemoryAccess();
+      const write = access.write;
       if (!memory?.edit || !write) return null;
       const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
-      await memory.edit(write, edits, turnAuthority(deps.createdBy, deps.memoryAccess), {
+      await memory.edit(write, edits, turnAuthority(deps.createdBy, access), {
         ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
         conversationScopeId: writableScopeId,
         ...(sources ? { sources } : {}),
@@ -1331,14 +1350,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async memoryDelete(ids: string[], callId: string) {
-      const write = deps.memoryAccess?.write;
+      const { access } = await liveMemoryAccess();
+      const write = access.write;
       if (!memory?.delete || !write) return null;
       const approve = (refs: string[]) => signOffForget(refs, signOff);
       return forgetFacts(
         memory,
         write,
         ids,
-        turnAuthority(deps.createdBy, deps.memoryAccess, await livePersonAuthority()),
+        turnAuthority(deps.createdBy, access, await livePersonAuthority()),
         { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
         deps.sessionId && `${deps.sessionId}:${callId}`,
       );
@@ -1392,7 +1412,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       shared?: { scope: ScopeId; sourceId: string; endpoint: string },
     ): Promise<string> {
       const scopeId = shared?.scope ?? deps.memoryScopeId;
-      if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
+      const { access } = await liveMemoryAccess();
+      if (!memory?.lookup || !scopeId || !access.read.includes(scopeId))
         throw brainRefused("No brain is connected to this conversation.");
       return lookupText(
         await memory.lookup(

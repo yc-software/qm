@@ -978,9 +978,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
-      const listConnectorTools = () =>
+      const listConnectorTools = (externalNow = false) =>
         connectorTurn && deps.mcp
-          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
+          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, {
+              actAsActor: actAsActor && !externalNow,
+              botActor: input.botActor,
+              source: mcpSource,
+            })
           : undefined;
       const mcpToolsReady = listConnectorTools();
       mcpToolsReady?.catch(() => {});
@@ -1676,7 +1680,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         connectorEnv,
         egressTokenForTurn,
         egressTokenForPolicy,
-        openResourceAccess: !external && (personAuthorityTurn || openOwnerKeychain),
+        openResourceAccess:
+          !external && (personAuthorityTurn || openOwnerKeychain)
+            ? async () => !(await confirmedExternalAudience?.())
+            : false,
         visibleSkillsForTurn,
         reviewGate,
       });
@@ -1966,8 +1973,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
-        if (!external && conversation.kind !== "dm" && roomAudience) {
-          confirmedExternalAudience = async () => (await roomAudience()).confirmedExternal === true;
+        if (!external && conversation.kind !== "dm" && deps.control) {
+          const checkExternal = () =>
+            deps.control!.confirmedExternalAudience
+              ? deps.control!.confirmedExternalAudience(runtimeClaims)
+              : deps.control!.roomAudience(runtimeClaims).then((audience) => audience.confirmedExternal === true);
+          let inflight: Promise<boolean> | undefined;
+          confirmedExternalAudience = () =>
+            (inflight ??= checkExternal().finally(() => {
+              inflight = undefined;
+            }));
         }
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
@@ -2090,8 +2105,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
             await registerKeychainCredentials(credentialCatalog, add, brokerToken);
             await registerConnectorCredentials(credentialCatalog, add);
-            for (const credential of commandCredentials.filter((candidate) => candidate.handle.startsWith("broker_")))
-              add(credential, "");
+            if (!(await confirmedExternalAudience?.())) {
+              for (const credential of commandCredentials.filter((candidate) => candidate.handle.startsWith("broker_")))
+                add(credential, "");
+            }
             return [...refreshed.values()];
           },
           ...(deps.publicWebUrl ? { publicWebUrl: deps.publicWebUrl } : {}),
@@ -2133,8 +2150,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools
             ? {
-                mcpTools: async () =>
-                  context.mcpTools(personAuthority && !(await confirmedExternalAudience?.()), listConnectorTools()),
+                mcpTools: async () => {
+                  const externalNow = (await confirmedExternalAudience?.()) === true;
+                  return context.mcpTools(personAuthority && !externalNow, listConnectorTools(externalNow));
+                },
               }
             : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),

@@ -213,7 +213,8 @@ function servesTurn(
     if (!scoped || !server.attestActor || server.attestAudience !== "guests") return false;
   }
   if (server.attestActor) return attestsInAudience(server.attestAudience, principalId, audienceScopeId, turn);
-  return turn.botActor !== true || server.credentialScope !== "per-user";
+  if (server.credentialScope === "per-user") return turn.botActor !== true && turn.actAsActor !== false;
+  return true;
 }
 
 function refuseOutsideAudience(
@@ -224,7 +225,10 @@ function refuseOutsideAudience(
 ): void {
   if (servesTurn(server, principalId, audienceScopeId, turn)) return;
   if (server.attestActor) throw new OutsideAudience(`MCP server ${server.id}`);
-  throw new Error(`MCP server ${server.id} acts as the person, so a Slack bot's turn cannot use it`);
+  if (turn?.botActor === true) {
+    throw new Error(`MCP server ${server.id} acts as the person, so a Slack bot's turn cannot use it`);
+  }
+  throw new OutsideAudience(`MCP server ${server.id}`);
 }
 
 function headersFor(

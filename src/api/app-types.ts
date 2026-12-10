@@ -723,11 +723,13 @@ export interface App {
     groupIds?: string[],
     groupRosterIds?: string[],
     groupObservedIds?: string[],
+    groupExternalIds?: string[],
   ): Promise<boolean>;
   registerGroupRoster(
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
+    confirmedExternal?: boolean,
   ): Promise<boolean>;
   setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;

@@ -137,16 +137,26 @@ export function createDirectorySync(deps: {
       let list = [...byId.values()];
       const listedIds = new Set(list.map((channel) => channel.channelId));
 
+      const confirmedExternalIds = new Set(list.filter((c) => c.hasConfirmedExternal === true).map((c) => c.channelId));
       let rosterIds =
         channelMembers === undefined
           ? undefined
-          : new Set((channelRosterIds ?? [...listedIds]).filter((channelId) => listedIds.has(channelId)));
+          : new Set(
+              (channelRosterIds ?? [...listedIds]).filter(
+                (channelId) =>
+                  listedIds.has(channelId) &&
+                  (byId.get(channelId)?.isExternal === true || !confirmedExternalIds.has(channelId)),
+              ),
+            );
       let membershipRows =
         channelMembers === undefined
           ? undefined
           : dedupMemberships(channelMembers).filter((member) => rosterIds!.has(member.channelId));
       let revokedRows = dedupMemberships(revocations).filter((member) => listedIds.has(member.channelId));
-      const channelsPart = list.map((c) => `${c.channelId}|${c.name}|${c.isPrivate ? 1 : 0}|${c.isExternal ? 1 : 0}`);
+      const channelsPart = list.map(
+        (c) =>
+          `${c.channelId}|${c.name}|${c.isPrivate ? 1 : 0}|${c.isExternal ? 1 : 0}|${c.hasConfirmedExternal ? 1 : 0}`,
+      );
       const membersPart =
         membershipRows === undefined
           ? []
@@ -164,7 +174,7 @@ export function createDirectorySync(deps: {
         syncedAt,
         async (client, storedSyncedAt) => {
           const protectedRows = await client.query(
-            "SELECT channel_id FROM directory_channels WHERE org_id = $1 AND (observed_at > $2 OR (observed_at = $2 AND ($3 OR NOT roster_known) AND channel_id = ANY($5::text[]))) AND (NOT $3 OR channel_id = ANY($4::text[]))",
+            "SELECT channel_id FROM directory_channels WHERE org_id = $1 AND (observed_at > $2 OR (observed_at = $2 AND ($3 OR NOT roster_known OR has_confirmed_external) AND channel_id = ANY($5::text[]))) AND (NOT $3 OR channel_id = ANY($4::text[]))",
             [orgId, syncedAt ?? null, partial, [...listedIds], [...(rosterIds ?? [])]],
           );
           const protectedIds = new Set(protectedRows.rows.map((row) => row.channel_id as string));
@@ -200,19 +210,27 @@ export function createDirectorySync(deps: {
           if (list.length) {
             await client.query(
               `WITH updated AS (
-             INSERT INTO directory_channels (org_id, channel_id, name, name_lc, is_private, is_external, roster_known, observed_at)
-             SELECT $1, rows.*, CASE WHEN $8::boolean THEN $9::bigint END FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::boolean[], $7::boolean[]) AS rows
+             INSERT INTO directory_channels (org_id, channel_id, name, name_lc, is_private, is_external, has_confirmed_external, roster_known, observed_at)
+             SELECT $1, rows.*, CASE WHEN $9::boolean THEN $10::bigint END FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::boolean[], $7::boolean[], $8::boolean[]) AS rows
              ON CONFLICT (tenant_id, org_id, channel_id) DO UPDATE SET
                name = EXCLUDED.name,
                name_lc = EXCLUDED.name_lc,
                is_private = EXCLUDED.is_private,
                is_external = EXCLUDED.is_external,
-               roster_known = EXCLUDED.roster_known OR (NOT $8 AND directory_channels.roster_known AND (directory_channels.is_external, directory_channels.is_private) = (EXCLUDED.is_external, EXCLUDED.is_private)),
-               observed_at = COALESCE(EXCLUDED.observed_at, CASE WHEN (directory_channels.is_external, directory_channels.is_private) <> (EXCLUDED.is_external, EXCLUDED.is_private) THEN $9 END, directory_channels.observed_at)
+               has_confirmed_external = CASE
+                 WHEN EXCLUDED.has_confirmed_external THEN TRUE
+                 WHEN EXCLUDED.roster_known THEN FALSE
+                 ELSE directory_channels.has_confirmed_external
+               END,
+               roster_known = CASE
+                 WHEN EXCLUDED.has_confirmed_external AND NOT EXCLUDED.is_external THEN FALSE
+                 ELSE EXCLUDED.roster_known OR (NOT $9 AND directory_channels.roster_known AND (directory_channels.is_external, directory_channels.is_private) = (EXCLUDED.is_external, EXCLUDED.is_private))
+               END,
+               observed_at = COALESCE(EXCLUDED.observed_at, CASE WHEN (directory_channels.is_external, directory_channels.is_private) <> (EXCLUDED.is_external, EXCLUDED.is_private) OR EXCLUDED.has_confirmed_external THEN $10 END, directory_channels.observed_at)
              RETURNING channel_id, roster_known)
              DELETE FROM directory_channel_members m USING updated
              WHERE m.org_id = $1 AND m.channel_id = updated.channel_id
-               AND ($8 OR NOT updated.roster_known)`,
+               AND ($9 OR NOT updated.roster_known)`,
               [
                 orgId,
                 channelIds,
@@ -220,6 +238,7 @@ export function createDirectorySync(deps: {
                 list.map((c) => normDirectoryQuery(c.name)),
                 list.map((c) => !!c.isPrivate),
                 list.map((c) => !!c.isExternal),
+                list.map((c) => !!c.hasConfirmedExternal),
                 list.map((c) => rosterIds?.has(c.channelId) ?? false),
                 membershipRows !== undefined,
                 syncedAt ?? Date.now(),
@@ -258,7 +277,14 @@ export function createDirectorySync(deps: {
       );
     },
 
-    async replaceGroups(groupMembers, syncedAt = Date.now(), groupIds, groupRosterIds, groupObservedIds) {
+    async replaceGroups(
+      groupMembers,
+      syncedAt = Date.now(),
+      groupIds,
+      groupRosterIds,
+      groupObservedIds,
+      groupExternalIds,
+    ) {
       const allRows = dedupPairs(
         groupMembers,
         (m) => m.groupId,
@@ -267,12 +293,16 @@ export function createDirectorySync(deps: {
       const listedIds = [...new Set((groupIds ?? allRows.map((member) => member.groupId)).filter(Boolean))];
       const listed = new Set(listedIds);
       const observed = new Set((groupObservedIds ?? listedIds).filter((id) => listed.has(id)));
-      const rosterIds = [...new Set((groupRosterIds ?? listedIds).filter((id) => observed.has(id)))];
+      const externalIds = new Set((groupExternalIds ?? []).filter((id) => observed.has(id)));
+      const rosterIds = [
+        ...new Set((groupRosterIds ?? listedIds).filter((id) => observed.has(id) && !externalIds.has(id))),
+      ];
       const rostered = new Set(rosterIds);
       const rows = allRows.filter((member) => rostered.has(member.groupId));
       const hash = hashRoster([
         ...listedIds.map((id) => `g:${id}`),
         ...[...observed].map((id) => `o:${id}`),
+        ...[...externalIds].map((id) => `e:${id}`),
         ...rosterIds.map((id) => `r:${id}`),
         ...rows.map((member) => `m:${member.groupId}|${member.principalId}`),
       ]);
@@ -283,7 +313,7 @@ export function createDirectorySync(deps: {
         syncedAt,
         async (client) => {
           const newer = await client.query(
-            "SELECT group_id FROM directory_groups WHERE org_id = $1 AND surface = $2 AND (observed_at > $3 OR (observed_at = $3 AND NOT roster_known AND group_id = ANY($4::text[])))",
+            "SELECT group_id FROM directory_groups WHERE org_id = $1 AND surface = $2 AND (observed_at > $3 OR (observed_at = $3 AND (NOT roster_known OR has_confirmed_external) AND group_id = ANY($4::text[])))",
             [orgId, SLACK, syncedAt, rosterIds],
           );
           const protectedIds = new Set(newer.rows.map((r) => String(r.group_id)));
@@ -306,11 +336,24 @@ export function createDirectorySync(deps: {
           }
           if (writableIds.length) {
             await client.query(
-              `INSERT INTO directory_groups (org_id, group_id, roster_known, surface, observed_at)
-             SELECT $1, *, $4::text, $5::bigint FROM unnest($2::text[], $3::boolean[])
+              `INSERT INTO directory_groups (org_id, group_id, roster_known, has_confirmed_external, surface, observed_at)
+             SELECT $1, *, $5::text, $6::bigint FROM unnest($2::text[], $3::boolean[], $4::boolean[])
              ON CONFLICT (tenant_id, org_id, group_id) DO UPDATE SET
-               roster_known = EXCLUDED.roster_known, observed_at = EXCLUDED.observed_at`,
-              [orgId, writableIds, writableIds.map((id) => rostered.has(id)), SLACK, syncedAt],
+               roster_known = EXCLUDED.roster_known,
+               has_confirmed_external = CASE
+                 WHEN EXCLUDED.has_confirmed_external THEN TRUE
+                 WHEN EXCLUDED.roster_known THEN FALSE
+                 ELSE directory_groups.has_confirmed_external
+               END,
+               observed_at = EXCLUDED.observed_at`,
+              [
+                orgId,
+                writableIds,
+                writableIds.map((id) => rostered.has(id)),
+                writableIds.map((id) => externalIds.has(id)),
+                SLACK,
+                syncedAt,
+              ],
             );
           }
           await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = ANY($2::text[])", [
@@ -331,28 +374,38 @@ export function createDirectorySync(deps: {
       );
     },
 
-    async upsertGroup(groupId, principalIds, surface, observedAt) {
+    async upsertGroup(groupId, principalIds, surface, observedAt, confirmedExternal) {
       const ids = new Set(principalIds?.filter(Boolean));
-      const known = principalIds !== undefined;
-      if (!groupId || (observedAt === undefined && !ids.size)) return false;
+      const known = principalIds !== undefined && confirmedExternal !== true;
+      if (!groupId || (observedAt === undefined && !ids.size && !confirmedExternal)) return false;
       return withPgTransaction(await pool(), async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
         const roster = await client.query(
-          `SELECT g.roster_known, g.observed_at, m.principal_id FROM directory_groups g
+          `SELECT g.roster_known, g.has_confirmed_external, g.observed_at, m.principal_id FROM directory_groups g
            LEFT JOIN directory_group_members m USING (tenant_id, org_id, group_id)
            WHERE g.org_id = $1 AND g.group_id = $2`,
           [orgId, groupId],
         );
         const prior = roster.rows[0];
         const previous = roster.rows.flatMap((r) => (r.principal_id ? [String(r.principal_id)] : []));
+        const nextExternal = (clears: boolean): boolean => {
+          if (confirmedExternal === true) return true;
+          if (clears) return false;
+          return prior?.has_confirmed_external === true;
+        };
+        const desiredExternal = nextExternal(known);
         const sameRoster =
-          prior?.roster_known === known && ids.size === previous.length && previous.every((id) => ids.has(id));
+          prior?.roster_known === known &&
+          prior?.has_confirmed_external === desiredExternal &&
+          ids.size === previous.length &&
+          previous.every((id) => ids.has(id));
         const sameStampConflict = prior?.observed_at != null && Number(prior.observed_at) === observedAt && !sameRoster;
         if (
           prior?.observed_at != null &&
           (observedAt === undefined ||
             Number(prior.observed_at) > observedAt ||
-            (sameStampConflict && !prior.roster_known && known))
+            (sameStampConflict &&
+              ((!prior.roster_known && known) || (prior.has_confirmed_external === true && !desiredExternal))))
         )
           return sameRoster;
         if (!prior && surface === SLACK && observedAt !== undefined) {
@@ -372,10 +425,15 @@ export function createDirectorySync(deps: {
           return true;
         }
         const persistKnown = known && !sameStampConflict;
+        const persistExternal = nextExternal(persistKnown);
         await client.query(
-          `INSERT INTO directory_groups (org_id, group_id, roster_known, surface, observed_at) VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (tenant_id, org_id, group_id) DO UPDATE SET roster_known = EXCLUDED.roster_known, observed_at = EXCLUDED.observed_at`,
-          [orgId, groupId, persistKnown, surface, observedAt ?? null],
+          `INSERT INTO directory_groups (org_id, group_id, roster_known, has_confirmed_external, surface, observed_at)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (tenant_id, org_id, group_id) DO UPDATE SET
+             roster_known = EXCLUDED.roster_known,
+             has_confirmed_external = EXCLUDED.has_confirmed_external,
+             observed_at = EXCLUDED.observed_at`,
+          [orgId, groupId, persistKnown, persistExternal, surface, observedAt ?? null],
         );
         await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = $2", [orgId, groupId]);
         await client.query(

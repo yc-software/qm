@@ -2529,7 +2529,8 @@ CREATE TABLE public.directory_channels (
     is_external boolean DEFAULT false NOT NULL,
     roster_known boolean DEFAULT false NOT NULL,
     observed_at bigint,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    has_confirmed_external boolean DEFAULT false NOT NULL
 );
 
 CREATE TABLE public.directory_group_members (
@@ -2545,7 +2546,8 @@ CREATE TABLE public.directory_groups (
     roster_known boolean DEFAULT false NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     surface text NOT NULL,
-    observed_at bigint
+    observed_at bigint,
+    has_confirmed_external boolean DEFAULT false NOT NULL
 );
 
 CREATE TABLE public.directory_members (
@@ -5786,3 +5788,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', 'c5f6557e9a24f58ef9083c2b66b822060e4a377d1fc1d40cd1055911057e402b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-directory-confirmed-external', '2b4de99499e94fd5ca879ec57c7949bb2d488f65c5d968b5066dcd52f7f4c5b8');

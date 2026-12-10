@@ -2725,8 +2725,8 @@ export function buildApp(
           unansweredReply: genericChatNotices.unanswered,
           guestReply: genericChatNotices.guest,
           turns: genericChatTurns,
-          registerGroup: (groupId, principalIds, observedAt) =>
-            directory.upsertGroup(groupId, principalIds, GENERIC_CHAT, observedAt),
+          registerGroup: (groupId, principalIds, observedAt, confirmedExternal) =>
+            directory.upsertGroup(groupId, principalIds, GENERIC_CHAT, observedAt, confirmedExternal),
           onAction: createGenericChatApprovals({
             client: genericChatClient,
             app,

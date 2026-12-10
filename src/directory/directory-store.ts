@@ -20,6 +20,7 @@ export interface DirectoryChannel {
   name: string;
   isPrivate?: boolean;
   isExternal?: boolean;
+  hasConfirmedExternal?: boolean;
 }
 
 export interface ScopeMembershipFacts {
@@ -125,12 +126,14 @@ export interface DirectoryStore {
     groupIds?: string[],
     groupRosterIds?: string[],
     groupObservedIds?: string[],
+    groupExternalIds?: string[],
   ): Promise<boolean>;
   upsertGroup(
     groupId: string,
     principalIds: readonly string[] | undefined,
     surface: string,
     observedAt?: number,
+    confirmedExternal?: boolean,
   ): Promise<boolean>;
   resolveGroupByParticipants(participants: readonly string[], surface: string): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;

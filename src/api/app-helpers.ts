@@ -53,6 +53,7 @@ import {
   createCanWriteScope,
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
+  createScopeAudience,
   createManagesArtifactHome,
   createMembershipControlsScope,
   scopeMembershipSnapshot,
@@ -435,30 +436,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return room.otherSessions === "none" || !isSharedRoomSession(session);
   }
 
-  async function liveRoomState(
-    roomScope: ScopeId,
-  ): Promise<
-    { status: "internal"; members: Principal[] } | { status: "external" } | { status: "unverifiable"; listed: boolean }
-  > {
-    const { kind, ref } = parseScopeId(roomScope);
-    if (kind !== "channel" && kind !== "group") return { status: "unverifiable", listed: false };
-    const liveMembers = await currentCompleteMembers(roomScope);
-    if (liveMembers?.length) return { status: "internal", members: liveMembers };
-    if (kind === "group" && deps.managedGroups.recognizes(ref)) {
-      const memberIds = await deps.managedGroups.members(ref);
-      const hasExternal = memberIds?.some((id) => !deps.identity.isInternal(deps.identity.classify(id))) === true;
-      return hasExternal ? { status: "external" } : { status: "unverifiable", listed: true };
-    }
-    if (!deps.directory) return { status: "unverifiable", listed: false };
-    const status = await deps.directory.roomAudienceStatus(kind, ref);
-    if (status.status === "external") return { status: "external" };
-    if (status.status === "unlisted") return { status: "unverifiable", listed: false };
-    if (status.rosterIds?.some((id) => !deps.identity.isInternal(deps.identity.classify(id)))) {
-      return { status: "external" };
-    }
-    return { status: "unverifiable", listed: true };
-  }
-
   function hasAttestedInternalActor(
     claims: Pick<ScopeAuthorizationClaims, "actorId" | "botActor" | "members">,
   ): boolean {
@@ -509,12 +486,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
           (scope, index, all): scope is ScopeId => !!scope && isSharedScope(scope) && all.indexOf(scope) === index,
         );
         for (const scope of scopes) {
-          if ((await liveRoomState(scope)).status === "external") return deny(true);
+          if ((await scopeAudience(scope)).status === "external") return deny(true);
         }
         return deny(false);
       }
       if (signedMemberExternal) return deny(true);
-      const live = roomScope && isSharedScope(roomScope) ? await liveRoomState(roomScope) : undefined;
+      const live = roomScope && isSharedScope(roomScope) ? await scopeAudience(roomScope) : undefined;
       if (live?.status === "external") return deny(true);
       if (live?.status === "unverifiable" && live.listed) return deny(false);
       const liveMembers = live?.status === "internal" ? live.members : [];
@@ -962,6 +939,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
   const membershipControlsScope = createMembershipControlsScope(scopeMembershipDeps);
   const currentCompleteMembers = createCurrentScopeMembers(scopeMembershipDeps, true);
+  const scopeAudience = createScopeAudience(scopeMembershipDeps);
 
   async function authorizesCapabilityScope(rawClaims: ScopeAuthorizationClaims, rules = live): Promise<boolean> {
     const claims = await hydrateCapabilityMembers(rawClaims, deps.runs);

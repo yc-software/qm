@@ -101,10 +101,13 @@ function canonicalPath(req: IncomingMessage, pathname: string): boolean {
   return (req.url ?? "/").split("?", 1)[0] === pathname && !pathname.split("%").slice(1).some(needlessEscape);
 }
 
+type RequestRoomAudience = Awaited<ReturnType<App["roomAudience"]>>;
+
 interface GateResult {
   body: unknown;
   capability: CapabilityClaims | null;
   actor: PortalIdentity | null;
+  audience?: RequestRoomAudience;
 }
 
 interface Wiring {
@@ -130,7 +133,21 @@ const rawBodies = new WeakMap<IncomingMessage, string>();
 
 interface VerifiedCapability {
   capability: CapabilityClaims;
-  internalRoom?: boolean;
+  audience?: RequestRoomAudience;
+}
+
+function withRequestAudience(app: App, g: Pick<GateResult, "capability" | "audience">): App {
+  if (!g.audience || !g.capability) return app;
+  const cached = g.audience;
+  const cap = g.capability;
+  return new Proxy(app, {
+    get(target, prop, receiver) {
+      if (prop === "roomAudience") {
+        return (claims: CapabilityClaims) => (claims === cap ? Promise.resolve(cached) : target.roomAudience(claims));
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
 }
 
 function isRoomScopedCapability(claims: CapabilityClaims): boolean {
@@ -221,7 +238,7 @@ async function verifyCapability(
     stripEligible && audience?.confirmedExternal === true ? stripExternalRoomClaims(capability) : capability;
   return {
     capability: effective,
-    ...(audience ? { internalRoom: audience.internalRoom } : {}),
+    ...(audience ? { audience } : {}),
   };
 }
 
@@ -249,7 +266,7 @@ async function gate(
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
   const requiredAud = requiredAuth?.aud ?? null;
   let capability: CapabilityClaims | null = null;
-  let internalRoom: boolean | undefined;
+  let audience: RequestRoomAudience | undefined;
   const capToken = capabilityToken(req, false);
   if (isPublicRoute) {
     void isPublicRoute;
@@ -266,7 +283,7 @@ async function gate(
     );
     if (!verified) return null;
     capability = verified.capability;
-    internalRoom = verified.internalRoom;
+    audience = verified.audience;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
@@ -297,7 +314,7 @@ async function gate(
   ) {
     return null;
   }
-  if (!route) return { body: {}, capability, actor: null };
+  if (!route) return { body: {}, capability, actor: null, ...(audience ? { audience } : {}) };
   let body: unknown = {};
   if (raw) {
     try {
@@ -320,16 +337,15 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (
-    capability &&
-    route.internalAudience &&
-    !(internalRoom ?? (await wiring.app.roomAudience(capability)).internalRoom)
-  ) {
-    sendJson(res, 403, {
-      error: "internal_audience_required",
-      message: "this operation requires an all-internal conversation",
-    });
-    return null;
+  if (capability && route.internalAudience) {
+    audience ??= await wiring.app.roomAudience(capability);
+    if (!audience.internalRoom) {
+      sendJson(res, 403, {
+        error: "internal_audience_required",
+        message: "this operation requires an all-internal conversation",
+      });
+      return null;
+    }
   }
   if (
     capability &&
@@ -414,7 +430,7 @@ async function gate(
       }
     }
   }
-  return { body, capability, actor };
+  return { body, capability, actor, ...(audience ? { audience } : {}) };
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {
@@ -546,6 +562,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       if (found) {
         const ctx: ApiCtx = {
           ...base,
+          app: withRequestAudience(base.app, g),
           body: g.body,
           capability: g.capability,
           actor: g.actor,
@@ -622,8 +639,10 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       request.raw,
       requestTenants.get(request.raw)?.tenant ? wiring.deps.identity : undefined,
     );
+    const base = baseCtx(request.raw, reply.raw, wiring, url);
     const ctx: ApiCtx = {
-      ...baseCtx(request.raw, reply.raw, wiring, url),
+      ...base,
+      app: withRequestAudience(base.app, g),
       body: g.body,
       capability: g.capability,
       actor: g.actor,
@@ -776,6 +795,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
       if (typeof routeAuth === "object") {
         const verified = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
         if (!verified) return void req.resume();
+        base.app = withRequestAudience(base.app, verified);
         base.capability = verified.capability;
       }
       await run(raw.route, raw.params, base);

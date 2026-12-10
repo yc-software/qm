@@ -69,6 +69,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     groupIds?: unknown;
     groupRosterIds?: unknown;
     groupObservedIds?: unknown;
+    groupExternalIds?: unknown;
     workspaceUrl?: unknown;
     appIconUrl?: unknown;
     membersSyncedAt?: unknown;
@@ -127,10 +128,17 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
   }
   let channelCount: number | undefined;
   if (Array.isArray(b.channels)) {
-    const channels = b.channels.filter(
-      (c): c is { channelId: string; name: string; isPrivate?: boolean; isExternal?: boolean } =>
-        isObj(c) && typeof c.channelId === "string" && typeof c.name === "string",
-    );
+    const channels = b.channels
+      .filter(
+        (c): c is Record<string, unknown> => isObj(c) && typeof c.channelId === "string" && typeof c.name === "string",
+      )
+      .map((c) => ({
+        channelId: c.channelId as string,
+        name: c.name as string,
+        ...(typeof c.isPrivate === "boolean" ? { isPrivate: c.isPrivate } : {}),
+        ...(typeof c.isExternal === "boolean" ? { isExternal: c.isExternal } : {}),
+        ...(c.hasConfirmedExternal === true ? { hasConfirmedExternal: true } : {}),
+      }));
     const channelMembers = Array.isArray(b.channelMembers)
       ? b.channelMembers.filter(
           (m): m is { channelId: string; principalId: string } =>
@@ -172,7 +180,17 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     const observed = Array.isArray(b.groupObservedIds)
       ? b.groupObservedIds.filter((id): id is string => typeof id === "string")
       : undefined;
-    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds, observed);
+    const groupExternalIds = Array.isArray(b.groupExternalIds)
+      ? b.groupExternalIds.filter((id): id is string => typeof id === "string")
+      : undefined;
+    await app.upsertGroups(
+      groupMembers,
+      numOrUndef(b.groupsSyncedAt),
+      groupIds,
+      groupRosterIds,
+      observed,
+      groupExternalIds,
+    );
     groupMemberCount = groupMembers.length;
   }
   return sendJson(res, 200, {

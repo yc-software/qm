@@ -41,8 +41,11 @@ function channelRow(r: Record<string, unknown>): DirectoryChannel {
   };
 }
 
-const rosterCoversAudience = (channel: { roster_known?: unknown; is_external?: unknown }) =>
-  channel.roster_known === true && channel.is_external !== true;
+const rosterCoversAudience = (channel: {
+  roster_known?: unknown;
+  is_external?: unknown;
+  has_confirmed_external?: unknown;
+}) => channel.roster_known === true && channel.is_external !== true && channel.has_confirmed_external !== true;
 
 function channelMembershipOf(row: Record<string, unknown>): boolean | undefined {
   if (row.roster_known !== true) return row.is_private === true && row.observed_at != null ? false : undefined;
@@ -186,7 +189,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   async function readConversationRows(kind: "channel" | "group", id: string) {
     return q(
       kind === "group"
-        ? `SELECT grp.roster_known, FALSE AS is_external, roster.principal_id AS roster_principal_id,
+        ? `SELECT grp.roster_known, FALSE AS is_external, grp.has_confirmed_external,
+                  roster.principal_id AS roster_principal_id,
                   member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
            FROM directory_groups grp
            LEFT JOIN directory_group_members roster
@@ -195,7 +199,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
              ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
            WHERE grp.org_id = $1 AND grp.group_id = $2
            ORDER BY roster.principal_id`
-        : `SELECT channel.roster_known, channel.is_external, roster.principal_id AS roster_principal_id,
+        : `SELECT channel.roster_known, channel.is_external, channel.has_confirmed_external,
+                  roster.principal_id AS roster_principal_id,
                   member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
            FROM directory_channels channel
            LEFT JOIN directory_channel_members roster
@@ -211,14 +216,11 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   async function readRoomAudienceStatus(kind: "channel" | "group", id: string): Promise<RoomAudienceStatus> {
     const rows = await readConversationRows(kind, id);
     if (!rows.length) return { status: "unlisted" };
-    if (rows[0]!.is_external === true) return { status: "external" };
+    if (rows[0]!.is_external === true || rows[0]!.has_confirmed_external === true) return { status: "external" };
     if (rows[0]!.roster_known !== true) return { status: "listed" };
     const rosterRows = rows.filter((row) => row.roster_principal_id != null);
     if (!rosterRows.length) return { status: "listed" };
     if (rosterRows.some((row) => row.principal_id != null && row.type !== "internal")) return { status: "external" };
-    if (rosterRows.some((row) => !row.principal_id) && rosterRows.some((row) => row.principal_id != null)) {
-      return { status: "external" };
-    }
     return { status: "listed", rosterIds: rosterRows.map((row) => row.roster_principal_id as string) };
   }
 
@@ -233,7 +235,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          ON roster.org_id = group_row.org_id AND roster.group_id = group_row.group_id
        LEFT JOIN directory_members member
          ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
-       WHERE group_row.org_id = $1 AND group_row.group_id = ANY($2::text[]) AND group_row.roster_known = TRUE
+       WHERE group_row.org_id = $1 AND group_row.group_id = ANY($2::text[])
+         AND group_row.roster_known = TRUE AND group_row.has_confirmed_external = FALSE
        ORDER BY group_row.group_id, roster.principal_id`,
       [orgId, [...groupIds]],
     );
@@ -313,8 +316,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     async rosterCoversAudience(id, kind = "channel") {
       const rows = await q(
         kind === "group"
-          ? "SELECT roster_known FROM directory_groups WHERE org_id = $1 AND group_id = $2"
-          : "SELECT roster_known, is_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
+          ? "SELECT roster_known, has_confirmed_external FROM directory_groups WHERE org_id = $1 AND group_id = $2"
+          : "SELECT roster_known, is_external, has_confirmed_external FROM directory_channels WHERE org_id = $1 AND channel_id = $2",
         [orgId, id],
       );
       return rows.length ? rosterCoversAudience(rows[0]!) : undefined;
@@ -334,11 +337,11 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       const hasSlack = rooms.some((r) => r.surface === "slack");
       const [rows, syncRows] = await Promise.all([
         pg.forTenant(tenant).q(
-          `SELECT 'channel' AS kind, 'slack' AS surface, channel_id AS id, roster_known, is_external, observed_at
+          `SELECT 'channel' AS kind, 'slack' AS surface, channel_id AS id, roster_known, is_external, has_confirmed_external, observed_at
            FROM directory_channels
            WHERE tenant_id = $1 AND org_id = $2 AND channel_id = ANY($3::text[])
            UNION ALL
-           SELECT 'group' AS kind, g.surface, g.group_id AS id, g.roster_known, FALSE AS is_external, g.observed_at
+           SELECT 'group' AS kind, g.surface, g.group_id AS id, g.roster_known, FALSE AS is_external, g.has_confirmed_external, g.observed_at
            FROM unnest($4::text[], $5::text[]) AS req(surface, group_id)
            JOIN directory_groups g
              ON g.tenant_id = $1 AND g.org_id = $2 AND g.surface = req.surface AND g.group_id = req.group_id`,
@@ -403,7 +406,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
          FROM unnest($3::text[]) AS ids(channel_id)
          JOIN directory_channels c ON c.tenant_id = $1 AND c.org_id = $2 AND c.channel_id = ids.channel_id
          LEFT JOIN directory_channel_members m ON m.tenant_id = $1 AND m.org_id = $2 AND m.channel_id = c.channel_id
-         WHERE c.roster_known = TRUE AND c.is_external = FALSE`,
+         WHERE c.roster_known = TRUE AND c.is_external = FALSE AND c.has_confirmed_external = FALSE`,
         [tenant.id, orgId, [...new Set(channelIds)]],
       );
       for (const row of rows) {

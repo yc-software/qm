@@ -454,7 +454,16 @@ export async function registerServiceCredentials(
 }
 
 export function registerBrokeredTools(catalog: CredentialCatalog): void {
-  const { tenant, deps, actor, scopeId, strictReadOnly, brokeredTools, addCredentialToCatalog } = catalog;
+  const {
+    tenant,
+    deps,
+    actor,
+    scopeId,
+    strictReadOnly,
+    brokeredTools,
+    addCredentialToCatalog,
+    confirmedExternalAudience,
+  } = catalog;
   if (!strictReadOnly && actor.type === "internal") {
     for (const tool of brokeredTools) {
       const broker = deps.layerBrokerFor?.(tool);
@@ -463,6 +472,9 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
         {
           handle: `broker_${tool.service}`,
           resolve: async () => {
+            if ((await confirmedExternalAudience?.()) === true) {
+              throw new Error(`Role-brokered credential is no longer available in this conversation: ${tool.service}`);
+            }
             let aws;
             try {
               aws = await broker.credsForActor(actor.id);

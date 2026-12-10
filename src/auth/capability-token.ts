@@ -119,6 +119,8 @@ export async function hydrateCapabilityMembers<
 export function hasExternalStrippableClaims(claims: CapabilityClaims): boolean {
   return (
     claims.memory?.orgWrite !== undefined ||
+    (claims.memory?.write !== undefined && claims.memory.write !== claims.scopeId) ||
+    (claims.memory?.read?.some((scope) => scope !== claims.scopeId) ?? false) ||
     claims.members !== undefined ||
     claims.keychainMembers !== undefined ||
     claims.credentials !== undefined ||
@@ -141,11 +143,16 @@ export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityCla
     memory,
     ...rest
   } = claims;
-  if (!memory || memory.orgWrite === undefined) {
-    return memory ? { ...rest, memory } : rest;
-  }
-  const { orgWrite: _orgWrite, ...remainingMemory } = memory;
-  return { ...rest, memory: remainingMemory };
+  if (!memory) return rest;
+  const { orgWrite: _orgWrite, write, read, ...remainingMemory } = memory;
+  return {
+    ...rest,
+    memory: {
+      ...remainingMemory,
+      read: read.filter((scope) => scope === claims.scopeId),
+      ...(write === claims.scopeId ? { write } : {}),
+    },
+  };
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };

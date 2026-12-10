@@ -570,15 +570,16 @@ export function createTurnSandboxAccess(ctx: {
   resolution: Resolution;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
-  openResourceAccess?: boolean;
+  openResourceAccess?: boolean | (() => Promise<boolean>);
   botMayUse?: (resource: SandboxResource) => Promise<boolean>;
 }) {
   const { deps, actor, resolution, scopeId, openResourceAccess, botMayUse } = ctx;
   const writableScopeId = resolution.writableScopeId;
   const canUseSandboxScope = async (target: ScopeId): Promise<boolean> => {
     if (target === writableScopeId || target === scopeId || target === resolution.personaScopeId) return true;
-    if (!openResourceAccess || actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember)
-      return false;
+    if (actor.type !== "internal" || !deps.config || !deps.isCurrentSharedScopeMember) return false;
+    const open = typeof openResourceAccess === "function" ? await openResourceAccess() : openResourceAccess === true;
+    if (!open) return false;
     const personal = personalScope(actor.id);
     for (const scope of new Set([scopeId, target])) {
       if (scope === personal) {
