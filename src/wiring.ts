@@ -340,6 +340,7 @@ import {
   hydrateRuntimeCandidates,
   readChatRuntimeSettings,
   resolveRuntimeChoice,
+  isPinnedCronRuntime,
   withResolvedRuntime,
 } from "./agent/runtime-choice.ts";
 import { selectableModelCatalog } from "./model/model-catalog.ts";
@@ -1637,7 +1638,8 @@ export function buildApp(
     async (input, routedBy) => {
       const routed = await routeTurnRuntime(
         (await input.turnStart?.())?.find((r) => r.runtime),
-        (requested) => resolveRequestedRuntime(input, requested),
+        (requested) =>
+          isPinnedCronRuntime(input) ? resolveSessionRuntime(input) : resolveRequestedRuntime(input, requested),
         () => resolveSessionRuntime(input),
       );
       if (routed.routedBy) routedBy(routed.routedBy);
@@ -2508,6 +2510,9 @@ export function buildApp(
     monitors,
   };
   const appDeps: AppDeps = {
+    get baseModelDefault() {
+      return fallback.modelId;
+    },
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
@@ -2949,11 +2954,9 @@ export function buildApp(
       return undefined;
     },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
-    managedByQm: async (cron) => {
-      for (const service of managedCronServices()) if (await service.manages(cron)) return true;
-      return false;
-    },
-    runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime, "cron"),
+    resolveRuntime: (cron, now, origin) => app.cronRuntime(cron, now, origin),
+    hasRun: async (fireKey, threadRef) =>
+      (await runs.list({ threadRef, limit: 1, surface: "cron" }))[0]?.request.idempotencyKey === fireKey,
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),
     advisoryLock,
@@ -2985,8 +2988,15 @@ export function buildApp(
   const todos = createTodoService({ store: artifactMap<TodoProfile>("todo_profiles"), sessions, crons, scheduler });
   cronChanged.notify = (id) => scheduler.notifyChanged(id);
   orchestratorDeps.control = createControlService(app, scheduler);
-  orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose) =>
-    availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose, await personalAuthorization());
+  orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose, useExactOptions) =>
+    availableRuntimeError(
+      { deps: runtimeDeps },
+      scope,
+      choice,
+      purpose,
+      await personalAuthorization(),
+      useExactOptions,
+    );
   orchestratorDeps.runtime = createRuntimeService(runtimeDeps, app);
   const monitorPoller =
     processes && supportsProcessSessions(sandbox)

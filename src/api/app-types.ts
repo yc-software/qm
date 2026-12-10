@@ -65,6 +65,8 @@ import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capabil
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
 import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { CronRuntimeInput } from "./cron-runtime.ts";
+import type { CronRuntime } from "../cron/runtime.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
 import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -656,11 +658,14 @@ export interface App {
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
   getCron(id: string): Promise<Cron | null>;
+  cronRuntime(cron: CronRuntimeInput, now?: number, origin?: CronOrigin): Promise<CronRuntime | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
   listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
   shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
-  cronOrigin(cron: Cron): Promise<CronOrigin>;
+  cronOrigin(
+    cron: Pick<Cron, "ownerScopeId" | "owner" | "sessionRef" | "sharedFrom" | "message"> & { id?: string },
+  ): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;
   cronSharing(cron: VisibleCron): Promise<VisibleCron>;
   unshareCron(id: string, recipient: string): Promise<void>;
@@ -947,6 +952,7 @@ export interface AppDeps {
   modelCredentialFetch?: typeof fetch;
   modelRegistry: ModelOverlayStore;
   refreshModels: () => Promise<void>;
+  baseModelDefault?: string;
   customProviders: CustomProviderStore;
   refreshCustomProviders: () => Promise<void>;
   acl: AclStore;

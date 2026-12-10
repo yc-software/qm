@@ -694,6 +694,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const modelAccount = ownWorkTurn
         ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
         : "company";
+      if (
+        input.surface === "cron" &&
+        input.modelAccount &&
+        input.modelAccount !== "company" &&
+        modelAccount === "company"
+      )
+        return {
+          status: "refused",
+          reason: "This cron cannot use the owner's personal AI account in its execution scope.",
+        };
       if (modelAccount !== (input.modelAccount ?? "company") && input.runId && input.runLeaseToken)
         await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
@@ -2586,6 +2596,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             : deps.defaultTurnWallClockMs;
         const servesModel = (requested: string, routed: string | undefined, keys: ProviderKeys | undefined) =>
           (keys ? personalModelId(requested, keys) : requested) === routed;
+        const fixedCronRuntime = automatedTurn && input.surface === "cron" && Boolean(input.model);
         const requestedModel = input.model ?? purposeDefault?.modelId;
         let { userProviderKeys, userModelOverride, personalAuth, authLabel } = await initialRuntimeAuth;
         Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
@@ -2634,6 +2645,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         if (restoredRuntime) await adoptRuntime(restoredRuntime.choice, restoredRuntime.lifetime);
         if (automatedTurn && input.model) {
+          const systemPurpose = input.botActor || isSystemActor(actor.id) ? "cron" : undefined;
           const error = await deps.validateScheduledRuntime?.(
             scopeId,
             {
@@ -2641,7 +2653,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               effortLevel: input.thinkingLevel,
               fastMode: input.fastMode,
             },
-            runtimePurpose,
+            fixedCronRuntime ? systemPurpose : runtimePurpose,
+            fixedCronRuntime,
           );
           if (error) throw new NonRetryableTurnError(error);
         }
@@ -2937,7 +2950,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               documentInputs,
             }),
             ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
-            ...(personalAuth && !purposeDefault && !restoredRuntime && runtimeHandoffs === 0
+            ...(fixedCronRuntime || (personalAuth && !purposeDefault && !restoredRuntime && runtimeHandoffs === 0)
               ? { runtimePinned: true }
               : {}),
             runtimeActorId: actor.id,
@@ -2948,6 +2961,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               compactionRoute = {
                 runtime: { modelId: runtime.modelId },
                 runtimePinned: true,
+                ...(runtimePurpose ? { runtimePurpose } : {}),
                 ...(userProviderKeys ? { providerKeys: userProviderKeys } : {}),
               };
               if (input.runId) deps.turnStream.noteRuntime(input.runId, runtime);
@@ -2960,19 +2974,21 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     request: import("../agent/runtime-types.ts").RuntimeRequest,
                     signal?: AbortSignal,
                   ) =>
-                    deps.runtime!(
-                      sessionTurn && request.lifetime === "scope"
-                        ? { ...runtimeClaims, personAuthority: false }
-                        : runtimeClaims,
-                      active,
-                      request,
-                      checkRuntimeAuth,
-                      personalAuth,
-                      signal,
-                      automatedTurn && input.surface === "cron",
-                      runtimePurpose,
-                      runtimeDefaults,
-                    ),
+                    fixedCronRuntime && request.action !== "get"
+                      ? Promise.resolve({ ok: false, error: "cron_runtime_is_fixed" })
+                      : deps.runtime!(
+                          sessionTurn && request.lifetime === "scope"
+                            ? { ...runtimeClaims, personAuthority: false }
+                            : runtimeClaims,
+                          active,
+                          request,
+                          checkRuntimeAuth,
+                          personalAuth,
+                          signal,
+                          !fixedCronRuntime && automatedTurn && input.surface === "cron",
+                          fixedCronRuntime ? undefined : runtimePurpose,
+                          runtimeDefaults,
+                        ),
                 }
               : {}),
             ...(input.runId ? { runId: input.runId } : {}),

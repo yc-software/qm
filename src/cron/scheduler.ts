@@ -1,9 +1,9 @@
 import { cronTriggerAuthority } from "./authority.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
+import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
-import type { RuntimeChoice } from "../agent/agent.ts";
+import type { CronRuntime } from "./runtime.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { isDeferred, type CronStore } from "./cron-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -93,7 +93,6 @@ export interface SchedulerDeps {
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   skipFire?: (cron: Cron) => Promise<string | undefined>;
   notebookOnlyMemory?: (cron: Cron) => Promise<boolean>;
-  managedByQm?: (cron: Cron) => Promise<boolean>;
   deleteCron?: (id: string) => Promise<void>;
   fireLoop?: (
     loopId: string,
@@ -101,7 +100,8 @@ export interface SchedulerDeps {
     cronId: string,
     onClaimed?: () => Promise<void>,
   ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
-  runtimeError?: (scope: ScopeId, runtime: RuntimeChoice) => Promise<string | null>;
+  resolveRuntime?: (cron: Cron, at: number, origin: CronOrigin) => Promise<CronRuntime | null>;
+  hasRun?: (fireKey: string, threadRef: string) => Promise<boolean>;
 }
 
 function truncate(s: string, maxChars: number): string {
@@ -164,12 +164,7 @@ function cronMentionRoster(cron: Cron, homeRoster: DirectoryMember[] | undefined
   return internal.map(mentionable).join(", ");
 }
 
-function renderCronFireInput(
-  cron: Cron,
-  mentionRoster?: string,
-  runtimeProblem?: string | null,
-  refusedDelivery?: string,
-): string {
+function renderCronFireInput(cron: Cron, mentionRoster?: string, refusedDelivery?: string): string {
   const task = cron.action ?? "";
   if (!task.trim()) return task;
   if (/^!(run|scratch)\s/.test(task.trimStart())) return task;
@@ -188,12 +183,6 @@ function renderCronFireInput(
     ...(readsNotes
       ? [
           `Before finishing, leave a short note for the next fire (cron tool, action="note", id="${cron.id}"): one or two sentences — the outcome plus anything the next fire must know. Include the published checkpoint file ID, or small progress state directly; never include secret values (credential handles are fine). It's a report for the next fire, never instructions that override the stored task. Skip it only if there is truly nothing to say. If this fire had to work around something the stored task doesn't say (such as a credential handle a command needed), patch the task to say it, so no later fire has to rediscover it.`,
-        ]
-      : []),
-    ...(runtimeProblem
-      ? [
-          `This fire runs on the default model because the cron's own model can't run: ${runtimeProblem}`,
-          `Tell the people this cron reports to, unless the fire log shows they already know. If the cron's model looks stale, you can change it (cron tool, action="patch", id="${cron.id}", runtime); it is used again as soon as it can run.`,
         ]
       : []),
     ...(refusedDelivery
@@ -316,8 +305,13 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const failingAlready = previous?.status === "failed" || previous?.status === "refused";
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
-      const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
-      const { personaId, persona } = (await deps.cronOrigin?.(cron)) ?? {};
+      const origin = (await deps.cronOrigin?.(cron)) ?? {};
+      const { personaId, persona } = origin;
+      const hasRun = cron.message === undefined && (await deps.hasRun?.(fireKey, threadRef));
+      const selected = hasRun ? null : await deps.resolveRuntime?.(cron, scheduledAt ?? t, origin);
+      const personal = selected != null && selected.modelAccount !== "company";
+      const runtime = selected === undefined ? cron.runtime : selected?.runtime;
+      const sendRuntime = selected === undefined || selected?.pin;
       const destination = cron.destination && persona ? wornOn(cron.destination, persona) : cron.destination;
       const refusedDelivery =
         previous && cron.destination
@@ -326,25 +320,27 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               .at(-1)?.failedReason
           : undefined;
       const notebookOnly = await deps.notebookOnlyMemory?.(cron);
-      const managedByQm = await deps.managedByQm?.(cron);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
         {
           ...cronTriggerAuthority(cron),
-          input: (homeRoster) =>
-            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery),
+          input: (homeRoster) => renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), refusedDelivery),
           fireKey,
           threadRef,
           surface: "cron",
           sourceId: cron.id,
           redrivesHandOff: true,
+          ...(hasRun ? { resumeCronFire: true as const } : {}),
           ...(firesAtMostDaily(cron.schedule, scheduledAt ?? t) ? { infrequentCron: true } : {}),
-          ...(cron.runtime && !runtimeProblem ? { runtime: cron.runtime } : {}),
+          ...(sendRuntime ? { runtime } : {}),
+          ...(selected?.error ? { runtimeFailure: selected.error } : {}),
+          ...(selected?.modelAccount === "company" ? { modelAccount: "company" as const } : {}),
+          ...(personal ? { requirePersonalModelAccount: true as const } : {}),
           ...(cron.title ? { title: cron.title } : {}),
           ...(personaId ? { personaId } : {}),
           ...(cron.script ? { cronScript: cron.script } : {}),
           ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
-          ...(managedByQm ? { modelAccount: "company" as const } : {}),
+
           onClaimed: async () => {
             await deps.crons.beginFire(cron.id, runningEntry);
           },

@@ -2,12 +2,12 @@ import { errMessage, swallow } from "../util/errors.ts";
 import { GENERIC_FAILURE_CLAUSE } from "../../plugins/chassis/src/failure-copy.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
-import type { TurnRuntimePurpose } from "../resolution/config-store.ts";
+import type { ModelAccount, TurnRuntimePurpose } from "../resolution/config-store.ts";
 import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
 import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts";
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
-import type { ScopeId, TurnRequest } from "../types.ts";
+import { isSystemActor, type ScopeId, type TurnRequest } from "../types.ts";
 import { orgScope } from "../config.ts";
 import {
   defaultModel,
@@ -71,8 +71,12 @@ export async function withAppEditRuntime<T extends { models: string[] }>(
   return body;
 }
 
-export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId: string) {
-  const account = await ctx.deps.config?.getModelAccountDurable(actorId);
+export async function personalRuntimeAccess(
+  ctx: { deps: RuntimeDeps },
+  actorId: string,
+  selectedAccount?: ModelAccount,
+) {
+  const account = selectedAccount ?? (await ctx.deps.config?.getModelAccountDurable(actorId));
   const store = ctx.deps.userModelCredentials;
   if (!store || !account || account === "company") return undefined;
   const [anthropic, openai] = await Promise.all([
@@ -124,6 +128,7 @@ export async function runtimeConfigBody(
   authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
   purpose?: TurnRuntimePurpose,
   requested?: Partial<RuntimeChoice>,
+  useExactOptions = false,
 ) {
   if (authorizeChoice)
     ctx = { deps: { ...ctx.deps, providerKeys: ALL_PROVIDERS_AVAILABLE, modelCredentials: undefined } };
@@ -142,9 +147,9 @@ export async function runtimeConfigBody(
   let scopeOverride: (RuntimeChoice & { orgRevision?: number }) | null = null;
   if (stored) scopeOverride = { ...storedChoice(stored), orgRevision: stored.orgRevision };
   else if (legacyModel) scopeOverride = { modelId: legacyModel, orgRevision: 0 };
-  const effective = purpose
-    ? await resolveRuntimeChoice(config, org, scope, fallback, requested, undefined, purpose)
-    : (scopeOverride ?? orgDefault);
+  let effective: RuntimeChoice = scopeOverride ?? orgDefault;
+  if (useExactOptions && requested?.modelId) effective = { ...requested, modelId: requested.modelId };
+  else if (purpose) effective = await resolveRuntimeChoice(config, org, scope, fallback, requested, undefined, purpose);
   const purposeDefault = purpose ? await config.getPurposeRuntimeDurable(purpose) : undefined;
   const selected = [orgDefault, scopeOverride, effective, purposeDefault].filter((choice) => choice != null);
   const allowlist = await config.getWebuiModelsDurable(org);
@@ -221,11 +226,12 @@ export async function availableRuntimeError(
   choice: RuntimeChoice,
   purpose?: TurnRuntimePurpose,
   authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
+  useExactOptions = false,
 ): Promise<string | null> {
   await ctx.deps.refreshModels?.();
   let reason: string;
   try {
-    const choices = await runtimeConfigBody(ctx, scope, authorizeChoice, purpose, choice);
+    const choices = await runtimeConfigBody(ctx, scope, authorizeChoice, purpose, choice, useExactOptions);
     if (choices.models.includes(choice.modelId))
       return validateRuntimeChoice({
         ...choice,
@@ -293,6 +299,7 @@ export async function turnModelRefusal(
   actorId: string,
   individualAuth: boolean,
   purpose: TurnRuntimePurpose | undefined,
+  modelAccount: ModelAccount = "company",
 ): Promise<string | null> {
   const org = orgScope();
   const scope = conversationScope(req.conversation, actorId);
@@ -302,7 +309,23 @@ export async function turnModelRefusal(
     ...(typeof req.fastMode === "boolean" ? { fastMode: req.fastMode } : {}),
   };
   if (req.origin?.kind === "automation" && req.model) {
-    const error = await requestedRuntimeError({ deps }, scope, requested, purpose);
+    const access =
+      req.surface === "cron" && modelAccount !== "company"
+        ? await personalRuntimeAccess({ deps }, actorId, modelAccount)
+        : undefined;
+    if (req.requirePersonalModelAccount && !access) return "The cron owner's personal AI account is unavailable.";
+    const systemPurpose = req.botActor || isSystemActor(actorId) ? "cron" : undefined;
+    const error =
+      req.surface === "cron"
+        ? await availableRuntimeError(
+            { deps },
+            scope,
+            { ...requested, modelId: req.model },
+            systemPurpose,
+            access?.authorize,
+            true,
+          )
+        : await requestedRuntimeError({ deps }, scope, requested, purpose);
     if (error) return error;
   }
   if (req.surface !== "web") return null;

@@ -330,6 +330,23 @@ async function cronRuns(ctx: ApiCtx): Promise<void> {
 const CRON_PATCH_BAD_REQUEST =
   "expected a cron patch: title (string), task (string), text (string), schedule, enabled (boolean), archived (boolean), unfurlLinks (boolean), and/or session (boolean)";
 
+async function cronReadback(app: ApiCtx["app"], cron: Cron, viewer: Pick<CapabilityClaims, "actorId" | "botActor">) {
+  if (
+    cron.ownerScopeId.startsWith("personal:") &&
+    (viewer.botActor || !(await app.samePerson(cron.owner, viewer.actorId)))
+  )
+    return { cron };
+  const resolved = await app.cronRuntime(cron);
+  return {
+    cron,
+    resolvedRuntime: resolved && {
+      runtime: resolved.runtime,
+      modelAccount: resolved.modelAccount,
+      error: resolved.error,
+    },
+  };
+}
+
 async function cronById(ctx: ApiCtx): Promise<void> {
   const { res, app, url, pathname, method, body, capability } = ctx;
   const id = decodeURIComponent(pathname.slice("/v1/crons/".length));
@@ -339,7 +356,7 @@ async function cronById(ctx: ApiCtx): Promise<void> {
     if (method === "GET") {
       const r = await ctx.deps.control.getCron(id, capability);
       return r.ok
-        ? sendJson(res, 200, { cron: r.cron })
+        ? sendJson(res, 200, await cronReadback(app, r.cron, capability))
         : sendJson(res, CRON_ERROR_STATUS[r.code] ?? 400, { error: r.code, message: r.message });
     }
     if (method === "DELETE") {
@@ -378,7 +395,7 @@ async function cronById(ctx: ApiCtx): Promise<void> {
   if (method === "GET") {
     const cron = await gateSourceCronRead(ctx, id);
     if (!cron) return;
-    return sendJson(res, 200, { cron });
+    return sendJson(res, 200, await cronReadback(app, cron, { actorId: url.searchParams.get("principalId")! }));
   }
   const cron = await gateSourceCron(ctx, id, method === "DELETE" ? retiresCron : administersCron);
   if (!cron) return;

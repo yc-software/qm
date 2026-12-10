@@ -27,7 +27,7 @@ import {
 import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
 import { answerWebContextRequest } from "./web-context.ts";
-import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
+import { resolveCronRuntime, type CronRuntimeInput } from "./cron-runtime.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
 import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
@@ -80,6 +80,7 @@ export function createMessagingMethods(
   App,
   | "createCron"
   | "getCron"
+  | "cronRuntime"
   | "listCrons"
   | "scopedCrons"
   | "listCronsForViewer"
@@ -198,13 +199,14 @@ export function createMessagingMethods(
     return found;
   };
 
-  const validateRuntime = async (cron: Pick<Cron, "runtime" | "ownerScopeId" | "loopId" | "action" | "message">) => {
-    assertCronRuntime(cron);
-    if (!cron.runtime) return;
-    const error =
-      validateRuntimeChoice(cron.runtime) ??
-      (await availableRuntimeError({ deps }, cron.ownerScopeId, cron.runtime, "cron"));
-    if (error) throw new Error(error);
+  const cronRuntime: App["cronRuntime"] = async (cron, now, origin) => {
+    if (cron.loopId || cron.message !== undefined || !cron.action?.trim()) return null;
+    return resolveCronRuntime(deps, cron, (origin ?? (await app.cronOrigin(cron))).personaId, now);
+  };
+
+  const validateRuntime = async (cron: CronRuntimeInput) => {
+    const result = await cronRuntime(cron);
+    if (result?.error) throw new Error(result.error);
   };
 
   const auditCron = (action: string, cron: Pick<Cron, "id" | "ownerScopeId">, by: CronEditor) =>
@@ -221,13 +223,15 @@ export function createMessagingMethods(
 
   return {
     async createCron(input, trial) {
-      await validateRuntime(input);
+      assertCronRuntime(input);
+      if (input.runtime && !(input.sharedFrom && input.enabled === false)) await validateRuntime(input);
       validateUserSchedule(input.schedule);
       await trialBeforeSave(input.script, input.schedule, trial);
       const cron = await deps.crons.create(input);
       auditCron("cron_create", cron, { actorId: cron.createdBy, botActor: cron.botActor });
       return cron;
     },
+    cronRuntime,
     getCron(id) {
       return deps.crons.get(id);
     },
@@ -266,13 +270,18 @@ export function createMessagingMethods(
     async updateCron(id, patch, by, trial) {
       const before = await deps.crons.get(id);
       if (!before) return null;
-      if (patch.runtime !== undefined)
-        await validateRuntime({
+      if (patch.runtime !== undefined || (patch.enabled === true && before.sharedFrom)) {
+        const next = {
           ...before,
           ...patch,
           action: patch.action === undefined ? before.action : (patch.action ?? undefined),
           message: patch.message === undefined ? before.message : (patch.message ?? undefined),
-        });
+          sessionRef: patch.sessionRef === undefined ? before.sessionRef : (patch.sessionRef ?? undefined),
+          sharedFrom: patch.sharedFrom === undefined ? before.sharedFrom : undefined,
+        };
+        assertCronRuntime(next);
+        if (next.runtime) await validateRuntime(next);
+      }
       if (patch.schedule) validateUserSchedule(patch.schedule);
       await trialBeforeSave(patch.script, patch.schedule, trial);
       const linked = linkedChanges(before, patch);
