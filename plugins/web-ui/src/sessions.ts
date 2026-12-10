@@ -40,7 +40,6 @@ import {
   fetchSessionPage,
   fetchSessionRow,
   fetchTranscript,
-  currentEarlierCount,
   detachSession,
   inheritedTranscript,
   itemsToMessages,
@@ -59,7 +58,6 @@ import {
   cachedTranscript,
   clearTranscriptCache,
   dropTranscript,
-  pageAnchor,
   storeTranscript,
   transcriptChanged,
 } from "./transcript-cache";
@@ -2364,8 +2362,7 @@ function mountTranscript(
       s,
       itemsToMessages(split.inherited, transcriptModel()),
     );
-    const rawEarlier = page.earlierItems ?? 0;
-    conv.setTranscriptWindow(pageAnchor(page), currentEarlierCount(s, rawEarlier), rawEarlier > 0);
+    conv.setTranscriptWindow(page);
     if (approvals) conv.attachApprovalsWhenLoaded(s.id, approvals);
     conv.setPins(page.pins ?? []);
   } else {

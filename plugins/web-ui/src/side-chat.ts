@@ -12,6 +12,7 @@ import { tip } from "./tooltip";
 import {
   fetchTranscript,
   forkCutSeq,
+  forkCutSinceSeq,
   forkSession,
   itemsToMessages,
   messageText,
@@ -520,11 +521,11 @@ export function createSideChatController(ctx: ConvCtx) {
         await show(created, true);
         return;
       }
-      const { items } = await fetchTranscript(id);
       const floor = Math.max(
         ctx.chat.state.forkSession?.forkBoundarySeq ?? -1,
         (ctx.chat.state.transcriptAnchorSeq ?? 0) - 1,
       );
+      const { items } = await fetchTranscript(id, { sinceSeq: forkCutSinceSeq(messages, anchor.index, floor) });
       const cut = forkCutSeq(items, messages, anchor.index, floor);
       const seq = messageEntrySeqs(messages[anchor.index]!)[0] ?? cut;
       if (cut === undefined || seq === undefined)

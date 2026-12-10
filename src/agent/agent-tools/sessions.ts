@@ -56,6 +56,12 @@ export function sessionTools(kit: ToolKit) {
       ]),
       requestId: Type.Optional(Type.String({ description: "open: stable key for retrying the same delegation." })),
       task: Type.Optional(Type.String({ description: "open: the task brief." })),
+      persona: Type.Optional(
+        Type.String({
+          description:
+            "open: talk to a bot by name or id, using the access granted to you or the bot you are wearing. Replies come back here.",
+        }),
+      ),
       name: Type.Optional(Type.String({ description: "open: short title (default: from task)." })),
       noComputer: Type.Optional(
         Type.Boolean({
@@ -117,6 +123,7 @@ export function sessionTools(kit: ToolKit) {
         fastMode?: boolean;
         persistent?: boolean;
         task?: string;
+        persona?: string;
         name?: string;
         noComputer?: boolean;
         isolation?: ChildIsolationMode;
@@ -167,6 +174,7 @@ export function sessionTools(kit: ToolKit) {
         const result = await syscalls.open({
           requestId: p.requestId ?? callId,
           task: p.task ?? "",
+          ...(p.persona ? { persona: p.persona } : {}),
           ...(p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
           ...(p.fastMode !== undefined ? { fastMode: p.fastMode } : {}),
           ...(p.name ? { name: p.name } : {}),

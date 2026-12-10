@@ -13,6 +13,7 @@ import {
 import { egress, listAdminAudit, listAdminErrors } from "./admin/observability.ts";
 import {
   getAdminSession,
+  getAdminSessionItem,
   getAdminSessionLlm,
   listAdminSessions,
   listAdminShadowDeliveries,
@@ -329,6 +330,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { privateRead: "always", unlock: true },
       handle: getAdminSessionLlm,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/sessions/:id/items/:seq",
+      auth: "either",
+      admin: { privateRead: "always", unlock: true },
+      handle: getAdminSessionItem,
     },
     {
       method: "GET",

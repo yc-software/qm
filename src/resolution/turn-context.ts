@@ -42,7 +42,15 @@ import type { MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
-import { isSharedScope, parseScopeId, scopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
+import {
+  isRecallRoom,
+  isSharedScope,
+  parseScopeId,
+  scopeId,
+  type Resolution,
+  type ScopeId,
+  type Principal,
+} from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
 import { createMembershipControlsScope, type CurrentScopeMembers } from "./scope-membership.ts";
@@ -135,14 +143,22 @@ export async function resolveTurnContext(input: ContextInput) {
   let roomSessionId: string | undefined;
   const freshRooms = async (): Promise<RecallRooms> =>
     ownDm && input.directory?.memberRecallRooms
-      ? await input.directory.memberRecallRooms(input.tenant, input.actor.id, roomSessionId)
+      ? await input.directory.memberRecallRooms(
+          input.tenant,
+          input.actor.id,
+          roomSessionId,
+          undefined,
+          await input.personas
+            ?.summaries(input.tenant, input.actor.id, input.targetScope)
+            .catch(swallowAs("DM recall: readable Bots", [])),
+        )
       : new Map();
   let snapshotRooms: Promise<RecallRooms> | undefined;
   const turnRooms = () => (snapshotRooms ??= freshRooms().catch(swallowAs("DM room membership", new Map())));
   const shownRoomSources = new Set<ScopeId>();
   const remember = (scope: ScopeId, sources: readonly ScopeId[] = []) => {
     if (!ownDm) return;
-    for (const source of [scope, ...sources]) if (isSharedScope(source)) shownRoomSources.add(source);
+    for (const source of [scope, ...sources]) if (isRecallRoom(source)) shownRoomSources.add(source);
   };
   const recordRead = (scope: ScopeId, resource: string) => {
     input.auditLog?.record(input.tenant, {

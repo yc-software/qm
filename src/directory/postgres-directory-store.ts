@@ -20,6 +20,7 @@ import { createDirectorySync } from "./directory-sync.ts";
 import { createMemberRecallRooms } from "./member-recall-rooms.ts";
 import { withTenant } from "../tenants/context.ts";
 import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 
 function memberRow(r: Record<string, unknown>): DirectoryMember {
   return {
@@ -189,7 +190,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   async function readConversationRows(kind: "channel" | "group", id: string) {
     return q(
       kind === "group"
-        ? `SELECT grp.roster_known, TRUE AS is_private, FALSE AS is_external, grp.has_confirmed_external,
+        ? `SELECT grp.roster_known, TRUE AS is_private, FALSE AS is_external, grp.has_confirmed_external, grp.surface,
                   roster.principal_id AS roster_principal_id,
                   member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
            FROM directory_groups grp
@@ -221,16 +222,24 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const rosterRows = rows.filter((row) => row.roster_principal_id != null);
     if (!rosterRows.length) return { status: "listed" };
     if (rosterRows.some((row) => row.principal_id != null && row.type !== "internal")) return { status: "external" };
-    if (rosterRows.some((row) => !row.principal_id))
+    if (rosterRows.some((row) => !row.principal_id && !(kind === "group" && row.surface === GENERIC_CHAT)))
       return { status: "listed", rosterIds: rosterRows.map((row) => row.roster_principal_id as string) };
-    return { status: "internal", members: rosterRows.map(memberRow), isPrivate: rows[0]!.is_private === true };
+    return {
+      status: "internal",
+      members: rosterRows.map((row) =>
+        row.principal_id
+          ? memberRow(row)
+          : { principalId: row.roster_principal_id as string, displayName: row.roster_principal_id as string, type: "internal" },
+      ),
+      isPrivate: rows[0]!.is_private === true,
+    };
   }
 
   async function readGroupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>> {
     const rosters = new Map<string, DirectoryMember[]>();
     if (!groupIds.length) return rosters;
     const rows = await q(
-      `SELECT group_row.group_id, roster.principal_id AS roster_principal_id,
+      `SELECT group_row.group_id, group_row.surface, roster.principal_id AS roster_principal_id,
               member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
        FROM directory_groups group_row
        JOIN directory_group_members roster
@@ -245,8 +254,17 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const incomplete = new Set<string>();
     for (const row of rows) {
       const groupId = row.group_id as string;
-      if (!row.principal_id) incomplete.add(groupId);
-      else rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
+      if (row.principal_id) {
+        rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
+      } else if (row.surface === GENERIC_CHAT) {
+        const principalId = row.roster_principal_id as string;
+        rosters.set(groupId, [
+          ...(rosters.get(groupId) ?? []),
+          { principalId, displayName: principalId, type: "internal" },
+        ]);
+      } else {
+        incomplete.add(groupId);
+      }
     }
     for (const groupId of incomplete) rosters.delete(groupId);
     return rosters;

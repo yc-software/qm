@@ -27,6 +27,10 @@ function fakeDirectory(): ReachDirectory & {
   get(id: string): Promise<{ displayName: string } | null>;
   listChannelsFor(principalId: string): Promise<{ channelId: string; name: string; isPrivate?: boolean }[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
+  conversationMembers(
+    kind: "channel" | "group",
+    id: string,
+  ): Promise<Array<{ principalId: string; displayName: string; type: "internal" }> | undefined>;
 } {
   const members = [
     { principalId: "U-bob", displayName: "Bob", type: "internal" as const },
@@ -65,6 +69,15 @@ function fakeDirectory(): ReachDirectory & {
     },
     async channelPrivacy(channelId) {
       return channels.find((c) => c.channelId === channelId)?.isPrivate ?? false;
+    },
+    async conversationMembers(kind, id) {
+      if (kind === "group") {
+        const ids = groupMembers[id];
+        return ids ? members.filter((m) => ids.has(m.principalId)) : undefined;
+      }
+      const ch = channels.find((c) => c.channelId === id);
+      if (!ch) return undefined;
+      return ch.isPrivate ? members.filter((m) => privateMembers[id]?.has(m.principalId)) : members;
     },
     async resolveGroup(participants) {
       const key = setKey(participants);

@@ -2208,6 +2208,7 @@ export function buildApp(
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
+    personas,
     mailbox: sessionMailbox,
     sessions,
     runs,
@@ -2843,6 +2844,7 @@ export function buildApp(
     run: runTriggered,
     directory,
     currentScopeMembers,
+    managedGroups,
     personas,
     sessions,
     resolveRecipient,

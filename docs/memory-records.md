@@ -58,7 +58,7 @@ Outside the member's own DM, cross-scope reads still require Open policies at bo
 ends and a known destination audience.
 
 When recall is visible, an internal person's own DM can also search built-in notes
-from rooms with known rosters and projects with active membership. For member Slack
+from rooms with known rosters and Bots the person can currently read. For member Slack
 channels and group DMs, it searches stored messages too, never one-to-one message
 containers. These reads require the person's authority, not just their name on a
 background job. A saved Isolated posture at the org, person or room vetoes the read;

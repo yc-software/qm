@@ -3077,7 +3077,7 @@ CREATE TABLE public.persona_access (
     granted_at timestamp with time zone DEFAULT now() NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     pinned boolean DEFAULT false NOT NULL,
-    CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text]))),
+    CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text, 'persona'::text]))),
     CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text])))
 );
 
@@ -5883,4 +5883,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', 'c5f6557e9a24f58ef9083c2b66b822060e4a377d1fc1d40cd1055911057e402b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-file-edit-blobs', 'b0f25c4c9789bcd5b2e9c5e4d6c91327d4e2d61f87a1008c766df5abf133d78d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-directory-confirmed-external', '2b4de99499e94fd5ca879ec57c7949bb2d488f65c5d968b5066dcd52f7f4c5b8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-directory-confirmed-external', '2b4de99499e94fd5ca879ec57c7949bb2d488f65c5d968b5066dcd52f7f4c5b8');

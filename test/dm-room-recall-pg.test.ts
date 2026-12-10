@@ -78,7 +78,7 @@ function fixture() {
     memory: MemoryService,
     msg: string,
     ov: TurnOver = {},
-    opt: { sid?: string; at?: number; history?: Item[]; query?: string } = {},
+    opt: { sid?: string; at?: number; history?: Item[]; query?: string; readOnlyScopeIds?: ScopeId[] } = {},
   ) => {
     const actor = ov.actor ?? p(ALICE);
     const targetScope = ov.targetScope ?? personalScope(actor.id);
@@ -97,7 +97,7 @@ function fixture() {
       config,
       resolution: {
         writableScopeId: targetScope,
-        readOnlyScopeIds: [ORG_SCOPE],
+        readOnlyScopeIds: opt.readOnlyScopeIds ?? [ORG_SCOPE],
         orgScopeId: ORG_SCOPE,
         sharingPosture: "isolated",
         grantedHandles: [],
@@ -187,7 +187,32 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     INSERT INTO session_shares(id,json) VALUES ('tok-s','{"token":"tok-s","sessionId":"s-shared","audience":"internal"}'::jsonb);
   `);
 
-  const t1 = await f.runTurn(routed, "yard");
+  let readable = ["ops", "other"];
+  const personas = { summaries: async () => readable.map((id) => ({ id, name: id, description: "" })) };
+  await f.seed(
+    `INSERT INTO project_bot_map(project_id,bot_id,action) VALUES ('old-ops','ops','create');
+    INSERT INTO memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES
+    ('${ALICE_PERSONAL}','FROM_OPS yard decision','ordinary',ARRAY['persona:ops'],false,${AT},${AT}),
+    ('${ALICE_PERSONAL}','OTHER_SOURCE yard decision','ordinary',ARRAY['persona:ops','persona:other'],false,${AT},${AT})`,
+  );
+  const worn = (await f.runTurn(f.pgMemory, "yard", { personas }, { readOnlyScopeIds: [ORG_SCOPE, "persona:ops"] }))
+    .ctx;
+  assert.equal((await worn.searchMemory("yard"))?.hits.filter((h) => h.includes("CPERS_PERSONA_NOTE")).length, 1);
+  const botDm = (await f.runTurn(f.pgMemory, "yard", { personas })).ctx;
+  assert.match((await botDm.readMemory("persona:ops")) ?? "", /CPERS_PERSONA_NOTE/);
+  assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+  assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /OTHER_SOURCE/);
+  readable = ["ops"];
+  assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /OTHER_SOURCE/);
+  const shared = (await f.runTurn(f.pgMemory, "yard", { personas }, { sid: "s-shared" })).ctx;
+  assert.equal(await shared.readMemory("persona:ops"), null);
+  readable = [];
+  assert.equal(await botDm.readMemory("persona:ops"), null);
+  assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+
+  const t1 = await f.runTurn(routed, "yard", {
+    personas: { summaries: () => Promise.reject(new Error("Bot list unavailable")) },
+  });
   const dm = t1.ctx;
   assert.deepEqual(dm.memoryAccess?.read, [ALICE_PERSONAL, ORG_SCOPE]);
   assert.deepEqual(dm.baseRecallScopes, [ALICE_PERSONAL, ORG_SCOPE]);

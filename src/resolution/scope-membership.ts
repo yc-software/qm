@@ -70,13 +70,75 @@ async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId
   return (await currentTeamMemberships(deps, principalId, [teamId])).has(teamId);
 }
 
-function activePrincipal(deps: ScopeMembershipDeps, principalId: string): boolean {
+function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
 }
 
+function principalOf(deps: Pick<ScopeMembershipDeps, "identity">, id: string, displayName?: string): Principal | null {
+  const classified = deps.identity?.classify(id);
+  if (classified?.type !== undefined && classified.type !== "internal") return null;
+  return {
+    id,
+    type: "internal",
+    ...(classified?.teamIds ? { teamIds: [...classified.teamIds] } : {}),
+    ...(displayName ? { displayName } : {}),
+  };
+}
+
+function completeManagedMembers(
+  deps: Pick<ScopeMembershipDeps, "identity">,
+  ids: readonly string[] | undefined,
+): Principal[] | undefined {
+  if (!ids?.length) return undefined;
+  const members = ids.map((id) => principalOf(deps, id));
+  return members.some((member) => member === null) ? undefined : (members as Principal[]);
+}
+
+function completeRosterMembers(
+  deps: Pick<ScopeMembershipDeps, "identity">,
+  roster: readonly { principalId: string; displayName?: string; type: string }[] | undefined,
+): Principal[] | undefined {
+  if (!roster?.length || roster.some((member) => member.type !== "internal")) return undefined;
+  const members = roster.map((member) => principalOf(deps, member.principalId, member.displayName));
+  return members.some((member) => member === null) ? undefined : (members as Principal[]);
+}
+
 async function channelPrivacy(deps: ScopeMembershipDeps, ref: string): Promise<boolean | undefined> {
   return deps.directory?.channelPrivacy?.(ref).catch(swallowAs("scope membership: channel privacy", undefined));
+}
+
+export interface ScopeActorAccessDeps {
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
+  directory?: {
+    conversationMembers?(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
+  };
+  identity?: ScopeMembershipDeps["identity"];
+}
+
+export interface ScopeActorAccess {
+  allowed: boolean;
+  members?: Principal[];
+  roster?: DirectoryMember[];
+}
+
+export async function resolveScopeActor(
+  deps: ScopeActorAccessDeps,
+  kind: "channel" | "group",
+  ref: string,
+): Promise<ScopeActorAccess> {
+  if (!ref) return { allowed: false };
+  if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
+    const ids = await deps.managedGroups.members(ref).catch(swallowAs("scope membership: managed group", undefined));
+    const members = completeManagedMembers(deps, ids);
+    return members ? { allowed: true, members } : { allowed: false };
+  }
+  if (!deps.directory) return { allowed: true };
+  const roster = await deps.directory
+    .conversationMembers?.(kind, ref)
+    .catch(swallowAs(`scope membership: ${kind} roster`, undefined));
+  const members = completeRosterMembers(deps, roster);
+  return members && roster ? { allowed: true, roster, members } : { allowed: false };
 }
 
 async function currentSharedScopeMember(
@@ -179,30 +241,21 @@ type ScopeAudience =
 
 export type ScopeAudienceLookup = (scope: ScopeId) => Promise<ScopeAudience>;
 
-const scopeAudienceCache = new AsyncLocalStorage<Map<ScopeId, Promise<ScopeAudience>>>();
+export type ScopeAudienceCache = Map<ScopeId, Promise<ScopeAudience>>;
 
-export function withScopeAudienceCache<T>(fn: () => Promise<T>): Promise<T> {
-  if (scopeAudienceCache.getStore()) return fn();
-  return scopeAudienceCache.run(new Map(), fn);
+const scopeAudienceCache = new AsyncLocalStorage<ScopeAudienceCache>();
+
+export function createScopeAudienceCache(): ScopeAudienceCache {
+  return new Map();
+}
+
+export function withScopeAudienceCache<T>(fn: () => Promise<T>, cache?: ScopeAudienceCache): Promise<T> {
+  if (!cache && scopeAudienceCache.getStore()) return fn();
+  return scopeAudienceCache.run(cache ?? new Map(), fn);
 }
 
 export function withFreshScopeAudience<T>(fn: () => Promise<T>): Promise<T> {
   return scopeAudienceCache.run(new Map(), fn);
-}
-
-export function withoutScopeAudienceCache<T>(fn: () => T): T {
-  return scopeAudienceCache.exit(fn);
-}
-
-function internalPrincipal(deps: ScopeMembershipDeps, id: string, displayName?: string): Principal | null {
-  const classified = deps.identity?.classify(id);
-  if (classified?.type !== undefined && classified.type !== "internal") return null;
-  return {
-    id,
-    type: "internal",
-    ...(classified?.teamIds ? { teamIds: [...classified.teamIds] } : {}),
-    ...(displayName ? { displayName } : {}),
-  };
 }
 
 function classifyRosterMembers(
@@ -210,11 +263,10 @@ function classifyRosterMembers(
   roster: ReadonlyArray<{ principalId: string; displayName?: string; type: string }>,
   isPrivate?: boolean,
 ): ScopeAudience {
-  if (roster.some((member) => member.type !== "internal")) return { status: "external" };
-  const members = roster.map((member) => internalPrincipal(deps, member.principalId, member.displayName));
-  return members.some((member) => member === null)
-    ? { status: "external" }
-    : { status: "internal", members: members as Principal[], ...(isPrivate !== undefined ? { isPrivate } : {}) };
+  const members = completeRosterMembers(deps, roster);
+  return members
+    ? { status: "internal", members, ...(isPrivate !== undefined ? { isPrivate } : {}) }
+    : { status: "external" };
 }
 
 export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLookup {
@@ -225,10 +277,8 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
     if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
       const memberIds = await deps.managedGroups.members(ref);
       if (!memberIds?.length) return { status: "unverifiable", listed: true };
-      const members = memberIds.map((id) => internalPrincipal(deps, id));
-      return members.some((member) => member === null)
-        ? { status: "external" }
-        : { status: "internal", members: members as Principal[], isPrivate: true };
+      const members = completeManagedMembers(deps, memberIds);
+      return members ? { status: "internal", members, isPrivate: true } : { status: "external" };
     }
 
     if (!deps.directory?.roomAudienceStatus) return { status: "unverifiable", listed: false };
@@ -236,7 +286,7 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
     if (status.status === "internal") return classifyRosterMembers(deps, status.members, status.isPrivate);
     if (status.status === "external") return { status: "external" };
     if (status.status === "unlisted") return { status: "unverifiable", listed: false };
-    if (status.rosterIds?.some((id) => internalPrincipal(deps, id) === null)) return { status: "external" };
+    if (status.rosterIds?.some((id) => principalOf(deps, id) === null)) return { status: "external" };
     return { status: "unverifiable", listed: true };
   }
   return function scopeAudience(scope): Promise<ScopeAudience> {
@@ -269,7 +319,7 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
     if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
       const memberIds = await deps.managedGroups.members(ref);
       return (memberIds ?? [])
-        .map((id) => internalPrincipal(deps, id))
+        .map((id) => principalOf(deps, id))
         .filter((member): member is Principal => member !== null);
     }
 
@@ -283,7 +333,7 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
     ]);
     const present = candidates
       .filter((member) => rosterIds(member.principalId).some((id) => roster.has(id)))
-      .map((member) => internalPrincipal(deps, member.principalId, member.displayName))
+      .map((member) => principalOf(deps, member.principalId, member.displayName))
       .filter((member): member is Principal => member !== null);
     if (kind === "group" && present.length === 0) return undefined;
     return present;

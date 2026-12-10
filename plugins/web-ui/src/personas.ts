@@ -36,14 +36,7 @@ import {
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
 import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
-import {
-  canEditPersona,
-  canSharePersona,
-  ROLE_LABELS,
-  type Flash,
-  type PersonaDetail,
-  type PersonaView,
-} from "./bot-types";
+import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
 let notice = "";
@@ -289,7 +282,7 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${canSharePersona(persona.role) ? rowAction("Share", Share2, () => void sharePersona(persona)) : nothing}
+    ${rowAction("Share", Share2, () => void sharePersona(persona))}
   `;
 }
 

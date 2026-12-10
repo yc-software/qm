@@ -153,6 +153,7 @@ export interface DirectoryStore {
     actorId: string,
     sessionId?: string,
     isActiveMember?: (principalId: string) => boolean,
+    readableBots?: readonly { id: string; name: string }[],
   ): Promise<Map<ScopeId, MemberRecallRoom>>;
   setWorkspace(meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
