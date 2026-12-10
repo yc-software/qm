@@ -329,6 +329,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         if (!teamFlagTarget(feature)) return { error: "this feature does not support team targeting" };
         const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
         if (!names?.has(parsed.ref)) return { error: "team not found or team scopes are disabled" };
+      } else if (on && "personalOnly" in FEATURES[feature] && parsed.kind !== "personal" && target !== scope) {
+        return { error: "this feature does not support shared scope targeting" };
       }
       const before = (await ctx.deps.featureFlags.get(feature))?.enabledScopes.includes(target) ?? false;
       await ctx.deps.featureFlags.setEnabled(feature, target, on, actor.id);

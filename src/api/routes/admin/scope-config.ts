@@ -33,6 +33,7 @@ import { isHostDenied } from "../../../resolution/egress-policy.ts";
 import { discoverScopes } from "./common.ts";
 import { actionApproved } from "../../action-approval.ts";
 import { scopeActivity } from "./scope-activity.ts";
+import { reportFailure } from "../../../util/errors.ts";
 
 export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   const { res, deps, params, body } = ctx;
@@ -92,7 +93,9 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
         return sendJson(res, result.status ?? 400, { error: result.code ?? "bad_request", message: result.error });
       }
     } catch (err) {
-      await deps.config.refreshScope(targetScope);
+      await deps.config
+        .refreshScope(targetScope)
+        .catch((error) => reportFailure("admin scope refresh after failed write", error));
       throw err;
     }
     audit(ctx, { principalId: actor.id, action: `${resource}.update`, resource, scopeLabel: targetScope });

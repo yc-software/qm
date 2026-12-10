@@ -5,16 +5,17 @@ import { orgId as configOrgId } from "./config.ts";
 import { parseScopeId, scopeId, type ScopeId } from "./types.ts";
 
 export const FEATURES = {
-  inbox_loops: { label: "Inbox Loops" },
+  inbox_loops: { label: "Inbox Loops", personalOnly: true },
   meeting_recorder: {
     label: "Meeting recorder",
     personalOnly: true,
     hint: "Lets the selected people's QM desktop app record their meetings into a private conversation, where QM briefs them, checks claims and writes the meeting up. Their Mac transcribes the microphone and computer audio itself and sends only text, unless they choose OpenAI transcription in the app, which sends the audio to OpenAI, needs the instance's OpenAI key, and keeps none of it. The desktop app ignores meetings while this is off.",
   },
   external_app_sharing: { label: "External app sharing (public links, outside emails)" },
-  loop_triage: { label: "Loop triage (prioritize and consolidate)" },
+  loop_triage: { label: "Loop triage (prioritize and consolidate)", personalOnly: true },
   auto_pilot: {
     label: "Auto-pilot",
+    personalOnly: true,
     hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
