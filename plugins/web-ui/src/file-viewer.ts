@@ -3,7 +3,7 @@ import "./file-viewer.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Check, Copy } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
-import { webFetch } from "./core-bridge";
+import { webFetch } from "./core-fetch";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
 import { parseTable } from "./file-peek";
 import { baseMime } from "./media-layout";

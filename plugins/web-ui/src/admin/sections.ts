@@ -1,5 +1,5 @@
 import { errMessage } from "../../../chassis/src/errors.ts";
-import { webFetch } from "../core-bridge.ts";
+import { webFetch } from "../core-fetch.ts";
 
 export const ADMIN_SECTIONS = [
   {

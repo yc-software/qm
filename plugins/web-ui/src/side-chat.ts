@@ -10,7 +10,6 @@ import { repeat } from "lit/directives/repeat.js";
 import { ArrowUp, ArrowUpRight, Maximize2, Minimize2, Minus, MessageSquare, X } from "lucide";
 import { tip } from "./tooltip";
 import {
-  api,
   fetchTranscript,
   forkCutSeq,
   forkSession,
@@ -19,6 +18,7 @@ import {
   type AssistantWork,
   type CoreSession,
 } from "./core-bridge";
+import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { markWorking } from "./session-list";

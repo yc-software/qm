@@ -1,5 +1,5 @@
 import { swallow } from "../../chassis/src/errors";
-import { webFetch, withBase } from "./core-bridge";
+import { webFetch, withBase } from "./core-fetch";
 import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
 
 export interface FileUpload {
