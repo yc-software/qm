@@ -19,15 +19,18 @@ on them.
   `deleted_at`. A live title is unique within a scope, ignoring case.
 - `memory_facts.page_id`: the page a fact is filed on, or NULL.
 
-Removing a page marks the page and the facts on it deleted at the same instant; restoring it
-brings back the facts removed with it and no others.
+A page exists while it holds facts. A new page is stored when the first fact is filed on it,
+and a page that loses its last fact, by any route, is marked deleted in the same transaction.
+Removing a page marks the page and the facts on it deleted. A deleted page is never brought
+back: undo makes a new page with the same title, kind and summary and files the facts on it.
 
 ## Changes
 
 `MemoryService.changePages(scope, changes)` applies a list of changes in one transaction and
-returns the list that undoes them. A change creates or updates a page, removes or restores a
-page, adds or rewords a fact, moves facts between pages, or removes or restores facts
-(`PageChange` in `src/memory/pages.ts`). If one change cannot apply, none do. New and reworded
+returns the list that undoes them. A change creates or updates a page, removes a page, adds
+or rewords a fact, moves facts between pages, or removes or restores facts (`PageChange` in
+`src/memory/pages.ts`). A new page is given a `key`, which later changes in the same list use
+to name it. If one change cannot apply, none do. New and reworded
 facts are classified like any other write, and a reworded fact keeps its provenance.
 
 The web UI's **Tell QM what to change** bar sends the request to the utility model
@@ -38,18 +41,24 @@ way, a pass at a time. Both return the undo list, which the page offers as **Und
 The model is shown every page's title, kind, summary and fact count, and the facts of open
 pages only: the page the person has open, and any page the model asks to see before it
 answers. A request therefore costs the pages it concerns, not the whole notebook, and it can
-only name facts the model was shown. The unfiled list opens the same way; when it is
-longer than one Organize pass, only the unfiled facts that share a word with the request are
-shown.
+only name facts the model was shown.
 
-An Organize pass takes the next unfiled facts in id order, starting after the fact named by
-`after`, until their text reaches 8,192 tokens, or less where the utility model's own prompt
-budget or reply limit is smaller. That size is a measured one. On a 5,001-fact notebook,
-passes of 8,192 tokens took 10 to 21 seconds each and every one succeeded; passes sized by the
-model's limits alone (about 2,400 facts) were answered with a question, were cut off, or ran
-for minutes. A fact longer than a pass goes in a pass of its own. The answer carries `next`
-while facts remain, and the page repeats passes until there is none, so a pass that files
-nothing does not hold back the facts after it.
+One request carries at most one **pass** of unfiled facts: 8,192 tokens of fact text, or less
+where the utility model's own prompt budget or reply limit is smaller. The size comes from
+Organize, where it was measured: on a 5,001-fact notebook, passes of 8,192 tokens took 10 to
+21 seconds each and every one succeeded, while passes sized by the model's limits alone (about
+2,400 facts) were answered with a question, were cut off, or ran for minutes. For a typed
+request the same size is a choice about cost, not a measured need: a request reads the pages
+it concerns, and filing a long unfiled list is what Organize is for.
+
+- An Organize pass takes the next unfiled facts in id order, starting after the fact named by
+  `after`. A fact longer than a pass goes in a pass of its own. The answer carries `next`
+  while facts remain, and the page repeats passes until there is none, so a pass that files
+  nothing does not hold back the facts after it.
+- A typed request that opens the unfiled list is shown all of it when it fits in a pass.
+  When it does not, it is shown the unfiled facts that contain a word of the request, those
+  matching the request's rarest word first, as many as fit, and the model is told how many of
+  the unfiled facts it was shown so that it can say so.
 
 ## Summaries
 
@@ -61,10 +70,10 @@ by it, so it is either true of the page or empty.
   the same transaction unless the same change gives the page a new one.
 - A typed request or an Organize pass is asked for the new summary of every page whose facts
   it changes, in the same reply: written from the facts of a page it has open, or by
-  extending the summary of a closed page it adds to.
+  widening the summary of a closed page it adds to.
 - **Forget**, the flat list and the memory tool send no summary, so they leave the page's
   summary empty until a request or Organize pass next changes that page.
-- Undo restores a page's earlier summary together with its facts.
+- Undo puts back a page's earlier summary together with its facts.
 
 ## Disclosure
 
@@ -72,10 +81,10 @@ A reader sees a page's facts under the same per-fact rules as everywhere else. A
 facts the reader may only partly see is listed without its summary. That reader may retitle
 it and change the facts they see; they cannot set its summary, the undo list they are handed
 carries none, and deleting the page removes only the facts they see. A page none of whose
-facts they may see is not listed.
+facts they may see is not listed and cannot be named in a change.
 
-Restoring a removed fact or page (which is what Undo sends) is refused unless the reader may
-see every fact it brings back.
+Restoring a removed fact (which is what Undo sends) is refused unless the reader may see
+every fact it brings back.
 
 A bot's notebook is read by anyone holding a role on the bot and changed by its owners and
 write holders.

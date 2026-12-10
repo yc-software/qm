@@ -27,15 +27,21 @@ const PAGES = `SELECT ${PAGE}
 
 const PAGES_OF = `scope_id = $1 AND deleted_at IS NULL AND id IN (
     SELECT page_id FROM memory_facts WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL)`;
-const VACATE_PAGES_OF = `UPDATE memory_pages SET summary = '', updated_at = $3 WHERE ${PAGES_OF}`;
+const VACATE_PAGES_OF = `UPDATE memory_pages SET summary = '', updated_at = $3 WHERE ${PAGES_OF} RETURNING id`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
   const pg = createPgPool(connectionString);
   const { q, pool } = pg;
 
   function tx(client: PoolClient, scopeId: ScopeId): FactStoreTx {
+    const vacated = new Set<string>();
+    const vacate = async (ids: readonly string[], at: number) => {
+      const { rows } = await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
+      for (const row of rows) vacated.add(String((row as Row).id));
+    };
     return {
       client,
+      vacated,
       list: async () => (await client.query(LIVE, [scopeId])).rows.map(factFromRow),
       async insert(f) {
         const { rows } = await client.query(
@@ -55,11 +61,11 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
           ],
         );
         const id = String((rows[0] as Row).id);
-        if (f.pageId) await client.query(VACATE_PAGES_OF, [scopeId, [id], f.updatedAt]);
+        if (f.pageId) await vacate([id], f.updatedAt);
         return id;
       },
       async update(id, patch, at) {
-        if (patch.text !== undefined) await client.query(VACATE_PAGES_OF, [scopeId, [id], at]);
+        if (patch.text !== undefined) await vacate([id], at);
         await client.query(
           `UPDATE memory_facts SET text = COALESCE($3, text), sensitivity = COALESCE($4, sensitivity),
              sources = COALESCE($5, sources), source_unknown = COALESCE($6, source_unknown), updated_at = $7
@@ -76,7 +82,7 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
         );
       },
       async remove(ids, at) {
-        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
+        await vacate(ids, at);
         await client.query(
           "UPDATE memory_facts SET deleted_at = $3 WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL",
           [scopeId, ids, at],
@@ -92,16 +98,16 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
            RETURNING ${FACT}`,
           [scopeId, ids],
         );
-        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
+        await vacate(ids, at);
         return rows.map(factFromRow);
       },
       async file(ids, pageId, at) {
-        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
+        await vacate(ids, at);
         await client.query(
           "UPDATE memory_facts SET page_id = $3 WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL",
           [scopeId, ids, pageId ?? null],
         );
-        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
+        await vacate(ids, at);
       },
       pages: async () => (await client.query(PAGES, [scopeId])).rows.map(page),
       async insertPage(p, at) {
@@ -131,14 +137,15 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
           [scopeId, id, at],
         );
       },
-      async restorePage(id, at) {
+      async dropEmptyPages(at) {
         const { rows } = await client.query(
-          `UPDATE memory_pages SET deleted_at = NULL, updated_at = $3
-           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NOT NULL
-           RETURNING ${PAGE}`,
-          [scopeId, id, at],
+          `UPDATE memory_pages p SET deleted_at = $2, summary = ''
+           WHERE p.tenant_id = qm_bound_tenant() AND p.scope_id = $1 AND p.deleted_at IS NULL AND NOT EXISTS (
+             SELECT 1 FROM memory_facts f WHERE f.scope_id = p.scope_id AND f.page_id = p.id AND f.deleted_at IS NULL)
+           RETURNING id`,
+          [scopeId, at],
         );
-        return rows.map(page)[0];
+        return rows.map((row: Row) => String(row.id));
       },
     };
   }

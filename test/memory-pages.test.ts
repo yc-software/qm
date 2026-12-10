@@ -100,16 +100,15 @@ test("a page whose facts change loses its summary unless the change gives it one
   ]);
   await memory.changePages!(scope, undo, by);
   assert.deepEqual(await outline(memory), filed);
-  const pageId = (await memory.pages!(scope))[0]!.id;
-  const removed = await memory.changePages!(scope, [{ type: "removePage", id: pageId }], by);
-  await memory.changePages!(scope, [{ type: "restorePage", id: pageId }], by);
-  assert.deepEqual(
-    (await outline(memory)).pages,
-    [{ kind: "topic", title: "Travel", summary: "", facts: [] }],
-    "a removed page comes back without the summary of the facts it held",
-  );
-  await memory.changePages!(scope, [{ type: "removePage", id: pageId }, ...removed], by);
+  const first = (await memory.pages!(scope))[0]!.id;
+  const removed = await memory.changePages!(scope, [{ type: "removePage", id: first }], by);
+  await memory.changePages!(scope, removed, by);
+  assert.deepEqual(await outline(memory), filed, "undoing a deleted page makes it again with its facts and summary");
+  const emptied = await memory.changePages!(scope, [{ type: "remove", ids: [united, aisle] }], by);
+  assert.deepEqual(await memory.pages!(scope), [], "a page that loses its last fact is deleted");
+  await memory.changePages!(scope, emptied, by);
   assert.deepEqual(await outline(memory), filed);
+  const pageId = (await memory.pages!(scope))[0]!.id;
   const added = await memory.changePages!(scope, [{ type: "add", text: "Has TSA PreCheck", page: pageId }], by);
   assert.equal((await outline(memory)).pages[0]!.summary, "", "a fact added without a new summary clears it");
   await memory.changePages!(scope, added, by);
@@ -126,6 +125,8 @@ test("a page whose facts change loses its summary unless the change gives it one
   assert.deepEqual(await outline(memory), filed, "undoing a reword that kept the summary keeps it");
   await memory.edit!(scope, [{ id: united, text: "Flies Delta, never United" }], by);
   assert.equal((await outline(memory)).pages[0]!.summary, "", "a reworded fact clears the summary too");
+  await memory.delete!(scope, [united, aisle], by);
+  assert.deepEqual(await memory.pages!(scope), [], "and forgetting its last fact from the flat list deletes the page");
 });
 
 test("a change that cannot apply leaves the whole batch unapplied", async () => {
@@ -144,7 +145,7 @@ test("a change that cannot apply leaves the whole batch unapplied", async () => 
       scope,
       [
         { type: "edit", id: united, text: "Flies Delta" },
-        { type: "page", kind: "area", title: "travel", summary: "" },
+        { type: "page", key: "again", kind: "area", title: "travel", summary: "" },
       ],
       by,
     ),
@@ -259,6 +260,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     deleted.map((change) => [change.type, "summary" in change]),
     [
       ["restore", false],
+      ["move", false],
       ["page", false],
     ],
     "the undo handed to a partial viewer carries no summary",
@@ -284,9 +286,9 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
   );
   await base.delete!(scope, [second!], by);
   assert.equal(
-    (await outline(view)).pages.some((page) => page.title === "Hidden"),
+    (await base.pages!(scope)).some((page) => page.title === "Hidden"),
     false,
-    "nor is it listed once it is empty",
+    "and it is deleted with its last fact",
   );
   const made = await view.changePages!(
     scope,
@@ -299,26 +301,36 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
   assert.deepEqual(
     (await outline(view)).pages.map((page) => [page.title, page.facts]),
     [
-      ["hidden", ["Flies United"]],
       ["Open", ["Has a private medical note"]],
+      ["hidden", ["Flies United"]],
     ],
-    "an emptied page's title can be taken again",
+    "a deleted page's title can be taken again, and moving the last fact off a page deletes it",
   );
   await view.changePages!(scope, made, by);
   assert.deepEqual(
     (await outline(view)).pages.map((page) => [page.title, page.facts]),
     [
-      ["Mixed", ["Flies United"]],
       ["Open", ["Has a private medical note"]],
+      ["Mixed", ["Flies United"]],
     ],
-    "undo may name the pages its own change emptied",
+    "undo makes the page its own change emptied again",
   );
 });
 
 test("a model reply becomes page changes; the model sees only open pages and asks for the ones it needs", async () => {
   const { memory, united, aisle, billing } = await seeded();
-  await memory.changePages!(scope, [{ type: "page", kind: "area", title: "Work", summary: "Old." }], by);
-  type Asked = { pages: Array<Record<string, unknown>>; unfiled: { count: number; facts?: unknown[] } };
+  await memory.changePages!(
+    scope,
+    [
+      { type: "page", key: "w", kind: "area", title: "Work", summary: "Old." },
+      { type: "move", ids: [billing], page: "w" },
+    ],
+    by,
+  );
+  type Asked = {
+    pages: Array<Record<string, unknown>>;
+    unfiled: { count: number; listed?: number; facts?: unknown[] };
+  };
   const asked: Asked[] = [];
   const model = (budget: { promptTokens: number; replyTokens: number } | undefined, ...replies: unknown[]) => ({
     budget: async () => budget,
@@ -331,7 +343,8 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     asked.length = 0;
     const notebook = await pagedNotebook(memory, scope);
     const filing = organize ? { filing: notebook.unfiled } : {};
-    const proposal = await proposePageChanges(using, { subject: "the person", request, notebook, ...filing });
+    const recall = async () => [String(Number(billing) + 1)];
+    const proposal = await proposePageChanges(using, { subject: "the person", request, notebook, recall, ...filing });
     return memory.changePages!(scope, proposal.changes, by);
   };
   await carryOut(
@@ -340,16 +353,13 @@ test("a model reply becomes page changes; the model sees only open pages and ask
         { title: "Billing", was: "work", summary: "Owns billing." },
         { title: "Travel", kind: "topic", summary: "How Alice flies." },
       ],
-      move: [
-        { page: "Travel", ids: [united, `#${aisle}`] },
-        { page: "Billing", ids: [billing] },
-      ],
+      move: [{ page: "Travel", ids: [united, `#${aisle}`] }],
     }),
     ORGANIZE_REQUEST,
     true,
   );
-  assert.deepEqual(asked[0]!.pages, [{ title: "Work", kind: "area", summary: "Old.", count: 0 }]);
-  assert.equal(asked[0]!.unfiled.facts?.length, 3);
+  assert.deepEqual(asked[0]!.pages, [{ title: "Work", kind: "area", summary: "Old.", count: 1 }]);
+  assert.equal(asked[0]!.unfiled.facts?.length, 2);
   const filed = await outline(memory);
   assert.deepEqual(filed, {
     pages: [
@@ -376,7 +386,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     [
       [{ count: 2 }, 1, 2],
       [
-        { count: 2, facts: [{ id: String(Number(billing) + 1), text: "Likes tea" }] },
+        { count: 2, listed: 1, facts: [{ id: String(Number(billing) + 1), text: "Likes tea" }] },
         1,
         [
           { id: united, text: "Flies United" },
@@ -384,7 +394,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
         ],
       ],
     ],
-    "pages are closed until the model asks for one, and an unfiled list too long to read shows the facts that share a word with the request",
+    "pages are closed until the model asks for one, and an unfiled list too long for one request shows the facts recall finds for it and says how many",
   );
   assert.equal((await outline(memory)).pages[1]!.summary, "How Alice flies and clears security.");
   await memory.changePages!(scope, undo, by);
@@ -399,5 +409,10 @@ test("a model reply becomes page changes; the model sees only open pages and ask
   await assert.rejects(
     proposePageChanges({ budget: async () => undefined, ask: async () => "I cannot help with that." }, request),
     PageProposalFailed,
+  );
+  await assert.rejects(
+    proposePageChanges(model(undefined, { open: ["Nowhere"], explanation: "Opening it." }), request),
+    PageProposalFailed,
+    "a reply that only asks for a page it cannot be shown is not an answer",
   );
 });
