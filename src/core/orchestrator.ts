@@ -84,6 +84,7 @@ import {
   scopeLabel,
 } from "../types.ts";
 import {
+  answersPersonInChat,
   desktopClientForTurn,
   introducesUser,
   isOwnWork,
@@ -1521,6 +1522,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
+        chatReplyRunId: answersPersonInChat(input, conversation.kind) ? input.runId : delegated?.chatReplyRunId,
       });
       const {
         connectorEnv,

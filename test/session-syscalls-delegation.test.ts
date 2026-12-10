@@ -352,7 +352,11 @@ test("completion wakes run Slack parents as coordinators unless the author is ex
 test("delegated human origin keeps its identity boundaries", async () => {
   const r = await delegatedHumanRig();
   assert.equal(r.run.request.origin.kind, "human");
-  assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
+  assert.deepEqual(await delegatedAuthorization(r.run.request, r), {
+    origin: { kind: "human" },
+    readOnly: false,
+    chatReplyRunId: r.parent.id,
+  });
   const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
   assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
@@ -370,6 +374,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
   assert.deepEqual(await delegatedAuthorization({ ...r.run.request, readOnly: true }, r), {
     origin: r.parent.request.origin,
     readOnly: true,
+    chatReplyRunId: r.parent.id,
   });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);
