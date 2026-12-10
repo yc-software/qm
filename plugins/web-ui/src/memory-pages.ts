@@ -37,6 +37,7 @@ interface Notebook {
   undo?: unknown[];
   explanation?: string;
   next?: string;
+  undone?: boolean;
 }
 
 interface MemoryPlace {
@@ -202,10 +203,16 @@ async function change(label: string, run: () => Promise<Outcome>): Promise<void>
 function instruct(): void {
   const instruction = draft.trim();
   if (!instruction || busy) return;
+  const undo = outcome?.undo;
   void change("Working through memory…", async () => {
-    notebook = await send("/instruct", { instruction, ...(openId ? { pageId: openId } : {}) });
+    notebook = await send("/instruct", {
+      instruction,
+      ...(openId ? { pageId: openId } : {}),
+      ...(undo ? { undo } : {}),
+    });
     const text = notebook.explanation ?? "";
     draft = "";
+    if (notebook.undone) return { text: "Change undone." };
     if (!notebook.undo?.length) return { text: text || "No changes were made." };
     return {
       text: "Memory updated.",

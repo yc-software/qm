@@ -66,7 +66,7 @@ async function respond(
   ctx: ApiCtx,
   access: PageAccess,
   action: "read" | "update",
-  extra: { undo?: PageChange[]; explanation?: string; next?: string } = {},
+  extra: { undo?: PageChange[]; explanation?: string; next?: string; undone?: true } = {},
 ): Promise<void> {
   audit(ctx, {
     principalId: access.principalId,
@@ -108,11 +108,12 @@ async function carryOut(
   model: PageModel,
   input: Omit<Parameters<typeof proposePageChanges>[1], "subject">,
   next?: string,
+  held?: PageChange[],
 ): Promise<void> {
   const { memory, scope, subject, by } = access;
   let proposal;
   try {
-    proposal = await proposePageChanges(model, { subject, ...input });
+    proposal = await proposePageChanges(model, { subject, ...input, ...(held ? { undo: true } : {}) });
   } catch (error) {
     if (!(error instanceof PageProposalFailed)) throw error;
     reportFailure(`memory pages: proposal for ${scope}`, error);
@@ -122,6 +123,10 @@ async function carryOut(
       message: "The model's reply could not be used. Nothing was changed.",
     });
   }
+  if (proposal.undo && held) {
+    await memory.changePages!(scope, held, by);
+    return respond(ctx, access, "update", { undone: true });
+  }
   const undo = proposal.changes.length ? await memory.changePages!(scope, proposal.changes, by) : [];
   await respond(ctx, access, "update", { undo, explanation: proposal.explanation, ...(next ? { next } : {}) });
 }
@@ -129,14 +134,16 @@ async function carryOut(
 async function instructPages(ctx: ApiCtx): Promise<void> {
   const access = await pageAccess(ctx, true);
   if (!access) return;
-  const { instruction, pageId } = ctx.body as { instruction?: unknown; pageId?: unknown };
+  const { instruction, pageId, undo } = ctx.body as { instruction?: unknown; pageId?: unknown; undo?: unknown };
   if (typeof instruction !== "string" || !instruction.trim())
     return sendJson(ctx.res, 400, { error: "bad_request", message: "instruction required" });
+  const held = undo === undefined ? undefined : parsePageChanges(undo);
+  if (typeof held === "string") return sendJson(ctx.res, 400, { error: "bad_request", message: held });
   const model = pageModel(ctx);
   if (!model) return;
   const notebook = await pagedNotebook(access.memory, access.scope);
   const viewing = typeof pageId === "string" ? { viewing: pageId } : {};
-  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, ...viewing });
+  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, ...viewing }, undefined, held);
 }
 
 async function organizePages(ctx: ApiCtx): Promise<void> {

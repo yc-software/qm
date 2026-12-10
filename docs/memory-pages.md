@@ -38,6 +38,8 @@ The web UI's **Tell QM what to change** bar sends the request to the utility mod
 (`src/memory/page-proposal.ts`), turns its reply into changes and applies them; a question
 about what the notebook holds is answered instead. **Organize** files unfiled facts the same
 way, a pass at a time. Both return the undo list, which the page offers as **Undo**. The
+page sends that list along with the next typed request, so a request to undo the last change
+is carried out too: the model's reply says the request was to undo, and the list is applied. The
 model answers by calling a declared `reply` tool whose fields are the changes: asked for JSON
 in text, 8 of 72 live requests came back as tool-call markup that could not be read.
 
