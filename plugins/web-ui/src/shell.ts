@@ -1365,12 +1365,15 @@ export async function boot(): Promise<void> {
     return;
   }
   const sessions = refreshSessions({ showLoading: true });
+  const fallbackThread = params.get("fallbackThreadRef");
   const linkedSession = linkedThread
-    ? fetchSessionRow({ threadRef: linkedThread }).catch((error: unknown) => {
-        reportHandledError("web-ui: resolve linked thread", error);
-        transcriptUnavailable = true;
-        return null;
-      })
+    ? fetchSessionRow({ threadRef: linkedThread })
+        .then((session) => session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread }) : null))
+        .catch((error: unknown) => {
+          reportHandledError("web-ui: resolve linked thread", error);
+          transcriptUnavailable = true;
+          return null;
+        })
     : null;
   const personalScope = appState.me.personalScope;
   const prefetchedConfig = await runtimeConfigFetch;
