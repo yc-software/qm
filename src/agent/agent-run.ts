@@ -51,6 +51,7 @@ import {
   defaultInteractiveThinkingLevel,
   resolveModel,
   contextTokenBudgetForModel,
+  contextTokenBudgetOf,
   modelHasPrices,
 } from "../model/pi-models.ts";
 import {
@@ -1185,6 +1186,12 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     contextTokenBudget(model?: string, cap?: number): number | undefined {
       return contextTokenBudgetForModel(model && resolveModel(model) ? model : baseModelId(), cap);
+    },
+
+    async utilityBudget() {
+      const model = (await utilityRoute())?.model;
+      const promptTokens = contextTokenBudgetOf(model, Infinity);
+      return model && promptTokens ? { promptTokens, replyTokens: model.maxTokens } : undefined;
     },
 
     async oneShot(

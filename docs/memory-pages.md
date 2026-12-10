@@ -27,38 +27,48 @@ page, adds or rewords a fact, moves facts between pages, or removes or restores 
 (`PageChange` in `src/memory/pages.ts`). If one change cannot apply, none do. New and reworded
 facts are classified like any other write, and a reworded fact keeps its provenance.
 
-The web UI's **Tell QM what to change** bar sends the request and the notebook the person
-can see to the utility model (`src/memory/page-proposal.ts`), turns its reply into changes
-and applies them. **Organize** files unfiled facts the same way, a pass at a time. Both return
-the undo list, which the page offers as **Undo**.
+The web UI's **Tell QM what to change** bar sends the request to the utility model
+(`src/memory/page-proposal.ts`), turns its reply into changes and applies them; a question
+about what the notebook holds is answered instead. **Organize** files unfiled facts the same
+way, a pass at a time. Both return the undo list, which the page offers as **Undo**.
+
+The model is shown every page's title, kind and summary, and the facts of open pages only:
+the page the person has open, and any page the model asks to see before it answers. A request
+therefore costs the pages it concerns, not the whole notebook, and it can only name facts the
+model was shown.
 
 An Organize pass takes the next unfiled facts in id order, starting after the fact named by
-`after`, until their text reaches 8,192 tokens: the reply names every fact it files, and 8,192
-tokens is the reply length QM assumes of a model whose limits it does not know
-(`DEFAULT_MAX_TOKENS`). A fact longer than that goes in a pass of its own. The answer carries
-`next` while facts remain, and the page repeats passes until there is none, so a pass that
-files nothing does not hold back the facts after it.
+`after`, for as long as their text fits the utility model's own limits: its prompt budget
+(half of what its context window leaves after the reply, the rule conversation history
+uses) and its reply limit, since in the worst case the reply gives every fact a page of its
+own. A fact longer than that goes in a pass of its own. The answer carries `next` while facts
+remain, and the page repeats passes until there is none, so a pass that files nothing does
+not hold back the facts after it.
 
 ## Summaries
 
 A page's summary is one sentence written from the facts on the page; later work chooses pages
 by it, so it has to stay true.
 
-- When a typed request or an Organize pass changes the facts on a page, a second model request
-  writes that page's summary before anything is applied: from all of its facts when one was
-  reworded or left, or by extending the current summary with the facts just added. A page with
-  facts and no summary gets one in the same request. If that request fails, nothing is changed.
-- When a fact leaves a page by any route (moved, forgotten, deleted from the flat list or by a
-  tidy), the page's summary is cleared in the same transaction, because it may still describe
-  the fact that left. Undo restores the summary together with the fact.
-- A page the reader can only partly see keeps the summary it has; only someone who sees all of
-  its facts rewrites it.
+- When a fact leaves a page or is reworded, by any route (the pages view, the flat list, the
+  memory tool, a tidy), the page's summary is cleared in the same transaction: it may still
+  describe what the page no longer holds. Undo restores the summary together with the fact.
+- After a typed request or an Organize pass has changed the facts on a page, a second model
+  request writes that page's summary: from all of its facts when the summary was cleared, or
+  by extending it with the facts just added. Which pages changed is read from the notebook
+  before and after, not worked out from the change list. If that request fails the change
+  stands and the cleared summaries stay empty until the page next changes.
+- A page the reader can only partly see keeps the summary it has, and the undo list handed to
+  that reader leaves it out; only someone who sees all of its facts rewrites it.
 
 ## Disclosure
 
 A reader sees a page's facts under the same per-fact rules as everywhere else. A page whose
 facts the reader may only partly see is listed without its summary and cannot be retitled,
 resummarized or removed by them; a page none of whose facts they may see is not listed.
+
+Restoring a removed fact or page (which is what Undo sends) is refused unless the reader may
+see every fact it brings back.
 
 A bot's notebook is read by anyone holding a role on the bot and changed by its owners and
 write holders.
