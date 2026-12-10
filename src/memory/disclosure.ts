@@ -6,6 +6,7 @@ import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import type { CurrentScopeMembers, IsCurrentSharedScopeMember } from "../resolution/scope-membership.ts";
 import { MemoryFactsMissing, parseFactId, renderFacts, type MemoryFact, type MemoryProvenance } from "./facts.ts";
 import { queryFacts, type MemoryService } from "./memory-service.ts";
+import type { PageChange } from "./pages.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
 import { onTeam, type TurnTeam } from "../teams/teams.ts";
 
@@ -192,23 +193,38 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
       read: async (scope) => ((await narrow(scope)) ? memory.read(scope) : ""),
     };
   }
-  let shared: { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number } | undefined;
-  async function visible(scope: ScopeId): Promise<MemoryFact[]> {
-    const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0 });
+  type Sorted = { shown: MemoryFact[]; veiledPages: Set<string> };
+  let shared:
+    | { policy: ReturnType<typeof memoryDisclosurePolicy>; readers: number; reads: Map<ScopeId, Promise<Sorted>> }
+    | undefined;
+  async function sort(policy: ReturnType<typeof memoryDisclosurePolicy>, scope: ScopeId): Promise<Sorted> {
+    const facts = await listed!(scope);
+    const allowed = await Promise.all(facts.map((fact) => policy.allows(scope, fact)));
+    return {
+      shown: facts.filter((_, index) => allowed[index]),
+      veiledPages: new Set(facts.flatMap((fact, index) => (fact.pageId && !allowed[index] ? [fact.pageId] : []))),
+    };
+  }
+  async function sorted(scope: ScopeId): Promise<Sorted> {
+    const slot = (shared ??= { policy: memoryDisclosurePolicy(access), readers: 0, reads: new Map() });
     slot.readers++;
     try {
-      const facts = await listed!(scope);
-      const allowed = await Promise.all(facts.map((fact) => slot.policy.allows(scope, fact)));
-      return facts.filter((_, index) => allowed[index]);
+      let read = slot.reads.get(scope);
+      if (!read) slot.reads.set(scope, (read = sort(slot.policy, scope)));
+      return await read;
     } finally {
       if (--slot.readers === 0 && shared === slot) shared = undefined;
     }
   }
-  async function editable(scope: ScopeId, ids: readonly string[]): Promise<void> {
-    if (!(await memoryDisclosurePolicy(access).narrow(scope))) throw new MemoryDisclosureDenied();
-    const shown = new Set((await visible(scope)).map((fact) => fact.id));
-    const hidden = [...new Set(ids.map(parseFactId))].filter((id) => !shown.has(id));
+  const visible = async (scope: ScopeId): Promise<MemoryFact[]> => (await sorted(scope)).shown;
+  async function editable(scope: ScopeId, ids: readonly string[]) {
+    const policy = memoryDisclosurePolicy(access);
+    if (!(await policy.narrow(scope))) throw new MemoryDisclosureDenied();
+    const view = await sort(policy, scope);
+    const seen = new Set(view.shown.map((fact) => fact.id));
+    const hidden = [...new Set(ids.map(parseFactId))].filter((id) => !seen.has(id));
     if (hidden.length) throw new MemoryFactsMissing(hidden);
+    return { ...view, policy };
   }
   return {
     ...memory,
@@ -225,6 +241,44 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
       await editable(scope, ids);
       await memory.delete!(scope, ids, by, context);
     },
+    ...(memory.pages && memory.changePages
+      ? {
+          async pages(scope) {
+            const [pages, { shown, veiledPages }] = await Promise.all([memory.pages!(scope), sorted(scope)]);
+            const filled = new Set(shown.map((fact) => fact.pageId));
+            return pages.flatMap((page) => {
+              const hidden = veiledPages.has(page.id);
+              if (hidden && !filled.has(page.id)) return [];
+              return hidden ? [{ ...page, summary: "", veiled: true }] : [page];
+            });
+          },
+          async changePages(scope, changes, by, context) {
+            const back = new Set(changes.flatMap((change) => (change.type === "restore" ? change.ids : [])));
+            const { shown, veiledPages, policy } = await editable(
+              scope,
+              changes
+                .flatMap((change) => {
+                  if (change.type === "edit") return [change.id];
+                  return change.type === "move" || change.type === "remove" ? change.ids : [];
+                })
+                .filter((id) => !back.has(id)),
+            );
+            const unveiled = (change: PageChange): PageChange[] => {
+              if (change.type !== "page" || "key" in change || !veiledPages.has(change.id)) return [change];
+              const { summary: _hidden, ...seen } = change;
+              return seen.kind || seen.title ? [seen] : [];
+            };
+            const allowed = changes.flatMap((change) => {
+              if (change.type !== "removePage" || !veiledPages.has(change.id)) return unveiled(change);
+              const ids = shown.flatMap((fact) => (fact.pageId === change.id ? [fact.id] : []));
+              return ids.length ? [{ type: "remove" as const, ids }] : [change];
+            });
+            const sees = (fact: MemoryFact) => policy.allows(scope, fact);
+            const undo = await memory.changePages!(scope, allowed, by, { ...context, sees });
+            return undo.flatMap(unveiled);
+          },
+        }
+      : {}),
     read: async (scope) => renderFacts(await visible(scope)),
     async recall(scope, context) {
       const shown = new Set((await visible(scope)).map((fact) => fact.id));

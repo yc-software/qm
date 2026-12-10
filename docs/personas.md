@@ -26,7 +26,8 @@ Roles live in their own table rather than in `acl_grants`, whose permissions are
 read and write; a persona also needs owner (sharing, credentials, deletion).
 
 Everything else already keys off scopes: skills homed in `persona:<id>`, its memory
-notebook, and keychain grants to `persona:<id>`.
+notebook (read and steered from the bot's Memory view, see [memory pages](./memory-pages.md)),
+and keychain grants to `persona:<id>`.
 
 ## Access
 

@@ -72,6 +72,7 @@ import {
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
 import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { PAGE_REPLY } from "./memory/page-proposal.ts";
 import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
@@ -2583,6 +2584,14 @@ export function buildApp(
       : {}),
     ...(agent.summarizeCronEdit
       ? { summarizeCronEdit: (change: string, signal?: AbortSignal) => agent.summarizeCronEdit!(change, signal) }
+      : {}),
+    ...(agent.oneShot
+      ? {
+          memoryPageModel: {
+            ask: (s: string, pr: string, refuse: (reply: unknown) => string | undefined) =>
+              agent.oneShot!(s, pr, "memory_pages", undefined, { ...PAGE_REPLY, refuse }),
+          },
+        }
       : {}),
     ambientJudgments,
     ackEmojiPicks,

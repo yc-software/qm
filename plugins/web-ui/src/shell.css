@@ -10270,12 +10270,14 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .pane > .list-page-head:first-child,
   :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child,
-  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child {
+  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child,
+  :where(html:not(.desktop-embed)) .pane > .bot-page > .memory-body > .list-page-head:first-child {
     margin-top: -44px;
   }
   :where(html:not(.desktop-embed)) .pane > .list-page-head:first-child > :first-child,
   :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child > :first-child,
-  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child > :first-child {
+  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child > :first-child,
+  :where(html:not(.desktop-embed)) .pane > .bot-page > .memory-body > .list-page-head:first-child > :first-child {
     padding-left: 48px;
   }
   :where(html:not(.desktop-embed)) .pane-title {
@@ -10555,7 +10557,8 @@ h3.ambient-field-label {
   }
 
   :where(html:not(.desktop-embed)) .pane > .context-back:first-child,
-  :where(html:not(.desktop-embed)) .pane > :first-child > .context-back:first-child {
+  :where(html:not(.desktop-embed)) .pane > :first-child > .context-back:first-child,
+  :where(html:not(.desktop-embed)) .pane > .bot-page > .memory-body > .context-back:first-child {
     margin-left: 48px;
     margin-top: -44px;
   }

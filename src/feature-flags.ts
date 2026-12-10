@@ -34,6 +34,11 @@ export const FEATURES = {
     personalOnly: true,
     hint: "Shows the selected people dictation and Talk to QM in the web UI and the desktop app. Their microphone audio goes to OpenAI with the instance's OpenAI key, and neither appears without that key. The iPhone app offers both without this flag. Turning it off hides them on their next page load. Temporary, for rollout: by 2027-01-15 the flag is deleted and both appear for everyone on an instance with an OpenAI key.",
   },
+  hybrid_memory: {
+    label: "Hybrid memory (memory pages)",
+    personalOnly: true,
+    hint: "Gives the selected people memory pages: the Memory view groups what QM remembers into pages they can read and change. Turning it off returns the flat memory list; saved pages are kept. Temporary, for rollout: by 2027-01-15 the flag is deleted and the Memory view shows pages for everyone.",
+  },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; orgOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;
 export const FEATURE_NAMES = Object.keys(FEATURES) as FeatureName[];

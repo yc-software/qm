@@ -1,0 +1,81 @@
+.memory-body {
+  padding-bottom: 24px;
+}
+.memory-body > .context-back {
+  display: flex;
+  width: fit-content;
+}
+.memory-unfiled {
+  width: min(960px, 100%);
+  margin: 10px auto 12px;
+  box-sizing: border-box;
+}
+.memory-row-title {
+  flex: 0 0 232px;
+  font-weight: 550;
+}
+.memory-row-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.memory-row-spacer {
+  visibility: hidden;
+}
+.memory-doc {
+  margin: 0;
+}
+.memory-doc dt {
+  margin-top: 20px;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+}
+.memory-doc dd {
+  margin: 4px 0 0;
+  font-size: var(--font-14);
+  line-height: 1.55;
+}
+.memory-page-facts {
+  margin: 0;
+  padding-left: 20px;
+  list-style: disc;
+}
+.memory-page-fact::marker {
+  color: var(--muted-foreground);
+}
+.memory-page-fact {
+  position: relative;
+  padding: 3px 36px 3px 0;
+}
+.memory-page-fact-forget {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+.memory-page-fact:hover .memory-page-fact-forget,
+.memory-page-fact-forget:focus-visible {
+  opacity: 1;
+}
+.memory-bar {
+  display: grid;
+  gap: 8px;
+}
+.memory-bar-status > span {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  .memory-row-summary {
+    display: none;
+  }
+}
+@media (hover: none) {
+  .memory-page-fact-forget {
+    opacity: 1;
+  }
+}

@@ -11,7 +11,7 @@ import {
   type RoomNotesInput,
   resolveIds,
 } from "./memory-service.ts";
-import { MemoryForgetRefused, type MemoryCandidate } from "./facts.ts";
+import { MemoryForgetRefused, MemoryPageRefused, type MemoryCandidate } from "./facts.ts";
 import {
   changeFailure,
   failedOutcome,
@@ -376,6 +376,16 @@ export function createRoutedMemoryService(opts: {
       const manager = managerFor(scopeId);
       if (!manager?.edit) throw new Error(`memory for ${scopeId} is not directly editable`);
       await manager.edit(scopeId, edits, by, context);
+    },
+
+    async pages(scopeId) {
+      return (await managerFor(scopeId)?.pages?.(scopeId)) ?? [];
+    },
+
+    async changePages(scopeId, changes, by, context) {
+      const manager = managerFor(scopeId);
+      if (!manager?.changePages) throw new MemoryPageRefused("This memory is not kept in pages. Nothing was changed.");
+      return manager.changePages(scopeId, changes, by, context);
     },
 
     async delete(scopeId, ids, by, context) {

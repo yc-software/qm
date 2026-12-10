@@ -10,11 +10,15 @@ export interface MemoryProvenance {
   sourceUnknown: boolean;
 }
 
+export const readByAll = (home: ScopeId, fact: MemoryProvenance): boolean =>
+  !fact.sourceUnknown && fact.sources.length > 0 && fact.sources.every((source) => source === home);
+
 export interface MemoryFact extends MemoryProvenance {
   id: string;
   text: string;
   author?: string;
   sessionId?: string;
+  pageId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -37,6 +41,8 @@ export class MemoryFactsMissing extends Error {
 }
 
 export class MemoryForgetRefused extends Error {}
+
+export class MemoryPageRefused extends Error {}
 
 const sensitivityOrder: MemorySensitivity[] = ["ordinary", "unknown", "sensitive", "restricted"];
 

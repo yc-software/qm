@@ -97,7 +97,7 @@ import {
 } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { brandName, copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { brandName, copyText, listWhen, menuSelect, sheenLabel, workingWave } from "./ui";
 import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
@@ -316,11 +316,6 @@ function loadRecentContexts(force = false): void {
   void request.finally(() => {
     if (recentContextsRequest === request) recentContextsRequest = null;
   });
-}
-
-function listWhen(ms: number): string {
-  if (Date.now() - ms < 6 * 86_400_000) return relTime(ms);
-  return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
 export function sessionSlackUrl(s: Pick<CoreSession, "threadRef">): string | null {

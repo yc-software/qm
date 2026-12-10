@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { Type } from "typebox";
 import {
   createAgent,
   oneShot,
@@ -444,9 +445,10 @@ test("oneShot removes its temp dirs even when the session call throws", async ()
   assert.equal(after, before, "oneShot must leave no agent dirs behind");
 });
 
-test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
+test("oneShot completes an authenticated Pi 0.82 turn, in text or by calling a declared reply tool", async (t) => {
   let apiKey: string | undefined;
   let requestBody = "";
+  let requests = 0;
   const server = createServer((request, response) => {
     apiKey = request.headers["x-api-key"] as string | undefined;
     request.setEncoding("utf8");
@@ -454,6 +456,8 @@ test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
       requestBody += String(chunk);
     });
     request.on("end", () => {
+      requests++;
+      const tool = requestBody.includes('"name":"reply"');
       response.writeHead(200, { "content-type": "text/event-stream" });
       const events = [
         {
@@ -469,12 +473,24 @@ test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
             usage: { input_tokens: 1, output_tokens: 0 },
           },
         },
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "working" } },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: tool
+            ? { type: "tool_use", id: "toolu_1", name: "reply", input: {} }
+            : { type: "text", text: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: tool
+            ? { type: "input_json_delta", partial_json: '{"explanation":"done"}' }
+            : { type: "text_delta", text: "working" },
+        },
         { type: "content_block_stop", index: 0 },
         {
           type: "message_delta",
-          delta: { stop_reason: "end_turn", stop_sequence: null },
+          delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null },
           usage: { output_tokens: 1 },
         },
         { type: "message_stop" },
@@ -506,6 +522,24 @@ test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
   assert.equal(apiKey, "test-key");
   assert.match(requestBody, /system/);
   assert.match(requestBody, /hello/);
+  const reply = { name: "reply", description: "Answer.", parameters: Type.Object({ explanation: Type.String() }) };
+  assert.equal(
+    await oneShot("pi-reply-test", model, "test-key", "system", "hello", { reply }),
+    '{"explanation":"done"}',
+  );
+  assert.equal(requests, 2, "an answer given by calling the reply tool ends the session without another request");
+  let refused = 0;
+  const picky = { ...reply, refuse: () => (refused++ ? undefined : "Answer again.") };
+  assert.equal(
+    await oneShot("pi-refuse-test", model, "test-key", "system", "hello", { reply: picky }),
+    '{"explanation":"done"}',
+  );
+  assert.match(
+    requestBody,
+    /Answer again\./,
+    "a refused reply goes back to the model, which answers again in the session",
+  );
+  assert.equal(requests, 4);
 });
 
 test("oneShot routes configured models through the model gateway without mutating transport metadata", async (t) => {

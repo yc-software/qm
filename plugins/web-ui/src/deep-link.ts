@@ -46,7 +46,7 @@ export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null; file?: string; sub?: string } {
+): { view: string | null; session: string | null; item: string | null; file?: string; sub?: string; page?: string } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
@@ -62,14 +62,16 @@ export function parseDeepLink(
   let view = params.get("view") ?? viewFor();
   if (view === "connectors") view = "keychain";
   const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
-  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
+  const sub = pathView === "bots" && (segments[2] === "manage" || segments[2] === "memory") ? segments[2] : undefined;
   const file = linkedFileId(segments, params);
+  const page = sub === "memory" ? decodeSegment(segments[3] ?? "") : null;
   return {
     view,
     session: sessionSeg ?? params.get("session"),
     item,
     ...(sub ? { sub } : {}),
     ...(file ? { file } : {}),
+    ...(page ? { page } : {}),
   };
 }
 

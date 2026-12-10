@@ -13,6 +13,7 @@ import {
   mergeProvenance,
   normalizeClaim,
   parseFactId,
+  readByAll,
   recentCandidates,
   renderFacts,
   type MemoryCandidate,
@@ -20,6 +21,7 @@ import {
   type MemoryFact,
   type MemoryProvenance,
 } from "./facts.ts";
+import type { MemoryPage, PageChange, PageChangeContext } from "./pages.ts";
 
 export const MEMORY_FILE = "memory/MEMORY.md";
 
@@ -179,6 +181,13 @@ export interface MemoryService {
   roomNotes?(input: RoomNotesInput, context?: MemoryRecallContext): Promise<RoomNoteRow[]>;
   edit?(scopeId: ScopeId, edits: MemoryEdit[], by?: MemoryAuthority, context?: MemoryCaptureMetadata): Promise<void>;
   delete?(scopeId: ScopeId, ids: string[], by?: MemoryAuthority, context?: MemoryForgetContext): Promise<void>;
+  pages?(scopeId: ScopeId): Promise<MemoryPage[]>;
+  changePages?(
+    scopeId: ScopeId,
+    changes: readonly PageChange[],
+    by?: MemoryAuthority,
+    context?: PageChangeContext,
+  ): Promise<PageChange[]>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }
 
@@ -203,7 +212,7 @@ export function queryFacts(
     .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
 }
 
-function cleanCapturedFact(f: string): string {
+export function cleanCapturedFact(f: string): string {
   return f
     .replace(/\s+/g, " ")
     .trim()
@@ -218,6 +227,17 @@ function editedText(text: string): string {
     .trim()
     .replace(/^[-*]\s+/, "")
     .replace(/^\(\d{4}-\d\d-\d\d\)\s*/, "");
+}
+
+export function editedFact(
+  scopeId: ScopeId,
+  fact: MemoryFact,
+  text: string,
+  context: MemoryCaptureMetadata | undefined,
+  index: number,
+): Pick<MemoryFact, "text"> & Partial<MemoryProvenance> {
+  const exposure = context ? captureProvenance(scopeId, context, index) : undefined;
+  return { text: editedText(text), ...(exposure ? mergeProvenance([fact, exposure], fact.sensitivity) : {}) };
 }
 
 function sameProvenance(a: MemoryProvenance, b: MemoryProvenance): boolean {
@@ -237,16 +257,45 @@ export function resolveIds(facts: readonly MemoryFact[], ids: readonly string[])
   return wanted.map((id) => byId.get(id)!);
 }
 
+export async function captureFact(
+  tx: FactStoreTx,
+  existing: Map<string, MemoryFact>,
+  fact: Omit<MemoryFact, "id">,
+  at: number,
+): Promise<{ fact: MemoryFact; added: boolean }> {
+  const key = normalizeClaim(fact.text);
+  const duplicate = existing.get(key);
+  if (duplicate) {
+    const merged = mergeProvenance([duplicate, fact], duplicate.sensitivity);
+    if (sameProvenance(merged, duplicate)) return { fact: duplicate, added: false };
+    await tx.update(duplicate.id, merged, at);
+    const updated = { ...duplicate, ...merged };
+    existing.set(key, updated);
+    return { fact: updated, added: false };
+  }
+  const added = { ...fact, id: await tx.insert(fact) };
+  existing.set(key, added);
+  return { fact: added, added: true };
+}
+
 export interface FactStoreTx {
   client?: MemoryCommitClient;
   list(): Promise<MemoryFact[]>;
-  insert(fact: Omit<MemoryFact, "id">): Promise<void>;
+  insert(fact: Omit<MemoryFact, "id">): Promise<string>;
   update(id: string, patch: Partial<Pick<MemoryFact, "text" | keyof MemoryProvenance>>, at: number): Promise<void>;
   remove(ids: readonly string[], at: number): Promise<void>;
+  restore(ids: readonly string[], at: number): Promise<MemoryFact[]>;
+  file(ids: readonly string[], pageId: string | undefined, at: number): Promise<void>;
+  pages(): Promise<MemoryPage[]>;
+  insertPage(page: Pick<MemoryPage, "kind" | "title" | "summary">, at: number): Promise<string>;
+  updatePage(id: string, patch: Partial<Pick<MemoryPage, "kind" | "title" | "summary">>, at: number): Promise<void>;
+  dropEmptyPages(ids: readonly string[], at: number): Promise<string[]>;
+  vacated: ReadonlySet<string>;
 }
 
 export interface FactStore {
   list(scopeId: ScopeId): Promise<MemoryFact[]>;
+  pages(scopeId: ScopeId): Promise<MemoryPage[]>;
   transact<T>(scopeId: ScopeId, fn: (tx: FactStoreTx) => Promise<T>): Promise<T>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }
@@ -272,27 +321,20 @@ export function createNotebookMemory(store: FactStore): MemoryService {
         const existing = new Map((await tx.list()).map((fact) => [normalizeClaim(fact.text), fact]));
         let added = 0;
         for (const { text, provenance } of entries) {
-          const key = normalizeClaim(text);
-          const duplicate = existing.get(key);
-          if (duplicate) {
-            const merged = mergeProvenance([duplicate, provenance], duplicate.sensitivity);
-            if (!sameProvenance(merged, duplicate)) {
-              await tx.update(duplicate.id, merged, at);
-              existing.set(key, { ...duplicate, ...merged });
-            }
-            continue;
-          }
-          const fact = {
-            text,
-            ...provenance,
-            ...(by?.actorId ? { author: by.actorId } : {}),
-            ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
-            createdAt: at,
-            updatedAt: at,
-          };
-          await tx.insert(fact);
-          existing.set(key, { ...fact, id: "" });
-          added++;
+          const captured = await captureFact(
+            tx,
+            existing,
+            {
+              text,
+              ...provenance,
+              ...(by?.actorId ? { author: by.actorId } : {}),
+              ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+              createdAt: at,
+              updatedAt: at,
+            },
+            at,
+          );
+          if (captured.added) added++;
         }
         return added;
       });
@@ -315,24 +357,22 @@ export function createNotebookMemory(store: FactStore): MemoryService {
           await tx.list(),
           edits.map((edit) => edit.id),
         );
-        for (const [index, fact] of targets.entries()) {
-          const text = editedText(edits[index]!.text);
-          const exposure = context ? captureProvenance(scopeId, context, index) : undefined;
-          await tx.update(
-            fact.id,
-            { text, ...(exposure ? mergeProvenance([fact, exposure], fact.sensitivity) : {}) },
-            at,
-          );
-        }
+        for (const [index, fact] of targets.entries())
+          await tx.update(fact.id, editedFact(scopeId, fact, edits[index]!.text, context, index), at);
       });
     },
 
     async delete(scopeId, ids) {
       await store.transact(scopeId, async (tx) => {
         const targets = resolveIds(await tx.list(), ids);
+        const at = Date.now();
         await tx.remove(
           targets.map((fact) => fact.id),
-          Date.now(),
+          at,
+        );
+        await tx.dropEmptyPages(
+          targets.flatMap((fact) => (fact.pageId && !readByAll(scopeId, fact) ? [fact.pageId] : [])),
+          at,
         );
       });
     },

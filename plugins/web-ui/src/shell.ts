@@ -131,6 +131,7 @@ import {
 } from "./keychain";
 import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
+import { memoryPageInView, openMemoryPageById } from "./memory-pages";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
@@ -220,6 +221,7 @@ const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/
 function viewUrlItem(): string | null {
   if (appState.currentView === "app") return pinnedAppTarget();
   if (appState.currentView === "files") return linkedFileShown();
+  if (appState.currentView === "memory") return memoryPageInView();
   return null;
 }
 
@@ -247,6 +249,7 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "crons" && item) openCronById(item);
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
+  if (view === "memory" && item) openMemoryPageById(item);
   if (view === "personas" && item) openPersonaById(item);
   if (view === "files") openFilesOwnedBy(new URLSearchParams(location.search).get("owner"));
   if (view === "keychain") {

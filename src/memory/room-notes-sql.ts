@@ -34,6 +34,7 @@ export function factFromRow(row: Record<string, unknown>): MemoryFact {
     sourceUnknown: row.source_unknown === true,
     ...(row.author ? { author: String(row.author) } : {}),
     ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
+    ...(row.page_id ? { pageId: String(row.page_id) } : {}),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
