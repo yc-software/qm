@@ -33,10 +33,6 @@ export interface ScopeMembershipDeps {
     groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
     channelPrivacy?(channelId: string): Promise<boolean | undefined>;
     rosterCoversAudience?(channelId: string): Promise<boolean | undefined>;
-    conversationMembers?(
-      kind: "channel" | "group",
-      id: string,
-    ): Promise<Array<{ principalId: string; displayName?: string; type: string }> | undefined>;
     roomAudienceStatus?(kind: "channel" | "group", id: string): Promise<RoomAudienceStatus>;
     list?(): Promise<Array<{ principalId: string; displayName?: string }>>;
     rosterPrincipalIds?(kind: "channel" | "group", id: string): Promise<string[]>;
@@ -177,7 +173,9 @@ export function withSpeakerMembership(
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;
 
 type ScopeAudience =
-  { status: "internal"; members: Principal[] } | { status: "external" } | { status: "unverifiable"; listed: boolean };
+  | { status: "internal"; members: Principal[]; isPrivate?: boolean }
+  | { status: "external" }
+  | { status: "unverifiable"; listed: boolean };
 
 export type ScopeAudienceLookup = (scope: ScopeId) => Promise<ScopeAudience>;
 
@@ -190,6 +188,10 @@ export function withScopeAudienceCache<T>(fn: () => Promise<T>): Promise<T> {
 
 export function withFreshScopeAudience<T>(fn: () => Promise<T>): Promise<T> {
   return scopeAudienceCache.run(new Map(), fn);
+}
+
+export function withoutScopeAudienceCache<T>(fn: () => T): T {
+  return scopeAudienceCache.exit(fn);
 }
 
 function internalPrincipal(deps: ScopeMembershipDeps, id: string, displayName?: string): Principal | null {
@@ -206,12 +208,13 @@ function internalPrincipal(deps: ScopeMembershipDeps, id: string, displayName?: 
 function classifyRosterMembers(
   deps: ScopeMembershipDeps,
   roster: ReadonlyArray<{ principalId: string; displayName?: string; type: string }>,
+  isPrivate?: boolean,
 ): ScopeAudience {
   if (roster.some((member) => member.type !== "internal")) return { status: "external" };
   const members = roster.map((member) => internalPrincipal(deps, member.principalId, member.displayName));
   return members.some((member) => member === null)
     ? { status: "external" }
-    : { status: "internal", members: members as Principal[] };
+    : { status: "internal", members: members as Principal[], ...(isPrivate !== undefined ? { isPrivate } : {}) };
 }
 
 export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLookup {
@@ -225,21 +228,16 @@ export function createScopeAudience(deps: ScopeMembershipDeps): ScopeAudienceLoo
       const members = memberIds.map((id) => internalPrincipal(deps, id));
       return members.some((member) => member === null)
         ? { status: "external" }
-        : { status: "internal", members: members as Principal[] };
+        : { status: "internal", members: members as Principal[], isPrivate: true };
     }
 
-    if (deps.directory?.roomAudienceStatus) {
-      const status = await deps.directory.roomAudienceStatus(kind, ref);
-      if (status.status === "internal") return classifyRosterMembers(deps, status.members);
-      if (status.status === "external") return { status: "external" };
-      if (status.status === "unlisted") return { status: "unverifiable", listed: false };
-      if (status.rosterIds?.some((id) => internalPrincipal(deps, id) === null)) return { status: "external" };
-      return { status: "unverifiable", listed: true };
-    }
-
-    const roster = await deps.directory?.conversationMembers?.(kind, ref);
-    if (roster?.length) return classifyRosterMembers(deps, roster);
-    return { status: "unverifiable", listed: false };
+    if (!deps.directory?.roomAudienceStatus) return { status: "unverifiable", listed: false };
+    const status = await deps.directory.roomAudienceStatus(kind, ref);
+    if (status.status === "internal") return classifyRosterMembers(deps, status.members, status.isPrivate);
+    if (status.status === "external") return { status: "external" };
+    if (status.status === "unlisted") return { status: "unverifiable", listed: false };
+    if (status.rosterIds?.some((id) => internalPrincipal(deps, id) === null)) return { status: "external" };
+    return { status: "unverifiable", listed: true };
   }
   return function scopeAudience(scope): Promise<ScopeAudience> {
     const cached = scopeAudienceCache.getStore();

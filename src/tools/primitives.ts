@@ -541,6 +541,7 @@ export interface ToolContextDeps {
   workdir?: string;
   listSkills?: (source?: string) => Promise<SkillResolution[]>;
   useSkill?: (name: string, path: string, sandboxId?: string, source?: string) => Promise<SkillResult>;
+  roomScopeId?: ScopeId;
   writableScopeId: ScopeId;
   readOnlyScopeIds: ScopeId[];
   personaScopeId?: ScopeId;
@@ -720,11 +721,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
   const signOff = inTurnSignOff(deps.authorizeCommand);
   const confirmedExternal = async (): Promise<boolean> => (await deps.confirmedExternalAudience?.()) === true;
+  const externalRoomScope = [deps.roomScopeId, deps.audienceScopeId, writableScopeId].find((scope): scope is ScopeId =>
+    isSharedScope(scope),
+  );
   const liveMemoryAccess = async () => {
     const base = deps.memoryAccess ?? { read: [] };
     if (!(await confirmedExternal())) return { access: base, externalNow: false };
     return {
-      access: stripExternalMemoryAccess(base, writableScopeId),
+      access: stripExternalMemoryAccess(base, externalRoomScope),
       externalNow: true,
     };
   };

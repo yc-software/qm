@@ -290,7 +290,11 @@ export function createDirectorySync(deps: {
         (m) => m.groupId,
         (m) => m.principalId,
       );
-      const listedIds = [...new Set((groupIds ?? allRows.map((member) => member.groupId)).filter(Boolean))];
+      const listedIds = [
+        ...new Set(
+          (groupIds ?? [...allRows.map((member) => member.groupId), ...(groupExternalIds ?? [])]).filter(Boolean),
+        ),
+      ];
       const listed = new Set(listedIds);
       const observed = new Set((groupObservedIds ?? listedIds).filter((id) => listed.has(id)));
       const externalIds = new Set((groupExternalIds ?? []).filter((id) => observed.has(id)));

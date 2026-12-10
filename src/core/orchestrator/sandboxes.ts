@@ -12,6 +12,7 @@ import {
   createTurnSandboxAccess,
   defaultComputer,
   preferredBackend,
+  SandboxAccessError,
   type SandboxAccessPlan,
   type SandboxResource,
 } from "../../sandbox/sandbox-resources.ts";
@@ -63,6 +64,7 @@ export interface TurnSandboxContext {
   egressTokenForTurn: string | undefined;
   egressTokenForPolicy: (policy: Resolution["egress"]) => Promise<string | undefined>;
   openResourceAccess?: () => Promise<boolean>;
+  confirmedExternalAudience?: () => Promise<boolean>;
   visibleSkillsForTurn: (sources?: readonly string[]) => Promise<SkillResolution[]>;
   reviewGate: boolean;
 }
@@ -233,6 +235,8 @@ async function openScoped(t: TurnPool, slot: Slot, eager: boolean): Promise<Sand
       backendScopeId: memoryScopeId,
       personUsed: !input.botActor,
     });
+  if (resolution.writableScopeId !== scopeId && (await t.ctx.confirmedExternalAudience?.()) === true)
+    throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
   if (boundSandboxId) await assertDefaultUsable();
   const resource = boundSandboxId ? undefined : await (eager ? turnDefault() : firstDefault());
   if (input.surfaceOrigin?.audience === "external" && resource && resource.ownerScopeId !== scopeId)
@@ -362,6 +366,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     connectorEnv,
     egressTokenForTurn,
     openResourceAccess,
+    confirmedExternalAudience,
     visibleSkillsForTurn,
     reviewGate,
   } = ctx;
@@ -454,6 +459,8 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
       processId,
     );
   const provision = async (eager = false): Promise<SandboxHandle> => {
+    if (resolution.writableScopeId !== scopeId && (await confirmedExternalAudience?.()) === true)
+      throw new SandboxAccessError("shared environment computers are not available in externally shared conversations");
     if (!eager) scopedUsed = true;
     const opening = pool.get(SCOPED)?.opening;
     const handle = opening
@@ -472,6 +479,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     scopeId,
     audienceScopeId: ctx.audienceScopeId,
     openResourceAccess,
+    confirmedExternalAudience,
     botMayUse,
   });
   const provisionJobComputer = async (): Promise<SandboxHandle> => {

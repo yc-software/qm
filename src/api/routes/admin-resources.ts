@@ -300,6 +300,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     id: "feature-flags",
     kind: "custom",
     target: "org",
+    authz: "org-admin",
     readKey: "featureFlags",
     label: "Live feature rollout table. Each feature maps to the scopes where it is enabled.",
     get: async (deps) => {

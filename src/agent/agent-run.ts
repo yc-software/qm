@@ -89,6 +89,7 @@ import {
 import { estimateHistoryTokens } from "./context-compaction.ts";
 import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
+import { withScopeAudienceCache } from "../resolution/scope-membership.ts";
 import { summarizeHistory } from "./history-summary.ts";
 import { countTokens } from "../util/tokens.ts";
 import {
@@ -405,7 +406,9 @@ export function createAgent(opts?: AgentOptions): Agent {
     tools: ToolDefinition[],
     loadImage: ReplayImageLoader | undefined,
   ): Promise<{ entry: TurnSession }> {
-    const reconstructed = await restoreReplayImages(reconstructMessagesFromHistory(history), loadImage);
+    const reconstructed = await withScopeAudienceCache(() =>
+      restoreReplayImages(reconstructMessagesFromHistory(history), loadImage),
+    );
 
     const modelRuntime = await buildModelRuntime(route.keys, route.gateway, "turn", "long");
     const { resourceLoader, settingsManager, cwd, agentDir, ephemeralCwd } = await createIsolatedResources(

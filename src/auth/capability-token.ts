@@ -116,29 +116,38 @@ export async function hydrateCapabilityMembers<
   return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
+function capabilityRoomScope(
+  claims: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "destination">,
+): ScopeId | undefined {
+  if (isSharedScope(claims.scopeId)) return claims.scopeId;
+  const audience = claims.audienceScopeId ?? claims.destination?.audienceScopeId;
+  return isSharedScope(audience) ? audience : undefined;
+}
+
 export function isRoomScopedCapability(
   claims: Pick<CapabilityClaims, "scopeId" | "audienceScopeId" | "destination">,
 ): boolean {
-  return isSharedScope(claims.scopeId) || isSharedScope(claims.audienceScopeId ?? claims.destination?.audienceScopeId);
+  return capabilityRoomScope(claims) !== undefined;
 }
 
 export function stripExternalMemoryAccess<T extends NonNullable<CapabilityClaims["memory"]>>(
   memory: T,
-  roomScope: ScopeId,
+  roomScope: ScopeId | undefined,
 ): Omit<T, "orgWrite" | "write" | "read"> & { read: ScopeId[]; write?: ScopeId } {
   const { orgWrite: _orgWrite, write, read, ...remaining } = memory;
   return {
     ...remaining,
-    read: read.filter((scope) => scope === roomScope),
-    ...(write === roomScope ? { write } : {}),
+    read: roomScope ? read.filter((scope) => scope === roomScope) : [],
+    ...(roomScope && write === roomScope ? { write } : {}),
   };
 }
 
 export function hasExternalStrippableClaims(claims: CapabilityClaims): boolean {
+  const roomScope = capabilityRoomScope(claims);
   return (
     claims.memory?.orgWrite !== undefined ||
-    (claims.memory?.write !== undefined && claims.memory.write !== claims.scopeId) ||
-    (claims.memory?.read?.some((scope) => scope !== claims.scopeId) ?? false) ||
+    (claims.memory?.write !== undefined && claims.memory.write !== roomScope) ||
+    (claims.memory?.read?.some((scope) => scope !== roomScope) ?? false) ||
     claims.members !== undefined ||
     claims.keychainMembers !== undefined ||
     claims.credentials !== undefined ||
@@ -168,7 +177,7 @@ export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityCla
   if (!memory) return rest;
   return {
     ...rest,
-    memory: stripExternalMemoryAccess(memory, claims.scopeId),
+    memory: stripExternalMemoryAccess(memory, capabilityRoomScope(claims)),
   };
 }
 

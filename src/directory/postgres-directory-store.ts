@@ -189,7 +189,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   async function readConversationRows(kind: "channel" | "group", id: string) {
     return q(
       kind === "group"
-        ? `SELECT grp.roster_known, FALSE AS is_external, grp.has_confirmed_external,
+        ? `SELECT grp.roster_known, TRUE AS is_private, FALSE AS is_external, grp.has_confirmed_external,
                   roster.principal_id AS roster_principal_id,
                   member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
            FROM directory_groups grp
@@ -199,7 +199,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
              ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
            WHERE grp.org_id = $1 AND grp.group_id = $2
            ORDER BY roster.principal_id`
-        : `SELECT channel.roster_known, channel.is_external, channel.has_confirmed_external,
+        : `SELECT channel.roster_known, channel.is_private, channel.is_external, channel.has_confirmed_external,
                   roster.principal_id AS roster_principal_id,
                   member.principal_id, member.display_name, member.type, member.slack_id, member.avatar_url, member.is_bot
            FROM directory_channels channel
@@ -223,7 +223,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     if (rosterRows.some((row) => row.principal_id != null && row.type !== "internal")) return { status: "external" };
     if (rosterRows.some((row) => !row.principal_id))
       return { status: "listed", rosterIds: rosterRows.map((row) => row.roster_principal_id as string) };
-    return { status: "internal", members: rosterRows.map(memberRow) };
+    return { status: "internal", members: rosterRows.map(memberRow), isPrivate: rows[0]!.is_private === true };
   }
 
   async function readGroupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>> {

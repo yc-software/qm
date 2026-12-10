@@ -77,7 +77,13 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     partialChannels?: unknown;
     groupsSyncedAt?: unknown;
   };
-  if (!Array.isArray(b.members) && !Array.isArray(b.channels) && !Array.isArray(b.groupMembers)) {
+  if (
+    !Array.isArray(b.members) &&
+    !Array.isArray(b.channels) &&
+    !Array.isArray(b.groupMembers) &&
+    !Array.isArray(b.groupIds) &&
+    !Array.isArray(b.groupExternalIds)
+  ) {
     return sendJson(res, 400, {
       error: "bad_request",
       message: "members[], channels[], and/or groupMembers[] required",
@@ -166,7 +172,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     channelCount = channels.length;
   }
   let groupMemberCount: number | undefined;
-  if (Array.isArray(b.groupMembers) || Array.isArray(b.groupExternalIds)) {
+  if (Array.isArray(b.groupMembers) || Array.isArray(b.groupIds)) {
     const groupMembers = Array.isArray(b.groupMembers)
       ? b.groupMembers.filter(
           (m): m is { groupId: string; principalId: string } =>
@@ -194,6 +200,11 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       groupExternalIds,
     );
     groupMemberCount = groupMembers.length;
+  } else if (Array.isArray(b.groupExternalIds)) {
+    const syncedAt = numOrUndef(b.groupsSyncedAt) ?? Date.now();
+    const groupExternalIds = b.groupExternalIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+    for (const groupId of groupExternalIds) await app.registerGroupRoster(groupId, undefined, syncedAt, true);
+    groupMemberCount = 0;
   }
   return sendJson(res, 200, {
     ok: true,

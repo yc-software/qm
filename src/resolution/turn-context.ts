@@ -177,6 +177,10 @@ export async function resolveTurnContext(input: ContextInput) {
   };
   const externalNow = async (): Promise<boolean> =>
     input.external === true || (await input.confirmedExternalAudience?.()) === true;
+  const externalRoomScope = [input.targetScope, input.audienceScopeId].find((scope): scope is ScopeId =>
+    isSharedScope(scope),
+  );
+  const externalReadScopes = () => (externalRoomScope ? read.filter((scope) => scope === externalRoomScope) : []);
   const memory = disclosedMemory(input.memory, disclosure);
   const forRooms = (rooms: () => Promise<RecallRooms>) =>
     disclosure.memberRooms ? disclosedMemory(input.memory, { ...disclosure, memberRooms: rooms }) : memory;
@@ -229,10 +233,12 @@ export async function resolveTurnContext(input: ContextInput) {
     },
     memorySnapshot: async (sessionId?: string) => {
       roomSessionId = sessionId;
-      void turnRooms();
+      const isExt = await externalNow();
+      const scopes = isExt ? externalReadScopes() : read;
+      if (!isExt) void turnRooms();
       const notebooks = await tracePhase(
         "turn.memory_snapshot",
-        () => Promise.all(read.map(async (scope) => ({ scope, facts: await turnMemory.facts?.(scope) }))),
+        () => Promise.all(scopes.map(async (scope) => ({ scope, facts: await turnMemory.facts?.(scope) }))),
         { attributes: (loaded) => ({ "qm.facts": loaded.reduce((sum, { facts }) => sum + (facts?.length ?? 0), 0) }) },
       );
       for (const { scope, facts } of notebooks) held.set(scope, shownFacts(facts ?? []));
@@ -264,24 +270,28 @@ export async function resolveTurnContext(input: ContextInput) {
             ...(sessionId ? { sessionId } : {}),
             ...(startedAt ? { startedAt } : {}),
           };
-          const rooms = await turnRooms();
-          const roomRows = readRoomItems({
-            tenant: input.tenant,
-            rooms,
-            memory: input.memory,
-            surfaceCache: input.surfaceCache,
-            disclosure,
-            context,
-            history: dialogue?.history,
-            query: dialogue && rooms.size ? memoryRecallQuery(dialogue.message, dialogue.history, false) : query,
-            held,
-            heldMessages,
-            limit: RECALL_LIMIT,
-          });
+          const isExt = await externalNow();
+          const scopes = isExt ? externalReadScopes() : read;
+          const rooms = isExt ? new Map() : await turnRooms();
+          const roomRows = isExt
+            ? Promise.resolve([])
+            : readRoomItems({
+                tenant: input.tenant,
+                rooms,
+                memory: input.memory,
+                surfaceCache: input.surfaceCache,
+                disclosure,
+                context,
+                history: dialogue?.history,
+                query: dialogue && rooms.size ? memoryRecallQuery(dialogue.message, dialogue.history, false) : query,
+                held,
+                heldMessages,
+                limit: RECALL_LIMIT,
+              });
           return atTurnStart(() =>
             recallAcrossScopes(
               turnMemory,
-              read,
+              scopes,
               context,
               memoryLabels,
               roomRows.then((rows) => {
@@ -299,6 +309,7 @@ export async function resolveTurnContext(input: ContextInput) {
       history: readonly Item[],
       startedAt: number,
     ) => {
+      if (await externalNow()) return [];
       const access = brainAuthority(personAuthority);
       if (!access || !text || memoryPolicy.card === "off") return [];
       const brains = await boundBrains(access.scopes);
@@ -322,7 +333,7 @@ export async function resolveTurnContext(input: ContextInput) {
       sessionId?: string,
     ) => {
       const isExt = await externalNow();
-      const allowedRead = isExt ? read.filter((candidate) => candidate === memoryScopeId) : read;
+      const allowedRead = isExt ? externalReadScopes() : read;
       const rooms = isExt ? new Map() : await freshRooms();
       if (scope !== undefined && !allowedRead.includes(scope) && !rooms.has(scope)) return null;
       const context = {
@@ -366,7 +377,7 @@ export async function resolveTurnContext(input: ContextInput) {
     },
     readMemory: async (scope: ScopeId): Promise<string | null> => {
       const isExt = await externalNow();
-      const allowedRead = isExt ? read.filter((candidate) => candidate === memoryScopeId) : read;
+      const allowedRead = isExt ? externalReadScopes() : read;
       const rooms = isExt ? new Map() : await freshRooms();
       if (!allowedRead.includes(scope)) {
         if (!rooms.has(scope)) return null;
@@ -394,9 +405,10 @@ export async function resolveTurnContext(input: ContextInput) {
     listSkills: async (sources?: readonly string[]) => {
       const isExt = await externalNow();
       const sharingSources = isExt ? [] : await sharingSourcesForTurn({ ...input, posture: resolution.sharingPosture });
+      const externalSkillScopes = externalRoomScope ? [externalRoomScope] : [];
       const skillScopes = (
         isExt
-          ? [memoryScopeId]
+          ? externalSkillScopes
           : [
               ...new Set([
                 memoryScopeId,

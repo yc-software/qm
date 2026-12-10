@@ -1,11 +1,11 @@
 import { createBackgroundBroker } from "../../connectors/background-exec-broker.ts";
-import type { FileArtifact } from "../../files/file-artifact-store.ts";
+import { openAuthorizedArtifact, type FileArtifact } from "../../files/file-artifact-store.ts";
 import { createMonitorBroker, readBackgroundOutputTail } from "../../monitors/monitor-broker.ts";
 import { entitledScopes, principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { defaultPublishAudience } from "../../resolution/publish-audience.ts";
 import { supportsProcessSessions } from "../../sandbox/sandbox.ts";
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
-import { scopeId as toScopeId, type Destination, type ScopeId, type Session } from "../../types.ts";
+import { isSharedScope, scopeId as toScopeId, type Destination, type ScopeId, type Session } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import type { ArtifactRegistration } from "../attachments.ts";
 import type { createTurnSandboxes } from "./sandboxes.ts";
@@ -188,7 +188,8 @@ export function createArtifactAccess(turn: {
   } = turn;
   let readableHandles: Awaited<ReturnType<typeof deps.acl.handlesForAudience>> | undefined;
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
-    if ((await confirmedExternalAudience?.()) === true) return artifact.ownerScopeId === scopeId;
+    if ((await confirmedExternalAudience?.()) === true)
+      return isSharedScope(scopeId) && artifact.ownerScopeId === scopeId;
     const libraryReach = storedById && ownScopeBotWork;
     if (
       conversation.audience.every((principal) =>
@@ -212,7 +213,7 @@ export function createArtifactAccess(turn: {
   const openStoredOutbound = async (id: string) => {
     const artifact = await deps.files.get(id);
     if (!artifact || !(await mayReadArtifact(artifact, true))) return null;
-    const opened = await deps.files.open(id);
+    const opened = await openAuthorizedArtifact(deps.files, artifact);
     return opened ? { ...artifact, sizeBytes: opened.sizeBytes, stream: opened.stream } : null;
   };
   return { mayReadArtifact, provisionOutbound, openStoredOutbound };

@@ -1,4 +1,4 @@
-import { hydrateCapabilityMembers } from "../../auth/capability-token.ts";
+import { hydrateCapabilityMembers, isRoomScopedCapability } from "../../auth/capability-token.ts";
 import { disclosedMemory } from "../../memory/disclosure.ts";
 import type { MemoryService } from "../../memory/memory-service.ts";
 import { parseScopeId, personalScope, type Principal } from "../../types.ts";
@@ -31,7 +31,10 @@ export async function memoryForRequest(
     actor,
     targetScope,
     nativeScopes,
-    audience: targetScope === personalScope(id) ? [actor] : (capability?.members ?? []),
+    audience:
+      targetScope === personalScope(id) && (!capability || !isRoomScopedCapability(capability))
+        ? [actor]
+        : (capability?.members ?? []),
     open: !capability || (operation === "write" && carriesPersonAuthority(capability)),
     ...(capability?.memory?.notebookOnly ? { notebookOnly: true } : {}),
     config: ctx.deps.config,

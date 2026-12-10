@@ -1,4 +1,4 @@
-import { isRoomScopedCapability, SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
+import { SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
 import {
   gatewayActorId,
   gatewayKey,
@@ -40,10 +40,6 @@ async function denied(ctx: ApiCtx): Promise<boolean> {
   const { capability, deps, res } = ctx;
   if (capability?.aud !== SANDBOX_MODEL_AUD) {
     sendJson(res, 403, { error: { message: "sandbox model grant required" } });
-    return true;
-  }
-  if (isRoomScopedCapability(capability) && (await ctx.app.roomAudience(capability)).confirmedExternal === true) {
-    sendJson(res, 403, { error: { message: "model requests are not available in externally shared conversations" } });
     return true;
   }
   const [posture, budget] = await Promise.all([

@@ -52,7 +52,7 @@ export interface RosterCoverageResult {
 }
 
 export type RoomAudienceStatus =
-  | { status: "internal"; members: DirectoryMember[] }
+  | { status: "internal"; members: DirectoryMember[]; isPrivate?: boolean }
   | { status: "external" }
   | { status: "listed"; rosterIds?: string[] }
   | { status: "unlisted" };
