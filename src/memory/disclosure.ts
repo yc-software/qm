@@ -247,8 +247,9 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
             const [pages, { shown, veiledPages }] = await Promise.all([memory.pages!(scope), sorted(scope)]);
             const filled = new Set(shown.map((fact) => fact.pageId));
             return pages.flatMap((page) => {
-              if (!filled.has(page.id)) return [];
-              return veiledPages.has(page.id) ? [{ ...page, summary: "", veiled: true }] : [page];
+              const hidden = veiledPages.has(page.id);
+              if (hidden && !filled.has(page.id)) return [];
+              return hidden ? [{ ...page, summary: "", veiled: true }] : [page];
             });
           },
           async changePages(scope, changes, by, context) {

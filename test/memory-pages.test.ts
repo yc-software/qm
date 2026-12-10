@@ -82,6 +82,30 @@ test("removing a page forgets its facts, and restoring it brings back only the f
   ]);
 });
 
+test("a page asked for by name is kept while empty, and a page that loses its last fact is deleted", async () => {
+  const { memory, united } = await seeded();
+  const shown = async () => (await outline(memory)).pages.map((page) => [page.title, page.summary, page.facts.length]);
+  const reading = { type: "page" as const, key: "r", kind: "topic" as const, title: "Reading", summary: "Books." };
+  await memory.changePages!(scope, await memory.changePages!(scope, [reading], by), by);
+  assert.deepEqual(await shown(), [], "undoing the request removes the empty page");
+  await memory.changePages!(scope, [reading], by);
+  assert.deepEqual(await shown(), [["Reading", "Books.", 0]]);
+  const first = await memory.changePages!(
+    scope,
+    [{ type: "move", ids: [united], page: (await memory.pages!(scope))[0]!.id }],
+    by,
+  );
+  await memory.changePages!(scope, first, by);
+  assert.deepEqual(
+    await shown(),
+    [["Reading", "Books.", 0]],
+    "undoing its first fact leaves the page empty, as it was",
+  );
+  await memory.changePages!(scope, [{ type: "move", ids: [united], page: (await memory.pages!(scope))[0]!.id }], by);
+  await memory.delete!(scope, [united], by);
+  assert.deepEqual(await shown(), []);
+});
+
 test("a page whose facts change loses its summary unless the change gives it one, by any path, and undo brings it back", async () => {
   const { memory, united, aisle } = await seeded();
   await memory.changePages!(
@@ -229,6 +253,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
       { type: "move", ids: [second!], page: "hidden" },
       { type: "page", key: "open", kind: "topic", title: "Open", summary: "Health." },
       { type: "move", ids: [medical!], page: "open" },
+      { type: "page", key: "bare", kind: "topic", title: "Bare", summary: "Nothing yet." },
     ],
     by,
   );
@@ -244,6 +269,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     pages: [
       { kind: "topic", title: "Mixed", summary: "", facts: ["Flies United"] },
       { kind: "topic", title: "Open", summary: "Health.", facts: ["Has a private medical note"] },
+      { kind: "topic", title: "Bare", summary: "Nothing yet.", facts: [] },
     ],
     unfiled: [],
   });
@@ -318,6 +344,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     (await outline(view)).pages.map((page) => [page.title, page.facts]),
     [
       ["Open", ["Has a private medical note"]],
+      ["Bare", []],
       ["hidden", ["Flies United"]],
     ],
     "a deleted page's title can be taken again, and moving the last fact off a page deletes it",
@@ -327,6 +354,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     (await outline(view)).pages.map((page) => [page.title, page.facts]),
     [
       ["Open", ["Has a private medical note"]],
+      ["Bare", []],
       ["Mixed", ["Flies United"]],
     ],
     "undo makes the page its own change emptied again",
@@ -366,6 +394,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
       pages: [
         { title: "Billing", was: "work", summary: "Owns billing." },
         { title: "Travel", kind: "topic", summary: "How Alice flies." },
+        { title: "Spare", kind: "topic", summary: "Filed nothing here." },
       ],
       move: [{ page: "Travel", ids: [united, `#${aisle}`] }],
     }),

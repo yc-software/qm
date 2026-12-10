@@ -18,10 +18,12 @@ everyone, and the pages view replaces the flat list in `plugins/web-ui/src/memor
   `deleted_at`. A live title is unique within a scope, ignoring case.
 - `memory_facts.page_id`: the page a fact is filed on, or NULL.
 
-A page exists while it holds facts. A new page is stored when the first fact is filed on it,
-and a page that loses its last fact, by any route, is marked deleted in the same transaction.
-Removing a page marks the page and the facts on it deleted. A deleted page is never brought
-back: undo makes a new page with the same title, kind and summary and files the facts on it.
+A page asked for by name is stored at once, empty, and stays until it is deleted. A page
+made to hold facts is stored when the first fact is filed on it. A page that loses its last
+fact, by any route, is marked deleted in the same transaction, and Organize makes no page it
+files nothing on. Removing a page marks the page and the facts on it deleted. A deleted page
+is never brought back: undo makes a new page with the same title, kind and summary and files
+the facts on it.
 
 ## Changes
 
@@ -78,7 +80,8 @@ A reader sees a page's facts under the same per-fact rules as everywhere else. A
 facts the reader may only partly see is listed without its summary. That reader may retitle
 it and change the facts they see; they cannot set its summary, the undo list they are handed
 carries none, and deleting the page removes only the facts they see. A page none of whose
-facts they may see is not listed and cannot be named in a change. Its title is still taken:
+facts they may see is not listed and cannot be named in a change; a page with no facts at all
+is listed to everyone who can read the notebook. Its title is still taken:
 titles are unique in a scope, so a new page with that title is refused as already existing.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see

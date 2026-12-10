@@ -433,6 +433,7 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
       }
       <dt>Details</dt>
       <dd>
+        ${page.facts.length ? nothing : "No facts on this page yet."}
         <ul class="memory-page-facts">
           ${page.facts.map(
             (fact) =>
