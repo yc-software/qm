@@ -512,11 +512,8 @@ fn post(e: CGEvent, pid: i32) {
 const EVENT_WINDOW_ID: u32 = 51;
 
 pub(crate) fn in_window(e: &CGEvent, window: u32, frame: &Rect, p: CGPoint) -> Result<(), Failure> {
-    let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr()) };
-    if pointer.is_null() {
-        return Err(fail(ErrorCode::ActionFailed, "Window-relative event delivery is unavailable"));
-    }
-    let set_location: unsafe extern "C" fn(*mut c_void, CGPoint) = unsafe { std::mem::transmute(pointer) };
+    let set_location = unsafe { crate::skylight::symbol::<unsafe extern "C" fn(*mut c_void, CGPoint)>(c"CGEventSetWindowLocation") }
+        .ok_or_else(|| fail(ErrorCode::ActionFailed, "Window-relative event delivery is unavailable"))?;
     e.set_integer_value_field(EVENT_WINDOW_ID, window as i64);
     e.set_integer_value_field(EventField::MOUSE_EVENT_WINDOW_UNDER_MOUSE_POINTER, window as i64);
     e.set_integer_value_field(EventField::MOUSE_EVENT_WINDOW_UNDER_MOUSE_POINTER_THAT_CAN_HANDLE_THIS_EVENT, window as i64);
@@ -901,6 +898,22 @@ pub(crate) fn restore_focused_window(window: &CFType) -> Result<(), Failure> {
     } else {
         Err(fail(ErrorCode::ActionFailed, format!("Restoring original focused window failed (AXError {status})")))
     }
+}
+
+fn unoccluded(w: &El) -> Option<crate::skylight::Unoccluded> {
+    let id = window_id(w);
+    (id != 0).then(|| crate::skylight::Unoccluded::hold(id).inspect_err(|why| eprintln!("{why}")).ok()).flatten()
+}
+
+fn shortcut(ax: &El, w: &El, key: &str, hold_ms: u32) -> Result<Option<El>, Failure> {
+    let id = window_id(w);
+    if hold_ms != 0 || !crate::menu::commands(key) || on_current_space(id) {
+        return Ok(None);
+    }
+    if attr(ax, "AXMainWindow").or_else(|| attr(ax, "AXFocusedWindow")).map(|main| window_id(&main)) != Some(id) {
+        return Ok(None);
+    }
+    menus::shortcut(ax, key)
 }
 
 fn on_current_space(win: u32) -> bool {
@@ -1702,6 +1715,7 @@ impl Desk {
             settle(&w, at, self.observers.get(&app.pid).map(|o| &*o.notices));
         }
         let (ax, w) = window(app, selected)?;
+        let _unoccluded = unoccluded(&w);
         if !with_tree {
             return self.glance(app, &ax, &w, selected, observed_at);
         }
@@ -1904,10 +1918,11 @@ impl Desk {
         }
         let (ax, w) = window(&app, selected)?;
         let win = window_id(&w);
+        let _unoccluded = unoccluded(&w);
         let on_space = on_current_space(win);
         let mut need_space = false;
         for a in actions {
-            if self.requires_current_space(app.pid, a)? {
+            if self.requires_current_space(app.pid, &ax, &w, a)? {
                 need_space = true;
                 break;
             }
@@ -1915,7 +1930,7 @@ impl Desk {
         if need_space && !on_space {
             return Err(fail(
                 ErrorCode::NoWindow,
-                "This action requires the window on the current Space (pure AX actions like AXPress, performSecondaryAction, and non-submitting setValue work off-Space); switch Spaces and observe again",
+                "This action requires the window on the current Space (pure AX actions like AXPress, performSecondaryAction, non-submitting setValue, and Cmd shortcuts matching an enabled menu bar item of the app's main window work off-Space); switch Spaces and observe again",
             ));
         }
         self.validate_window(&app, need_space)?;
@@ -2035,8 +2050,9 @@ impl Desk {
         Ok(Reply::Acted { completed, failure, observation, observation_failure, outcome })
     }
 
-    fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
+    fn requires_current_space(&self, pid: i32, ax: &El, w: &El, action: &Action) -> Result<bool, Failure> {
         Ok(match action {
+            Action::PressKey { key, hold_ms } => shortcut(ax, w, key, *hold_ms)?.is_none(),
             Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { submit: None | Some(false), .. } => false,
             Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
                 self.pressed(pid, *i)?.is_none()
@@ -2046,7 +2062,6 @@ impl Desk {
             | Action::SelectText { .. }
             | Action::TypeText { .. }
             | Action::Paste { .. }
-            | Action::PressKey { .. }
             | Action::Scroll { .. }
             | Action::Drag { .. }
             | Action::Raise => true,
@@ -2238,6 +2253,9 @@ impl Desk {
                 )
             }
             Action::PressKey { key: k, hold_ms } => {
+                if let Some(item) = shortcut(ax, w, k, *hold_ms)? {
+                    return perform(ax, &item, "AXPress");
+                }
                 let mut chord = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
                 if let Some(c) = chord.character {
                     if let Some(stroke) = keyboard_for_flags(CGEventFlags::from_bits_truncate(chord.flags)).get(&c) {
@@ -2441,8 +2459,11 @@ fn window(app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
             .into_iter()
             .find(|(_, seen, _)| *seen == id)
             .map(|(w, _, _)| w)
+            .or_else(|| windows::remote(app.pid, |seen| seen == id).pop().map(|(w, _)| w))
             .ok_or_else(|| fail(ErrorCode::NoWindow, format!("{} has no open window {id}; list its windows again", app.name)))?,
-        None => window_of(&ax).ok_or_else(|| fail(ErrorCode::NoWindow, format!("{} has no open window", app.name)))?,
+        None => window_of(&ax)
+            .or_else(|| windows::remote(app.pid, |_| true).pop().map(|(w, _)| w))
+            .ok_or_else(|| fail(ErrorCode::NoWindow, format!("{} has no open window", app.name)))?,
     };
     if bool_attr(&ax, "AXHidden") == Some(true) || bool_attr(&w, "AXMinimized") == Some(true) {
         return Err(fail(ErrorCode::NoWindow, "App is hidden or window is minimized; show it and observe again"));
