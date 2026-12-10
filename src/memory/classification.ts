@@ -1,5 +1,6 @@
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { MemoryService } from "./memory-service.ts";
+import type { ScopeId } from "../types.ts";
 import { isMemorySensitivity, stricterSensitivity, type MemorySensitivity } from "./facts.ts";
 import { fencedCodeBlocks } from "../util/markdown.ts";
 import { swallow } from "../util/errors.ts";
@@ -75,6 +76,15 @@ export async function classifyFacts(
 }
 
 export function classifiedMemory(base: MemoryService, agent: ModelUtilities): MemoryService {
+  const classified = async (
+    texts: string[],
+    scope: ScopeId,
+    author: string | undefined,
+    given: readonly MemorySensitivity[] | undefined,
+  ): Promise<MemorySensitivity[]> =>
+    (await classifyFacts(agent, texts, scope, author)).labels.map((label, index) =>
+      stricterSensitivity(given?.[index], label),
+    );
   return {
     ...base,
     ...(base.withDisclosure
@@ -85,9 +95,7 @@ export function classifiedMemory(base: MemoryService, agent: ModelUtilities): Me
       const preclassified = context?.mode === "automatic" && context.sensitivities?.length === facts.length;
       const sensitivities = preclassified
         ? context.sensitivities
-        : (await classifyFacts(agent, facts, scope, by?.actorId)).labels.map((label, index) =>
-            stricterSensitivity(context?.sensitivities?.[index], label),
-          );
+        : await classified(facts, scope, by?.actorId, context?.sensitivities);
       return base.capture(scope, facts, at, by, {
         ...context,
         mode: context?.mode ?? "explicit",
@@ -97,14 +105,8 @@ export function classifiedMemory(base: MemoryService, agent: ModelUtilities): Me
     ...(base.edit
       ? {
           async edit(scope, edits, by, context) {
-            const sensitivities = (
-              await classifyFacts(
-                agent,
-                edits.map((edit) => edit.text),
-                scope,
-                by?.actorId,
-              )
-            ).labels.map((label, index) => stricterSensitivity(context?.sensitivities?.[index], label));
+            const texts = edits.map((edit) => edit.text);
+            const sensitivities = await classified(texts, scope, by?.actorId, context?.sensitivities);
             return base.edit!(scope, edits, by, { ...context, sensitivities });
           },
         }
@@ -112,9 +114,7 @@ export function classifiedMemory(base: MemoryService, agent: ModelUtilities): Me
     ...(base.changePages
       ? {
           async changePages(scope, changes, by, context) {
-            const sensitivities = (await classifyFacts(agent, changeTexts(changes), scope, by?.actorId)).labels.map(
-              (label, index) => stricterSensitivity(context?.sensitivities?.[index], label),
-            );
+            const sensitivities = await classified(changeTexts(changes), scope, by?.actorId, context?.sensitivities);
             return base.changePages!(scope, changes, by, { ...context, sensitivities });
           },
         }

@@ -1,7 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Brain, Folder, MessageSquare, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
-import { can } from "./shell-state";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
 import { errMessage } from "../../chassis/src/errors";
@@ -108,7 +107,7 @@ export interface PersonaDetailDeps {
   onBack: () => void;
   onChat: (persona: PersonaDetail) => void;
   onManage: (personaId: string, field?: ManageField) => void;
-  onMemory: (personaId: string) => void;
+  onMemory?: (personaId: string) => void;
   onOpenCron: (cronId: string) => void;
   onOpenFiles: (persona: PersonaDetail) => void;
   updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
@@ -221,8 +220,8 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
                   ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
                 </button>
                 ${
-                  can("memory-pages")
-                    ? html`<button class="bot-head-manage" type="button" @click=${() => deps.onMemory(persona.id)}>
+                  deps.onMemory
+                    ? html`<button class="bot-head-manage" type="button" @click=${() => deps.onMemory!(persona.id)}>
                         ${icon(Brain, 14)}<span>Memory</span>
                       </button>`
                     : nothing

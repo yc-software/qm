@@ -30,9 +30,30 @@ facts are classified like any other write, and a reworded fact keeps its provena
 
 The web UI's **Tell QM what to change** bar sends the request and the notebook the person
 can see to the utility model (`src/memory/page-proposal.ts`), turns its reply into changes
-and applies them. **Organize** does the same for every unfiled fact, and the page repeats passes
-while each one files more facts. Both return the undo list, which
-the page offers as **Undo**.
+and applies them. **Organize** files unfiled facts the same way, a pass at a time. Both return
+the undo list, which the page offers as **Undo**.
+
+An Organize pass takes the next unfiled facts in id order, starting after the fact named by
+`after`, until their text reaches 8,192 tokens: the reply names every fact it files, and 8,192
+tokens is the reply length QM assumes of a model whose limits it does not know
+(`DEFAULT_MAX_TOKENS`). A fact longer than that goes in a pass of its own. The answer carries
+`next` while facts remain, and the page repeats passes until there is none, so a pass that
+files nothing does not hold back the facts after it.
+
+## Summaries
+
+A page's summary is one sentence written from the facts on the page; later work chooses pages
+by it, so it has to stay true.
+
+- When a typed request or an Organize pass changes the facts on a page, a second model request
+  writes that page's summary before anything is applied: from all of its facts when one was
+  reworded or left, or by extending the current summary with the facts just added. A page with
+  facts and no summary gets one in the same request. If that request fails, nothing is changed.
+- When a fact leaves a page by any route (moved, forgotten, deleted from the flat list or by a
+  tidy), the page's summary is cleared in the same transaction, because it may still describe
+  the fact that left. Undo restores the summary together with the fact.
+- A page the reader can only partly see keeps the summary it has; only someone who sees all of
+  its facts rewrites it.
 
 ## Disclosure
 

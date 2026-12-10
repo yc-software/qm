@@ -23,8 +23,10 @@ const LIVE = `SELECT id, text, sensitivity, sources, source_unknown, author, ses
 const PAGES = `SELECT id, kind, title, summary, updated_at
   FROM memory_pages WHERE scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
 
-const TOUCH_PAGES_OF = `UPDATE memory_pages SET updated_at = $3 WHERE scope_id = $1 AND deleted_at IS NULL
+const PAGES_OF = `scope_id = $1 AND deleted_at IS NULL
   AND id IN (SELECT page_id FROM memory_facts WHERE scope_id = $1 AND id = ANY($2::bigint[]))`;
+const TOUCH_PAGES_OF = `UPDATE memory_pages SET updated_at = $3 WHERE ${PAGES_OF}`;
+const VACATE_PAGES_OF = `UPDATE memory_pages SET summary = '', updated_at = $3 WHERE ${PAGES_OF}`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
   const pg = createPgPool(connectionString);
@@ -70,7 +72,7 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
         );
       },
       async remove(ids, at) {
-        await client.query(TOUCH_PAGES_OF, [scopeId, ids, at]);
+        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
         await client.query(
           "UPDATE memory_facts SET deleted_at = $3 WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL",
           [scopeId, ids, at],
@@ -86,7 +88,7 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
         await client.query(TOUCH_PAGES_OF, [scopeId, ids, at]);
       },
       async file(ids, pageId, at) {
-        await client.query(TOUCH_PAGES_OF, [scopeId, ids, at]);
+        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
         await client.query(
           "UPDATE memory_facts SET page_id = $3 WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL",
           [scopeId, ids, pageId ?? null],

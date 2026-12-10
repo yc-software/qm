@@ -17,11 +17,23 @@ import { personalScope } from "../src/types.ts";
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-mem-")) }));
+type Asked = {
+  request?: string;
+  pages: Array<{ title: string; facts?: string[]; added?: string[] }>;
+  unfiled: Array<{ id: string }>;
+};
 let modelReply: unknown = {};
+let modelAsked: Asked[] = [];
 const core = createServer(built.app, {
   ...testCore(built),
   ...browserSessionDeps,
-  memoryPageModel: async () => (typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply)),
+  memoryPageModel: async (_system, prompt) => {
+    const asked = JSON.parse(prompt) as Asked;
+    modelAsked.push(asked);
+    if (asked.request) return typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply);
+    const summary = (page: Asked["pages"][number]) => `${page.title}: ${(page.added ?? page.facts)!.join("; ")}.`;
+    return JSON.stringify({ summaries: asked.pages.map((page) => ({ title: page.title, summary: summary(page) })) });
+  },
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
   signingSecret: SECRET,
 });
@@ -52,6 +64,7 @@ type Notebook = {
   unfiled: Facts["facts"];
   undo?: unknown[];
   explanation?: string;
+  next?: string;
 };
 
 async function pages(user: string, path = "", body?: object): Promise<{ status: number; book: Notebook }> {
@@ -150,6 +163,7 @@ test("a signed-in user organizes their facts into pages, asks for a change in wo
   const asked = await pages("dana", "/instruct", { instruction: "I have PreCheck now", pageId: travel.id });
   assert.equal(asked.book.explanation, "Added the seat note.");
   assert.deepEqual(asked.book.pages[0]!.facts.map((fact) => fact.text).slice(-1), ["Has TSA PreCheck"]);
+  assert.equal(asked.book.pages[0]!.summary, "Travel: Has TSA PreCheck.", "a page that gains a fact is resummarized");
 
   modelReply = "I would rather chat.";
   const failed = await pages("dana", "/instruct", { instruction: "what is the weather?" });
@@ -162,6 +176,26 @@ test("a signed-in user organizes their facts into pages, asks for a change in wo
   assert.deepEqual(outline(undone.book), outline(organized.book));
   const spoofed = await pages("bob", "", { principalId: "dana", changes: [{ type: "removePage", id: travel.id }] });
   assert.equal(spoofed.status, 403, "a browser naming another person is refused");
+});
+
+test("Organize works through a large backlog a pass at a time, each pass starting after the last fact examined", async () => {
+  await built.featureFlags.setEnabled("hybrid_memory", personalScope("ivy"), true, "admin");
+  const long = (word: string) => `${word} `.repeat(5000).trim();
+  await built.memory.capture(personalScope("ivy"), [long("alpha"), long("beta"), long("gamma")], Date.UTC(2026, 0, 2));
+  modelAsked = [];
+  modelReply = { explanation: "None of these fit a page." };
+  const filed: string[] = [];
+  let pass = await pages("ivy", "/organize", {});
+  for (;;) {
+    const shown = modelAsked.findLast((asked) => asked.request)!.unfiled.map((fact) => fact.id);
+    filed.push(...shown);
+    assert.equal(shown.length, 1, "one oversized fact fills a pass");
+    if (!pass.book.next) break;
+    assert.equal(pass.book.next, shown[0]);
+    pass = await pages("ivy", "/organize", { after: pass.book.next });
+  }
+  assert.equal(new Set(filed).size, 3, "a pass that files nothing does not hide the facts after it");
+  assert.equal((await pages("ivy", "/organize", { after: "soon" })).status, 400);
 });
 
 test("a bot's memory is shown to everyone who can use the bot and changed only by those who can edit it", async () => {
