@@ -89,6 +89,19 @@ function transcriptItemPredicate(alias: string): string {
   )`;
 }
 
+const REPLACED_RECEIPT = `(
+  SELECT replaced.seq FROM items replaced
+  WHERE replaced.tenant_id = i.tenant_id AND replaced.session_id = i.session_id
+    AND replaced.external_id = i.external_id AND replaced.seq < $2
+    AND replaced.kind = 'UserMessage' AND ${receipt("replaced")}
+  LIMIT 1
+)`;
+
+function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {
+  const item = rowToItem(r);
+  return r.replaces_seq == null ? item : { ...item, replacesSeq: Number(r.replaces_seq) };
+}
+
 export function createSessionItems(deps: {
   db: PgPool;
   now: () => number;
@@ -121,7 +134,11 @@ export function createSessionItems(deps: {
 
   const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    const fields =
+      opts?.transcript && opts.sinceSeq !== undefined
+        ? `${ITEM_FIELDS}, ${REPLACED_RECEIPT} AS replaces_seq`
+        : ITEM_FIELDS;
+    let sql = `SELECT ${fields} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -152,30 +169,7 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    const items = (await q(sql, params)).map(rowToItem).reverse();
-    return opts?.transcript && opts.sinceSeq !== undefined
-      ? namingReplacedReceipts(sessionId, items, opts.sinceSeq)
-      : items;
-  };
-
-  const namingReplacedReceipts = async (
-    sessionId: string,
-    items: Item[],
-    sinceSeq: number,
-  ): Promise<TranscriptItem[]> => {
-    const delivered = items.flatMap((item) => item.externalId ?? []);
-    if (!delivered.length) return items;
-    const receipts = await q(
-      `SELECT i.external_id, i.seq FROM items i
-        WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.external_id = ANY($2::text[])
-          AND i.seq < $3 AND i.kind = 'UserMessage' AND ${receipt("i")}`,
-      [sessionId, delivered, sinceSeq],
-    );
-    const replaced = new Map(receipts.map((row) => [row.external_id as string, Number(row.seq)]));
-    return items.map((item) => {
-      const replacesSeq = replaced.get(item.externalId ?? "");
-      return replacesSeq === undefined ? item : { ...item, replacesSeq };
-    });
+    return (await q(sql, params)).map(rowToTranscriptItem).reverse();
   };
 
   const withSessionLock = async <T>(writer: SessionWriter, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
