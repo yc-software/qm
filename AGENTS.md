@@ -106,8 +106,23 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   Put each reviewer's actual verdict, score, and concise assessment in the **PR
   description**, labeled by lens and reviewer and tied to the reviewed commit. Update
   the description as reviews arrive; mark pending reviews honestly and never invent
-  results or substitute the author's self-review. After edits, have independent
-  reviewers reassess affected lenses and explicitly carry forward unaffected results.
+  results or substitute the author's self-review. Use `✅ Accept` and `❌ Request changes`
+  in the verdict column so passes and failures stand out; leave `Waived`, `Not relevant`,
+  and `Pending` unmarked. Follow this report format (replace the example rows):
+
+  ```md
+  ## Wall of shame review report
+
+  Reviewed commit: `<full PR head SHA>`.
+
+  | Lens   | Reviewer   | Verdict            | Score   | Assessment   |
+  | ------ | ---------- | ------------------ | ------- | ------------ |
+  | <lens> | <reviewer> | ✅ Accept          | <N>/100 | <assessment> |
+  | <lens> | <reviewer> | ❌ Request changes | <N>/100 | <finding>    |
+  ```
+
+  After edits, have independent reviewers reassess affected lenses and explicitly
+  carry forward unaffected results.
   These reviews run alongside PR work; before merging, every relevant lens must have accepted
   and all requested changes must be resolved. Only a human maintainer can waive a lens, for
   one PR: keep the reviewer's actual score, set the verdict to `Waived`, and write the
@@ -120,6 +135,7 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   them in triage and review, and give them a row only to record a waiver, or a reviewer's
   Accept for Over-testing in the two cases the spec's lens allows: a `security` patch
   testing untested code, or a PR changing no source file that repairs existing tests.
+
 - **Disclose configuration changes in the PR description.** Name added, removed,
   or changed settings, flags, modes, and providers, including defaults, precedence,
   and supported combinations. Explain why; keep this proportional to the change.
