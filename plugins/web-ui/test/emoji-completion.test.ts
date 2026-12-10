@@ -95,6 +95,11 @@ test("emoji completion converts names and accepts suggestions without sending", 
     assert.equal(root.querySelector('[aria-selected="true"]')!.textContent, held);
     key("Enter");
     assert.deepEqual([String(draft).includes(":"), sends], [false, 0]);
+    mount();
+    type(":sm");
+    for (let step = 0; step < 7; step++) key("ArrowDown");
+    await arrived(["sm"]);
+    assert.equal(root.querySelector('[role="option"] img'), null);
     type(":sweat");
     key("a", { metaKey: true });
     assert.equal(root.querySelector('[role="listbox"]'), null);

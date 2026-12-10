@@ -139,11 +139,11 @@ class EmojiCompletion extends AsyncDirective {
 
   private suggest() {
     const held = this.browsed ? this.matches[this.active]?.label : undefined;
-    this.matches = emojiMatches(this.token!.query, 8, this.customRows).map(emojiRow);
-    this.active = Math.max(
-      0,
-      this.matches.findIndex((row) => row.label === held),
-    );
+    const matches = emojiMatches(this.token!.query, 8, this.customRows).map(emojiRow);
+    const active = matches.findIndex((row) => row.label === held);
+    if (held && active < 0) return;
+    this.matches = matches;
+    this.active = Math.max(0, active);
     if (this.matches.length) this.draw();
   }
 
