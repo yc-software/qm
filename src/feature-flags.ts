@@ -37,7 +37,7 @@ export const FEATURES = {
   hybrid_memory: {
     label: "Hybrid memory (memory pages)",
     personalOnly: true,
-    hint: "Gives the selected people memory pages: the Memory view groups what QM remembers into pages they can read and change, and QM's turns carry a short index of those pages and attach the few that fit each message. Turning it off returns the flat memory list and stops pages reaching turns on the next message; saved pages are kept.",
+    hint: "Gives the selected people memory pages: the Memory view groups what QM remembers into pages they can read and change, and QM's turns carry a short index of those pages and attach the few that fit each message. Turning it off returns the flat memory list and stops pages reaching turns on the next message; saved pages are kept. Temporary, for rollout: by 2027-01-15 the flag is deleted and everyone has memory pages, in the Memory view and in turns.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; orgOnly?: boolean; hint?: string }>;
 export type FeatureName = keyof typeof FEATURES;

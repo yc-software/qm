@@ -34,7 +34,7 @@ const pages = [
   page("1", "profile", "Tester"),
   page("2", "area", "Fundraise"),
   page("3", "topic", "Hiring"),
-  page("4", "person", "Dana"),
+  page("4", "person", "Dana", ""),
 ];
 const labels = new Map([[scope, "tester"]]);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -48,6 +48,7 @@ test("the index carries profile text in full and every other page as one line, w
   );
   assert.match(block, /fact on Tester/);
   assert.match(block, /- Fundraise \(page 2\): About Fundraise\./);
+  assert.match(block, /- Dana \(page 4\)\n/);
   assert.doesNotMatch(block, /fact on Fundraise/);
   const many = pageIndex(
     Array.from({ length: 300 }, (_, i) => page(String(i + 10), "topic", `Topic ${i}`)),
@@ -64,26 +65,32 @@ test("the index carries profile text in full and every other page as one line, w
   assert.doesNotMatch(empty, /Other pages/);
 });
 
-function fakeMemory(stored: Array<RecallablePage & { veiled?: boolean }>) {
+function fakeMemory(stored: Array<RecallablePage & { veiled?: boolean; empty?: boolean }>) {
   return {
     stored,
     memory: {
       pages: async () =>
         stored.map(({ id, kind, title, summary, veiled }) => ({ id, kind, title, summary, updatedAt: 1, veiled })),
       facts: async () =>
-        stored.map(({ id, title }) => ({
-          id: `f${id}`,
-          text: `fact on ${title}`,
-          pageId: id,
-          createdAt: 1,
-          updatedAt: 1,
-        })),
+        stored.flatMap(({ id, title, empty }) =>
+          empty
+            ? []
+            : [
+                {
+                  id: `f${id}`,
+                  text: `fact on ${title}`,
+                  pageId: id,
+                  createdAt: 1,
+                  updatedAt: 1,
+                },
+              ],
+        ),
     } as unknown as MemoryService,
   };
 }
 
-test("pages the audience can only partly read stay out of recall", async () => {
-  const { memory } = fakeMemory([pages[1]!, { ...pages[2]!, veiled: true }]);
+test("pages the audience can only partly read, or holding no fact, stay out of recall", async () => {
+  const { memory } = fakeMemory([pages[1]!, { ...pages[2]!, veiled: true }, { ...pages[3]!, empty: true }]);
   assert.deepEqual(
     (await recallablePages(memory, [scope])).map((p) => [p.id, p.text]),
     [["2", "Fundraise\nAbout Fundraise.\nfact on Fundraise"]],
@@ -123,7 +130,7 @@ test("the selector sees unattached indexed pages and its pick is delivered once,
   });
   read.add("4");
   await settle();
-  assert.match(prompts[0]!, /2: Fundraise/);
+  assert.match(prompts[0]!, /2: Fundraise: About Fundraise\.\n3: Hiring: About Hiring\.\n4: Dana\n/);
   assert.doesNotMatch(prompts[0]!, /1: Tester/);
   notebook.stored.splice(2, 1);
   const delivered = await picked.take();

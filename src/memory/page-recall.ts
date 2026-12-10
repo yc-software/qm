@@ -50,6 +50,8 @@ interface TurnPages {
 
 const alwaysOn = (page: Pick<MemoryPage, "kind">): boolean => page.kind === "profile";
 
+const described = (page: Pick<MemoryPage, "summary">): string => (page.summary ? `: ${flatText(page.summary)}` : "");
+
 export async function recallablePages(memory: MemoryService, scopes: readonly ScopeId[]): Promise<RecallablePage[]> {
   if (!memory.pages) return [];
   const notebooks = await Promise.all(
@@ -62,7 +64,7 @@ export async function recallablePages(memory: MemoryService, scopes: readonly Sc
   );
   return notebooks.flatMap(({ scope, pages }) =>
     pages
-      .filter((page) => !page.veiled)
+      .filter((page) => !page.veiled && page.facts.length)
       .sort((a, b) => Number(a.id) - Number(b.id))
       .map(({ id, kind, title, summary, facts }) => ({
         scope,
@@ -70,7 +72,7 @@ export async function recallablePages(memory: MemoryService, scopes: readonly Sc
         kind,
         title,
         summary,
-        text: [title, summary, ...facts.map((fact) => fact.text)].join("\n"),
+        text: [title, ...(summary ? [summary] : []), ...facts.map((fact) => fact.text)].join("\n"),
       })),
   );
 }
@@ -99,7 +101,7 @@ export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<
   }
   for (const page of pages) {
     if (alwaysOn(page) || full) continue;
-    const line = `- ${flatText(page.title)} (page ${page.id}): ${flatText(page.summary)}`;
+    const line = `- ${flatText(page.title)} (page ${page.id})${described(page)}`;
     full = lines.length === PROMPT_MAX_LINES || !fits(line);
     if (full) continue;
     lines.push(line);
@@ -172,7 +174,7 @@ export function startPageRecall(opts: {
     const candidates = pages.indexed.filter((page) => !attached.has(page.id));
     if (!candidates.length) return skip("no_pages");
     if (!opts.select) return skip("no_model");
-    const prompt = `Pages:\n${candidates.map((page) => `${page.id}: ${flatText(page.title)}: ${flatText(page.summary)}`).join("\n")}\n\nQuery:\n${opts.message}`;
+    const prompt = `Pages:\n${candidates.map((page) => `${page.id}: ${flatText(page.title)}${described(page)}`).join("\n")}\n\nQuery:\n${opts.message}`;
     const answer = await opts.select(PAGE_SELECTOR_PROMPT, prompt, opts.signal);
     if (!answer) return skip("no_model");
     const selected = parseSelection(answer.reply, candidates);
