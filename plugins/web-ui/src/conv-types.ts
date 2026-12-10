@@ -110,7 +110,7 @@ export interface ChatSurface {
   scrollToBottom(): void;
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
-  setTranscriptWindow(anchorSeq: number | null, earlierCount: number, hasEarlier?: boolean): void;
+  setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
   setPins(pins: import("./core-bridge").SessionPin[]): void;
   setGoal(goal: import("./goal-strip").GoalStripState | null): void;
   setTurnRuntime(runtime: TurnRuntime | null): void;

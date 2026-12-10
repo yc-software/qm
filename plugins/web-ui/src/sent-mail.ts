@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { ArrowUpRight, ChevronRight, Mail } from "lucide";
 import type { LedgerItem } from "./inbox";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
 import { initials, relTime } from "./ui";
 import { icon } from "./icons";

@@ -20,7 +20,15 @@ import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { fileArtifactId, artifactPath, type FileArtifact } from "../files/file-artifact-store.ts";
+import {
+  fileArtifactId,
+  artifactPath,
+  fileEtag,
+  matchesEditPrecondition,
+  openAuthorizedArtifact,
+  parseIfMatch,
+  type FileArtifact,
+} from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
@@ -43,7 +51,7 @@ import {
 import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
-import { MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../core/attachments.ts";
+import { isVisionAttachment, MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../core/attachments.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import {
@@ -99,6 +107,7 @@ export function createSessionMethods(
   | "unpinConversationItem"
   | "listFilesForViewer"
   | "uploadFileForViewer"
+  | "editFileForViewer"
   | "fileForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
@@ -181,6 +190,7 @@ export function createSessionMethods(
     membershipControlsScope,
     authorizesCapabilityScope,
     principalManagesArtifactHome,
+    rulesForRequest,
     artifactAuthor,
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
@@ -334,6 +344,7 @@ export function createSessionMethods(
       myScopes?: () => Promise<ScopeId[]>;
       artifact?: (fileId: string) => Promise<FileArtifact | null>;
       grants?: (art: FileArtifact) => Promise<Grant[]>;
+      canReadScope?: (principalId: string, scope: ScopeId) => Promise<boolean>;
     },
   ) => {
     const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
@@ -367,22 +378,40 @@ export function createSessionMethods(
     }
     const myScopes = await (cached?.myScopes
       ? cached.myScopes()
-      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId));
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId, cached?.canReadScope));
     if (myScopes.includes(art.ownerScopeId)) return art;
     return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
   };
+  const artifactForEditor = async (
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ownScopeBotWork = false,
+    capability?: CapabilityClaims | null,
+  ) => {
+    const rules = rulesForRequest();
+    const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
+      canReadScope: rules.canReadScope,
+    });
+    if (!art) return null;
+    const manages = await rules.managesArtifactHome(art.ownerScopeId, art.createdBy, principalId);
+    return { art, manages, editable: manages && !isVisionAttachment(art) };
+  };
   const openArtifact = async (
     art: NonNullable<Awaited<ReturnType<typeof fileArtifactForViewer>>>,
-    pickRange?: (sizeBytes: number) => ByteRange | undefined,
+    pickRange?: (sizeBytes: number, etag: string) => ByteRange | undefined,
   ) => {
-    const range = pickRange?.(art.sizeBytes);
-    const opened = deps.files.openArtifact
-      ? await deps.files.openArtifact(art, range)
-      : await deps.files.open(art.id, range);
+    const range = pickRange?.(art.sizeBytes, fileEtag(art));
+    const opened = await openAuthorizedArtifact(deps.files, art, range);
     if (!opened) return null;
+    if (range !== undefined && range.end >= opened.sizeBytes) {
+      opened.stream.destroy();
+      return null;
+    }
     return {
-      name: art.name,
-      mimetype: art.mimetype,
+      name: opened.artifact.name,
+      mimetype: opened.artifact.mimetype,
+      etag: fileEtag(opened.artifact),
       sizeBytes: opened.sizeBytes,
       stream: opened.stream,
       ...(range ? { range } : {}),
@@ -799,8 +828,8 @@ export function createSessionMethods(
       return item ? { item } : null;
     },
 
-    listFilesForViewer(tenant, principalId, opts, inScope, ownScopeBotWork, capability) {
-      return filesForViewer(tenant, principalId, ownScopeBotWork === true, opts, inScope, capability);
+    listFilesForViewer(tenant, principalId, opts, inScope, ownScopeBotWork, capability, withEtag) {
+      return filesForViewer(tenant, principalId, ownScopeBotWork === true, opts, inScope, capability, withEtag);
     },
 
     async uploadFileForViewer(tenant, principalId, input) {
@@ -843,13 +872,66 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
-    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability) {
-      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
-      return art ? toFileItem(art) : null;
+    async editFileForViewer(tenant, id, principalId, ifMatch, impersonatedBy, verifySession) {
+      const parsed = parseIfMatch(ifMatch);
+      const admit = async (recheckIdentity = false) => {
+        if (recheckIdentity) {
+          if (verifySession) {
+            if (!(await verifySession())) return "unauthorized";
+          } else if (deps.identity) {
+            await deps.identity.refresh?.(true);
+            if (!deps.identity.isInternal(deps.identity.classify(principalId))) return "unauthorized";
+          }
+        }
+        const held = await artifactForEditor(tenant, id, principalId);
+        if (!held?.art.blobKey) return "not_found";
+        if (!held.manages) return "forbidden";
+        if (!held.editable) return "unsupported_media_type";
+        if (parsed.kind === "missing") return "precondition_required";
+        if (parsed.kind === "invalid") return "invalid_if_match";
+        if (parsed.kind === "weak_only") return "weak_validator";
+        if (parsed.kind === "empty") return "precondition_failed";
+        return matchesEditPrecondition(held.art.blobKey, parsed) ? held.art : "stale";
+      };
+      const admitted = await admit();
+      if (typeof admitted === "string") return admitted;
+      if (parsed.kind !== "any" && parsed.kind !== "tags") return "invalid_if_match";
+      return async (data) => {
+        const art = await admit(true);
+        if (typeof art === "string") return art;
+        if (art.ownerScopeId !== admitted.ownerScopeId) return "stale";
+        const edited = await deps.files.replaceContent(
+          tenant,
+          art,
+          parsed,
+          data,
+          MAX_ATTACHMENT_BYTES,
+          principalId,
+          impersonatedBy,
+          async () => {
+            const rechecked = await admit(true);
+            if (typeof rechecked === "string") return rechecked;
+            return rechecked.ownerScopeId !== admitted.ownerScopeId ? "stale" : null;
+          },
+        );
+        if (edited.status === "aborted") return edited.reason;
+        if (edited.status === "stale") return "stale";
+        if (edited.status === "expired") return "edit_expired";
+        return { file: toFileItem(edited.artifact, { withEtag: true }), etag: fileEtag(edited.artifact) };
+      };
     },
 
-    openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability) {
-      return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
+    async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEtag) {
+      const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
+      return art ? toFileItem(art, { withEtag }) : null;
+    },
+
+    async openFileForViewer(tenant, id, principalId, ownScopeBotWork, pickRange, capability, withEditing) {
+      if (!withEditing)
+        return this.fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability)(id, pickRange);
+      const held = await artifactForEditor(tenant, id, principalId, ownScopeBotWork, capability);
+      const opened = held && (await openArtifact(held.art, pickRange));
+      return opened && { ...opened, editable: held.editable };
     },
 
     fileOpenerForViewer(tenant, principalId, ownScopeBotWork, capability, preloadIds, preloadedRoomAudience) {
@@ -911,7 +993,7 @@ export function createSessionMethods(
             : {}),
         });
       };
-      const open = async (id: string, pickRange?: (sizeBytes: number) => ByteRange | undefined) => {
+      const open = async (id: string, pickRange?: (sizeBytes: number, etag: string) => ByteRange | undefined) => {
         const art = await resolve(id);
         return art ? openArtifact(art, pickRange) : null;
       };

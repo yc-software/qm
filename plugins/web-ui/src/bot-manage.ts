@@ -2,7 +2,8 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { KeyRound, Pin, Plus, Trash2, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
+import { isSharedScopeId, type ProjectIcon } from "./core-bridge";
+import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
@@ -266,13 +267,13 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   );
   return sectionTpl(
     "Who has access",
-    owner ? rowAction("Add people", Plus, () => void md().sharePersona(persona)) : nothing,
+    rowAction(owner ? "Add people or bots" : "Add bots", Plus, () => void md().sharePersona(persona)),
     html`<div class="project-member-list persona-access-list">
       ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", shownByScope))}
     </div>`,
     owner
       ? undefined
-      : `Only owners can change who has access: ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
+      : `For other access changes, ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
   );
 }
 

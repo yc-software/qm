@@ -19,8 +19,7 @@ import { recordErrorInBinding, type ErrorLog } from "../admin/error-log.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { PERSONA_ROLES, activeHolder, atLeast, type PersonaRole } from "./persona-schema.ts";
 import {
-  PersonaChannelPinned,
-  PersonaOwnerRequired,
+  PersonaAccessInvalid,
   type PersonaAccessEntry,
   type Persona,
   type PersonaAccess,
@@ -44,6 +43,7 @@ export function ownPersonaId(principalId: string): string | undefined {
 }
 
 export interface PersonaView extends Persona {
+  chatBots?: string[];
   role: PersonaRole;
 }
 
@@ -74,6 +74,7 @@ export interface PersonaService {
   get(id: string): Promise<Persona | null>;
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
+  consultation: PersonaStore["consultation"];
   detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
   validateCreate(
@@ -94,7 +95,12 @@ export interface PersonaService {
   route(tenant: Tenant, principalId: string, draft: unknown): Promise<PersonaResult<{ personaId: string | null }>>;
   fillMissingIcons(tenant: Tenant): Promise<number>;
   update(principalId: string, id: string, input: unknown): Promise<PersonaResult<PersonaView>>;
-  remove(principalId: string, id: string, onRevoked: (grantId: string) => void): Promise<PersonaResult<true>>;
+  remove(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    onRevoked: (grantId: string) => void,
+  ): Promise<PersonaResult<true>>;
   versions(
     principalId: string,
     id: string,
@@ -102,6 +108,12 @@ export interface PersonaService {
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaResult<PersonaVersionPage>>;
   restore(principalId: string, id: string, version: number): Promise<PersonaResult<PersonaView>>;
+  grantChat(
+    tenant: Tenant,
+    principalId: string,
+    id: string,
+    recipient: string,
+  ): Promise<PersonaResult<PersonaAccess[]>>;
   setAccess(principalId: string, id: string, access: unknown): Promise<PersonaResult<PersonaAccess[]>>;
   attachCredential(principalId: string, id: string, credentialId: unknown): Promise<PersonaResult<{ grantId: string }>>;
   detachCredential(
@@ -123,6 +135,7 @@ export interface PersonaService {
     personaId: string | undefined,
     actorId: string,
     contextScope: ScopeId,
+    consultation?: { tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] },
   ): Promise<PersonaForTurn | string | null>;
 }
 
@@ -141,7 +154,7 @@ export async function unsharedAppRefusal(
 const PERSONAS_HINT =
   "A persona changes your name, icon and instructions. Anyone can give one conversation a persona; an owner can pin one in a channel or group so every conversation there wears it (personas in /v1/apis). Skills list and search include the skills of personas the sender can use, with or without wearing one.";
 
-const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group"]);
+const GRANTEE_KINDS = new Set(["personal", "team", "org", "channel", "group", "persona"]);
 
 function validateAccessEntries(
   access: unknown,
@@ -157,7 +170,7 @@ function validateAccessEntries(
     if (!parsed.kind || !GRANTEE_KINDS.has(parsed.kind) || !parsed.ref)
       return {
         ok: false,
-        message: `scopeId must be personal:, team:, org:, channel: or group: (got ${raw})`,
+        message: `scopeId must be personal:, team:, org:, channel:, group: or persona: (got ${raw})`,
       };
     const target = canonicalScopeId(raw);
     if (!PERSONA_ROLES.includes(e.role as PersonaRole))
@@ -229,9 +242,13 @@ export function createPersonaService(deps: {
     onlyScopes?: readonly ScopeId[],
   ): Promise<ScopeId[]> {
     const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
-    if (onlyScopes) return onlyScopes.filter((s) => isSharedScope(s) || (s === deps.orgScope && activePerson));
+    const bot = ownPersonaId(principalId);
+    const botScope = bot && personaScope(bot);
+    if (onlyScopes)
+      return onlyScopes.filter((s) => s === botScope || isSharedScope(s) || (s === deps.orgScope && activePerson));
     const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
     return [
+      ...(botScope ? [botScope] : []),
       ...(activePerson ? personIds(principalId).map((id) => scopeId("personal", id)) : []),
       ...(activePerson ? [deps.orgScope] : []),
       ...teams.map((team) => scopeId("team", team.id)),
@@ -347,6 +364,7 @@ export function createPersonaService(deps: {
     async list(principalId, onlyScopes) {
       return { status: "ok", value: await listVisible(principalId, onlyScopes) };
     },
+    consultation: store.consultation,
     async summaries(tenant, principalId, contextScope) {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
@@ -377,8 +395,7 @@ export function createPersonaService(deps: {
           principalId,
         );
       } catch (e) {
-        if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)
-          return { status: "invalid", message: e.message };
+        if (e instanceof PersonaAccessInvalid) return { status: "invalid", message: e.message };
         throw e;
       }
       return { status: "ok", value: { ...persona, role: "owner" } };
@@ -446,10 +463,18 @@ export function createPersonaService(deps: {
         return restored ? { status: "ok", value: { ...restored, role: held } } : { status: "not_found" };
       });
     },
-    remove(principalId, id, onRevoked) {
+    remove(tenant, principalId, id, onRevoked) {
       return guarded<true>(principalId, id, "owner", async () => {
         await revoke(await credentialsOf(id), onRevoked);
-        return (await store.remove(id)) ? { status: "ok", value: true } : { status: "not_found" };
+        return (await store.remove(tenant, id)) ? { status: "ok", value: true } : { status: "not_found" };
+      });
+    },
+    grantChat(tenant, principalId, id, recipient) {
+      return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
+        if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
+        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
+          ? { status: "ok", value: await store.access(id) }
+          : { status: "not_found" };
       });
     },
     setAccess(principalId, id, access) {
@@ -459,8 +484,7 @@ export function createPersonaService(deps: {
         try {
           await store.replaceAccess(id, checked.entries, principalId);
         } catch (e) {
-          if (e instanceof PersonaOwnerRequired || e instanceof PersonaChannelPinned)
-            return { status: "invalid", message: e.message };
+          if (e instanceof PersonaAccessInvalid) return { status: "invalid", message: e.message };
           throw e;
         }
         return { status: "ok", value: await store.access(id) };
@@ -506,7 +530,16 @@ export function createPersonaService(deps: {
     startOnDefaultModel,
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
-    async forTurn(personaId, actorId, contextScope) {
+    async forTurn(personaId, actorId, contextScope, consultation) {
+      if (consultation) {
+        if (!personaId) return "This consultation no longer has a target bot.";
+        let sources = consultation.scopes;
+        for (const id of [...consultation.via, personaId]) {
+          if ((await store.consultation(consultation.tenant, personaScope(id), sources))?.id !== id)
+            return "This conversation no longer has access to the bot.";
+          sources = [personaScope(id)];
+        }
+      }
       const own = personaId !== undefined && actsAsScope(actorId, personaScope(personaId));
       const pinnedHere = isSharedScope(contextScope)
         ? (await store.pinnedIn([contextScope])).get(contextScope)
@@ -516,7 +549,7 @@ export function createPersonaService(deps: {
       if (!personaId) return PERSONAS_HINT;
       const persona = await store.get(personaId);
       if (!persona) return "This conversation's persona was deleted, so this turn runs without one.";
-      if (!own && !(await role(actorId, personaId, contextScope)))
+      if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
       const app = (await deps.hasApp?.(personaId)) ? personaSlackAccount(personaId) : undefined;
       return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };

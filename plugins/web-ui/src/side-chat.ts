@@ -10,15 +10,16 @@ import { repeat } from "lit/directives/repeat.js";
 import { ArrowUp, ArrowUpRight, Maximize2, Minimize2, Minus, MessageSquare, X } from "lucide";
 import { tip } from "./tooltip";
 import {
-  api,
   fetchTranscript,
   forkCutSeq,
+  forkCutSinceSeq,
   forkSession,
   itemsToMessages,
   messageText,
   type AssistantWork,
   type CoreSession,
 } from "./core-bridge";
+import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { markWorking } from "./session-list";
@@ -520,11 +521,11 @@ export function createSideChatController(ctx: ConvCtx) {
         await show(created, true);
         return;
       }
-      const { items } = await fetchTranscript(id);
       const floor = Math.max(
         ctx.chat.state.forkSession?.forkBoundarySeq ?? -1,
         (ctx.chat.state.transcriptAnchorSeq ?? 0) - 1,
       );
+      const { items } = await fetchTranscript(id, { sinceSeq: forkCutSinceSeq(messages, anchor.index, floor) });
       const cut = forkCutSeq(items, messages, anchor.index, floor);
       const seq = messageEntrySeqs(messages[anchor.index]!)[0] ?? cut;
       if (cut === undefined || seq === undefined)

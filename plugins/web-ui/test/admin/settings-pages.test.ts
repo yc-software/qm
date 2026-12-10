@@ -257,7 +257,18 @@ test("feature flags search people by name, enable on pick and list who has it", 
   admin.close();
 });
 
-test("an org owner can target a roster member or an eligible team", async () => {
+test("an org owner sees no feature flags card", async () => {
+  const owner = await mountPage(
+    "/settings/customize",
+    { "/scopes/org:acme": { featureFlags: [{ featureName: "solo", label: "Solo", enabledScopes: [] }] } },
+    { fullAdmin: false },
+  );
+  await owner.settle();
+  assert.equal(owner.document.querySelector("#card-feature-flags")?.classList.contains("hidden"), true);
+  owner.close();
+});
+
+test("an org admin can target a roster member or an eligible team", async () => {
   const saves: unknown[] = [];
   const admin = await mountPage(
     "/settings/customize",
@@ -275,7 +286,7 @@ test("an org owner can target a roster member or an eligible team", async () => 
           : { teams: [{ scopeId: "team:design", label: "Design team" }] },
       "PUT /scopes/org:acme/feature-flags": ({ body }) => (saves.push(body), { ok: true }),
     },
-    { fullAdmin: false },
+    { fullAdmin: true },
   );
   await admin.settle();
   assert.equal(

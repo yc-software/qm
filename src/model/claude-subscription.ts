@@ -1,4 +1,4 @@
-const CLAUDE_CODE_VERSION = "2.1.334";
+const CLAUDE_CODE_VERSION = "2.1.335";
 const CLAUDE_SUBSCRIPTION_BETAS = ["claude-code-20250219", "oauth-2025-04-20"];
 
 export function isClaudeSubscriptionToken(key: string | undefined): boolean {

@@ -22,7 +22,7 @@ import {
 import { currentModelRequestContext } from "./model/request-context.ts";
 import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
-import { createApprovalContinuation } from "./triggers/approval-continuation.ts";
+import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
 import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
 import { createRenderAppStorage, type StoredRenderAppStorage } from "./deploy/render-app-storage.ts";
@@ -2206,6 +2206,7 @@ export function buildApp(
   };
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
+    personas,
     mailbox: sessionMailbox,
     sessions,
     runs,
@@ -2841,11 +2842,13 @@ export function buildApp(
     run: runTriggered,
     directory,
     currentScopeMembers,
+    managedGroups,
     personas,
     sessions,
     resolveRecipient,
   };
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
+  const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);
   const askResolution = keychain
     ? (ask: KeychainAsk, grant?: KeychainGrant) =>
         fireAskResolution(
@@ -3142,12 +3145,17 @@ export function buildApp(
   const approvalExpirySweeper = createSweeper(
     () =>
       claimThenBind(approvals.claimTenants, (_id, tenant) =>
-        expireStaleApprovals({ approvals, sessions, audit: auditLog }, tenant, orgScope),
+        expireStaleApprovals(
+          { approvals, sessions, audit: auditLog, deliveries, wake: expiredApprovalWake },
+          tenant,
+          orgScope,
+        ),
       ),
     60_000,
     { label: "approval expiry", immediate: true },
   );
   const blobSweeper = createSweeper(() => blobTransfer.sweep(BLOB_TTL_MS), 30 * 60_000);
+  const fileEditBlobSweeper = createSweeper(() => files.reclaimBlobs?.(), 60_000, { label: "file edit blobs" });
   const BLOB_TRANSFER_EXPIRY_DAYS = 1;
   void blobTransfer
     .ensureExpiry?.(BLOB_TRANSFER_EXPIRY_DAYS)
@@ -3238,6 +3246,7 @@ export function buildApp(
       composioReturnSweeper.start();
       approvalExpirySweeper.start();
       fileUploads?.start();
+      fileEditBlobSweeper.start();
       idleSweeper?.start();
       deployMaintenanceSweeper.start();
       liveEditPublishSweeper.start();
@@ -3284,6 +3293,7 @@ export function buildApp(
       composioReturnSweeper.stop(),
       approvalExpirySweeper.stop(),
       fileUploads?.stop(),
+      fileEditBlobSweeper.stop(),
       wakeSweep.stop(),
       swarms?.stop(),
       orphanedSignalSweeper.stop(),

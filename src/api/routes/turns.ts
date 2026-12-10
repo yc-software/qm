@@ -314,8 +314,8 @@ async function ackDelivery(ctx: ApiCtx): Promise<void> {
       : undefined;
   const messageTs =
     isObj(body) && typeof body.messageTs === "string" && body.messageTs.trim() ? body.messageTs : undefined;
-  if (recipientThreadRef) await app.recordPrincipalDelivery(id, recipientThreadRef);
   await app.ackDelivery(id, slackApiMs, messageTs);
+  if (recipientThreadRef) await app.recordPrincipalDelivery(id, recipientThreadRef);
   return sendJson(res, 200, { ok: true });
 }
 

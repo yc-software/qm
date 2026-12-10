@@ -13,6 +13,20 @@ export type ApprovalCardRoute = (
   sessionId: string,
 ) => Destination | undefined | Promise<Destination | undefined>;
 
+export async function deleteApprovalCards(
+  deliveries: Pick<DeliveryStore, "listByKeys" | "enqueueMany">,
+  cards: ReadonlyArray<[string, PendingApprovalRecord]>,
+): Promise<void> {
+  const keys = cards.map(([id, record]) => approvalDeliveryKey(id, record));
+  const posted = keys.length ? await deliveries.listByKeys(keys) : [];
+  const deletes = posted.flatMap(({ destination, messageTs, idempotencyKey }) => {
+    if (!messageTs) return [];
+    const { commandApprovalId: _card, webHome: _home, ...where } = destination;
+    return [{ destination: { ...where, delete: { messageTs } }, text: "", idempotencyKey: `${idempotencyKey}:delete` }];
+  });
+  if (deletes.length) await deliveries.enqueueMany(deletes);
+}
+
 export function createApprovalStore(
   backing: DurableMap<PendingApprovalRecord>,
   deliveries: Pick<DeliveryStore, "enqueue">,

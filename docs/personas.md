@@ -37,14 +37,18 @@ notebook, and keychain grants to `persona:<id>`.
 | read  | chat; see its instructions, access list and attached credential names       |
 
 Holders are people (`personal:`), teams (`team:`), the org (`org:`), Slack channels
-(`channel:`) or groups such as Slack group DMs (`group:`). A channel or group can only hold
+(`channel:`), groups such as Slack group DMs (`group:`), or bots (`persona:`). A channel or group can only hold
 read, and its grant reaches conversations in it and the people currently in it, wherever they
 use the persona (membership comes from the synced rosters). A person's role is the
 highest one reaching them. Every persona keeps at least one owner.
 
+A reader of both bots can give Research Desk chat access to Records Desk. This adds a durable read grant, logged with the reader and both bots; it cannot change an existing role or pin. Anyone using Research Desk can then consult Records Desk through it, but does not get direct access. Hover or focus a bot in the sharing list to see its connections to bots you can see.
+
+Records Desk answers using its own instructions, notes, files and credential grants, just as in a direct chat. The requester and conversation stay the same. Consulting Records Desk does not give Research Desk or the requester a credential grant of their own.
+
 Personal, team and org roles apply to active internal people. In a shared conversation,
 the agent can look up Bots shared with that room; in an all-internal room, it can also
-look up org-wide Bots. Its lookup does not include someone's other rooms or private Bots.
+look up org-wide Bots. Bot consultations use the conversation’s Open or Isolated posture for cross-context reads. They check access again when they resume.
 To change a Bot's settings, access, credentials or Slack app, use the web app or your
 own private conversation. A linked room can still use the Bot and its credentials.
 

@@ -1,7 +1,8 @@
 import "./search.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ChevronDown, MessageSquare, Search, Sparkles } from "lucide";
-import { api, fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
+import { fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
+import { api } from "./core-fetch";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
 import { isActiveRow, rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
 import { mentionName } from "./mention-card";

@@ -1,5 +1,6 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
+import { customEmojiRows } from "./project-icon";
 import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { composerVoice } from "./composer-voice";
 import { createVoiceCall } from "./voice/call";
@@ -29,8 +30,6 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
   editQueuedRun,
   MAX_ATTACHMENT_BYTES,
   MAX_FILES_PER_MESSAGE,
@@ -53,6 +52,7 @@ import {
   botRouting,
   switchedDefault,
 } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { approvalCall, approvalHeading } from "./approval-call";
 import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";
@@ -1077,7 +1077,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             ? html` <div class="queued-chip queued-editing" role="listitem">
                 <textarea
                   class="queued-edit-input"
-                  ${emojiCompletion(queuedEdit.text)}
+                  ${emojiCompletion(queuedEdit.text, undefined, customEmojiRows)}
                   aria-label="Edit queued message"
                   rows="3"
                   .value=${live(queuedEdit.text)}

@@ -37,26 +37,13 @@ extern "C" {
     fn CGImageGetTypeID() -> core_foundation::base::CFTypeID;
 }
 
-/// Public ScreenCaptureKit (`SCContentFilter`) cannot capture windows on inactive Spaces
-/// (returns blank or -3811), so off-Space capture falls back to WindowServer's hardware
-/// backing-store list via `dlsym`.
 fn hw_capture(id: u32) -> Result<CGImage, String> {
-    use std::ffi::{c_int, c_void};
-    type MainConn = unsafe extern "C" fn() -> u32;
-    type HwCapture = unsafe extern "C" fn(c_int, *mut u32, c_int, u32) -> CFTypeRef;
-    let sls = concat!("SLSHW", "CaptureWindowList\0");
-    let main_sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"SLSMainConnectionID".as_ptr()) };
-    let cap_sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, sls.as_ptr().cast()) };
-    if main_sym.is_null() || cap_sym.is_null() {
-        return Err("off-Space WindowServer capture symbols are unavailable".into());
-    }
-    let cid = c_int::try_from(unsafe { std::mem::transmute::<*mut c_void, MainConn>(main_sym)() })
-        .map_err(|_| "invalid WindowServer connection ID".to_string())?;
-    if cid == 0 {
-        return Err("WindowServer main connection ID is 0".into());
-    }
+    type HwCapture = unsafe extern "C" fn(i32, *mut u32, i32, u32) -> CFTypeRef;
+    let name = std::ffi::CStr::from_bytes_with_nul(concat!("SLSHW", "CaptureWindowList\0").as_bytes()).map_err(|e| e.to_string())?;
+    let capture = unsafe { crate::skylight::symbol::<HwCapture>(name) }.ok_or("off-Space WindowServer capture symbols are unavailable")?;
+    let cid = crate::skylight::connection()?;
     let mut wid = id;
-    let arr_ptr = unsafe { std::mem::transmute::<*mut c_void, HwCapture>(cap_sym)(cid, &mut wid, 1, (1 << 11) | (1 << 8)) };
+    let arr_ptr = unsafe { capture(cid, &mut wid, 1, (1 << 11) | (1 << 8)) };
     if arr_ptr.is_null() {
         return Err("WindowServer hardware capture returned no array".into());
     }

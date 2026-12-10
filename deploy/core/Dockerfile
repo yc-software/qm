@@ -16,7 +16,7 @@ ENV WEB_UI_BASE=$WEB_UI_BASE
 ENV NODE_OPTIONS=--max-old-space-size=4096
 COPY plugins/web-ui/package.json plugins/web-ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY plugins/web-ui/index.html plugins/web-ui/shared.html plugins/web-ui/vite.config.ts plugins/web-ui/tsconfig.json ./
+COPY plugins/web-ui/index.html plugins/web-ui/shared.html plugins/web-ui/file.html plugins/web-ui/vite.config.ts plugins/web-ui/tsconfig.json ./
 COPY plugins/web-ui/public ./public
 COPY plugins/web-ui/src ./src
 COPY plugins/chassis/src /app/plugins/chassis/src
@@ -27,7 +27,13 @@ FROM scratch AS sandbox-providers
 
 FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
 
-RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli
+RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli \
+  imagemagick imagemagick-jpeg imagemagick-webp
+
+RUN for f in png jpeg webp gif; do \
+    test "$(magick -size 64x8 xc:white "$f:-" | magick - -resize 32x32 "$f:-" | magick identify -format '%w' -)" = 32 \
+      || { echo "magick cannot downscale $f" >&2; exit 1; }; \
+  done
 
 COPY --from=wireproxy-build /out/wireproxy /usr/local/bin/wireproxy
 
