@@ -449,6 +449,23 @@ const viewerShows = async (): Promise<string | undefined> => {
   return shown();
 };
 
+for (const path of ["/files/doc1", "/files?file=doc1"])
+  test(`${path} opens that file in the viewer with its Markdown rendered`, async () => {
+    const h = await harness({ path, api: markdownFile });
+    stubShowModal();
+    const booted = h.boot();
+    try {
+      assert.equal(await viewerShows(), "# Housing index");
+      assert.equal(document.querySelector(".file-viewer .mv-title strong")?.textContent, "housing index.md");
+      assert.equal(location.pathname + location.search, "/files/doc1");
+    } finally {
+      h.releaseRemoteSplit();
+      h.releaseSessions();
+      await booted;
+      await h.close();
+    }
+  });
+
 test("a file link clicked in a chat previews the file over that chat", async () => {
   const h = await harness({ path: "/s/sess-deep", api: markdownFile });
   stubShowModal();

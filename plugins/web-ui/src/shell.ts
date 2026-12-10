@@ -116,7 +116,7 @@ import {
   routePersonasHistory,
 } from "./personas";
 import { onCustomEmojiLoaded } from "./project-icon";
-import { filesOwnerShown, linkedFileShown, openFileLink, openFilesOwnedBy, renderFiles } from "./files";
+import { filesOwnerShown, linkedFileShown, openFileById, openFileLink, openFilesOwnedBy, renderFiles } from "./files";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
@@ -1291,6 +1291,7 @@ export async function boot(): Promise<void> {
     view: wanted,
     session: wantedSession,
     item: wantedItem,
+    file: wantedFile,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1431,6 +1432,7 @@ export async function boot(): Promise<void> {
         params.get("scope") ?? (wantedItem ? resolveContextScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
+    if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
   }
