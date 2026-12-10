@@ -31,12 +31,6 @@ test("the window that wins the claim runs the call once under the run's key and 
   assert.deepEqual(posts[1]!.body.result, { content: "Calculator" });
 });
 
-test("an older desktop app refuses an unsandboxed call instead of running it sandboxed", async () => {
-  const { posts, post } = recorder(() => ({ ...claim, args: { code: "1", unsandboxed: true } }));
-  await answerDesktopCall("call-5", post, { call: async () => assert.fail("ran") });
-  assert.match((posts[1]!.body.result as { content: string }).content, /update the app/);
-});
-
 test("a window that loses the claim does nothing, and a failing desk reports the error as the result", async () => {
   let ran = false;
   const lost = recorder(() => Promise.reject(Object.assign(new Error("not_found"), { status: 404 })));

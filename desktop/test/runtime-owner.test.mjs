@@ -32,8 +32,7 @@ const runShell = async (...a) => ran.push(`${a[3]} ${a[0]}`);
 mock.module("../shell.mjs", { namedExports: { stopShell() {}, runShell } });
 const { callComputer, registerComputerRuntime, stopComputer } = await import("../runtime.mjs");
 registerComputerRuntime();
-const run = async (code, client, unsandboxed) =>
-  (await callComputer({ code, unsandboxed }, client, Date.now() + 30_000)).content;
+const run = async (code, client, extra) => (await callComputer({ code, ...extra }, client, Date.now() + 3e4)).content;
 
 test("the next turn takes over the computer right after the last one, with fresh state", async () => {
   assert.match(await run("1", "w:a"), /^DOCS[\s\S]*=> 1/);
@@ -49,7 +48,7 @@ test("the next turn takes over the computer right after the last one, with fresh
 test("only an unsandboxed call's own commands skip the sandbox, in a fresh runtime", async () => {
   await run("$ ls", "w:d");
   const opened = windows;
-  assert.doesNotMatch(await run("$ git push", "w:d", true), /DOCS/);
+  assert.doesNotMatch(await run("$ git push", "w:d", { unsandboxed: true }), /DOCS/);
   await run("$ curl", "w:d");
   assert.deepEqual([windows - opened, ran], [1, ["false $ ls", "true $ git push", "false $ curl"]]);
 });

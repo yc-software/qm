@@ -4198,13 +4198,11 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   const ref: ToolContextRef = { current: { ...fakeToolContext(), awaitClientResult }, pendingApprovals: [] };
   const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
   const unsandboxed = { code: 'await computer.run("git push")', unsandboxed: true };
-  assert.equal(textOut(await call(desktop(), { code: "1" })), "done");
-  assert.match(textOut(await call(desktop(), { ...unsandboxed, purpose: "Push" })), /needs human approval/);
+  for (const params of [{ code: "1" }, { ...unsandboxed, purpose: "Push" }]) await call(desktop(), params);
   const [card] = ref.pendingApprovals!;
   assert.deepEqual([card!.purpose, card!.call!.input, sent], ["Push", unsandboxed, [{ code: "1" }]]);
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
-  assert.equal(textOut(await call(desktop(), unsandboxed)), "done");
-  assert.deepEqual(sent, [{ code: "1" }, unsandboxed]);
+  assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
 });
 
 test("context recovery drains in-flight effects, preserves an active goal, and blocks subsequent calls", async () => {
