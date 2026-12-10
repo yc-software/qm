@@ -932,14 +932,10 @@ test("a never-read Slack backlog drains a few conversations per fire, behind con
   ];
   const activity = mirrorActivity(
     {
-      activeThreads: async (opts = {}) =>
-        mirrored
-          .filter((m) => m.container === opts.container)
-          .map((m) => ({ container: m.container, sub: m.sub, lastTs: m.ts, messageCount: 1, lastActivityAt: clock })),
-      readMessages: async (container, opts = {}) =>
+      repliedSince: async (threads, opts) =>
         mirrored.filter(
-          (m) => m.container === container && m.sub === opts.sub && m.ts > opts.after! && opts.noFallback,
-        ) as never,
+          (m) => m.authorId !== opts.excludeAuthor && threads.some((t) => t.sub === m.sub && m.ts > t.after),
+        ),
     },
     async (owner) => (owner === OWNER ? "U_REGAN" : undefined),
   );

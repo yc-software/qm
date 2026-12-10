@@ -726,6 +726,27 @@ export function createPostgresSurfaceCache(
       }));
     },
 
+    async repliedSince(threads, opts) {
+      if (!threads.length) return [];
+      const rows = await q(
+        `SELECT t.container, t.sub
+           FROM unnest($2::text[], $3::text[], $4::text[]) AS t(container, sub, after)
+          WHERE EXISTS (
+            SELECT 1 FROM channel_messages m
+             WHERE m.org_id = $1 AND m.surface = $5 AND m.account = $6 AND m.container = t.container
+               AND m.sub = t.sub AND m.ts > t.after AND m.deleted = FALSE AND m.author_id IS DISTINCT FROM $7)`,
+        [
+          orgId,
+          threads.map((thread) => thread.container),
+          threads.map((thread) => thread.sub),
+          threads.map((thread) => thread.after),
+          ...keyOf(opts),
+          opts.excludeAuthor,
+        ],
+      );
+      return rows.map((r) => ({ container: r.container as string, sub: r.sub as string }));
+    },
+
     async members(container, key) {
       const rows = await q(
         "SELECT members FROM channel_state WHERE org_id = $1 AND container = $2 AND surface = $3 AND account = $4",
