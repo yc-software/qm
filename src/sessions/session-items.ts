@@ -17,7 +17,6 @@ import {
   ITEM_COLUMNS,
   type Item,
   isUserItem,
-  MESSAGE_TS_SQL,
   msOf,
   type NewItem,
   normalizeTurnId,
@@ -75,37 +74,19 @@ const storedPreview = (item: Item, maxLen: number): string => pgTextSafe(userMes
 export const lockSession = (client: PoolClient, sessionId: string) =>
   client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [sessionId]);
 
-const receiptItem = (item: string): string =>
-  `${item}.kind = 'UserMessage' AND COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
-const sameSession = (a: string, b: string): string =>
-  `${a}.tenant_id = ${b}.tenant_id AND ${a}.session_id = ${b}.session_id`;
-const messageTsOf = (item: string): string =>
-  `CASE ${item}.kind ${Object.entries(MESSAGE_TS_SQL)
-    .map(([kind, ts]) => `WHEN '${kind}' THEN ${item}.${ts}`)
-    .join(" ")} END`;
+const receipt = (item: string): string => `COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
 
 function transcriptItemPredicate(alias: string): string {
-  const delivered = Object.entries(MESSAGE_TS_SQL).map(
-    ([kind, ts]) => `(
+  return `NOT (
+    ${alias}.kind = 'UserMessage' AND ${receipt(alias)}
+    AND (
       SELECT 1 FROM items received
-      WHERE ${sameSession("received", alias)} AND received.kind = '${kind}'
-        AND received.${ts} = ${alias}.external_id AND NOT (${receiptItem("received")})
+      WHERE received.tenant_id = ${alias}.tenant_id AND received.session_id = ${alias}.session_id
+        AND received.kind = 'UserMessage' AND received.external_id = ${alias}.external_id
+        AND NOT ${receipt("received")}
       LIMIT 1
-    ) IS NOT NULL`,
-  );
-  return `NOT (${receiptItem(alias)} AND (${delivered.join(" OR ")}))`;
-}
-
-const REPLACED_RECEIPT = `LEFT JOIN LATERAL (
-  SELECT receipt.seq FROM items receipt
-  WHERE ${sameSession("receipt", "i")} AND receipt.external_id = ${messageTsOf("i")}
-    AND ${receiptItem("receipt")} AND NOT (${receiptItem("i")})
-  LIMIT 1
-) receipt ON true`;
-
-function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {
-  const item = rowToItem(r);
-  return r.replaces_seq == null ? item : { ...item, replacesSeq: Number(r.replaces_seq) };
+    ) IS NOT NULL
+  )`;
 }
 
 export function createSessionItems(deps: {
@@ -140,11 +121,7 @@ export function createSessionItems(deps: {
 
   const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    const [fields, from] =
-      opts?.transcript && opts.sinceSeq !== undefined
-        ? [`${ITEM_FIELDS}, receipt.seq AS replaces_seq`, `${ITEM_FROM} ${REPLACED_RECEIPT}`]
-        : [ITEM_FIELDS, ITEM_FROM];
-    let sql = `SELECT ${fields} FROM ${from} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -175,7 +152,30 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    return (await q(sql, params)).map(rowToTranscriptItem).reverse();
+    const items = (await q(sql, params)).map(rowToItem).reverse();
+    return opts?.transcript && opts.sinceSeq !== undefined
+      ? namingReplacedReceipts(sessionId, items, opts.sinceSeq)
+      : items;
+  };
+
+  const namingReplacedReceipts = async (
+    sessionId: string,
+    items: Item[],
+    sinceSeq: number,
+  ): Promise<TranscriptItem[]> => {
+    const delivered = items.flatMap((item) => item.externalId ?? []);
+    if (!delivered.length) return items;
+    const receipts = await q(
+      `SELECT i.external_id, i.seq FROM items i
+        WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.external_id = ANY($2::text[])
+          AND i.seq < $3 AND i.kind = 'UserMessage' AND ${receipt("i")}`,
+      [sessionId, delivered, sinceSeq],
+    );
+    const replaced = new Map(receipts.map((row) => [row.external_id as string, Number(row.seq)]));
+    return items.map((item) => {
+      const replacesSeq = replaced.get(item.externalId ?? "");
+      return replacesSeq === undefined ? item : { ...item, replacesSeq };
+    });
   };
 
   const withSessionLock = async <T>(writer: SessionWriter, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
@@ -387,7 +387,9 @@ export function createSessionItems(deps: {
            AND ((turn_id = $2 AND kind = $3 AND variant IS NOT DISTINCT FROM $4
                  AND error_code IS NOT DISTINCT FROM $5)
                 OR (kind = 'UserMessage' AND $3 = 'UserMessage'
-                    AND external_id = $6)) LIMIT 1`,
+                    AND external_id = $6)
+                OR (kind = 'SteeringMessage' AND $3 = 'UserMessage'
+                    AND body->>'ts' = $6)) LIMIT 1`,
           [
             writer.sessionId,
             writer.turnId,

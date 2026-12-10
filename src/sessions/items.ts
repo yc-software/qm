@@ -132,7 +132,6 @@ export const messageTs = (item: Pick<Item, "kind" | "externalId" | "body">): str
   if (item.kind === "UserMessage") return item.externalId;
   return item.kind === "SteeringMessage" && typeof item.body.ts === "string" && item.body.ts ? item.body.ts : null;
 };
-export const MESSAGE_TS_SQL = { UserMessage: "external_id", SteeringMessage: "body->>'ts'" };
 const PROSE_KINDS: ReadonlySet<ItemKind> = new Set([
   "UserMessage",
   "SteeringMessage",
