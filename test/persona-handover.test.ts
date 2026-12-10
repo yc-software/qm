@@ -161,7 +161,7 @@ test("a persona access change that would leave no active owner is refused", asyn
   assert.equal((await transfer("missing")).status, "invalid");
   ok(await transfer(owner.id));
   assert.deepEqual(await built.app.personaHandover!.adoptOrphans(), []);
-  ok(await personas.remove(CY, owner.id));
+  ok(await personas.remove(CY, owner.id, () => {}));
   assert.deepEqual(
     (await built.app.personaHandover!.adoptOrphans()).map((h) => h.persona.id),
     [ada.id],
