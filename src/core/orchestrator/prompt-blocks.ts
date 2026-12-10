@@ -3,17 +3,30 @@ import cronstrue from "cronstrue";
 import { CronPattern } from "croner";
 import { retainedSnapshot } from "../../agent/context-snapshot.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../../cron/schedule.ts";
-import type { CandidateDestination, GatewayContext, GrantedHandle, ScopeId } from "../../types.ts";
+import {
+  isSystemActor,
+  type CandidateDestination,
+  type GatewayContext,
+  type GrantedHandle,
+  type ScopeId,
+} from "../../types.ts";
 import type { SandboxResource, SandboxResources } from "../../sandbox/sandbox-resources.ts";
 import { IO_SATURATED_FULL60, type LoadSample } from "../../sandbox/load-probe.ts";
 import { isUserItem, type Item } from "../../sessions/items.ts";
+import type { EnvironmentLabels, ScreenedLabels } from "../../sessions/session-store.ts";
 import type { Cron, Monitor, Webhook } from "../../triggers/types.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
-import { samePerson } from "../../directory/person.ts";
+import { personKey, samePerson } from "../../directory/person.ts";
+import type { AskResolutionNotice, KeychainManifestEntry } from "../../credentials/keychain.ts";
 import type { PersistedSoulRevision } from "../../resolution/config-store.ts";
+import { singleLine } from "../../util/text.ts";
+import type { LabeledLine } from "./prompt-snapshot.ts";
 
 const memberLabel = (m: { principalId: string; displayName: string; slackId?: string }): string =>
-  `${m.displayName} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
+  `${singleLine(m.displayName)} (${[m.principalId, m.slackId].filter(Boolean).join(", ")})`;
+
+const rosterMemberLine = (m: { principalId: string; displayName: string; slackId?: string }): string =>
+  `- ${memberLabel(m)}`;
 
 export function renderSandboxProviders(
   names: readonly string[],
@@ -36,7 +49,6 @@ export function renderSandboxProviders(
 interface RosterSnapshot {
   roster: Array<{ id: string; name: string }>;
   sessionId: string;
-  screened?: string[];
 }
 
 export function previousRoster(history: readonly Item[]): RosterSnapshot | undefined {
@@ -52,9 +64,70 @@ function rosterChanges<M extends { principalId: string }>(roster: readonly M[], 
   };
 }
 
-function screenedNames(previous: RosterSnapshot | undefined): Map<string, string> {
-  const screened = new Set(previous?.screened);
-  return new Map((previous?.roster ?? []).filter((o) => screened.has(o.id)).map((o) => [o.id, o.name]));
+const pairKey = (id: string, value: string): string => `${id}\0${value}`;
+
+function validScreenedPairs<K extends "name" | "label">(
+  list: unknown,
+  field: K,
+): Array<{ id: string } & Record<K, string>> {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const id = (entry as Record<string, unknown>).id;
+    const value = (entry as Record<string, unknown>)[field];
+    return typeof id === "string" && id.trim() && typeof value === "string" && value.trim()
+      ? ([{ id, [field]: value.trim() }] as Array<{ id: string } & Record<K, string>>)
+      : [];
+  });
+}
+
+function mergeScreenedPairs<K extends "name" | "label">(
+  field: K,
+  previous: unknown,
+  retained: ReadonlyArray<{ id: string } & Record<K, string>>,
+  screenedNow: ReadonlyArray<{ id: string } & Record<K, string>>,
+  normalizeId: (id: string) => string,
+): Array<{ id: string } & Record<K, string>> {
+  const keep = new Set(retained.map((entry) => pairKey(normalizeId(entry.id), entry[field].trim())));
+  const byKey = new Map<string, { id: string } & Record<K, string>>();
+  for (const entry of [...validScreenedPairs(previous, field), ...screenedNow]) {
+    const value = entry[field].trim();
+    const key = pairKey(normalizeId(entry.id), value);
+    if (value && keep.has(key) && !byKey.has(key))
+      byKey.set(key, { id: entry.id, [field]: value } as { id: string } & Record<K, string>);
+  }
+  return [...byKey.values()].sort((a, b) => a.id.localeCompare(b.id) || a[field].localeCompare(b[field]));
+}
+
+export function unscreenedCredentialLabels(
+  credentials: ReadonlyArray<{ id: string; label: string }>,
+  previous: ScreenedLabels | undefined,
+): Array<{ id: string; label: string }> {
+  const cleared = new Set(validScreenedPairs(previous?.credentials, "label").map((c) => pairKey(c.id, c.label)));
+  return credentials.filter((c) => !cleared.has(pairKey(c.id, c.label)));
+}
+
+export function nextScreenedLabels(
+  previous: ScreenedLabels | undefined,
+  retained: {
+    speakers: ReadonlyArray<{ id: string; name: string }>;
+    credentials: ReadonlyArray<{ id: string; label: string }>;
+  },
+  screenedNow: {
+    speakers: ReadonlyArray<{ id: string; name: string }>;
+    credentials: ReadonlyArray<{ id: string; label: string }>;
+  },
+): ScreenedLabels | undefined {
+  const speakers = mergeScreenedPairs("name", previous?.speakers, retained.speakers, screenedNow.speakers, personKey);
+  const credentials = mergeScreenedPairs(
+    "label",
+    previous?.credentials,
+    retained.credentials,
+    screenedNow.credentials,
+    (id) => id,
+  );
+  if (!speakers.length && !credentials.length) return undefined;
+  return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
 }
 
 export function peopleToScreen(
@@ -62,49 +135,160 @@ export function peopleToScreen(
   roster: readonly DirectoryMember[] | undefined,
   previous: RosterSnapshot | undefined,
   owners: ReadonlyArray<{ id: string; name?: string }>,
+  priorSpeakers: ReadonlyArray<{ id: string; name: string }> = [],
+  previousScreened?: ScreenedLabels,
 ): Array<{ id: string; name: string }> {
-  const screened = screenedNames(previous);
+  const clearedSpeakers = new Set(
+    validScreenedPairs(previousScreened?.speakers, "name").map((s) => pairKey(personKey(s.id), s.name)),
+  );
   const { joined, left } = roster && previous ? rosterChanges(roster, previous) : { joined: [], left: [] };
   return [
     ...[...rosterShown(roster ?? []), ...joined].map((m) => ({ id: m.principalId, name: m.displayName })),
     ...left,
     ...owners,
-  ].flatMap(({ id, name }) =>
-    name?.trim() && !samePerson(id, actorId) && screened.get(id) !== name ? [{ id, name }] : [],
-  );
+    ...priorSpeakers,
+  ].flatMap(({ id, name }) => {
+    const trimmed = name?.trim();
+    const key = personKey(id);
+    if (!trimmed || isSystemActor(id) || samePerson(id, actorId)) return [];
+    if (clearedSpeakers.has(pairKey(key, trimmed))) return [];
+    return [{ id, name: trimmed }];
+  });
 }
 
-export function screenedRoster(
-  roster: readonly DirectoryMember[] | undefined,
-  previous: RosterSnapshot | undefined,
-  screenedNow: ReadonlyArray<{ id: string; name: string }>,
-): string[] {
-  const current = new Map(roster?.map((m) => [m.principalId, m.displayName]));
-  const screened = [...screenedNames(previous), ...screenedNow.map((p) => [p.id, p.name] as const)];
-  return [...new Set(screened.filter(([id, name]) => current.get(id) === name).map(([id]) => id))].sort();
+const ROSTER_SECTION = "Who's in this conversation";
+const CREDENTIALS_SECTION = "Credentials";
+
+function createEnvironmentLabelsCollector() {
+  const speakersByKey = new Map<string, { id: string; name: string }>();
+  const credsByKey = new Map<string, { id: string; ownerId: string; label: string }>();
+  return {
+    addSpeaker(id: unknown, name: unknown): void {
+      const trimmedId = typeof id === "string" ? id.trim() : "";
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (!trimmedId || !trimmedName || isSystemActor(trimmedId) || samePerson(trimmedId, "Organization")) return;
+      const key = pairKey(personKey(trimmedId), trimmedName);
+      if (!speakersByKey.has(key)) speakersByKey.set(key, { id: trimmedId, name: trimmedName });
+    },
+    addCredential(id: unknown, ownerId: unknown, label: unknown): void {
+      const trimmedId = typeof id === "string" ? id.trim() : "";
+      const trimmedOwner = typeof ownerId === "string" ? ownerId.trim() : "";
+      const trimmedLabel = typeof label === "string" ? label.trim() : "";
+      if (!trimmedId || !trimmedOwner || !trimmedLabel) return;
+      const key = pairKey(trimmedId, trimmedLabel);
+      if (!credsByKey.has(key)) credsByKey.set(key, { id: trimmedId, ownerId: trimmedOwner, label: trimmedLabel });
+    },
+    build(): EnvironmentLabels | undefined {
+      const speakers = [...speakersByKey.values()].sort(
+        (a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name),
+      );
+      const credentials = [...credsByKey.values()].sort(
+        (a, b) => a.id.localeCompare(b.id) || a.label.localeCompare(b.label),
+      );
+      if (!speakers.length && !credentials.length) return undefined;
+      return { ...(speakers.length ? { speakers } : {}), ...(credentials.length ? { credentials } : {}) };
+    },
+  };
+}
+
+export function environmentLabelsForTurn(input: {
+  promptDeltaAdded: readonly LabeledLine[];
+  rosterMembers?: readonly DirectoryMember[];
+  manifestEntries?: readonly KeychainManifestEntry[];
+  askNotice?: AskResolutionNotice;
+  membershipSpeakers?: ReadonlyArray<{ id: string; name: string }>;
+}): EnvironmentLabels | undefined {
+  const collector = createEnvironmentLabelsCollector();
+  if (input.promptDeltaAdded.length) {
+    const addedRoster = new Set<string>();
+    const addedCredentials = new Set<string>();
+    for (const line of input.promptDeltaAdded) {
+      if (line.label === ROSTER_SECTION) addedRoster.add(line.text);
+      else if (line.section === CREDENTIALS_SECTION) addedCredentials.add(line.text);
+    }
+    if (addedRoster.size) {
+      for (const member of rosterShown(input.rosterMembers ?? [])) {
+        if (addedRoster.has(rosterMemberLine(member))) collector.addSpeaker(member.principalId, member.displayName);
+      }
+    }
+    if (addedCredentials.size) {
+      for (const entry of input.manifestEntries ?? []) {
+        if (!addedCredentials.has(entry.text)) continue;
+        collector.addSpeaker(entry.ownerId, entry.ownerName);
+        if (entry.credential)
+          collector.addCredential(entry.credential.id, entry.credential.ownerId, entry.credential.label);
+      }
+    }
+  }
+  for (const owner of input.askNotice?.owners ?? []) collector.addSpeaker(owner.id, owner.name);
+  for (const credential of input.askNotice?.credentials ?? [])
+    collector.addCredential(credential.id, credential.ownerId, credential.label);
+  for (const speaker of input.membershipSpeakers ?? []) collector.addSpeaker(speaker.id, speaker.name);
+  return collector.build();
+}
+
+export function lastUserTimestamp(items: readonly Item[]): number | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (isUserItem(item) && item.body.overheard !== true && item.body.slackReplyReceipt !== true) return item.createdAt;
+    if (item.kind === "ContextCompaction" && typeof item.body.lastUserAt === "number") return item.body.lastUserAt;
+  }
+  return undefined;
+}
+
+export function compactionScreeningCarry(items: readonly Item[]): {
+  environmentLabels?: EnvironmentLabels;
+  lastUserAt?: number;
+} {
+  const collector = createEnvironmentLabelsCollector();
+  let lastUserAt: number | undefined;
+  for (const item of items) {
+    if (item.body.overheard === true || item.body.slackReplyReceipt === true) continue;
+    if (isUserItem(item)) {
+      lastUserAt = Math.max(lastUserAt ?? -Infinity, item.createdAt);
+      const name = typeof item.body.name === "string" ? item.body.name.trim() : "";
+      const speakerId =
+        (typeof item.body.speakerId === "string" && item.body.speakerId.trim()) ||
+        (!item.hidden || name ? item.author : null);
+      collector.addSpeaker(speakerId, name);
+    } else if (item.kind === "ContextCompaction" && typeof item.body.lastUserAt === "number") {
+      lastUserAt = Math.max(lastUserAt ?? -Infinity, item.body.lastUserAt);
+    }
+    const env = item.body.environmentLabels as EnvironmentLabels | undefined;
+    if (env && typeof env === "object") {
+      for (const s of Array.isArray(env.speakers) ? env.speakers : []) collector.addSpeaker(s?.id, s?.name);
+      for (const c of Array.isArray(env.credentials) ? env.credentials : [])
+        collector.addCredential(c?.id, c?.ownerId, c?.label);
+    }
+  }
+  const environmentLabels = collector.build();
+  return {
+    ...(environmentLabels ? { environmentLabels } : {}),
+    ...(lastUserAt !== undefined ? { lastUserAt } : {}),
+  };
 }
 
 export function membershipEvent(
   current: ReadonlyArray<{ principalId: string; displayName: string; slackId?: string }> | undefined,
   history: readonly Item[],
   sessionId: string,
-  screened: readonly string[],
-): { text: string; record?: RosterSnapshot } {
+): { text: string; record?: RosterSnapshot; speakers?: Array<{ id: string; name: string }> } {
   if (!current) return { text: "" };
   const roster = current
     .map((m) => ({ id: m.principalId, name: m.displayName }))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const record = { roster, sessionId, ...(screened.length ? { screened: [...screened] } : {}) };
+  const record = { roster, sessionId };
   const previous = previousRoster(history);
   if (!previous) return { text: "", record };
   const changes = rosterChanges(current, previous);
   const joined = changes.joined.toSorted((a, b) => a.principalId.localeCompare(b.principalId)).map(memberLabel);
-  const left = changes.left.map((m) => m.name);
+  const left = changes.left.map((m) => singleLine(m.name));
   const parts = [
     joined.length ? `Joined: ${joined.join(", ")}.` : "",
     left.length ? `Left: ${left.join(", ")}.` : "",
   ].filter(Boolean);
-  return { text: parts.join(" "), record };
+  const speakers = [...changes.joined.map((m) => ({ id: m.principalId, name: m.displayName })), ...changes.left];
+  return { text: parts.join(" "), record, ...(speakers.length ? { speakers } : {}) };
 }
 
 function rosterOf(item: Item): RosterSnapshot | undefined {
@@ -280,11 +464,9 @@ export function environmentNote(text: string): string {
   return `<environment>\n${text.trim()}\n</environment>`;
 }
 
-export function senderNote(name: string | undefined, messageId?: string): string {
+export function senderNote(name: string | undefined): string {
   const n = name?.trim();
-  return [n ? `This message is from @${n}.` : "", messageId ? `QM message id: ${messageId}.` : ""]
-    .filter(Boolean)
-    .join(" ");
+  return n ? `This message is from @${n}.` : "";
 }
 
 export function deliveryMenu(candidates: CandidateDestination[], defaultKey: string | undefined): string {
@@ -302,16 +484,6 @@ export function deliveryMenu(candidates: CandidateDestination[], defaultKey: str
     "authenticated for this conversation. To schedule something privately for whoever asked instead,",
     'pass `scope:"personal"` (it runs at their personal scope and DMs them).',
     ...lines,
-  ].join("\n");
-}
-
-export function renderProjectHomeChannel(channelName: string): string {
-  const name = channelName.replace(/^#/, "");
-  return [
-    "## Project home channel",
-    `This project is linked to the Slack channel #${name} — that channel is where the project's people follow the work.`,
-    `Treat it as the default external audience: schedule deliveries there (the \`cron\` tool's \`channel: "${name}"\`), and when asked to report out or notify the team, post there with \`reach\` (\`channel: "${name}"\`).`,
-    "Project membership follows the channel: everyone in the channel is a member of this project, and people joining or leaving the channel join or leave the project with it.",
   ].join("\n");
 }
 
@@ -410,7 +582,7 @@ function rosterShown(members: readonly DirectoryMember[]): DirectoryMember[] {
 
 export function renderConversationRoster(members: DirectoryMember[]): string | null {
   if (members.length === 0) return null;
-  const lines = rosterShown(members).map((m) => `- ${memberLabel(m)}`);
+  const lines = rosterShown(members).map(rosterMemberLine);
   const more = members.length > ROSTER_CAP ? `\n…and ${members.length - ROSTER_CAP} more in this conversation.` : "";
   return (
     [
@@ -430,7 +602,6 @@ const SYSTEM_CONTEXT_ORDER = [
   "Where you are",
   "Ephemeral session",
   "Fire-and-forget session",
-  "Project home channel",
   "Where scheduled tasks post",
   "Who's in this conversation",
   "Files",

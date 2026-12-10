@@ -265,7 +265,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     async rememberSurfaceHistory(events) {
-      await deps.surfaceCache?.ingest(events);
+      await deps.surfaceCache?.ingest(events, { backfill: true });
     },
 
     async noteSurfaceHistoryGap(container, note) {
@@ -383,8 +383,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     stagedEnvelopes: deps.stagedEnvelopes,
 
     async ackDelivery(id, body) {
-      if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
       await deps.app.ackDelivery(id, body?.slackApiMs, body?.messageTs);
+      if (body?.recipientThreadRef) await deps.app.recordPrincipalDelivery(id, body.recipientThreadRef);
     },
 
     async reportDeliveryUndeliverable(id, reason) {

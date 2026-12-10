@@ -362,13 +362,16 @@ test("delegated human origin keeps its identity boundaries", async () => {
     { delegatingRunId: "missing" },
     { sessionSenderId: r.child.id },
     { privateSessionMessage: true as const },
-    { readOnly: true },
     {
       conversation: { ...r.run.request.conversation, audience: [...conversation.audience, { ...actor, id: "other" }] },
     },
     { conversation: { ...r.run.request.conversation, kind: "channel" as const, channelRef: "other" } },
   ])
     assert.equal(await delegatedAuthorization({ ...r.run.request, ...patch }, r), undefined);
+  assert.deepEqual(await delegatedAuthorization({ ...r.run.request, readOnly: true }, r), {
+    origin: r.parent.request.origin,
+    readOnly: true,
+  });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);
 });

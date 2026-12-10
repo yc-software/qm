@@ -2,20 +2,21 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { KeyRound, Pin, Plus, Trash2, X } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { api, isSharedScopeId, type ProjectIcon } from "./core-bridge";
+import { isSharedScopeId, type ProjectIcon } from "./core-bridge";
+import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
-
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { sendToNewChat } from "./bot-chat";
 import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker, personaAccessRowTpl, updatePersonaAccess } from "./bot-pickers";
-import { scopeGlyph, scopeTitle } from "./contexts";
+import { scopeGlyph } from "./contexts";
+import { disambiguateScopeLabels, scopeIdentity } from "./share-dialog";
 import { cronScheduleSummary } from "./cron-format";
-import { appState, can, orgName } from "./shell-state";
+import { appState, can } from "./shell-state";
 import {
   canEditPersona,
   canSharePersona,
@@ -50,7 +51,6 @@ export interface ManageDeps {
   openSkill: (skillId: string) => void;
   openCron: (cronId: string) => void;
   backToList: () => void;
-  ownerScope: (persona: PersonaView) => string;
   iconNotice: (done: string, persona: PersonaView, warning?: string) => Flash;
   setNotice: (msg: string) => void;
   personaIconTpl: (value: ProjectIcon | null | undefined, size?: number) => TemplateResult;
@@ -72,28 +72,26 @@ export function focusManageField(field: ManageField): void {
   el.focus();
 }
 
-function granteeLabel(scopeId: string): string {
-  const [kind, ...rest] = scopeId.split(":");
-  const ref = rest.join(":");
-  if (kind === "personal") return ref === appState.me?.user ? "You" : ref;
-  if (kind === "org") return `Everyone at ${orgName()}`;
-  if (kind === "team") return `Team ${ref}`;
-  return scopeId;
-}
-
-const isMe = (grant: Pick<PersonaGrant, "scopeId">): boolean => grant.scopeId === appState.me?.personalScope;
+const isMe = (grant: Pick<PersonaGrant, "scopeId">): boolean =>
+  grant.scopeId === appState.me?.personalScope ||
+  (grant.scopeId.startsWith("personal:") && grant.scopeId.slice("personal:".length) === appState.me?.user);
 
 function grantLabel(grant: PersonaGrant): string {
-  if (isMe(grant)) return "You";
-  if (isSharedScopeId(grant.scopeId)) return scopeTitle(grant.scopeId, grant.label ?? null);
-  return grant.label ?? granteeLabel(grant.scopeId);
+  return isMe(grant) ? "You" : scopeIdentity(grant.scopeId, grant.label).label;
 }
 
-function accessRowTpl(persona: PersonaDetail, grant: PersonaGrant, lastOwner: boolean): TemplateResult {
-  const label = grantLabel(grant);
+function accessRowTpl(
+  persona: PersonaDetail,
+  grant: PersonaGrant,
+  lastOwner: boolean,
+  shownByScope: ReadonlyMap<string, string>,
+): TemplateResult {
+  const { avatar } = scopeIdentity(grant.scopeId, grant.label);
+  const label = shownByScope.get(grant.scopeId) ?? grantLabel(grant);
   return personaAccessRowTpl({
     scopeId: grant.scopeId,
     label,
+    avatar: isMe(grant) ? undefined : avatar,
     avatarName: isMe(grant) ? appState.me?.displayName || appState.me?.user || label : label,
     role: grant.role,
     editable: canSharePersona(persona.role) && !lastOwner,
@@ -264,15 +262,18 @@ function accessSection(persona: PersonaDetail): TemplateResult {
   const owner = canSharePersona(persona.role);
   const people = persona.access.filter((grant) => !isSharedScopeId(grant.scopeId));
   const owners = persona.access.filter((grant) => grant.role === "owner");
+  const shownByScope = disambiguateScopeLabels(
+    people.map((grant) => ({ scope: grant.scopeId, label: grantLabel(grant) })),
+  );
   return sectionTpl(
     "Who has access",
-    owner ? rowAction("Add people", Plus, () => void md().sharePersona(persona)) : nothing,
+    rowAction(owner ? "Add people or bots" : "Add bots", Plus, () => void md().sharePersona(persona)),
     html`<div class="project-member-list persona-access-list">
-      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner"))}
+      ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", shownByScope))}
     </div>`,
     owner
       ? undefined
-      : `Only owners can change who has access: ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
+      : `For other access changes, ask ${new Intl.ListFormat("en", { type: "disjunction" }).format(owners.map(grantLabel))}.`,
   );
 }
 

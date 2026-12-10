@@ -50,19 +50,15 @@ export const TENANT_SETTING_KEYS = Object.keys(tenantSettingsSchema.shape) as (k
 
 export const TENANT_SETTINGS_REFRESH_MS = 30_000;
 
-const loaded = perTenant<{ settings?: TenantSettings; handle?: string }>(() => ({}));
+const loaded = perTenant<{ settings?: TenantSettings }>(() => ({}));
 
 export async function loadTenantSettings(db: Pick<PgPool, "q">): Promise<void> {
-  const rows = await db.q(
-    `SELECT settings, qm_tenant_handle(settings) AS handle FROM tenants WHERE id = qm_bound_tenant()`,
-  );
-  const state = loaded();
-  state.settings = tenantSettingsSchema.parse(rows[0]?.settings ?? {});
-  state.handle = typeof rows[0]?.handle === "string" ? rows[0].handle : undefined;
+  const rows = await db.q(`SELECT settings FROM tenants WHERE id = qm_bound_tenant()`);
+  loaded().settings = tenantSettingsSchema.parse(rows[0]?.settings ?? {});
 }
 
 export function tenantAppHandle(): string | undefined {
-  return boundTenant() === undefined ? undefined : loaded().handle;
+  return boundTenant() === undefined ? undefined : loaded().settings?.handle;
 }
 
 export function assertAppLabelFits(ref: string): void {
@@ -71,7 +67,8 @@ export function assertAppLabelFits(ref: string): void {
 }
 
 export function noteTenantAppHandle(handle: string): void {
-  loaded().handle = handle;
+  const state = loaded();
+  state.settings = { ...state.settings, handle };
 }
 
 export function tenantSettings(): TenantSettings {

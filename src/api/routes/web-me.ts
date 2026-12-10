@@ -14,7 +14,8 @@ import { modelAuthStatus } from "./user-model-auth.ts";
 import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
-import { personalScope } from "../../types.ts";
+import { personalScope, scopeId } from "../../types.ts";
+import { voiceUsable } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
 
 export interface WebMeConfig {
@@ -34,7 +35,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications] = await Promise.all([
+  const [admin, preview, notifications, voice] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -42,11 +43,16 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
         ),
     inboxPreviewEnabled(ctx.deps, user).catch(swallowAs("web: /me inbox preview flag", false)),
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
+    voiceUsable(ctx) &&
+      ctx.deps.featureFlags
+        ?.enabled("web_voice", scopeId("personal", user))
+        .catch(swallowAs("web: /me voice flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
-  if (notifications && ctx.deps.apns) permissions.push("push");
+  if (voice) permissions.push("voice");
+  if (ctx.deps.apns) permissions.push("push");
   return permissions;
 }
 

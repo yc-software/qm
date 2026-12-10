@@ -33,7 +33,7 @@ export function genericChatSender(
     now?: () => number;
   },
 ): Send {
-  async function deliver(d: Delivery, tenant: Tenant): Promise<void> {
+  async function deliver(d: Delivery, tenant: Tenant): Promise<{ messageTs: string } | void> {
     const ref = parseGenericChatRef(d.destination.target);
     if (!ref) throw new UnsupportedDelivery(`generic-chat: unroutable target ${d.destination.target}`);
     if ((await deps.accountTenant(parseGenericChatAccount(ref.account)!.id)) !== tenant.id)
@@ -86,11 +86,12 @@ export function genericChatSender(
     );
     if (!posted) console.log(`[generic-chat] delivery ${d.id} posted without a message id`);
     else if (card?.resolved) await editGenericChatMessage(deps, ref, posted, card.body, card.actions);
+    else if (card) return { messageTs: posted };
   }
 
   return async (d, tenant) => {
     try {
-      await deliver(d, tenant);
+      return await deliver(d, tenant);
     } catch (e) {
       if (e instanceof UnsupportedDelivery || e instanceof UnknownGenericChatReaction) return { refused: e.message };
       if (refusal(e)) return { refused: e.message };

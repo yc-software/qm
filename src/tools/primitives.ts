@@ -38,7 +38,7 @@ import type {
   Principal,
   ScopeId,
 } from "../types.ts";
-import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
+import { isRecallRoom, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
@@ -56,7 +56,7 @@ import type {
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
 import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
-import { appUrlOf } from "../deploy/deploy-store.ts";
+import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
@@ -89,6 +89,7 @@ import {
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
 import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -198,6 +199,7 @@ export interface CommandCredential {
   handle: string;
   grantScope?: ScopeId;
   scratchOnly?: boolean;
+  github?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
     commit?: () => Promise<void>;
@@ -290,7 +292,13 @@ export interface ToolContext extends SurfaceToolDeps {
     onToolsChanged?: () => void,
   ): Promise<string>;
   mcpTools(): Promise<McpToolDescriptor[] | undefined>;
-  lookupBrain(brain: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+  lookupBrain(
+    brain: string,
+    tool: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    shared?: { scope: ScopeId; sourceId: string; endpoint: string },
+  ): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
     callId: string,
@@ -566,6 +574,8 @@ export interface ToolContextDeps {
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
+  messageId?: string;
+  mcpSource?: ConnectorSource;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -652,6 +662,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
     if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
       throw new Error("command credentials cannot be copied to another scope's computer");
+    if (access.resource.actsAsCreator && requested.length)
+      throw new Error("this computer already holds its creator's own credentials; run without credentials");
   };
 
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
@@ -1035,7 +1047,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
           if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
           for (const fact of result.facts)
-            for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
+            for (const source of fact.sources) if (isRecallRoom(source)) deps.context.shownRoomSources.add(source);
           return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
         }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
@@ -1223,7 +1235,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(dataDir ? { dataDir } : {}),
         ...(d.alwaysOn ? { alwaysOn: true } : {}),
         ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
-        ...(d.public ? { public: true } : {}),
+        ...(isPublicApp(d) ? { public: true } : {}),
         ...(d.liveEdit ? { liveEdit: d.liveEdit } : {}),
       };
     },
@@ -1234,7 +1246,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
-      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };
+      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
     },
 
     async memorySearch(q: string, limit?: number, scope?: ScopeId) {
@@ -1340,7 +1352,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor },
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
         onToolsChanged,
       );
     },
@@ -1354,16 +1366,22 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       tool: string,
       args: Record<string, unknown>,
       signal?: AbortSignal,
+      shared?: { scope: ScopeId; sourceId: string; endpoint: string },
     ): Promise<string> {
-      if (!memory?.lookup || !deps.memoryScopeId || !deps.memoryAccess?.read.includes(deps.memoryScopeId))
+      const scopeId = shared?.scope ?? deps.memoryScopeId;
+      if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
         throw brainRefused("No brain is connected to this conversation.");
       return lookupText(
         await memory.lookup(
-          deps.memoryScopeId,
+          scopeId,
           providerRef(brain, tool),
           args,
           turnAuthority(deps.createdBy, deps.memoryAccess, deps.personAuthority),
-          { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), ...(signal ? { signal } : {}) },
+          {
+            ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+            ...(signal ? { signal } : {}),
+            ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
+          },
         ),
       );
     },
@@ -1373,6 +1391,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
         actAsActor: deps.actAsActor,
         botActor: deps.botActor,
+        source: deps.mcpSource,
       });
     },
 

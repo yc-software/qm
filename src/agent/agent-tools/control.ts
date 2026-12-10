@@ -22,7 +22,7 @@ export function controlPlaneTools(kit: ToolKit) {
       'create: always set `title`, a distinctive 2-5 word label for what the webhook is FOR (e.g. "GitHub PR review"), never the command or a generic word; `task` (what to do per event; the payload is appended), `verification`, optional `filters` and `destinationKey` (same delivery menu as crons). ' +
       "For hmac-sha256 and token (senders that cannot sign) generate a strong random secret; for every other scheme the user supplies the sender's signing secret. " +
       "The result shows the public `url` and `secret` once; relay both verbatim to the user, who must configure the sender before it fires.\n" +
-      "list: 25 per page, secrets elided. update: replace one's title and/or task (same URL and secret). disable: pause one.",
+      "list: 25 per page, secrets elided. update: replace one's title, task and/or filters (same URL and secret; `filters: []` removes them). disable: pause one.",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("create"),
@@ -52,7 +52,10 @@ export function controlPlaneTools(kit: ToolKit) {
             path: Type.String({ description: "Dotted path into the payload." }),
             in: Type.Array(Type.String(), { description: "Values that pass." }),
           }),
-          { description: 'create: skip the turn unless the payload matches, e.g. [{path:"action",in:["opened"]}].' },
+          {
+            description:
+              'create/update: skip the turn unless the payload matches, e.g. [{path:"action",in:["opened"]}].',
+          },
         ),
       ),
       destinationKey: Type.Optional(
@@ -150,12 +153,13 @@ export function controlPlaneTools(kit: ToolKit) {
             return recordResult(
               callId,
               { tool: "webhook", error: "id required" },
-              text("[error] webhook update requires `id` and a new `title` and/or `task`."),
+              text("[error] webhook update requires `id` and a new `title`, `task` and/or `filters`."),
               true,
             );
           const r = await tc.webhookUpdate(id, {
             ...(params.title !== undefined ? { title: params.title } : {}),
             ...(params.task !== undefined ? { action: params.task } : {}),
+            ...(params.filters !== undefined ? { filters: params.filters } : {}),
           });
           if (isUnavailable(r)) return unavailable(callId, "webhook");
           if (!r.ok)
@@ -351,7 +355,7 @@ export function controlPlaneTools(kit: ToolKit) {
     let description = "Grant access to an artifact you own; grantees cannot reshare.";
     if (type === "cron")
       description =
-        "Share a cron you own or manage via its persona. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona and project until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.";
+        "Share a cron you own or manage via its persona. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.";
     if (type === "file")
       description =
         "Share a Files record by ID (upload a sandbox path with the helper from GET /v1/files/upload-client first).";

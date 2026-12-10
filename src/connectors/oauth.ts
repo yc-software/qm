@@ -669,7 +669,7 @@ export function sealOAuthState(
 
 export async function openOAuthState(
   sealed: string,
-  opts: { secret: string; now?: () => number; maxAgeMs?: number },
+  opts: { secret: string | string[]; now?: () => number; maxAgeMs?: number },
 ): Promise<OAuthState> {
   if (!opts.secret) throw new Error("OAuth state secret required");
   const parsed = await verifySignedPayload(sealed, opts.secret);

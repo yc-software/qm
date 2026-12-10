@@ -27,7 +27,6 @@ import type { ResolutionService } from "../../resolution/resolution-service.ts";
 import type { ModelAccount, OrgBranding, ScopedConfigStore } from "../../resolution/config-store.ts";
 import type { UserModelCredentialStore } from "../../model/user-model-credential-store.ts";
 import type { IsCurrentSharedScopeMember, ManagedGroupDirectory } from "../../resolution/scope-membership.ts";
-import type { ProjectStore } from "../../projects/project-store.ts";
 import type { DirectoryStore } from "../../directory/directory-store.ts";
 import type { EnvironmentStore } from "../../environments/environment-store.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
@@ -145,6 +144,7 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;
@@ -186,14 +186,10 @@ export interface OrchestratorDeps {
   serviceCreds?: ServiceCredentialStore;
   deliveries: DeliveryStore;
   directory: DirectoryStore;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
   personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
-  managedGroups?: Pick<
-    ManagedGroupDirectory,
-    "recognizes" | "members" | "membership" | "roster" | "withVersion" | "slackChannel"
-  >;
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "membership" | "roster" | "withVersion">;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
@@ -203,6 +199,7 @@ export interface OrchestratorDeps {
   channelPolicy?: ChannelPolicyStore;
   replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
   decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 
@@ -221,7 +218,7 @@ export interface Orchestrator {
     sessionId?: string;
     verifiedSwarm?: boolean;
   }): Promise<"allow" | "block" | "unscreened">;
-  regenerateTitle(sessionId: string, principalId: string, personal?: boolean): Promise<{ title: string | null } | null>;
+  regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
   suggestNextPrompt(tenant: Tenant, sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
 }
 

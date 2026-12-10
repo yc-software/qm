@@ -15,7 +15,8 @@ import type {
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import type { SessionWriter } from "../../sessions/session-store.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
-import { errMessage, reportFailure } from "../../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
+import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
 import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
@@ -39,12 +40,19 @@ export function newApprovalRecord(
   allowed: ApprovalGrantModes,
 ): PendingApprovalRecord {
   const { grantModes, ...rest } = fields;
+  const linkedWebContinuation =
+    input.linkedWebContinuation === true && fields.kind !== "input" && input.runId
+      ? { sourceRunId: input.runId }
+      : input.linkedWebContinuation;
   return {
     ...(Object.fromEntries(
       Object.entries(rest).filter(([, value]) => value !== undefined && value !== ""),
     ) as typeof rest),
     createdAt: Date.now(),
-    request: replayableRequest(input),
+    request: {
+      ...replayableRequest(input),
+      ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
+    },
     ...grantModesWithin(allowed, grantModes),
   };
 }
@@ -193,14 +201,17 @@ export async function withdrawCallApprovals(
   actorId: string,
   card: string,
   audit: ApprovalAudit,
+  deliveries?: Parameters<typeof deleteApprovalCards>[0],
 ): Promise<{ withdrawn: string[] }> {
   const cardId = card.trim().toLowerCase();
   const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: [sessionId] } });
   const withdrawn: string[] = [];
+  const closed: Array<[string, PendingApprovalRecord]> = [];
   for (const [requestId, record] of rows) {
     if (approvalRefusal(record, sessionId, actorId) || !record.call) continue;
     if (approvalCardId(record.approvalKey ?? "") !== cardId) continue;
     if (!(await pending.take(requestId))) continue;
+    closed.push([requestId, record]);
     withdrawn.push(record.summary ?? record.command);
     audit({
       action: "command_approval.withdraw",
@@ -209,6 +220,7 @@ export async function withdrawCallApprovals(
       detail: JSON.stringify({ requestId }),
     });
   }
+  if (deliveries) await deleteApprovalCards(deliveries, closed).catch(swallowAs("approvals: delete cards", undefined));
   return { withdrawn };
 }
 

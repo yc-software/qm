@@ -11,28 +11,31 @@ import {
   setAlwaysSteer,
   setBotRouting,
   setPinLatestPrompt,
-  withBase,
 } from "./core-bridge";
+import { api, withBase } from "./core-fetch";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
 import { isPlainLeftClick, UI_BASE } from "./deep-link";
-import { brandName } from "./ui";
+import { brandName, fieldSelect } from "./ui";
+import { reportHandledError } from "./browser-errors";
 import { modKey } from "./composer-input";
-import { personasState } from "./shell-state";
 import { notificationsSettingsRow, onNotificationStateChange } from "./notifications";
 import { ADMIN_SECTIONS, OWNER_VIEWS, VIEW_TITLE, adminMounter, settingsRoute } from "./admin/sections";
 import { sessionsState, setGroupByActivity, setWebOnly } from "./sessions";
 import { errMessage, swallowAs } from "../../chassis/src/errors";
-import { importTheme, isPalette, themeCss, themeTokens, type Palette } from "./theme-import";
+import { importTheme, themeTokens, type Palette } from "./theme-import";
 import { answerEmbedder, hasEmbedder, tellEmbedder } from "./embedder";
+import {
+  applyStoredTheme,
+  CUSTOM_THEME_KEY,
+  storedCustomTheme,
+  storedTheme,
+  THEME_KEY,
+  type ThemeChoice,
+} from "./theme";
 
-type ThemeChoice = "light" | "dark" | "system" | "custom";
-
-const THEME_KEY = "theme";
-const CUSTOM_THEME_KEY = "theme:custom";
-const CUSTOM_THEME_STYLE_ID = "custom-theme";
 const THEME_FILE_ACCEPT = ".itermcolors,.plist,.json,.jsonc,application/json,text/xml,application/xml";
 
 const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode }> = [
@@ -43,26 +46,6 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string; glyph: IconNode 
 
 let settingsHost: HTMLElement | null = null;
 let themeImportError: string | null = null;
-
-function storedTheme(): ThemeChoice {
-  try {
-    const stored = localStorage.getItem(THEME_KEY);
-    if (stored === "light" || stored === "dark") return stored;
-    if (stored === "custom" && storedCustomTheme()) return stored;
-  } catch {
-    void 0;
-  }
-  return "system";
-}
-
-function storedCustomTheme(): Palette | null {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(CUSTOM_THEME_KEY) ?? "null");
-    return isPalette(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 function storeCustomTheme(palette: Palette | null): void {
   try {
@@ -87,25 +70,7 @@ function publishTheme(): void {
 }
 
 export function applyTheme(): void {
-  const choice = storedTheme();
-  const custom = choice === "custom" ? storedCustomTheme() : null;
-  const root = document.documentElement;
-  let styleEl = document.getElementById(CUSTOM_THEME_STYLE_ID);
-  if (custom) {
-    const tokens = themeTokens(custom);
-    if (!styleEl) {
-      styleEl = document.createElement("style");
-      styleEl.id = CUSTOM_THEME_STYLE_ID;
-      document.head.appendChild(styleEl);
-    }
-    styleEl.textContent = themeCss(tokens);
-    root.classList.toggle("dark", tokens.dark);
-    publishTheme();
-    return;
-  }
-  styleEl?.remove();
-  const dark = choice === "system" ? window.matchMedia("(prefers-color-scheme: dark)").matches : choice === "dark";
-  root.classList.toggle("dark", dark);
+  applyStoredTheme();
   publishTheme();
 }
 
@@ -366,11 +331,10 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
-function botRoutingRow(): TemplateResult | typeof nothing {
-  if (!personasState.enabled) return nothing;
+function botRoutingRow(): TemplateResult {
   return choiceRow(
     "Suggest a bot as I type",
-    `In a new chat, picks the bot your message is for and shows it next to Send. Click the bot to send to ${brandName()} instead.`,
+    `In a new chat, picks the bot your message is for and shows it next to Send. Click its X to send to ${brandName()} instead. Either way, you can pick a bot there yourself.`,
     [
       { value: true, label: "On" },
       { value: false, label: "Off" },
@@ -425,6 +389,82 @@ function sidebarGroupingRow(): TemplateResult {
     sessionsState.groupByActivity,
     setGroupByActivity,
   );
+}
+
+interface VoiceChoice {
+  id: string;
+  name: string;
+  description: string;
+}
+
+const voiceSetting = { requested: false, voice: "", voices: [] as VoiceChoice[], error: "" };
+
+async function loadVoiceSetting(): Promise<void> {
+  try {
+    const settings = await api<{ voice?: string; voices?: VoiceChoice[] }>("/api/voice");
+    voiceSetting.voice = settings.voice ?? "";
+    voiceSetting.voices = settings.voices ?? [];
+  } catch (error) {
+    reportHandledError("web:voice_settings", error);
+    voiceSetting.error = `Could not load the voices: ${errMessage(error)}`;
+  }
+  drawSettings();
+}
+
+async function chooseVoice(id: string): Promise<void> {
+  const previous = voiceSetting.voice;
+  voiceSetting.voice = id;
+  voiceSetting.error = "";
+  drawSettings();
+  try {
+    voiceSetting.voice = (
+      await api<{ voice: string }>("/api/voice", { method: "PUT", body: JSON.stringify({ voice: id }) })
+    ).voice;
+  } catch (error) {
+    reportHandledError("web:voice_choose", error);
+    voiceSetting.voice = previous;
+    voiceSetting.error = `Could not change the voice: ${errMessage(error)}`;
+  }
+  drawSettings();
+}
+
+function voiceRow(): TemplateResult {
+  if (!voiceSetting.requested) {
+    voiceSetting.requested = true;
+    void loadVoiceSetting();
+  }
+  return html`
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Talk to ${brandName()} voice</div>
+        <div class="settings-row-note">
+          ${
+            voiceSetting.error
+              ? html`<span class="settings-row-error">${voiceSetting.error}</span>`
+              : `How ${brandName()} sounds when you talk to it. Applies from your next call.`
+          }
+        </div>
+      </div>
+      ${
+        voiceSetting.voices.length > 1
+          ? fieldSelect({
+              ariaLabel: "Voice",
+              options: voiceSetting.voices.map(
+                (voice) =>
+                  html`<option
+                    value=${voice.id}
+                    title=${voice.description}
+                    ?selected=${voice.id === voiceSetting.voice}
+                  >
+                    ${voice.name}
+                  </option>`,
+              ),
+              onChange: (id) => void chooseVoice(id),
+            })
+          : nothing
+      }
+    </div>
+  `;
 }
 
 function desktopRow(): TemplateResult {
@@ -551,6 +591,7 @@ function generalPane(): TemplateResult {
     <div class="settings-general">
       ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)} ${titledSection("Appearance", themeRow())}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
+      ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection(

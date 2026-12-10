@@ -36,20 +36,19 @@ interface Grant {
   scopeId: string;
   role: string;
   label?: string;
-  personasEnabled: boolean;
 }
 
 const defaultAccess = (): Grant[] => [
-  { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-  { scopeId: "channel:C9", role: "read", label: "#design", personasEnabled: true },
+  { scopeId: "personal:tester", role: "owner" },
+  { scopeId: "channel:C9", role: "read", label: "#design" },
 ];
 
 let calls: Call[] = [];
-let disabled = false;
 let accessError = false;
 let confirmExposure = "";
 let teams: Array<{ id: string; scopeId: string; name: string; memberCount: number }> = [];
 let access = defaultAccess();
+let shareReply: Record<string, unknown> | null = null;
 let personaPins: Record<
   string,
   Array<{
@@ -74,9 +73,7 @@ const { vite, dom, close } = await browserEnv({
     if (path.startsWith("/api/ui-state")) return json({});
     calls.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
     if (path === "/api/personas" && method === "GET")
-      return disabled
-        ? json({ error: "personas_disabled", message: "personas are not enabled for you" }, 404)
-        : json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
+      return json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
     if (path.startsWith("/api/scope-pins")) {
       const url = new URL(path, "http://localhost");
       const scope = url.searchParams.get("scope") ?? String(calls.at(-1)?.body?.scopeId ?? "");
@@ -182,6 +179,11 @@ const { vite, dom, close } = await browserEnv({
         ],
       });
     }
+    if (path.startsWith("/api/shares/") && shareReply) {
+      const body = calls.at(-1)?.body;
+      if (method === "POST" && typeof body?.public === "boolean") shareReply = { ...shareReply, public: body.public };
+      return json(shareReply);
+    }
     if (path.startsWith("/api/directory/channels"))
       return json({ channels: [{ scopeId: "channel:C1", channelId: "C1", name: "eng-launch", isPrivate: false }] });
     if (path.startsWith("/api/directory/teams")) return json({ teams });
@@ -209,6 +211,8 @@ const { vite, dom, close } = await browserEnv({
         effective: { modelId: "alpha" },
         scopeOverride: null,
       });
+    if (path.startsWith("/api/files?"))
+      return json({ owned: [{ id: "f1", name: "plan.md", mimetype: "text/x-plan", sizeBytes: 9, createdAt: 5 }] });
     return json({});
   },
 });
@@ -229,7 +233,6 @@ async function mountPage(openId?: string) {
   const personasModule = await vite.ssrLoadModule("/src/personas.ts");
   appState.currentView = "personas";
   appState.mainEl = main;
-  appState.me = { user: "tester", personalScope: "personal:tester", org: "acme", companyName: "Acme" };
   if (openId) personasModule.openPersonaById(openId);
   await personasModule.renderPersonasPage();
   return { main, personasModule };
@@ -244,13 +247,15 @@ function button(root: ParentNode, text: string, within?: string): HTMLButtonElem
   return found;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  appState.me = { user: "tester", personalScope: "personal:tester", org: "acme", companyName: "Acme" };
   calls = [];
-  disabled = false;
   accessError = false;
   confirmExposure = "";
   teams = [];
   access = defaultAccess();
+  shareReply = null;
   personaPins = {};
   dom.window.confirm = () => true;
   document.body.innerHTML = '<div id="app"></div><main></main>';
@@ -326,19 +331,19 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
   }
 });
 
-test("when personas are off for the person, Browse has no Bots entry and the page offers nothing", async () => {
-  disabled = true;
+test("Browse always offers Bots and the Bots page renders actions without feature gating", async () => {
   const { main } = await mountPage();
   const { destinations } = await vite.ssrLoadModule("/src/browse.ts");
-  const offersBots = () => destinations().some((d: { label: string }) => d.label === "Bots");
-  assert.equal(offersBots(), false);
-  assert.equal(main.querySelector(".list-page-action"), null);
-  assert.equal(main.querySelectorAll(".bot-row").length, 0);
-  assert.match(main.textContent ?? "", /Bots aren't turned on for you/);
-
-  disabled = false;
-  await mountPage();
-  assert.equal(offersBots(), true);
+  assert.equal(
+    destinations().some((d: { label: string }) => d.label === "Bots"),
+    true,
+  );
+  assert.equal(
+    destinations().some((d: { label: string }) => d.label === "Projects"),
+    false,
+  );
+  assert.ok(main.querySelector(".list-page-action"));
+  assert.equal(main.querySelectorAll(".bot-row").length, 3);
 });
 
 test("Chat starts a conversation, sets its persona before anything is sent, and opens on the model core started it on", async () => {
@@ -425,7 +430,7 @@ async function openPersonaPage(name: string) {
   return mounted;
 }
 
-test("a reader sees each part of the persona with nothing to add or remove", async () => {
+test("a reader can add bots but cannot edit other access", async () => {
   const { main } = await openPersonaPage("Cy");
   assert.equal(main.querySelector("form.persona-form"), null);
   assert.match(main.textContent ?? "", /Cy instructions/);
@@ -434,16 +439,16 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },
     "Channels and groups": { actions: [], items: ["#design"] },
-    "Who has access": { actions: [], items: ["You"] },
+    "Who has access": { actions: ["Add bots"], items: ["You"] },
   });
   assert.equal(main.querySelector(".persona-item-remove"), null);
 });
 
 test("a channel or group with no name and no conversation here is named as the rest of the UI names it", async () => {
   access = [
-    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-    { scopeId: "channel:C7", role: "read", personasEnabled: true },
-    { scopeId: "group:G7", role: "read", personasEnabled: true },
+    { scopeId: "personal:tester", role: "owner" },
+    { scopeId: "channel:C7", role: "read" },
+    { scopeId: "group:G7", role: "read" },
   ];
   const { main } = await openPersonaPage("Ada");
   assert.deepEqual(sections(main)["Channels and groups"]!.items, ["Shared channel", "Group"]);
@@ -597,17 +602,36 @@ test("an editor saves name, description and instructions inline with PATCH", asy
   ]);
 });
 
-test("an owner opens the share dialog from Add people", async () => {
+test("an owner grants another bot chat access in the share dialog", async () => {
   const { main } = await openPersonaPage("Ada");
-  button(main, "Add people").click();
+  button(main, "Add people or bots").click();
   await settle();
-  assert.ok(document.querySelector("dialog.share-dialog"));
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
+  const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;
+  input.value = "Bo";
+  input.dispatchEvent(new window.Event("input"));
+  await new Promise((r) => setTimeout(r, 180));
+  const result = [...dialog.querySelectorAll<HTMLButtonElement>(".project-member-result")].find(
+    (b) => b.querySelector(".project-member-name")?.textContent?.trim() === "Bo",
+  );
+  assert.ok(result);
+  result.click();
+  await settle();
+  button(dialog, "Add").click();
+  await settle();
+  assert.deepEqual(putBody(), {
+    access: [
+      { scopeId: "personal:tester", role: "owner" },
+      { scopeId: "channel:C9", role: "read" },
+      { scopeId: "persona:p-bo", role: "read" },
+    ],
+  });
 });
 
 test("an owner changes a person's role and removes them from the row", async () => {
   access = [
-    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-    { scopeId: "personal:bo@acme.com", role: "read", label: "Bo Person", personasEnabled: true },
+    { scopeId: "personal:tester", role: "owner" },
+    { scopeId: "personal:bo@acme.com", role: "read", label: "Bo Person" },
   ];
   const { main } = await openPersonaPage("Ada");
   calls = [];
@@ -664,8 +688,8 @@ test("the only owner's row renders a static Owner label with no role menu, until
   assert.equal(row.querySelector(".permission-control"), null);
 
   access = [
-    { scopeId: "personal:tester", role: "owner", personasEnabled: true },
-    { scopeId: "personal:bo@acme.com", role: "owner", label: "Bo Person", personasEnabled: true },
+    { scopeId: "personal:tester", role: "owner" },
+    { scopeId: "personal:bo@acme.com", role: "owner", label: "Bo Person" },
   ];
   const again = await openPersonaPage("Ada");
   assert.equal(
@@ -674,11 +698,58 @@ test("the only owner's row renders a static Owner label with no role menu, until
   );
 });
 
+test("a bot's Files button opens the Files page at that bot's address, where only an editor can add", async () => {
+  const { main } = await mountPage();
+  const shown = async () => {
+    await settle();
+    await settle();
+    return {
+      asked: calls.find((call) => call.path.startsWith("/api/files?"))?.path,
+      names: [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent),
+      back: main.querySelector(".context-back")?.textContent?.trim() ?? null,
+      canAdd: Boolean(main.querySelector(".list-page-action")),
+    };
+  };
+  openBot(main, "Bo");
+  await settle();
+  calls = [];
+  button(main, "Files").click();
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-bo",
+    names: ["plan.md"],
+    back: "Bo",
+    canAdd: true,
+  });
+  assert.equal(`${location.pathname}${location.search}`, "/files?owner=persona%3Ap-bo");
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "nomatch";
+  search.dispatchEvent(new window.Event("input"));
+  const beforeBack = history.length;
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  assert.equal(main.querySelector(".bot-head-name")!.textContent, "Bo");
+  assert.equal(history.length, beforeBack + 1);
+  calls = [];
+  history.pushState(null, "", "/files?owner=persona%3Ap-cy");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-cy",
+    names: ["plan.md"],
+    back: "Cy",
+    canAdd: false,
+  });
+  calls = [];
+  history.pushState(null, "", "/files?owner=personal%3Atester");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), { asked: "/api/files?limit=60", names: ["plan.md"], back: null, canAdd: true });
+  assert.equal(`${location.pathname}${location.search}`, "/files");
+});
+
 test("a reader sees their role, the owners to ask, and no controls", async () => {
   access = [
-    { scopeId: "personal:u-alice", role: "owner", label: "Alice Smith", personasEnabled: true },
-    { scopeId: "personal:u-bob", role: "owner", label: "Bob Jones", personasEnabled: true },
-    { scopeId: "personal:tester", role: "read", personasEnabled: true },
+    { scopeId: "personal:u-alice", role: "owner", label: "Alice Smith" },
+    { scopeId: "personal:u-bob", role: "owner", label: "Bob Jones" },
+    { scopeId: "personal:tester", role: "read" },
   ];
   const { main } = await openPersonaPage("Cy");
   const section = main.querySelector(".persona-access-list")!.closest(".persona-section")!;
@@ -693,9 +764,134 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
       ["You", "Can chat"],
     ],
   );
-  assert.match(section.textContent ?? "", /Only owners can change who has access: ask Alice Smith or Bob Jones\./);
+  assert.match(section.textContent ?? "", /For other access changes, ask Alice Smith or Bob Jones\./);
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
+});
+
+test("Share modal renders display names, multiple bot owners, plain channel rows, and no raw UUIDs", async () => {
+  const ownerA = "personal:9a4cc3d9-d316-43c8-a524-0282ec0aff08";
+  const ownerB = "personal:4e7b1a02-8c94-4f21-b630-55d19fa80312";
+  const viewerScope = "personal:7c8e9f01-2345-4678-9abc-def012345678";
+  access = [
+    { scopeId: ownerA, role: "owner", label: "Ada Lovelace" },
+    { scopeId: ownerB, role: "owner", label: "Blair Reeves" },
+    { scopeId: "org:acme", role: "owner" },
+    { scopeId: viewerScope, role: "read" },
+    { scopeId: "team:design", role: "read" },
+    { scopeId: "channel:C9", role: "read", label: "#design" },
+  ];
+  const { openShare } = await vite.ssrLoadModule("/src/share-dialog.ts");
+  await openShare({ type: "bot", id: "p-ada", title: "Ada" });
+  const botDialog = document.querySelector("dialog.share-dialog")!;
+  const botRows = [...botDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
+    (row) => [
+      row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
+      row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
+      row.querySelector(".permission-owner")?.textContent?.trim() ?? "",
+    ],
+  );
+  assert.deepEqual(botRows, [
+    ["AL", "Ada Lovelace", "Owner"],
+    ["BR", "Blair Reeves", "Owner"],
+    ["", "Acme", "Owner"],
+    ["UP", "Unknown person", ""],
+    ["", "Team design", ""],
+    ["", "#design", ""],
+  ]);
+  const generalRow = botDialog.querySelectorAll(".project-member-list")[1]!;
+  assert.equal(generalRow.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
+  assert.equal(generalRow.querySelector(".permission-owner")?.textContent?.trim(), "Owner");
+  assert.equal(botDialog.querySelector(".scope-chip"), null);
+  assert.equal(
+    calls.some((c) => c.path.startsWith("/api/scope-labels")),
+    false,
+  );
+  assert.doesNotMatch(botDialog.textContent ?? "", /9a4cc3d9|4e7b1a02|7c8e9f01/i);
+  botDialog.remove();
+
+  const appOwner = "personal:11112222-3333-4444-5555-666677778888";
+  const appGrantee = "personal:22223333-4444-5555-6666-777788889999";
+  shareReply = {
+    owner: appOwner,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [{ scope: appGrantee, permission: "read" }],
+    labels: { [appOwner]: "personal:UOWNER", [appGrantee]: "personal:blair@acme.com" },
+    names: { [appOwner]: "Dana Mercer", [appGrantee]: "Blair Reeves" },
+  };
+  await openShare({ type: "deploy", id: "launch", title: "Launch", owner: appOwner });
+  const appDialog = document.querySelector("dialog.share-dialog")!;
+  const appRows = [...appDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-row")].map(
+    (row) => [
+      row.querySelector(".inbox-avatar")?.textContent?.trim() ?? "",
+      row.querySelector(".permission-person-label")?.textContent?.trim() ?? "",
+    ],
+  );
+  assert.deepEqual(appRows, [
+    ["DM", "Dana Mercer"],
+    ["BR", "Blair Reeves"],
+  ]);
+  assert.doesNotMatch(appDialog.textContent ?? "", /11112222|22223333|UOWNER|blair@acme\.com/i);
+  appDialog.remove();
+
+  shareReply = {
+    owner: "org:acme",
+    public: false,
+    externalSharing: true,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [],
+  };
+  await openShare({ type: "deploy", id: "org-app", title: "Org App", owner: "org:acme" });
+  const orgAppDialog = document.querySelector("dialog.share-dialog")!;
+  const orgGeneral = orgAppDialog.querySelectorAll(".project-member-list")[1]!;
+  assert.equal(orgGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
+  assert.equal(orgGeneral.querySelector(".menu-button")?.textContent?.trim(), "Acme");
+  assert.equal(orgGeneral.querySelector(".permission-owner")?.textContent?.trim(), "Owner");
+  orgAppDialog.remove();
+
+  shareReply = {
+    owner: "org:acme",
+    public: true,
+    externalSharing: true,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [],
+  };
+  await openShare({ type: "deploy", id: "transferred-public-org-app", title: "Transferred", owner: "org:acme" });
+  const transferredDialog = document.querySelector("dialog.share-dialog")!;
+  const transferredGeneral = transferredDialog.querySelectorAll(".project-member-list")[1]!;
+  assert.equal(transferredGeneral.querySelector<HTMLFieldSetElement>(".general-access-control")?.disabled, true);
+  assert.equal(transferredGeneral.querySelector(".menu-button")?.textContent?.trim(), "Anyone with the link");
+  transferredDialog.remove();
+  const dupA = "personal:aaaaaaaa-1111-4222-8333-444444444441";
+  const dupB = "personal:bbbbbbbb-1111-4222-8333-444444444442";
+  const unkA = "personal:cccccccc-1111-4222-8333-444444444443";
+  const unkB = "personal:dddddddd-1111-4222-8333-444444444444";
+  shareReply = {
+    owner: appOwner,
+    public: false,
+    externalSharing: true,
+    offers: { org: true, manage: true, email: true, public: false },
+    grantees: [
+      { scope: dupA, permission: "read" },
+      { scope: dupB, permission: "read" },
+      { scope: unkA, permission: "read" },
+      { scope: unkB, permission: "read" },
+    ],
+    labels: { [dupA]: "personal:alex.a@acme.test", [dupB]: "personal:alex.b@acme.test" },
+    names: { [dupA]: "Alex Chen", [dupB]: "Alex Chen" },
+  };
+  await openShare({ type: "deploy", id: "dup-app", title: "Dup App", owner: appOwner });
+  const dupDialog = document.querySelector("dialog.share-dialog")!;
+  const dupLabels = [
+    ...dupDialog.querySelectorAll(".project-member-list")[0]!.querySelectorAll(".permission-person-label"),
+  ].map((el) => el.textContent?.trim());
+  assert.deepEqual(dupLabels.slice(1), [
+    "Alex Chen (alex.a@acme.test)",
+    "Alex Chen (alex.b@acme.test)",
+    "Unknown person (444443)",
+    "Unknown person (444444)",
+  ]);
+  dupDialog.remove();
 });
 
 test("bot page shows Pinned above Chats, toggles scope pins for editors only, and Chat opens the pinned thread", async () => {
@@ -819,7 +1015,7 @@ test("New bot with Slack lets users add a Team with role and creates a private S
 test("Share dialog searches Teams with human names, offers Bot roles, and confirms public-channel credential exposure", async () => {
   teams = [{ id: "acme-labs", scopeId: "team:acme-labs", name: "Acme Labs", memberCount: 6 }];
   const { main } = await openPersonaPage("Ada");
-  button(main, "Add people").click();
+  button(main, "Add people or bots").click();
   await settle();
   const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
   const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;

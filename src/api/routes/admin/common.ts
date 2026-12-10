@@ -33,8 +33,20 @@ export async function requireScopedResource<T>(
 
 export const FILES_PAGE_SIZE = 200;
 
-export async function personNamer(app: App, deps: ServerDeps): Promise<(principalId: string) => string | undefined> {
-  const [members] = await Promise.all([app.directoryMembers(), deps.identity.refresh()]);
+export const namer = (nameOf: (principalId: string) => string | undefined) => (principalId: string | undefined) => {
+  const name = principalId ? nameOf(principalId) : undefined;
+  return name && name !== principalId ? name : undefined;
+};
+
+export async function personNamer(
+  app: App,
+  deps: ServerDeps,
+  only?: readonly string[],
+): Promise<(principalId: string) => string | undefined> {
+  const [members] = await Promise.all([
+    only ? app.directoryMembersFor(only).then((found) => [...found.values()]) : app.directoryMembers(),
+    deps.identity.refresh(),
+  ]);
   const byId = new Map(members.map((m) => [foldPrincipalId(m.principalId), m.displayName?.trim() || m.principalId]));
   return (principalId) => {
     const ids = [principalId, ...personIds(principalId)];
@@ -59,34 +71,39 @@ export async function discoverScopes(
   deps: ServerDeps,
   tenant: Tenant,
   extraScopeIds: Iterable<string> = [],
+  { flagTargets = false }: { flagTargets?: boolean } = {},
 ): Promise<Map<string, string>> {
+  const include = (id: string) => !flagTargets || (!id.startsWith("personal:") && !id.startsWith("team:"));
   const labels = new Map<string, string>([[orgScope(deps), "org-wide"]]);
   const [scopes, participants, grants] = await Promise.all([
     deps.sessions.distinctScopes(),
-    deps.sessions.distinctParticipants() ?? [],
-    deps.admin.listGrants(tenant) ?? [],
+    flagTargets ? [] : deps.sessions.distinctParticipants(),
+    flagTargets ? [] : deps.admin.listGrants(tenant),
   ]);
   for (const s of scopes) {
-    if (!labels.has(s.scopeId) || (s.channelName && !labels.get(s.scopeId))) {
+    if (include(s.scopeId) && (!labels.has(s.scopeId) || (s.channelName && !labels.get(s.scopeId)))) {
       labels.set(s.scopeId, s.channelName ? `#${s.channelName}` : "");
     }
   }
-  const people = [...participants, ...grants.map((g) => g.principalId)];
+  const people = [...(participants ?? []), ...(grants ?? []).map((g) => g.principalId)];
   for (const principalId of people) {
     const personal = makeScopeId("personal", principalId);
     if (!labels.has(personal)) labels.set(personal, "");
   }
   for (const id of extraScopeIds) {
-    if (!labels.has(id)) labels.set(id, "");
+    if (include(id) && !labels.has(id)) labels.set(id, "");
   }
   if ([...labels.values()].some((l) => !l)) {
-    const [nameOf, channels] = await Promise.all([personNamer(app, deps), app.directoryChannels()]);
+    const [nameOf, channels] = await Promise.all([
+      flagTargets ? undefined : personNamer(app, deps),
+      app.directoryChannels(),
+    ]);
     const channelsById = new Map(channels.map((c) => [c.channelId, c.name]));
     for (const [id, label] of labels) {
       if (label) continue;
       const { kind, ref } = parseScopeId(id);
       if (kind === "personal" && ref) {
-        labels.set(id, nameOf(ref) ?? "");
+        labels.set(id, nameOf?.(ref) ?? "");
       } else if (kind === "channel" && ref) {
         const name = channelsById.get(ref);
         if (name) labels.set(id, `#${name}`);

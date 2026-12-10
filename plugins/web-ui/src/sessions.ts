@@ -1,5 +1,5 @@
 import { openSessionShare } from "./session-share";
-import { onCustomEmojiLoaded, openProjectIconPicker, projectIconTpl } from "./project-icon";
+import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
 import { ref } from "lit/directives/ref.js";
@@ -9,6 +9,7 @@ import {
   Ban,
   Binoculars,
   Bot,
+  Boxes,
   Target,
   ArchiveRestore,
   ChevronDown,
@@ -17,7 +18,6 @@ import {
   Cog,
   CornerLeftUp,
   EllipsisVertical,
-  Folder,
   Hash,
   Link,
   Lock,
@@ -27,7 +27,6 @@ import {
   Pin,
   PinOff,
   Plus,
-  Smile,
   SquareTerminal,
   UserRound,
   Users,
@@ -41,7 +40,6 @@ import {
   fetchSessionPage,
   fetchSessionRow,
   fetchTranscript,
-  currentEarlierCount,
   detachSession,
   inheritedTranscript,
   itemsToMessages,
@@ -52,7 +50,6 @@ import {
   type TranscriptPage,
   updateSession,
   type PendingApproval,
-  type CoreProject,
   type CoreSession,
   userSendMessage,
 } from "./core-bridge";
@@ -61,7 +58,6 @@ import {
   cachedTranscript,
   clearTranscriptCache,
   dropTranscript,
-  pageAnchor,
   storeTranscript,
   transcriptChanged,
 } from "./transcript-cache";
@@ -84,6 +80,7 @@ import {
   splitPinned,
   upsertSessions,
   withPendingSession,
+  isLinkedRootConversation,
   withoutUnsentPending,
   type RecentItem,
   type ChatBrowseStatus,
@@ -105,16 +102,7 @@ import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
-import {
-  contextsState,
-  ensureContexts,
-  openProjectDetail,
-  personalScopeId,
-  renameProject,
-  setProjectIcon,
-  contextScope,
-  scopeChip,
-} from "./contexts";
+import { contextsState, ensureContexts, openContextDetail, personalScopeId, contextScope, scopeChip } from "./contexts";
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
@@ -309,7 +297,7 @@ function recentItemActivity(item: RecentItem): number {
   if (item.kind === "session") return activityOf(item.session);
   if (item.sessions[0]) return activityOf(item.sessions[0]);
   const context = contextsState.list.find((candidate) => candidate.scopeId === item.scopeId);
-  return context?.lastActivityAt ?? context?.project?.createdAt ?? context?.project?.updatedAt ?? 0;
+  return context?.lastActivityAt ?? 0;
 }
 
 function recentItemsFor(sessions: readonly CoreSession[]): RecentItem[] {
@@ -339,14 +327,6 @@ export function sessionSlackUrl(s: Pick<CoreSession, "threadRef">): string | nul
   return slackThreadUrl(appState.me?.slackWorkspaceUrl ?? null, s.threadRef);
 }
 
-function projectName(scopeId: string): string | null {
-  return projectOf(scopeId)?.name ?? null;
-}
-
-function projectOf(scopeId: string): CoreProject | null {
-  return contextsState.list.find((context) => context.scopeId === scopeId)?.project ?? null;
-}
-
 function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
@@ -354,8 +334,6 @@ function projectMenuKey(scopeId: string): string {
 export function defaultSessionTitle(s: CoreSession): string {
   const automation = automationRunLabel(s);
   if (automation) return automation;
-  const project = projectName(s.scopeId);
-  if (project) return project;
   const surface = surfaceOf(s);
   if (surface === "web") return "Web chat";
   if (s.type === "channel") return channelLabel(s) ?? "Channel";
@@ -369,7 +347,6 @@ function channelLabel(s: CoreSession): string | null {
 
 export function groupDmTitle(s: CoreSession): TemplateResult | string {
   if (s.title && s.title.trim()) return s.title;
-  if (projectName(s.scopeId)) return defaultSessionTitle(s);
   if (s.type !== "group") return defaultSessionTitle(s);
   const label = groupDmLabel(s.channelName);
   if (!label) return defaultSessionTitle(s);
@@ -397,7 +374,7 @@ export function renderList(): void {
   const visible = visibleSessions();
   const live = liveThreads();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
-  const now = liveFirst(open, live);
+  const now = needsYou(open, live);
   const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
   const archived = visible.filter((s) => s.archived);
   const shownThreads = new Set(visible.map((session) => session.threadRef));
@@ -425,11 +402,8 @@ export function renderList(): void {
 
 let drawnOrder = "";
 
-function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
-  const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
-  const awaiting = open.filter((s) => marks.get(s)!.awaiting);
-  const working = open.filter((s) => marks.get(s)!.working && !marks.get(s)!.awaiting);
-  return [...awaiting, ...working];
+function needsYou(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+  return open.filter((s) => rowIndicators(s, live).awaiting || (showsUnread(s) && !!s.mentions));
 }
 
 function listOrder(sections: readonly (readonly CoreSession[])[], items: readonly RecentItem[]): string {
@@ -537,7 +511,6 @@ function drawList(list: {
 }
 
 const NEW_CHAT_TOOLTIP = "Start a new chat";
-const PROJECT_OPTIONS_TOOLTIP = "Project options";
 const CHAT_OPTIONS_TOOLTIP = "Chat options";
 
 function newChatHint(name: string): string {
@@ -547,25 +520,23 @@ function newChatHint(name: string): string {
 function groupAvatars(item: Extract<RecentItem, { kind: "project" }>): TemplateResult | typeof nothing {
   if (item.groupKind !== "group") return nothing;
   const context = contextsState.list.find((candidate) => candidate.scopeId === item.scopeId);
-  return groupAvatarStackTpl(context && !context.project ? (context.groupMembers ?? []) : []);
+  return groupAvatarStackTpl(context?.groupMembers ?? []);
 }
 
 function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): TemplateResult {
   if (item.kind === "session") return sessionRow(item.session);
   const collapsed = sessionsState.collapsedProjectScopes.has(item.scopeId);
-  let glyph: IconNode = Folder;
+  let glyph: IconNode = UserRound;
   const glyphSize = 13;
-  if (item.groupKind === "personal") glyph = UserRound;
-  else if (item.groupKind === "channel") glyph = Hash;
+  if (item.groupKind === "channel") glyph = Hash;
   else if (item.groupKind === "group") glyph = Users;
   const personaId = item.groupKind === "persona" ? item.scopeId.slice("persona:".length) : null;
   if (personaId) glyph = Bot;
-  let fallbackName = personaId ? "Bot" : "Project";
+  let fallbackName = personaId ? "Bot" : "Personal";
   if (item.groupKind === "channel") fallbackName = "Channel";
   else if (item.groupKind === "group") fallbackName = "Group DM";
   const name = item.name ?? fallbackName;
-  let customGlyph = glyph === Folder ? projectIconTpl(projectOf(item.scopeId)?.icon, 13) : null;
-  if (personaId) customGlyph = personaGlyph(personaId, 13);
+  const customGlyph = personaId ? personaGlyph(personaId, 13) : null;
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
@@ -575,59 +546,55 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
-      aria-label=${`${name} ${personaId ? "bot" : "project"}`}
+      aria-label=${`${name} ${personaId ? "bot" : "context"}`}
       @dragenter=${drop.dragenter}
       @dragover=${drop.dragover}
       @dragleave=${drop.dragleave}
       @drop=${drop.drop}
     >
-      ${
-        sessionsState.renamingId === menuKey
-          ? projectRenameRow(item)
-          : html`<div class="recent-project-head" data-glide=${menuKey}>
-              <button
-                class="recent-project-toggle"
-                type="button"
-                aria-expanded=${collapsed ? "false" : "true"}
-                aria-controls=${childrenId}
-                @click=${() => toggleRecentProject(item.scopeId)}
-              >
-                <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
-                <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
-                <span class="recent-project-tail">
-                  ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
-                  ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
-                </span>
-              </button>
-              <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
-                <button
-                  class="session-menu-btn"
-                  data-menu-id=${menuKey}
-                  type="button"
-                  aria-label=${`Options for ${name}`}
-                  aria-haspopup="menu"
-                  aria-expanded=${menuOpen ? "true" : "false"}
-                  ${tip(PROJECT_OPTIONS_TOOLTIP)}
-                  @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
-                >
-                  ${icon(EllipsisVertical, 15)}
-                </button>
-                ${menuOpen ? projectMenuPopover(item) : nothing}
-              </div>
-              <button
-                class="recent-project-new-chat"
-                type="button"
-                aria-label=${newChatHint(name)}
-                ${tip(NEW_CHAT_TOOLTIP)}
-                @click=${(event: Event) =>
-                  personaId
-                    ? startPersonaChatFromSidebar(event, personaId)
-                    : startProjectChat(event, item.scopeId, item.name)}
-              >
-                ${icon(Plus, 15)}
-              </button>
-            </div>`
-      }
+      <div class="recent-project-head" data-glide=${menuKey}>
+        <button
+          class="recent-project-toggle"
+          type="button"
+          aria-expanded=${collapsed ? "false" : "true"}
+          aria-controls=${childrenId}
+          @click=${() => toggleRecentProject(item.scopeId)}
+        >
+          <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
+          <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
+          <span class="recent-project-tail">
+            ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
+            ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
+          </span>
+        </button>
+        <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
+          <button
+            class="session-menu-btn"
+            data-menu-id=${menuKey}
+            type="button"
+            aria-label=${`Options for ${name}`}
+            aria-haspopup="menu"
+            aria-expanded=${menuOpen ? "true" : "false"}
+            ${tip(personaId ? "Bot options" : "Context options")}
+            @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
+          >
+            ${icon(EllipsisVertical, 15)}
+          </button>
+          ${menuOpen ? projectMenuPopover(item) : nothing}
+        </div>
+        <button
+          class="recent-project-new-chat"
+          type="button"
+          aria-label=${newChatHint(name)}
+          ${tip(NEW_CHAT_TOOLTIP)}
+          @click=${(event: Event) =>
+            personaId
+              ? startPersonaChatFromSidebar(event, personaId)
+              : startProjectChat(event, item.scopeId, item.name)}
+        >
+          ${icon(Plus, 15)}
+        </button>
+      </div>
       <div class="recent-project-children" id=${childrenId} ?hidden=${collapsed}>
         ${collapsed ? nothing : projectChildren(item, shownThreads)}
       </div>
@@ -769,88 +736,25 @@ function personaMenuPopover(personaId: string): TemplateResult {
 
 function projectMenuPopover(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
   if (item.groupKind === "persona") return personaMenuPopover(item.scopeId.slice("persona:".length));
-  const owned = projectOf(item.scopeId)?.ownerId === appState.me?.user;
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
         class="session-menu-option"
         type="button"
         role="menuitem"
-        @click=${() => openProjectFromMenu(item.scopeId)}
+        @click=${() => openContextFromMenu(item.scopeId)}
       >
-        ${icon(Folder, 15)}<span>View project</span>
+        ${icon(Boxes, 15)}<span>View context</span>
       </button>
-      ${
-        owned
-          ? html`<button
-              class="session-menu-option"
-              type="button"
-              role="menuitem"
-              @click=${() => beginRename(projectMenuKey(item.scopeId), item.name ?? "")}
-            >
-              ${icon(Pencil, 15)}<span>Rename</span>
-            </button>`
-          : nothing
-      }
-      ${
-        projectOf(item.scopeId)
-          ? html`<button
-              class="session-menu-option"
-              type="button"
-              role="menuitem"
-              @click=${(event: Event) => changeProjectIcon(event, item.scopeId)}
-            >
-              ${icon(Smile, 15)}<span>${projectOf(item.scopeId)?.icon ? "Change icon" : "Add icon"}</span>
-            </button>`
-          : nothing
-      }
     </div>
   `;
 }
 
-function changeProjectIcon(event: Event, scopeId: string): void {
-  const head = (event.currentTarget as HTMLElement).closest(".recent-project-head");
-  sessionsState.openMenuId = null;
-  renderList();
-  const anchor = head?.querySelector<HTMLElement>(".recent-project-toggle");
-  const project = projectOf(scopeId);
-  if (!anchor || !project) return;
-  openProjectIconPicker({
-    anchor,
-    current: project.icon,
-    onPick: async (value) => {
-      const latest = projectOf(scopeId);
-      const error = latest ? await setProjectIcon(latest, value) : "This project is no longer available.";
-      renderList();
-      return error;
-    },
-  });
-}
-
 onCustomEmojiLoaded(() => renderList());
 
-function openProjectFromMenu(scopeId: string): void {
+function openContextFromMenu(scopeId: string): void {
   sessionsState.openMenuId = null;
-  openProjectDetail(scopeId);
-}
-
-function projectRenameRow(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
-  const menuKey = projectMenuKey(item.scopeId);
-  return html`<div class="recent-project-head renaming">
-    ${renameInput(menuKey, "Rename project", () => commitProjectRename(item))}
-  </div>`;
-}
-
-async function commitProjectRename(item: Extract<RecentItem, { kind: "project" }>): Promise<void> {
-  if (sessionsState.renamingId !== projectMenuKey(item.scopeId)) return;
-  const next = renameDraft.trim();
-  sessionsState.renamingId = null;
-  renameDraft = "";
-  renderList();
-  const project = projectOf(item.scopeId);
-  if (!project || !next || next === project.name) return;
-  await renameProject(project, next);
-  renderList();
+  openContextDetail(scopeId);
 }
 
 let meetingsPageHost: HTMLElement | null = null;
@@ -1247,6 +1151,13 @@ export function rowLead(s: CoreSession, ind: RowIndicators, source = true): Temp
       >${icon(MessageCircleQuestion, 14)}</span
     >`;
   if (ind.working) return workingMark();
+  if (showsUnread(s) && s.mentions)
+    return html`<span
+      class="nav-badge mention-count"
+      role="img"
+      aria-label=${`${s.mentions} unread ${s.mentions === 1 ? "mention" : "mentions"}`}
+      >${s.mentions}</span
+    >`;
   if (showsUnread(s)) return html`<span class="unread-dot" role="img" aria-label="Unread"></span>`;
   if (s.fireAndForget) return fireAndForgetMark();
   if (!source) return nothing;
@@ -1258,7 +1169,7 @@ export function rowLead(s: CoreSession, ind: RowIndicators, source = true): Temp
 
 function rowContext(s: CoreSession): string | null {
   const scope = contextScope(s);
-  let label = (scope && projectName(scope)) ?? sharedContextLabel(scope, s.channelName ?? null);
+  let label = sharedContextLabel(scope, s.channelName ?? null);
   if (surfaceOf(s) === "chat") label = s.type === "group" ? groupDmText(s.channelName) : channelLabel(s);
   return label && label !== sessionTitle(s) ? label : null;
 }
@@ -1872,6 +1783,7 @@ function applyResolvedSession(updated: CoreSession): void {
           pinned: Boolean(updated.pinned),
           color: updated.color ?? null,
           unread: Boolean(updated.unread),
+          mentions: updated.mentions ?? 0,
         }
       : s,
   );
@@ -2279,7 +2191,8 @@ async function showSession(
   mountRestoredCanvas();
   const pane = splitInterceptsOpen(s);
   closeSidebarOnNarrowView();
-  if (projectName(s.scopeId) && sessionsState.collapsedProjectScopes.delete(s.scopeId)) renderList();
+  const groupKey = s.personaId ? `persona:${s.personaId}` : s.scopeId;
+  if (sessionsState.collapsedProjectScopes.delete(groupKey)) renderList();
   await openSessionInto(pane ?? mainConversation(), s, transcriptPrefetch, approvalsPrefetch, true);
 }
 
@@ -2435,7 +2348,7 @@ function mountTranscript(
   page: TranscriptPage,
   approvals: Promise<{ approvals: PendingApproval[] } | null> | null,
 ): void {
-  if (s.canContinue === true) {
+  if (s.canContinue === true && !(isLinkedRootConversation(s) && appState.me?.impersonatedBy)) {
     const split = inheritedTranscript(s, page.items);
     conv.mountContinuable(
       s.threadRef,
@@ -2446,8 +2359,7 @@ function mountTranscript(
       s,
       itemsToMessages(split.inherited, transcriptModel()),
     );
-    const rawEarlier = page.earlierItems ?? 0;
-    conv.setTranscriptWindow(pageAnchor(page), currentEarlierCount(s, rawEarlier), rawEarlier > 0);
+    conv.setTranscriptWindow(page);
     if (approvals) conv.attachApprovalsWhenLoaded(s.id, approvals);
     conv.setPins(page.pins ?? []);
   } else {

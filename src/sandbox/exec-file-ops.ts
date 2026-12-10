@@ -56,6 +56,71 @@ export interface ExecFileOps {
   removeDir(handle: SandboxHandle, relDir: string): Promise<void>;
 }
 
+const MISSING_RC = 44;
+const READ_CHUNK = 256 * 1024;
+const WRITE_CHUNK_B64 = 64 * 1024;
+
+export interface ExecByteFiles {
+  writeAbsBytes(id: string, absPath: string, data: Uint8Array): Promise<void>;
+  readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null>;
+}
+
+export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]): ExecByteFiles {
+  return {
+    async writeAbsBytes(id, absPath, data): Promise<void> {
+      const part = `${tempPathBeside(absPath)}.part`;
+      const b64 = Buffer.from(data).toString("base64");
+      const mk = await exec(id, `mkdir -p "$(dirname ${shq(absPath)})" && : > ${shq(part)}`, 60);
+      if (mk.code !== 0) throw new Error(`${label} write ${absPath}: mkdir failed (${mk.code})`);
+      try {
+        for (let i = 0; i < b64.length; i += WRITE_CHUNK_B64) {
+          const chunk = b64.slice(i, i + WRITE_CHUNK_B64);
+          const r = await exec(id, `printf %s ${shq(chunk)} | base64 -d >> ${shq(part)}`, 120);
+          if (r.code !== 0)
+            throw new Error(`${label} write ${absPath}: chunk ${i / WRITE_CHUNK_B64} failed (${r.code})`);
+        }
+        const fin = await exec(
+          id,
+          `sz=$(wc -c < ${shq(part)}) && mv -f ${shq(part)} ${shq(absPath)} && printf %s "$sz"`,
+          60,
+        );
+        const written = Number.parseInt(fin.stdout.trim(), 10);
+        if (fin.code !== 0 || written !== data.length)
+          throw new Error(`${label} write ${absPath} failed (rc=${fin.code}, ${written}/${data.length} bytes)`);
+      } catch (e) {
+        await exec(id, `rm -f ${shq(part)}`, 60).catch(swallowAs(`${label}: write part cleanup`, undefined));
+        throw e;
+      }
+    },
+
+    async readAbsBytes(id, absPath): Promise<Uint8Array | null> {
+      const script =
+        `[ -e ${shq(absPath)} ] || exit ${MISSING_RC}; s=$(wc -c < ${shq(absPath)}); echo "$s"; ` +
+        `if [ "$s" -le ${READ_CHUNK} ]; then base64 < ${shq(absPath)}; fi`;
+      const r = await exec(id, script, 120);
+      if (r.code === MISSING_RC) return null;
+      if (r.code !== 0) throw new Error(`${label} read ${absPath} failed (${r.code}): ${r.stderr.slice(0, 200)}`);
+      const nl = r.stdout.indexOf("\n");
+      const declared = Number.parseInt(r.stdout.slice(0, nl < 0 ? undefined : nl).trim(), 10);
+      if (!Number.isFinite(declared)) throw new Error(`${label} read ${absPath}: bad size (${r.stdout.slice(0, 40)})`);
+      const parts: Buffer[] = [];
+      if (declared <= READ_CHUNK) {
+        parts.push(Buffer.from(r.stdout.slice(nl + 1).replace(/\s+/g, ""), "base64"));
+      } else {
+        for (let i = 0; i < Math.ceil(declared / READ_CHUNK); i++) {
+          const chunk = `dd if=${shq(absPath)} bs=${READ_CHUNK} skip=${i} count=1 2>/dev/null | base64`;
+          const c = await exec(id, chunk, 120);
+          if (c.code !== 0) throw new Error(`${label} read ${absPath} chunk ${i} failed (${c.code})`);
+          parts.push(Buffer.from(c.stdout.replace(/\s+/g, ""), "base64"));
+        }
+      }
+      const out = Buffer.concat(parts);
+      if (out.length !== declared) throw new Error(`${label} read ${absPath}: truncated (${out.length}/${declared})`);
+      return out;
+    },
+  };
+}
+
 const listFilesScript = (rootDir: string, rel: string): string =>
   `cd ${shq(rootDir)} 2>/dev/null && [ -e ${shq(rel)} ] || exit 0; find ${shq(rel)} -type f`;
 

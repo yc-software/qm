@@ -15,9 +15,9 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppView,
 } from "../src/app-view.ts";
+import { friendlyPrincipal } from "../src/scope-labels.ts";
 
 const BLAIR = {
   user: "blair@example.com",
@@ -46,6 +46,7 @@ test("app labels prefer friendly metadata and retain durable fallbacks", () => {
   assert.equal(appSlug(publishedApp({ name: undefined, id: "stable-id" })), "stable-id");
   assert.equal(friendlyPrincipal("blair.reeves@example.com"), "Blair Reeves");
   assert.equal(friendlyPrincipal("oidc:5f2a:NzkzOTE"), "Unknown person");
+  assert.equal(friendlyPrincipal("9a4cc3d9-d316-43c8-a524-0282ec0aff08"), "Unknown person");
 });
 
 test("app context prefers its creation scope and filtering accepts either creation or ownership", () => {

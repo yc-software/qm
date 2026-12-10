@@ -37,7 +37,7 @@ test("pkcePair challenge is the S256 of the verifier", () => {
 });
 
 test("buildAuthorizeUrl carries code+PKCE+state+nonce", () => {
-  const u = new URL(buildAuthorizeUrl(cfg, { state: "ST", nonce: "NO", challenge: "CH" }));
+  const u = new URL(buildAuthorizeUrl({ ...cfg, expectedTeamId: "T1" }, { state: "ST", nonce: "NO", challenge: "CH" }));
   assert.equal(u.origin + u.pathname, "https://slack.com/openid/connect/authorize");
   assert.equal(u.searchParams.get("response_type"), "code");
   assert.equal(u.searchParams.get("client_id"), "123.456");
@@ -49,6 +49,7 @@ test("buildAuthorizeUrl carries code+PKCE+state+nonce", () => {
   assert.equal(u.searchParams.get("code_challenge_method"), "S256");
   assert.equal(u.searchParams.get("prompt"), null);
   assert.equal(u.searchParams.get("hd"), null);
+  assert.equal(u.searchParams.get("team"), "T1");
 });
 
 test("buildAuthorizeUrl forwards prompt and hosted-domain hints when configured", () => {

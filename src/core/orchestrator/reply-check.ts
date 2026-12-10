@@ -4,11 +4,11 @@ import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import { reachEnqueue } from "../../reach/reach.ts";
 import { forModelContext } from "../../agent/context-compaction.ts";
 import type { Item } from "../../sessions/items.ts";
-import { enqueueDirectReply, type createSurfaceToolDeps, type SpineState } from "../../surfaces/surface-tools.ts";
+import { enqueueDirectReply, type SpineState } from "../../surfaces/surface-tools.ts";
 import type { DeliveryProvenance, Destination, Session } from "../../types.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import type { materializeInbound } from "../attachments.ts";
-import { spokenByPerson } from "../turn-origin.ts";
+import { spokenByPerson, type TurnOrigin } from "../turn-origin.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { stripAckPrefix, type TurnPostKeys } from "./turn-helpers.ts";
 
@@ -44,6 +44,24 @@ export function interimReplyDelivery(ctx: InterimReplyContext): (text: string) =
   };
 }
 
+export function surfaceReplyAction(ctx: {
+  surfaceTools: boolean;
+  postedSoFar: () => number;
+  addressed: boolean;
+  sessionTurn: boolean;
+  origin: TurnOrigin;
+  ackText: () => string | undefined;
+  isPollFire: boolean;
+}): (result: AgentTurnResult) => "nudge" | { post: string } | undefined {
+  return (result) => {
+    if (!ctx.surfaceTools || ctx.postedSoFar() || result.stopped || result.silent) return;
+    if (!ctx.addressed && (ctx.sessionTurn || !spokenByPerson(ctx.origin))) return;
+    const text = stripAckPrefix(result.reply, ctx.ackText()).trim();
+    if (ctx.addressed && text) return { post: text };
+    if (!result.pendingApprovals?.length && (text || (ctx.addressed && !ctx.isPollFire))) return "nudge";
+  };
+}
+
 export function turnGuidance(
   soul: string | undefined,
   channelOrders: (() => Promise<string | undefined>) | undefined,
@@ -60,15 +78,12 @@ interface AddressedReplyTurn<R extends AgentTurnResult> {
   deps: OrchestratorDeps;
   input: OrchestratorInput;
   session: Session;
-  strictReadOnly: boolean;
-  sessionTurn: boolean;
-  surfaceToolDeps: ReturnType<typeof createSurfaceToolDeps>;
+  action: "nudge" | { post: string } | undefined;
   spine: SpineState;
   ackText: () => string | undefined;
   defaultDestination: Destination | undefined;
   postKeys: TurnPostKeys;
   postProvenance: (key: string) => DeliveryProvenance;
-  isPollFire: boolean;
   surfaceName: string;
   inbound: { images: InboundImages };
   replyCheck: Awaited<ReturnType<ReplyCheckFactory>>;
@@ -89,15 +104,12 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
     deps,
     input,
     session,
-    strictReadOnly,
-    sessionTurn,
-    surfaceToolDeps,
+    action,
     spine,
     ackText,
     defaultDestination,
     postKeys,
     postProvenance,
-    isPollFire,
     surfaceName,
     inbound,
     replyCheck,
@@ -107,25 +119,15 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
   } = turn;
   if (replyCheck && !replyCheck.enforce && result.reply.trim() && !result.silent && !result.stopped)
     void replyCheck.check(result.reply).catch(swallowAs("orchestrator: observed reply check", undefined));
-  const followedUpByPerson = !input.addressed && spokenByPerson(input.origin) && !sessionTurn;
-  if (
-    (input.addressed || followedUpByPerson) &&
-    !strictReadOnly &&
-    input.surfaceTools &&
-    surfaceToolDeps &&
-    !input.cancel?.aborted &&
-    spine.surfaceOutboundCount === 0 &&
-    !result.silent &&
-    !result.stopped
-  ) {
-    const primaryReply = stripAckPrefix(result.reply ?? "", ackText()).trim();
-    if (input.addressed && primaryReply && defaultDestination) {
+  const leaseLost = input.cancel?.aborted === true && !input.shutdown?.aborted;
+  if (action && !leaseLost) {
+    if (action !== "nudge" && defaultDestination) {
       try {
         await enqueueDirectReply({
           deliveries: deps.deliveries,
           destination: defaultDestination,
-          text: primaryReply,
-          key: postKeys.key(defaultDestination, postKeys.take()),
+          text: action.post,
+          key: { postKeys, ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}) },
           postProvenance,
           ...(result.retracted ? { retracted: result.retracted } : {}),
         });
@@ -135,11 +137,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
         reportFailure("orchestrator: direct reply delivery", e, `session=${session.id}`);
       }
     }
-    if (
-      spine.surfaceOutboundCount === 0 &&
-      !result.pendingApprovals?.length &&
-      (primaryReply || (input.addressed && !isPollFire))
-    ) {
+    if (spine.surfaceOutboundCount === 0 && !result.pendingApprovals?.length) {
       const nudgeHistory = filterHistory(forModelContext((await historyWindow()).items));
       result = await runAgentTurn(
         input.addressed
@@ -156,7 +154,7 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
               deliveries: deps.deliveries,
               destination: defaultDestination,
               text: fallback,
-              key: postKeys.key(defaultDestination, postKeys.take()),
+              key: { postKeys, ...(spine.occupiedPostKeys ? { occupied: spine.occupiedPostKeys } : {}) },
               postProvenance,
             });
             spine.surfaceOutboundCount += 1;

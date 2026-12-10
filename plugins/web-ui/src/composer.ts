@@ -1,6 +1,9 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
+import { customEmojiRows } from "./project-icon";
 import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { composerVoice } from "./composer-voice";
+import { createVoiceCall } from "./voice/call";
 import { slackComposerForm, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
@@ -27,8 +30,6 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
   editQueuedRun,
   MAX_ATTACHMENT_BYTES,
   MAX_FILES_PER_MESSAGE,
@@ -51,6 +52,7 @@ import {
   botRouting,
   switchedDefault,
 } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { approvalCall, approvalHeading } from "./approval-call";
 import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";
@@ -67,9 +69,17 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
+import { isLinkedRootConversation } from "./session-list.ts";
 import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
-import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
+import {
+  base64ToBytes,
+  base64ToText,
+  bytesToBase64,
+  insertIntoDraft,
+  insertSpoken,
+  pasteChipLabel,
+} from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
@@ -84,6 +94,7 @@ import {
   reconcileLoadout,
   upsertLoadout,
   effortLevelsForModel,
+  offeredEffort,
   modelLoadoutOptions,
   type LoadoutEntry,
 } from "./composer-loadout";
@@ -272,19 +283,26 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return Boolean(options.fire) || fireArmed();
   }
 
-  const botRoute = createBotRoute(() => {
-    const agent = ctx.chat.state.agent;
-    if (agent) ctx.chat.drawActiveChat(agent);
-  });
+  const botRoute = createBotRoute(
+    () => {
+      const agent = ctx.chat.state.agent;
+      if (agent) ctx.chat.drawActiveChat(agent);
+    },
+    () => closeMenus(),
+  );
 
-  function canRouteToBot(): boolean {
+  function canPickBot(): boolean {
     return (
       personasState.list.length > 0 &&
-      botRouting() &&
       isUnsentNewChat() &&
       !ctx.chat.state.forkSession &&
-      isPlainPersonalChat()
+      isPlainPersonalChat() &&
+      !willFire()
     );
+  }
+
+  function suggestsBot(): boolean {
+    return canPickBot() && botRouting();
   }
 
   function fireArmed(): boolean {
@@ -344,8 +362,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         (restoredLoadout?.value === selected?.value ? restoredLoadout?.effort : undefined) ??
         (defaultRuntime()?.effortLevel as EffortLevel | undefined) ??
         defaultEffortForModel(selected?.model);
-      const levels = effortLevelsForModel(selected?.model);
-      return levels.some((level) => level.value === effort) ? effort : levels[0]!.value;
+      return offeredEffort(selected?.model, effort);
     },
     set effortLevel(value: EffortLevel) {
       ++effortSelectionRevision;
@@ -414,6 +431,45 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function effectiveFastMode(): boolean {
     return composerState.fastMode === true;
   }
+
+  function insertDictation(text: string): void {
+    const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+    const { draft, cursor } = insertSpoken(composerState.draft, text, input ? input.selectionStart : null);
+    composerState.draft = draft;
+    persistDraft();
+    ctx.chat.drawActiveChat();
+    resizeComposer();
+    requestAnimationFrame(() => {
+      const shown = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+      shown?.focus({ preventScroll: true });
+      shown?.setSelectionRange(cursor, cursor);
+    });
+  }
+
+  const voice = composerVoice({
+    redraw: () => ctx.chat.drawActiveChat(),
+    insert: insertDictation,
+    focus: () =>
+      requestAnimationFrame(() =>
+        ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true }),
+      ),
+    restingHeight: () => {
+      const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
+        const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();
+        return row ? [row] : [];
+      });
+      if (!rows.length) return 0;
+      return Math.max(...rows.map((row) => row.bottom)) - Math.min(...rows.map((row) => row.top));
+    },
+    talkable: () => !options.prepareSubmit && !ctx.chat.state.ephemeral && Boolean(ctx.chat.state.threadRef),
+    call: (onChange) =>
+      createVoiceCall({
+        threadRef: ctx.chat.state.threadRef!,
+        scopeId: ctx.chat.state.scopeId,
+        sessionId: () => ctx.chat.state.sessionId,
+        onChange,
+      }),
+  });
 
   function resetComposer(): void {
     composerState.draft = "";
@@ -664,6 +720,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     });
   }
 
+  function allowsFileAttachments(): boolean {
+    return !isLinkedRootConversation(ctx.chat.state.forkSession);
+  }
+
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
     if (options.slack) return slackForm(agent, options.slack);
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
@@ -711,7 +771,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
-    botRoute.consider(composerState.draft, canRouteToBot());
+    botRoute.consider(composerState.draft, suggestsBot());
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
@@ -739,7 +799,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
     return html`
       <form
-        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""}"
+        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""} ${voice.active() ? "voice-active" : ""}"
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
       >
@@ -778,29 +838,35 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         })}
         <div class="composer-toolbar">
           <div class="composer-left">
-            <input
-              class="file-input"
-              type="file"
-              multiple
-              hidden
-              ?disabled=${attachingDisabled}
-              @change=${(e: Event) => void onFilesSelected(e, agent)}
-            />
-            <button
-              class="icon-btn composer-attach"
-              type="button"
-              aria-label="Attach files"
-              ${tip("Attach files")}
-              ?disabled=${attachingDisabled}
-              @click=${() => pickFiles()}
-            >
-              ${icon(Paperclip, 18)}
-            </button>
+            ${
+              allowsFileAttachments()
+                ? html`
+                    <input
+                      class="file-input"
+                      type="file"
+                      multiple
+                      hidden
+                      ?disabled=${attachingDisabled}
+                      @change=${(e: Event) => void onFilesSelected(e, agent)}
+                    />
+                    <button
+                      class="icon-btn composer-attach"
+                      type="button"
+                      aria-label="Attach files"
+                      ${tip("Attach files")}
+                      ?disabled=${attachingDisabled}
+                      @click=${() => pickFiles()}
+                    >
+                      ${icon(Paperclip, 18)}
+                    </button>
+                  `
+                : nothing
+            }
             ${runtimeControls}
           </div>
-          <div class="composer-right">${sendControls(agent)}</div>
+          <div class="composer-right">${voice.buttons(inputBlocked)}${sendControls(agent)}</div>
         </div>
-        ${composerNotice} ${botRoute.notice()}
+        ${voice.panel()} ${composerNotice} ${voice.notice()} ${canPickBot() ? botRoute.notice() : nothing}
       </form>
       ${pasteViewDialog(agent)}
     `;
@@ -936,8 +1002,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         ><kbd aria-hidden="true">↵</kbd>
       </button>`;
     if (!agent.state.isStreaming) {
-      const bot = willFire() ? null : botRoute.target();
-      return html`${bot ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : "Send")}`;
+      const picking = canPickBot();
+      const bot = picking ? botRoute.target() : null;
+      return html`${picking ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : "Send")}`;
     }
     if (ctx.chat.isStopping())
       return html`
@@ -984,7 +1051,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   });
 
   function canSteer(agent: Agent): boolean {
-    return agent.state.isStreaming && !ctx.chat.isStopping() && ctx.chat.hasLiveRun();
+    return (
+      !isLinkedRootConversation(ctx.chat.state.forkSession) &&
+      agent.state.isStreaming &&
+      !ctx.chat.isStopping() &&
+      ctx.chat.hasLiveRun()
+    );
   }
 
   function queuedStrip(agent: Agent): TemplateResult | typeof nothing {
@@ -1005,7 +1077,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             ? html` <div class="queued-chip queued-editing" role="listitem">
                 <textarea
                   class="queued-edit-input"
-                  ${emojiCompletion(queuedEdit.text)}
+                  ${emojiCompletion(queuedEdit.text, undefined, customEmojiRows)}
                   aria-label="Edit queued message"
                   rows="3"
                   .value=${live(queuedEdit.text)}
@@ -1050,15 +1122,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
                   <span class="queued-text" dir="auto" ${tip(q.text || "Files, no text")}
                     >${q.text || (q.hasAttachments ? "(files)" : "")}</span
                   >
-                  <button
-                    type="button"
-                    class="queued-steer"
-                    ?disabled=${!steerable}
-                    ${tip(steerTip())}
-                    @click=${() => void steerQueued(agent, q)}
-                  >
-                    ${icon(CornerDownRight, 13)}<span>Steer</span>
-                  </button>
+                  ${
+                    isLinkedRootConversation(ctx.chat.state.forkSession)
+                      ? nothing
+                      : html`<button
+                          type="button"
+                          class="queued-steer"
+                          ?disabled=${!steerable}
+                          ${tip(steerTip())}
+                          @click=${() => void steerQueued(agent, q)}
+                        >
+                          ${icon(CornerDownRight, 13)}<span>Steer</span>
+                        </button>`
+                  }
                   <button
                     type="button"
                     class="queued-steer"
@@ -1238,12 +1314,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function normalizeLoadoutEntry(entry: LoadoutEntry, option: ModelOption): LoadoutEntry {
-    const levels = effortLevelsForModel(option.model);
-    const defaultEffort = defaultEffortForModel(option.model);
-    const fallbackEffort = levels.some((level) => level.value === defaultEffort) ? defaultEffort : levels[0]!.value;
     return {
       value: option.value,
-      effort: levels.some((level) => level.value === entry.effort) ? entry.effort : fallbackEffort,
+      effort: offeredEffort(option.model, entry.effort, defaultEffortForModel(option.model)),
       fast: entry.fast && modelSupportsFastMode(scopeKey(), option.model.id),
     };
   }
@@ -1466,7 +1539,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
-      botRoute.consider(composerState.draft, canRouteToBot()) ||
+      botRoute.consider(composerState.draft, suggestsBot()) ||
       armed ||
       popoverShown ||
       hadError ||
@@ -1816,7 +1889,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
     if (fireArmed()) return fireAway(agent, draft);
-    const bot = canRouteToBot() ? botRoute.target() : null;
+    const bot = canPickBot() ? botRoute.target() : null;
     if (bot) return sendToBot(agent, bot, wired(draft));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
@@ -1910,6 +1983,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
+    const choice = botRoute.choice();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
@@ -1918,7 +1992,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
-      if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
+      if (agent !== ctx.chat.state.agent) return;
+      botRoute.restore(choice);
+      ctx.chat.drawActiveChat(agent);
     }
   }
 
@@ -2030,7 +2106,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function onComposerPaste(e: ClipboardEvent, agent: Agent): Promise<void> {
     const data = e.clipboardData;
-    if (!data) return;
+    if (!data || !allowsFileAttachments()) return;
     const files = Array.from(data.items)
       .filter((item) => item.kind === "file")
       .map((item) => item.getAsFile())
@@ -2142,7 +2218,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function addFiles(files: File[], agent: Agent, folders: DropEntryLike[] = []): Promise<void> {
-    if ((!files.length && !folders.length) || ctx.chat.state.resolvingApprovals.size > 0) return;
+    if (!allowsFileAttachments() || (!files.length && !folders.length) || ctx.chat.state.resolvingApprovals.size > 0)
+      return;
     if (composerState.processingFiles) {
       composerState.error = "Still preparing the previous drop. Try again in a moment.";
       ctx.chat.drawActiveChat(agent);
@@ -2169,13 +2246,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function onDragEnter(e: DragEvent): void {
     if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
-    fileDrag.enter(e);
+    if (allowsFileAttachments()) fileDrag.enter(e);
   }
 
   function onDragOver(e: DragEvent): void {
     if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    if (e.dataTransfer) e.dataTransfer.dropEffect = allowsFileAttachments() ? "copy" : "none";
   }
 
   function onDragLeave(e: DragEvent): void {
@@ -2355,6 +2432,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     document.removeEventListener("visibilitychange", revalidateRuntime);
     window.removeEventListener("online", revalidateRuntime);
     modelPicker.dispose();
+    voice.dispose();
     unsubscribeRuntime?.();
     ++runtimeRequest;
     fileDrag.dispose();
@@ -2397,7 +2475,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     waitingSteers: (agent: Agent) => steeringRunsFor(ctx.chat.state.threadRef, agent),
     queuedRunsFor,
     setQueuedRuns,
-    resetComposer,
+    resetComposer: () => {
+      voice.reset();
+      resetComposer();
+    },
     focusComposerEnd,
     canFireAndForget,
     fillSuggestedPrompt,

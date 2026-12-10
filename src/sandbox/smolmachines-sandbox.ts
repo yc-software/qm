@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { fetchWithRetry, sleep } from "../util/async.ts";
@@ -13,6 +12,7 @@ import {
 } from "./exec-file-ops.ts";
 import { ephemeralCredLinkPaths, type CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { execDetached } from "./exec-detached.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import {
@@ -38,7 +38,6 @@ const HOME_DIR = "/root";
 const HOME_TAR = `${HOME_DIR}/.qm-home.tar`;
 const FILE_TRANSFER_TIMEOUT_MS = 300_000;
 const EXEC_SYNC_MAX_SEC = 240;
-const EXEC_POLL_MS = 2_000;
 const EXIT_GRACE_MS = 60_000;
 const READY_TIMEOUT_MS = 180_000;
 const READY_POLL_MS = 1_000;
@@ -288,25 +287,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   async function execRaw(name: string, script: string, timeoutSec: number): Promise<ExecResult> {
     const guarded = `timeout ${timeoutSec} sh -c ${shq(script)}`;
     if (timeoutSec <= EXEC_SYNC_MAX_SEC) return postExec(name, guarded, timeoutSec);
-    const uid = randomUUID();
-    const out = `${HOME_DIR}/.qm-exec-${uid}.out`;
-    const err = `${HOME_DIR}/.qm-exec-${uid}.err`;
-    const rcf = `${HOME_DIR}/.qm-exec-${uid}.rc`;
-    const body = `${guarded} > ${out} 2> ${err}; echo $? > ${rcf}`;
-    const start = await postExec(name, `nohup sh -c ${shq(body)} >/dev/null 2>&1 & echo launched`, 30);
-    if (start.code !== 0 || !/launched/.test(start.stdout)) {
-      throw new Error(`smolmachines exec ${name}: background launch failed (rc=${start.code})`);
-    }
-    const deadline = Date.now() + timeoutSec * 1000 + EXIT_GRACE_MS;
-    for (;;) {
-      const p = await postExec(name, `[ -f ${rcf} ] && echo settled || echo running`, 30);
-      if (/settled/.test(p.stdout)) break;
-      if (Date.now() > deadline) {
-        throw new Error(`smolmachines exec ${name}: no exit after ${timeoutSec}s (+grace); leaving ${rcf}`);
-      }
-      await sleep(EXEC_POLL_MS);
-    }
-    return postExec(name, `__rc=$(cat ${rcf}); cat ${out}; cat ${err} >&2; rm -f ${out} ${err} ${rcf}; exit $__rc`, 60);
+    return execDetached("smolmachines", postExec, HOME_DIR, name, guarded, timeoutSec);
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {

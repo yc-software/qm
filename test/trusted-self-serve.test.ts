@@ -143,6 +143,7 @@ test("cofounders signing in at once share one new workspace and every one of the
   const [row] = await db.owner.q("SELECT settings FROM tenants WHERE id = $1", [tenant]);
   assert.deepEqual(row?.settings, {
     brandName: "Acme Robotics",
+    handle: "acme-robotics",
     modelGatewayKey: "own-key",
     serving: true,
     deploymentModelKey: false,
@@ -152,7 +153,7 @@ test("cofounders signing in at once share one new workspace and every one of the
     await s.built.identity.refresh(true);
     const onChat = ["f0@acme.test", "f1@acme.test"];
     await s.built.app.upsertDirectory(onChat.map((id) => ({ principalId: id, displayName: id, type: "internal" })));
-    const deps = { ...s.built, publicWebUrl: "https://qm.example.test" };
+    const deps = { ...s.built, chatWebUrl: "https://qm.example.test" };
     const asker = s.built.identity.classify(onChat[1]!);
     const reply = await handleModelBudgetCap(deps, token, { kind: "dm" }, asker, false, undefined);
     assert.match(reply, /\/settings\/onboarding/, "a chat member linked to a trusted sign-in is the admin it is");
@@ -163,9 +164,11 @@ test("cofounders signing in at once share one new workspace and every one of the
   assert.deepEqual(told, [["f0@acme.test"], webOnly.sort()], "each other admin is told where they can be reached");
   await withoutTenant(async () => {
     assert.deepEqual(await directory.tenantsForPrincipal!(trustedPrincipal(issuer, "founder-2")), [
-      { id: tenant, brandName: "Acme Robotics" },
+      { id: tenant, brandName: "Acme Robotics", handle: "acme-robotics" },
     ]);
-    assert.deepEqual(await directory.tenantsForEmail!("f3@acme.test"), [{ id: tenant, brandName: "Acme Robotics" }]);
+    assert.deepEqual(await directory.tenantsForEmail!("f3@acme.test"), [
+      { id: tenant, brandName: "Acme Robotics", handle: "acme-robotics" },
+    ]);
   });
   const events = await withTenant(tenant, (token) => s.built.auditLog.events(token));
   assert.equal(events.filter((e) => e.action === "tenant.self_serve.create").length, 1);
@@ -286,6 +289,7 @@ test("a deployment's provisioner sets up each new workspace before anyone can us
     (await db.owner.q("SELECT settings FROM tenants WHERE id = $1", [tenant]))[0]?.settings;
   assert.deepEqual(await settingsOf(), {
     brandName: "Gated Co",
+    handle: "gated-co",
     serving: false,
     deploymentModelKey: false,
   });
@@ -295,6 +299,7 @@ test("a deployment's provisioner sets up each new workspace before anyone can us
   assert.deepEqual(await Promise.all([signIn("g1"), signIn("g2")]), [tenant, tenant]);
   assert.deepEqual(await settingsOf(), {
     brandName: "Gated Co",
+    handle: "gated-co",
     modelGatewayKey: "own-key",
     serving: true,
     deploymentModelKey: false,
@@ -327,7 +332,9 @@ test("a provisioner reply without the workspace's own model gateway key leaves i
   const [row] = await db.owner.q(
     "SELECT t.settings FROM tenant_external_orgs o JOIN tenants t ON t.id = o.tenant WHERE o.org_id = '66'",
   );
-  assert.deepEqual(row, { settings: { brandName: "No Key Co", serving: false, deploymentModelKey: false } });
+  assert.deepEqual(row, {
+    settings: { brandName: "No Key Co", handle: "no-key-co", serving: false, deploymentModelKey: false },
+  });
   assert.equal(
     await isAdmin(
       String((await db.owner.q("SELECT tenant FROM tenant_external_orgs WHERE org_id = '66'"))[0]!.tenant),

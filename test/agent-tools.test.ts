@@ -23,6 +23,7 @@ import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
 import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testSurfaces } from "./support/single-process.ts";
+import { desktopComputerTool } from "../plugins/chassis/src/desktop-computer.ts";
 
 function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] }): ToolContext {
   return {
@@ -4191,6 +4192,19 @@ test("a client tool stops waiting when the turn is cancelled", async () => {
   assert.equal(emitted.find((e) => e.kind === "ToolResult")!.body.cancelled, true);
 });
 
+test("desktop runs sandboxed calls directly and an unsandboxed call only once the person approves it", async () => {
+  const sent: unknown[] = [];
+  const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
+  const ref: ToolContextRef = { current: { ...fakeToolContext(), awaitClientResult }, pendingApprovals: [] };
+  const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
+  const unsandboxed = { code: 'await computer.run("git push")', unsandboxed: true };
+  for (const params of [{ code: "1" }, { ...unsandboxed, purpose: "Push" }]) await call(desktop(), params);
+  const [card] = ref.pendingApprovals!;
+  assert.deepEqual([card!.purpose, card!.call!.input, sent], ["Push", unsandboxed, [{ code: "1" }]]);
+  ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
+  assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
+});
+
 test("context recovery drains in-flight effects, preserves an active goal, and blocks subsequent calls", async () => {
   const gate = Promise.withResolvers<void>();
   const events: Emitted[] = [];
@@ -4260,6 +4274,7 @@ for (const cancel of [false, true]) {
     else await assert.rejects(recovery, /write failed/);
     assert.equal(ref.runtimeHandoff, undefined);
     assert.equal(ref.runtimeMutationPending, false);
+    if (cancel) assert.equal(ref.stoppedCalls?.size, 1);
   });
 }
 
@@ -5380,4 +5395,13 @@ test("a connector note over its budget shows every server, fills shorter tool li
   assert.deepEqual(lines.slice(-3), ["- Tiny [tiny] (2 tools)", "  - a // Do it.", "  - b // Do it."]);
   assert.ok(note.length <= 2_000 * 4 + 400);
   assert.equal(connectorToolsNote([...small, ...big]), note);
+  const copy = <T extends object>(tools: T[], id: string, extra = {}) =>
+    tools.map((tool) => ({ ...tool, ...extra, serverId: id, serverName: `Z ${id}` }));
+  const reshaped = copy(small, "tiny2", { inputSchema: { type: "object", properties: { other: {} } } });
+  const twins = connectorToolsNote([...big, ...copy(big, "shop2"), ...small, ...reshaped]).split("\n");
+  const twinShown = twins.filter((line) => line.startsWith("  - item_")).length;
+  assert.ok(twinShown > 0 && twinShown < 300);
+  const twinAt = twins.indexOf(`- Z shop2 [shop2] (300 tools, ${twinShown} shown)`);
+  assert.equal(twins[twinAt + 1], "  - the same tools as [shop]");
+  assert.equal(twins.filter((line) => line === "  - a // Do it.").length, 2);
 });

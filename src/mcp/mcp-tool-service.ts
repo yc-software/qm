@@ -107,6 +107,7 @@ export interface McpToolDescriptor {
   signIn?: true;
   catalog?: true;
   brain?: string;
+  shared?: { scope: ScopeId; sourceId: string; endpoint: string };
 }
 
 interface McpAppConnection extends ConnectorApp {
@@ -207,6 +208,10 @@ function servesTurn(
   audienceScopeId?: ScopeId,
   turn: AttestingTurn = {},
 ): boolean {
+  if (turn.source) {
+    const scoped = server.id === turn.source.connector && server.auth === "organization";
+    if (!scoped || !server.attestActor || server.attestAudience !== "guests") return false;
+  }
   if (server.attestActor) return attestsInAudience(server.attestAudience, principalId, audienceScopeId, turn);
   return turn.botActor !== true || server.credentialScope !== "per-user";
 }
@@ -222,10 +227,26 @@ function refuseOutsideAudience(
   throw new Error(`MCP server ${server.id} acts as the person, so a Slack bot's turn cannot use it`);
 }
 
-function headersFor(server: McpServer, principalId: string | undefined, approval?: string): Record<string, string> {
+function headersFor(
+  server: McpServer,
+  principalId: string | undefined,
+  approval?: string,
+  turn: AttestingTurn = {},
+): Record<string, string> {
   if (!server.attestActor || server.credentialScope === "per-user") return {};
   const actor = attestedPerson(principalId, `MCP server ${server.id}`);
-  return { ...attestedActorHeaders(actor), ...(approval ? { "x-qm-approval": approval } : {}) };
+  return {
+    ...attestedActorHeaders(actor),
+    ...(approval ? { "x-qm-approval": approval } : {}),
+    ...(turn.messageId ? { "x-qm-message-id": turn.messageId } : {}),
+    ...(turn.source
+      ? {
+          "x-qm-source-account": turn.source.account,
+          "x-qm-source-chat": turn.source.chatId,
+          "x-qm-source-message": turn.source.messageId,
+        }
+      : {}),
+  };
 }
 
 export const TRUNCATED_MARK = "[truncated]";
@@ -437,6 +458,7 @@ export function createMcpToolService(opts: {
     args: Record<string, unknown>,
     principalId: string | undefined,
     approval: string | undefined,
+    turn: AttestingTurn | undefined,
   ): Promise<string> {
     if (args.operation === "search") {
       const query = typeof args.query === "string" ? args.query : "";
@@ -460,7 +482,7 @@ export function createMcpToolService(opts: {
     const result = await client.callTool(
       entry.name,
       input as Record<string, unknown>,
-      headersFor(server, principalId, approval),
+      headersFor(server, principalId, approval, turn),
     );
     record("call", `${server.id}/${entry.name}`, approval ? "ok approved" : "ok", principalId);
     return answered(server, client, result, principalId);
@@ -667,7 +689,7 @@ export function createMcpToolService(opts: {
       if (!server || !server.enabled) throw new Error(`MCP server ${def.serverId} is not available`);
       try {
         refuseOutsideAudience(server, principalId, audienceScopeId, turn);
-        if (def.catalog) return await callCatalog(server, args, principalId, approval);
+        if (def.catalog) return await callCatalog(server, args, principalId, approval, turn);
         const client = await callerClient(server, principalId);
         if (def.signIn) {
           const tools = await storeCallerTools(server, client);
@@ -675,7 +697,7 @@ export function createMcpToolService(opts: {
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
-        const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval));
+        const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval, turn));
         record("call", `${def.serverId}/${def.remoteName}`, approval ? "ok approved" : "ok", principalId);
         return await answered(server, client, result, principalId, onToolsChanged);
       } catch (e) {

@@ -1,16 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  ListMultipartUploadsCommand,
   PutObjectCommand,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
@@ -38,12 +39,14 @@ interface OpenBytes {
 
 interface PutBytesOptions {
   maxBytes?: number;
+  blobKey?: string;
 }
 
 export interface DurableByteStore {
   put(source: ByteSource, opts?: PutBytesOptions): Promise<PutBytesResult>;
   open(blobKey: string, range?: ByteRange): Promise<OpenBytes | null>;
   delete(blobKey: string): Promise<void>;
+  abortAbandonedEdits?(claimedKeys: ReadonlySet<string>, olderThanMs: number): Promise<void>;
 }
 
 export class ByteSourceTooLargeError extends Error {
@@ -53,8 +56,34 @@ export class ByteSourceTooLargeError extends Error {
   }
 }
 
-const BLOB_KEY = /^files\/(?:[0-9a-f]{64}|uploads\/[0-9a-f]{32})$/;
+export const UPLOAD_BLOB_PREFIX = "files/uploads/";
+const EDIT_BLOB_PREFIX = "files/edits/";
+const BLOB_KEY = /^files\/(?:[0-9a-f]{64}|uploads\/(?:[0-9a-f]{32}\/)?[0-9a-f]{32}|edits\/[0-9a-f]{32}\/[0-9a-f]{32})$/;
 const keyFor = (sha256: string): string => `files/${sha256}`;
+
+export function uploadBlobKey(tenantId: string, id: string): string {
+  return `${UPLOAD_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${id}`;
+}
+
+export function parseUploadBlobKey(blobKey: string): { tenantId?: string; id: string } | null {
+  if (!blobKey.startsWith(UPLOAD_BLOB_PREFIX) || !BLOB_KEY.test(blobKey)) return null;
+  const rest = blobKey.slice(UPLOAD_BLOB_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash === -1) return { id: rest };
+  const hex = rest.slice(0, slash);
+  return {
+    tenantId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+    id: rest.slice(slash + 1),
+  };
+}
+
+export function editBlobKey(tenantId: string): string {
+  return `${EDIT_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${randomBytes(16).toString("hex")}`;
+}
+
+export function isEditBlobKey(blobKey: string): boolean {
+  return blobKey.startsWith(EDIT_BLOB_PREFIX) && BLOB_KEY.test(blobKey);
+}
 
 function collect(source: ByteSource, maxBytes?: number): Promise<{ data: Buffer; sha256: string }> {
   return collectBytes(source, {
@@ -67,8 +96,10 @@ export function createMemoryDurableByteStore(): DurableByteStore {
   const blobs = new Map<string, Buffer>();
   return {
     async put(source, opts) {
+      if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
+        throw new Error(`invalid edit blob key: ${opts.blobKey}`);
       const { data, sha256 } = await collect(source, opts?.maxBytes);
-      const blobKey = keyFor(sha256);
+      const blobKey = opts?.blobKey ?? keyFor(sha256);
       if (!blobs.has(blobKey)) blobs.set(blobKey, data);
       return { blobKey, sizeBytes: data.length, sha256 };
     },
@@ -90,12 +121,18 @@ export function createLocalDurableByteStore(dir: string): DurableByteStore {
 
   return {
     async put(source, opts) {
-      await ensureDir();
-      const partPath = join(base, `${randomUUID()}.part`);
+      if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
+        throw new Error(`invalid edit blob key: ${opts.blobKey}`);
+      const explicitPath = opts?.blobKey ? join(base, opts.blobKey.slice("files/".length)) : null;
+      const targetDir = explicitPath ? dirname(explicitPath) : base;
+      if (explicitPath) await mkdir(targetDir, { recursive: true });
+      else await ensureDir();
+      const partPath = explicitPath ? `${explicitPath}.part` : join(targetDir, `${randomUUID()}.part`);
       try {
         const { sha256, sizeBytes } = await spoolBytes(source, partPath, opts?.maxBytes);
-        await rename(partPath, join(base, sha256));
-        return { blobKey: keyFor(sha256), sizeBytes, sha256 };
+        const blobKey = opts?.blobKey ?? keyFor(sha256);
+        await rename(partPath, join(base, blobKey.slice("files/".length)));
+        return { blobKey, sizeBytes, sha256 };
       } finally {
         await rm(partPath, { force: true });
       }
@@ -117,9 +154,9 @@ export function createLocalDurableByteStore(dir: string): DurableByteStore {
 
     async delete(blobKey) {
       if (!BLOB_KEY.test(blobKey)) return;
-      await rm(join(base, blobKey.slice("files/".length)), { force: true }).catch(
-        swallowAs("files: delete", undefined),
-      );
+      const targetPath = join(base, blobKey.slice("files/".length));
+      await rm(targetPath, { force: true });
+      if (isEditBlobKey(blobKey)) await rm(`${targetPath}.part`, { force: true });
     },
   };
 }
@@ -144,8 +181,10 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
       let uploadId: string | undefined;
       let Key: string | undefined;
       try {
+        if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
+          throw new Error(`invalid edit blob key: ${opts.blobKey}`);
         const { sha256, sizeBytes } = await spoolBytes(source, path, opts?.maxBytes);
-        const blobKey = keyFor(sha256);
+        const blobKey = opts?.blobKey ?? keyFor(sha256);
         Key = s3Key(blobKey);
         if (sizeBytes === 0) {
           await client.send(new PutObjectCommand({ Bucket: bucket, Key, Body: Buffer.alloc(0) }));
@@ -222,7 +261,51 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
       if (!BLOB_KEY.test(blobKey)) return;
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: s3Key(blobKey) }));
     },
+
+    async abortAbandonedEdits(claimedKeys, olderThanMs) {
+      const cutoff = Date.now() - olderThanMs;
+      let keyMarker: string | undefined;
+      let uploadMarker: string | undefined;
+      do {
+        const page = (await client.send(
+          new ListMultipartUploadsCommand({
+            Bucket: bucket,
+            Prefix: s3Key(EDIT_BLOB_PREFIX),
+            ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+            ...(uploadMarker ? { UploadIdMarker: uploadMarker } : {}),
+          }),
+        )) as {
+          Uploads?: Array<{ Key?: string; UploadId?: string; Initiated?: Date }>;
+          IsTruncated?: boolean;
+          NextKeyMarker?: string;
+          NextUploadIdMarker?: string;
+        };
+        for (const upload of page.Uploads ?? []) {
+          if (!upload.Key || !upload.UploadId || !upload.Key.startsWith(prefix)) continue;
+          const blobKey = upload.Key.slice(prefix.length);
+          if (!isEditBlobKey(blobKey)) continue;
+          const stale = upload.Initiated instanceof Date && upload.Initiated.getTime() <= cutoff;
+          if (!claimedKeys.has(blobKey) && !stale) continue;
+          try {
+            await client.send(
+              new AbortMultipartUploadCommand({ Bucket: bucket, Key: upload.Key, UploadId: upload.UploadId }),
+            );
+          } catch (err) {
+            if (!isNoSuchUpload(err)) throw err;
+          }
+        }
+        keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+        uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
+        if (page.IsTruncated && !keyMarker && !uploadMarker) throw new Error("S3 omitted the next upload marker");
+      } while (keyMarker || uploadMarker);
+    },
   };
+}
+
+function isNoSuchUpload(err: unknown): boolean {
+  if (err == null || typeof err !== "object") return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === "NoSuchUpload" || e.Code === "NoSuchUpload" || e.$metadata?.httpStatusCode === 404;
 }
 
 async function spoolBytes(

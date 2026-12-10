@@ -14,7 +14,8 @@ import { createServer } from "../src/api/server.ts";
 import { keychainRoutes } from "../src/api/routes/keychain.ts";
 import {
   createKeychain,
-  askResolutionEvents,
+  renderAskResolutions,
+  resolvedAsksSince,
   KeychainError,
   ASK_TTL_MS,
   ASK_PRUNE_AFTER_MS,
@@ -28,6 +29,7 @@ import { createScheduler } from "../src/cron/scheduler.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -40,6 +42,7 @@ import { materializeGrant } from "./support/materialize-grant.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testAdvisoryLock, testMap, testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
@@ -570,21 +573,19 @@ test("an ask's resolution is one event line, shown only to the first turn after 
     resolvedAt: now - 60_000,
   };
   const events = (since: number) =>
-    askResolutionEvents(
-      [pending, declined],
-      since,
+    renderAskResolutions(
+      resolvedAsksSince([pending, declined], since),
       () => "alice",
-      async () => ({ service: "github" }) as never,
-    );
-  assert.equal(await events(now - 120_000), "Access request to alice for `github` was declined.");
-  assert.equal(await events(now - 60_000), "");
+      () => ({ id: "cred1", ownerId: "U1", service: "github" }) as never,
+    ).text;
+  assert.equal(events(now - 120_000), "Access request to alice for `github` was declined.");
+  assert.equal(events(now - 60_000), "");
   assert.equal(
-    await askResolutionEvents(
-      [declined],
-      0,
+    renderAskResolutions(
+      resolvedAsksSince([declined], 0),
       () => "alice",
-      async () => null,
-    ),
+      () => undefined,
+    ).text,
     "Access request to alice for deleted credential `cred1` was declined.",
   );
 });
@@ -920,7 +921,9 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     const prompt = resolution[0]!.text ?? "";
     const environment = String(resolution[0]!.body.environment);
     const listSystems = async () =>
-      (await built.sessions.listLlmRequests(session!.id)).map((r) => (r.promptEnvelope as { system: string }).system);
+      (await built.sessions.listLlmRequests(session!.id))
+        .filter((r) => r.model === "mock")
+        .map((r) => (r.promptEnvelope as { system: string }).system);
     await waitFor(async () => ((await listSystems()).length > 1 ? [true] : []));
     const systems = await listSystems();
     assert.ok(
@@ -1057,7 +1060,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(send.status, 200, "background requests may ask but cannot approve");
   });
 
-  for (const kind of ["channel", "group", "project"] as const) {
+  for (const kind of ["channel", "group", "shared"] as const) {
     for (const requesterId of ["U_ALICE", "U_BOB"]) {
       it(`${kind} scheduled request for ${requesterId === "U_ALICE" ? "own" : "another person's"} credential requires approval and resumes in place`, async () => {
         let scope: CapabilityClaims["scopeId"] = "channel:C_INFRA";
@@ -1068,12 +1071,16 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
             { groupId: "G_SHARED", principalId: "U_ALICE" },
             { groupId: "G_SHARED", principalId: "U_BOB" },
           ]);
-        } else if (kind === "project") {
-          const project = await built.app.createProject("U_ALICE", `Approval QA ${requesterId}`);
-          assert.ok(project);
-          assert.equal((await built.app.addProjectMember(project.id, "U_ALICE", "U_BOB")).status, "ok");
-          scope = project.scopeId;
-          scopeVersion = await built.projects.version(scope.slice("group:".length));
+        } else if (kind === "shared") {
+          const spawned = await built.app.spawnSession("U_ALICE", { scopeId: personalScope("U_ALICE") });
+          assert.ok(spawned);
+          assert.equal(
+            (await built.app.addSessionParticipants(testTenant, spawned.session.id, "U_ALICE", ["U_BOB"], ["U_BOB"]))
+              .status,
+            "ok",
+          );
+          scope = sharedChatScope(spawned.session.threadRef);
+          scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
         }
         const credential = await built.keychain!.save({
           ownerId: "U_ALICE",
@@ -1124,7 +1131,6 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
         assert.equal(notices.length, 1);
         assert.equal(notices[0]!.destination.target, "U_ALICE");
         assert.match(notices[0]!.text, /Scheduled task "Shared credential QA"/);
-        if (kind === "project") assert.match(notices[0]!.text, /Approval QA/);
         assert.ok(!notices[0]!.text.includes("synthetic-shared-value"));
         assert.ok(!notices[0]!.text.includes(ask.id) && !notices[0]!.text.includes(ask.purpose));
         if (requesterId !== "U_ALICE")
@@ -1138,7 +1144,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     }
   }
 
-  it("shared background requests reject nonmembers, outsiders, stale project membership and inaccessible credentials", async () => {
+  it("shared background requests reject nonmembers, outsiders, stale shared-chat membership and inaccessible credentials", async () => {
     const credential = await built.keychain!.save({
       ownerId: "U_ALICE",
       service: "shared-private-gates",
@@ -1181,12 +1187,20 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
         `${actor} in ${scope} requesting ${credentialId}`,
       );
     }
-    const project = await built.app.createProject("U_BOB", "Membership check");
-    assert.ok(project);
-    await built.app.addProjectMember(project.id, "U_BOB", "U_ALICE");
-    const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
-    const stale = await capFor("U_BOB", project.scopeId, { scopeVersion });
-    await built.app.removeProjectMember(project.id, "U_BOB", "U_ALICE");
+    const spawned = await built.app.spawnSession("U_BOB", { scopeId: personalScope("U_BOB") });
+    assert.ok(spawned);
+    assert.equal(
+      (await built.app.addSessionParticipants(testTenant, spawned.session.id, "U_BOB", ["U_ALICE"], ["U_ALICE"]))
+        .status,
+      "ok",
+    );
+    const chatScope = sharedChatScope(spawned.session.threadRef);
+    const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
+    const stale = await capFor("U_BOB", chatScope, { scopeVersion });
+    assert.equal(
+      (await built.app.removeSessionParticipant(testTenant, spawned.session.id, "U_BOB", "U_ALICE")).status,
+      "ok",
+    );
     assert.equal(
       (await post("/v1/keychain/asks", { credential: credential.id, purpose: "stale check" }, stale)).status,
       403,

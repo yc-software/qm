@@ -2,12 +2,13 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { Search, UserPlus, X } from "lucide";
 import { reportHandledError } from "./browser-errors";
-import { api, ApiError, type CoreSession } from "./core-bridge";
+import { type CoreSession, type HistorySystemNote } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { contextsState, ensureContexts, scopeTitle } from "./contexts";
 import { errMessage } from "../../chassis/src/errors";
 import { restoreDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
-import { groupAvatarStackTpl } from "./group-avatars";
+import { facesShown, groupAvatarStackTpl } from "./group-avatars";
 import { rememberMentionPeople } from "./mention-card";
 import { startPrivateChat } from "./new-chat";
 import {
@@ -20,6 +21,8 @@ import {
   type DirectoryMatch,
 } from "./people-results";
 import { appState } from "./shell-state";
+import { samePrincipal } from "./speaker-layout";
+import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
 import { avatarTpl } from "./ui";
 
@@ -120,6 +123,37 @@ export function peopleNames(people: readonly { displayName: string }[]): string 
   return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
 }
 
+export function membersChangedNoteTpl(
+  note: Extract<HistorySystemNote, { note: "members_changed" }>,
+  sessionId: string | null,
+): TemplateResult {
+  const viewer = appState.me?.user;
+  const mine = (person: { id: string }) => samePrincipal(person.id, viewer);
+  const left = note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id));
+  const actor = mine(note.by) ? "You" : note.by.name;
+  const named = note.members
+    .toSorted((a, b) => Number(mine(b)) - Number(mine(a)))
+    .map((member) => ({ displayName: mine(member) ? "you" : member.name }));
+  const people = left ? [note.by] : note.members;
+  const roster = (sessionId && rosters.get(sessionId)?.members) || [];
+  const drawn = new Set(facesShown(people));
+  const faceOf = (person: (typeof people)[number]) => {
+    const member = roster.find((m) => samePrincipal(m.principalId, person.id));
+    if (member) return member.avatarUrl;
+    return drawn.has(person) ? speakerAvatar(person.id) : undefined;
+  };
+  const faces = people.map((person) => ({
+    principalId: person.id,
+    displayName: person.name,
+    avatarUrl: faceOf(person),
+  }));
+  return html`<div class="system-note members-note">
+    ${groupAvatarStackTpl(faces)}<span dir="auto"
+      >${left ? `${actor} left` : `${actor} ${note.action} ${peopleNames(named)}`}</span
+    >
+  </div>`;
+}
+
 export function readsWholeChat(who: string): string {
   return `${who} will be able to read the whole chat, including earlier messages.`;
 }
@@ -150,13 +184,6 @@ export function chatRoom(scopeId: string | null, sessionId: string | null): Chat
     void ensureContexts().then(() => changed());
   }
   const fixed = { canAdd: false, canRemove: false, name: context && scopeTitle(context.scopeId, context.name) };
-  const project = context?.project;
-  if (project)
-    return {
-      ...fixed,
-      members: project.members.map((member) => ({ ...member, owner: member.principalId === project.ownerId })),
-      note: "Everyone here can see and join this project's chats.",
-    };
   const self = { principalId: me.user, displayName: me.displayName || me.user };
   if (context?.groupMembers?.length)
     return { ...fixed, members: [self, ...context.groupMembers], note: "Members of this Slack conversation." };

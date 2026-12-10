@@ -29,17 +29,43 @@ fn children(e: &El) -> Result<Vec<El>, Failure> {
     Ok(read_attr(e, "AXChildren")?.map(list).unwrap_or_default())
 }
 
-fn menu_bar(query: &str) -> Result<(El, Vec<El>), Failure> {
-    let app = resolve(query, |_| Ok(()))?;
-    let ax = app_element(app.pid);
-    let bar = read_attr(&ax, "AXMenuBar")?.ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{} has no menu bar", app.name)))?;
+fn app_menus(ax: &El) -> Result<Option<Vec<El>>, Failure> {
+    let Some(bar) = read_attr(ax, "AXMenuBar")? else { return Ok(None) };
     let mut menus = vec![];
     for menu in children(&bar)? {
         if read_attr(&menu, "AXTitle")?.and_then(|t| text_of(&t)).as_deref() != Some("Apple") {
             menus.push(menu);
         }
     }
+    Ok(Some(menus))
+}
+
+fn menu_bar(query: &str) -> Result<(El, Vec<El>), Failure> {
+    let app = resolve(query, |_| Ok(()))?;
+    let ax = app_element(app.pid);
+    let menus = app_menus(&ax)?.ok_or_else(|| fail(ErrorCode::ActionFailed, format!("{} has no menu bar", app.name)))?;
     Ok((ax, menus))
+}
+
+fn find(level: &[El], key: &str) -> Result<Option<El>, Failure> {
+    for e in level {
+        let (item, submenu) = read(e)?;
+        if !submenu.is_empty() {
+            if let Some(found) = find(&submenu, key)? {
+                return Ok(Some(found));
+            }
+        } else if item.enabled && item.shortcut.as_deref().is_some_and(|shortcut| crate::menu::same_chord(shortcut, key)) {
+            return Ok(Some(e.clone()));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn shortcut(ax: &El, key: &str) -> Result<Option<El>, Failure> {
+    match app_menus(ax)? {
+        Some(menus) => find(&menus, key),
+        None => Ok(None),
+    }
 }
 
 fn read(e: &El) -> Result<(MenuItem, Vec<El>), Failure> {

@@ -490,63 +490,6 @@ test("Slack turns get the terse-response style instruction; other surfaces do no
   assert.doesNotMatch(nonSlack.reply ?? "", /a couple of sentences/);
 });
 
-test("a project session names its linked Slack home channel; unlinked projects get no block", async () => {
-  const managedGroups = {
-    recognizes: (ref: string) => ref.startsWith("web-project-"),
-    membership: async () => true,
-    members: async () => [actor.id],
-    version: async () => "1",
-    roster: async () => ({ members: [actor.id], version: "1" }),
-    withVersion: async <T>(_ref: string, _version: string | undefined, fn: () => Promise<T>) => fn(),
-    slackChannel: async (ref: string) =>
-      ref === "web-project-linked" ? { channelId: "C-ENG", channelName } : undefined,
-  };
-  let channelName = "eng";
-  const securityScreener: SecurityScreener = {
-    provider: "test",
-    classify: async ({ payload }) => ({
-      verdict: { decision: payload.includes("hold-me") ? "strict" : "auto" },
-      score: 0,
-      threshold: 1,
-    }),
-  };
-  const { orchestrator: orch } = buildOrchestrator({ managedGroups, securityScreener });
-
-  const group = (ref: string, thread: string): OrchestratorInput => ({
-    surface: "test",
-    actor,
-    conversation: {
-      kind: "group",
-      threadRef: thread,
-      channelRef: ref,
-      channelName: "Proj",
-      audience: [actor],
-    } as Conversation,
-    text: "!sysprompt",
-    scopeVersion: "1",
-    sessionParticipantIds: [actor.id],
-    origin: { kind: "direct" },
-  });
-
-  const linked = await orch.handleTurn(group("web-project-linked", "grp:linked:1"));
-  assert.equal(linked.status, "ok", `refused: ${(linked as { reason?: string }).reason}`);
-  const prompt = linked.reply ?? "";
-  assert.match(prompt, /## Project home channel/);
-  assert.match(prompt, /#eng/);
-  assert.match(prompt, /channel: "eng"/);
-  channelName = "hold-me";
-  const holdTurn = group("web-project-linked", "grp:linked:2");
-  const requestId = (await orch.handleTurn(holdTurn)).pendingApprovals![0]!.requestId;
-  channelName = "hold-me again";
-  assert.ok((await orch.handleTurn({ ...holdTurn, approval: { requestId, approved: true } })).pendingApprovals);
-  channelName = "hold-me once more";
-  assert.equal((await orch.handleTurn({ ...holdTurn, approval: { requestId, approved: false } })).status, "refused");
-
-  const unlinked = await orch.handleTurn(group("web-project-bare", "grp:bare:1"));
-  assert.equal(unlinked.status, "ok");
-  assert.ok(!(unlinked.reply ?? "").includes("## Project home channel"));
-});
-
 for (const surfaceTools of [false, true]) {
   test(`automatic memory is injected once, then only updates (${surfaceTools ? "spine" : "DM"})`, async () => {
     const base = createMockAgent();
@@ -997,7 +940,7 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
   assert.equal((await sessions.getByThread("C_R4:1"))?.spawnMeta?.gatewayContext?.location, "#ops");
   const webCross = await run({ surface: "web", origin: { kind: "automation", fire: true } });
   assert.doesNotMatch(webCross.system, /#ops/);
-  const explicitDest = { type: "slack", target: "C_OTHER:9", project: { id: "P1", name: "Ops" }, threadTs: "9" };
+  const explicitDest = { type: "slack", target: "C_OTHER:9", threadTs: "9" };
   const resolved = resolveTurnDelivery({
     deps: { signingSecret: "s", apiBaseUrl: "https://api.test" },
     input: {

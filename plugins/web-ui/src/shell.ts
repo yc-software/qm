@@ -1,5 +1,6 @@
 import { loadMessageTranscript, messageLinkSeq } from "./message-link.ts";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "./browser-errors";
+import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
 import { clearTranscriptCache } from "./transcript-cache";
@@ -13,7 +14,6 @@ import {
   ChevronsUp,
   Clock,
   Files,
-  Folder,
   Ghost,
   KeyRound,
   LayoutGrid,
@@ -32,19 +32,14 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
-  setSigninRequiredHandler,
-  type SigninRequired,
   fetchRuntimeConfig,
   fetchSessionApprovals,
   fetchTranscript,
   TAIL_TURNS,
-  webFetch,
-  withBase,
   loadChatPrefs,
   fetchSessionRow,
 } from "./core-bridge";
+import { api, ApiError, setSigninRequiredHandler, type SigninRequired, webFetch, withBase } from "./core-fetch";
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
@@ -120,8 +115,8 @@ import {
   renderPersonasPage,
   routePersonasHistory,
 } from "./personas";
-import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
-import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
+import { onCustomEmojiLoaded } from "./project-icon";
+import { filesOwnerShown, linkedFileShown, openFileLink, openFilesOwnedBy, renderFiles } from "./files";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
@@ -142,7 +137,8 @@ import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory }
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
-import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveContextScope } from "./contexts";
+import { resetScopeLabels } from "./scope-labels";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import {
   getStartedKey,
@@ -207,13 +203,6 @@ function startPersonaChatFromMenu(personaId: string): void {
   void chatWithPersonaId(personaId);
 }
 
-function startProjectChatFromMenu(scopeId: string, name: string): void {
-  closeFormMenus();
-  closeSidebarOnNarrowView();
-  hideTooltip();
-  startNewChat(scopeId, name);
-}
-
 let authMode: AuthMode = "portal";
 let shellMounted = false;
 let pendingCanvasRestore: Promise<void> | null = null;
@@ -241,6 +230,8 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
   let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
+  const filesOwner = appState.currentView === "files" ? filesOwnerShown() : null;
+  if (filesOwner) next += `?owner=${encodeURIComponent(filesOwner)}`;
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -257,6 +248,7 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
   if (view === "personas" && item) openPersonaById(item);
+  if (view === "files") openFilesOwnedBy(new URLSearchParams(location.search).get("owner"));
   if (view === "keychain") {
     const target = item ?? hashTarget(location.hash);
     if (target) openKeychainItemById(target);
@@ -331,7 +323,6 @@ function resetSidebarWidth(): void {
 const ICON = {
   newChat: Plus,
   chats: MessageSquare,
-  contexts: Folder,
   files: Files,
   keychain: KeyRound,
   apps: Rocket,
@@ -366,6 +357,7 @@ export async function signOut(): Promise<void> {
   resetMemoryState();
   resetContextsState();
   resetKeychainState();
+  resetScopeLabels();
   mainConversation().composer.resetComposer();
   updateDocumentTitle();
   if (!portal) {
@@ -743,8 +735,7 @@ export function renderSidebarTop(): void {
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
   const newChatLabel = splitState.active ? "New session" : "Create New Chat";
-  const personas = personasState.enabled ? personasState.list : [];
-  const projects = contextsState.list.filter((c) => Boolean(c.project));
+  const personas = personasState.list;
   render(
     html`
       <nav
@@ -803,7 +794,6 @@ export function renderSidebarTop(): void {
           @click=${(e: Event) => {
             hideTooltip();
             toggleFormMenu(e);
-            if (!contextsState.loaded) void ensureContexts();
           }}
         >
           ${icon(ChevronDown, 15)}
@@ -841,30 +831,6 @@ export function renderSidebarTop(): void {
                       </button>
                     `,
                   )}
-                `
-              : nothing
-          }
-          ${
-            projects.length
-              ? html`
-                  <div class="new-chat-menu-sep" role="separator"></div>
-                  <div class="new-chat-menu-head" role="presentation">Projects</div>
-                  ${projects.map((context) => {
-                    const label = context.project!.name.trim() || context.name || "Project";
-                    return html`
-                      <button
-                        class="menu-option"
-                        type="button"
-                        role="menuitem"
-                        @click=${() => startProjectChatFromMenu(context.scopeId, label)}
-                      >
-                        <span class="new-chat-menu-icon" aria-hidden="true"
-                          >${projectIconTpl(context.project!.icon, 15) ?? icon(Folder, 15)}</span
-                        >
-                        <span class="menu-option-copy"><span class="menu-option-label" dir="auto">${label}</span></span>
-                      </button>
-                    `;
-                  })}
                 `
               : nothing
           }
@@ -1325,7 +1291,6 @@ export async function boot(): Promise<void> {
     view: wanted,
     session: wantedSession,
     item: wantedItem,
-    file: wantedFile,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1333,6 +1298,7 @@ export async function boot(): Promise<void> {
       .catch((e: unknown) => {
         reportHandledError("web-ui: app-share", e);
         renderAuthGate({ kind: "unreachable" });
+        showAppShare();
       });
     return;
   }
@@ -1377,6 +1343,7 @@ export async function boot(): Promise<void> {
     return;
   }
   resetKeychainState();
+  resetScopeLabels();
   appState.me = (await r.json()) as Me;
   void initializeBrowserErrors(appState.me);
   void initializeAnalytics(appState.me, isView(wanted) && canView(wanted) ? wanted : "chats");
@@ -1410,7 +1377,7 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId, seq) => void openSessionAtMessage(sessionId, seq, undefined, "push"),
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();
@@ -1461,10 +1428,9 @@ export async function boot(): Promise<void> {
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
       const scope =
-        params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+        params.get("scope") ?? (wantedItem ? resolveContextScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
-    if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
   }

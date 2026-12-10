@@ -28,7 +28,12 @@ import type {
   TurnRuntime,
 } from "../types.ts";
 import type { Readable } from "node:stream";
-import { type FileArtifact, type FileArtifactStore, type ListOwnedOptions } from "../files/file-artifact-store.ts";
+import {
+  fileEtag,
+  type FileArtifact,
+  type FileArtifactStore,
+  type ListOwnedOptions,
+} from "../files/file-artifact-store.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { UserStore } from "../identity/user-store.ts";
@@ -92,7 +97,7 @@ import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
 import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
-import { lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
+import { isPublicApp, lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
 import type { DeploymentLayerRuntime } from "../deployment/load-layer.ts";
 import { type ArtifactHome, type ArtifactType, type ShareAccess, type SkillEditor } from "./artifact-share.ts";
 import type {
@@ -110,7 +115,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { Environment, EnvironmentAttachment, EnvironmentStore } from "../environments/environment-store.ts";
 import type { ModelProviderAvailability } from "../model/pi-models.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
-import { type Project, type ProjectIcon, type ProjectStore } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import type { ManagedGroups, SharedChats } from "../sessions/shared-chat.ts";
 import type { CoreSearch } from "../search/core-search.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
@@ -129,7 +134,7 @@ export interface AppView {
   createdInScope?: ScopeId;
   name?: string;
   displayName?: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   currentVersion: number;
   appliedVersion?: number;
   status: PublishedApp["status"];
@@ -173,7 +178,7 @@ export function appView(d: PublishedApp): AppView {
     ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
     ...(d.thumbnailAt !== undefined ? { thumbnailAt: d.thumbnailAt } : {}),
     ...(connectors.length ? { connectors } : {}),
-    public: d.public === true,
+    public: isPublicApp(d),
     ...(d.lastAccessAt !== undefined ? { lastAccessAt: d.lastAccessAt } : {}),
     ...(versions[0] ? { createdAt: versions[0].createdAt } : {}),
     ...(versions.at(-1) ? { updatedAt: versions.at(-1)!.createdAt } : {}),
@@ -237,24 +242,6 @@ type ChatMembersMutation =
   | { status: "ok"; chat: ChatMembers | null }
   | { status: "confirm_audience"; gains: Array<{ principalId: string; displayName: string }> }
   | { status: "not_found" | "forbidden" | "invalid_member" };
-
-export type ProjectView = Project & {
-  scopeId: ScopeId;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-};
-
-type ProjectViewMutation =
-  | { status: "ok"; project: ProjectView; changed: boolean }
-  | {
-      status:
-        | "not_found"
-        | "forbidden"
-        | "invalid_member"
-        | "invalid_name"
-        | "invalid_icon"
-        | "invalid_channel"
-        | "channel_in_use";
-    };
 
 export interface AppGitUrl {
   url: string;
@@ -379,6 +366,8 @@ export interface App {
       seq: number | null;
       text: string;
       createdAt: number;
+      speakerId?: string;
+      speaker?: string;
       attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
     };
     goal?: GoalView;
@@ -469,13 +458,6 @@ export interface App {
     sinceCursor: number,
   ): Promise<SessionBackgroundOutput | null>;
   listContexts(principalId: string): Promise<ContextSummary[]>;
-  listProjects(principalId: string): Promise<ProjectView[]>;
-  createProject(principalId: string, name: string): Promise<ProjectView | null>;
-  addProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  removeProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  setProjectSlackChannel(id: string, principalId: string, channel: string | null): Promise<ProjectViewMutation>;
-  renameProject(id: string, principalId: string, name: string): Promise<ProjectViewMutation>;
-  setProjectIcon(id: string, principalId: string, icon: ProjectIcon | null): Promise<ProjectViewMutation>;
   updateSession(
     sessionId: string,
     viewer: SessionViewer,
@@ -566,12 +548,24 @@ export interface App {
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
     capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListPage>;
   uploadFileForViewer(
     tenant: Tenant,
     principalId: string,
     input: { scopeId?: ScopeId; name: string; mimetype?: string; data: AsyncIterable<Uint8Array> },
   ): Promise<FileListItem | null>;
+  editFileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ifMatch: string | undefined,
+    impersonatedBy?: string,
+    verifySession?: () => Promise<boolean>,
+  ): Promise<
+    | FileEditRefusal
+    | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | FileEditRefusal>)
+  >;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,
@@ -590,7 +584,7 @@ export interface App {
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   roomAudience(
     capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean; linkedChannelId?: string }>;
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
@@ -600,14 +594,16 @@ export interface App {
     principalId: string,
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListItem | null>;
   openFileForViewer(
     tenant: Tenant,
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
-    range?: (sizeBytes: number) => ByteRange | undefined,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
     capability?: CapabilityClaims | null,
+    withEditing?: boolean,
   ): Promise<OpenedFile | null>;
   fileOpenerForViewer(
     tenant: Tenant,
@@ -616,7 +612,10 @@ export interface App {
     capability?: CapabilityClaims | null,
     preloadIds?: readonly string[],
     roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
-  ): ((id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>) & {
+  ): ((
+    id: string,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
+  ) => Promise<OpenedFile | null>) & {
     canView(id: string): Promise<boolean>;
   };
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
@@ -632,6 +631,7 @@ export interface App {
   belongsToScope(principalId: string, scope: ScopeId): Promise<boolean>;
   belongsToScopes(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]): Promise<Map<ScopeId, boolean>>;
   isOrgAdmin(principalId: string): Promise<boolean>;
+  administersScope(principalId: string, scope: ScopeId): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
   getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
@@ -657,6 +657,7 @@ export interface App {
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
+  scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
   listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
   shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
   cronOrigin(cron: Cron): Promise<CronOrigin>;
@@ -844,11 +845,12 @@ export interface App {
   ): Promise<boolean>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
-  setAppIcon(id: string, icon: ProjectIcon | null, actorId?: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: Icon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
   setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
   appThumbnail(id: string): Promise<string | null>;
+  canSetAppPublic(idOrName: string, actor: AppActor): Promise<boolean>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
   ensureSeededApp(
@@ -913,6 +915,7 @@ interface AppGitPrincipals {
 }
 
 export interface AppDeps {
+  linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
@@ -925,6 +928,7 @@ export interface AppDeps {
   identity: IdentityService;
   users: UserStore;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   inviteMailer: Mailer | undefined;
   sessions: SessionStore;
   orchestrator: Orchestrator;
@@ -934,7 +938,6 @@ export interface AppDeps {
   turnStream?: TurnStream;
   runStreamEvents?: EventBus<RunStreamEvent>;
   runActivity?: RunActivityStore;
-  promptSnapshots?: { delete(id: string): Promise<void> };
   signals: RunSignalStore;
   settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
   modelCredentials: ModelCredentialStore;
@@ -961,7 +964,6 @@ export interface AppDeps {
   directory: DirectoryStore;
   teams?: TeamStore;
   emailAuthMembers?: DirectoryMember[];
-  projects: ProjectStore;
   managedGroups: ManagedGroups;
   sharedChats: SharedChats;
   deploy: DeployService;
@@ -1000,7 +1002,6 @@ export interface ContextSummary {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: ProjectView;
   groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 
@@ -1014,7 +1015,20 @@ interface FileListItem {
   createdAt: number;
   createdInScope?: ScopeId;
   openable: boolean;
+  etag?: string;
 }
+
+type FileEditRefusal =
+  | "unauthorized"
+  | "not_found"
+  | "forbidden"
+  | "unsupported_media_type"
+  | "precondition_required"
+  | "invalid_if_match"
+  | "weak_validator"
+  | "precondition_failed"
+  | "stale"
+  | "edit_expired";
 
 export interface FileListPage {
   owned: FileListItem[];
@@ -1025,6 +1039,8 @@ export interface FileListPage {
 interface OpenedFile {
   name: string;
   mimetype: string;
+  etag: string;
+  editable?: boolean;
   sizeBytes: number;
   stream: Readable;
   range?: ByteRange;
@@ -1054,7 +1070,7 @@ interface ScopeResources {
   manageable: boolean;
 }
 
-export function toFileItem(a: FileArtifact): FileListItem {
+export function toFileItem(a: FileArtifact, opts?: { withEtag?: boolean }): FileListItem {
   return {
     id: a.id,
     ownerScopeId: a.ownerScopeId,
@@ -1065,6 +1081,7 @@ export function toFileItem(a: FileArtifact): FileListItem {
     createdAt: a.createdAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
+    ...(opts?.withEtag && a.blobKey ? { etag: fileEtag(a) } : {}),
   };
 }
 

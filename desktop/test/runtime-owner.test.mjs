@@ -2,15 +2,22 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 let windows = 0;
+let shell;
+const ran = [];
+const ipcMain = { handle: (name, handler) => (ipcMain[name] = handler) };
+const mainFrame = { url: new URL("../runtime.html", import.meta.url).href };
 const values = { "__drain()": { text: "", images: [] }, __docs: "DOCS" };
-const evaluate = async (_method, { expression }) =>
-  expression in values
+const evaluate = async (_method, { expression }) => {
+  if (expression.startsWith("$")) await shell(expression);
+  return expression in values
     ? { result: { value: values[expression] } }
     : { result: { type: "number", description: expression } };
+};
 class Window {
-  webContents = { setWindowOpenHandler() {}, on() {}, debugger: { attach() {}, sendCommand: evaluate } };
+  webContents = { setWindowOpenHandler() {}, on() {}, mainFrame, debugger: { attach() {}, sendCommand: evaluate } };
   constructor() {
     windows++;
+    shell = (command) => ipcMain["qm:runtime-shell"]({ sender: this.webContents, senderFrame: mainFrame }, { command });
   }
   loadFile = async () => {};
   isDestroyed = () => false;
@@ -18,11 +25,14 @@ class Window {
 }
 const partition = { webRequest: { onBeforeRequest() {} }, setPermissionRequestHandler() {} };
 mock.module("electron", {
-  namedExports: { BrowserWindow: Window, ipcMain: { handle() {} }, session: { fromPartition: () => partition } },
+  namedExports: { BrowserWindow: Window, ipcMain, session: { fromPartition: () => partition } },
 });
 mock.module("../desk.mjs", { namedExports: { desk: { stop() {}, request: async () => ({}) } } });
-const { callComputer, stopComputer } = await import("../runtime.mjs");
-const run = async (code, client, ms = 30_000) => (await callComputer({ code }, client, Date.now() + ms)).content;
+const runShell = async (...a) => ran.push(`${a[3]} ${a[0]}`);
+mock.module("../shell.mjs", { namedExports: { stopShell() {}, runShell } });
+const { callComputer, registerComputerRuntime, stopComputer } = await import("../runtime.mjs");
+registerComputerRuntime();
+const run = async (code, client, extra) => (await callComputer({ code, ...extra }, client, Date.now() + 3e4)).content;
 
 test("the next turn takes over the computer right after the last one, with fresh state", async () => {
   assert.match(await run("1", "w:a"), /^DOCS[\s\S]*=> 1/);
@@ -33,4 +43,12 @@ test("the next turn takes over the computer right after the last one, with fresh
   stopComputer("w:b");
   await assert.rejects(run("4", "w:b"), /Desktop turn has ended/);
   assert.match(await run("5", "w:c"), /=> 5/);
+});
+
+test("only an unsandboxed call's own commands skip the sandbox, in a fresh runtime", async () => {
+  await run("$ ls", "w:d");
+  const opened = windows;
+  assert.doesNotMatch(await run("$ git push", "w:d", { unsandboxed: true }), /DOCS/);
+  await run("$ curl", "w:d");
+  assert.deepEqual([windows - opened, ran], [1, ["false $ ls", "true $ git push", "false $ curl"]]);
 });

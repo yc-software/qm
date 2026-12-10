@@ -190,6 +190,14 @@ a.chat-row-open {
   border-radius: 50%;
   background: #2f81f7;
 }
+.row-lead:has(> .mention-count) {
+  flex-basis: auto;
+}
+.nav-badge.mention-count {
+  margin-left: 0;
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
 .awaiting-mark {
   display: inline-flex;
   color: var(--awaiting-dot, var(--warning));
@@ -301,9 +309,6 @@ a.chat-row-open {
 }
 .recent-project:not(:has(.session-row)) + .recent-project:not(:has(.session-row)) > .recent-project-head {
   margin-top: 2px;
-}
-.recent-project-head.renaming {
-  padding: 0;
 }
 .recent-project-toggle {
   display: flex;

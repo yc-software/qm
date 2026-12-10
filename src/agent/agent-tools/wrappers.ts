@@ -75,6 +75,25 @@ export function withTurnClock(tool: ToolDefinition, ref: Pick<ToolContextRef, "t
   } as ToolDefinition;
 }
 
+export function withSteering(tool: ToolDefinition, ref: Pick<ToolContextRef, "steering">): ToolDefinition {
+  const inner = tool.execute.bind(tool);
+  return {
+    ...tool,
+    async execute(...args: Parameters<ToolDefinition["execute"]>) {
+      ref.steering?.start();
+      const result = await inner(...args);
+      const note = await ref.steering?.take();
+      if (!note) return result;
+      const details = (result.details ?? {}) as { guides?: unknown };
+      return {
+        ...result,
+        content: note.text ? [...(result.content ?? []), { type: "text", text: note.text }] : result.content,
+        details: { ...details, guides: [...(Array.isArray(details.guides) ? details.guides : []), ...note.guides] },
+      };
+    },
+  } as ToolDefinition;
+}
+
 const RESOURCE_TOOL_NAMES = new Set([
   "sandbox",
   "background",
@@ -294,6 +313,20 @@ export function withRuntimeBarrier(
         ref.runtimeMutationPending = true;
         try {
           await withAbort(() => Promise.allSettled(ref.runtimeInFlight ?? []), ref.abortSignal).catch(() => undefined);
+          if (ref.abortSignal?.aborted) {
+            (ref.stoppedCalls ??= new Set()).add(args[0]);
+            if (ref.emit && ref.scopeLabel)
+              await ref
+                .emit({
+                  kind: "ToolResult",
+                  tool: tool.name,
+                  callId: args[0],
+                  isError: true,
+                  text: "Runtime change cancelled before execution.",
+                  body: { stopped: true },
+                })
+                .catch(swallowAs(`${tool.name}: record stopped result`, undefined));
+          }
           if (ref.abortSignal?.aborted || ref.pausedOnApproval || ref.silentRequested)
             return {
               content: [{ type: "text" as const, text: "Runtime change cancelled before execution." }],

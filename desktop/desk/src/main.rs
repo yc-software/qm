@@ -22,6 +22,8 @@ mod tree;
 mod capture;
 #[cfg(target_os = "macos")]
 mod pasteboard;
+#[cfg(target_os = "macos")]
+mod skylight;
 mod whisper;
 
 #[cfg(target_os = "macos")]

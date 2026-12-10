@@ -1,5 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { MessageSquare, Pencil, Settings2 } from "lucide";
+import { Folder, MessageSquare, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
@@ -108,6 +108,7 @@ export interface PersonaDetailDeps {
   onChat: (persona: PersonaDetail) => void;
   onManage: (personaId: string, field?: ManageField) => void;
   onOpenCron: (cronId: string) => void;
+  onOpenFiles: (persona: PersonaDetail) => void;
   updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
   statusTextOf: (status: BotStatus) => ReturnType<typeof botStatusText>;
@@ -216,6 +217,9 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
                 </button>
                 <button class="bot-head-manage" type="button" @click=${() => manage()}>
                   ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
+                </button>
+                <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
+                  ${icon(Folder, 14)}<span>Files</span>
                 </button>
               </div>
             </div>

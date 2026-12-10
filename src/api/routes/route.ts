@@ -19,7 +19,8 @@ export interface BaseCtx {
   res: ServerResponse;
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   allowUnsignedSourceAuth: boolean;
   url: URL;
@@ -37,6 +38,7 @@ export interface ApiCtx extends BaseCtx {
   body: unknown;
   capability: CapabilityClaims | null;
   actor?: PortalIdentity | null;
+  recheckBrowserSession?: () => Promise<{ status: 401 | 403 | 503; error: string; message: string } | null>;
 }
 
 export interface KeyedTenant {

@@ -125,6 +125,10 @@ export function createMockAgent(): Agent {
           ...(turn.runtimeActorId ? { author: turn.runtimeActorId } : {}),
           body: turn.attachments?.length ? { attachments: turn.attachments } : {},
         }));
+      if (turn.cancel?.aborted) {
+        await recordStoppedTurn(turn, "");
+        return { reply: "", stopped: true, interrupted: true, modelCalls: 0 };
+      }
       const modelPrompt = [turn.input, turn.environment].filter((s) => s && s.trim()).join("\n\n");
 
       turn.recordModelCall({
@@ -257,7 +261,7 @@ export function createMockAgent(): Agent {
           else turn.cancel.addEventListener("abort", () => resolve(), { once: true });
         });
         await recordStoppedTurn(turn, "");
-        return { reply: "", stopped: true, modelCalls: 1 };
+        return { reply: "", stopped: true, interrupted: true, modelCalls: 1 };
       } else if (command0.startsWith("!post-lost-result ")) {
         const msg = cmd.slice(cmd.indexOf("!post-lost-result ") + "!post-lost-result ".length);
         await record({ kind: "ToolCall", tool: "slack", body: { action: "post", bytes: msg.length } });

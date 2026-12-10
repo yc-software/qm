@@ -38,15 +38,17 @@ function capture(stream) {
   };
 }
 
-export function runShell(command, cwd, deadline) {
+export function runShell(command, cwd, deadline, unsandboxed = false) {
   const { shell, homedir, username } = os.userInfo();
+  const tmp = realpathSync(os.tmpdir());
   const env = Object.fromEntries(
     Object.entries({
       HOME: homedir,
       USER: username,
       LOGNAME: username,
       SHELL: shell,
-      TMPDIR: process.env.TMPDIR,
+      TMPDIR: tmp,
+      TMPPREFIX: path.join(tmp, "zsh"),
       LANG: process.env.LANG ?? "en_US.UTF-8",
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     }).filter(([, value]) => value),
@@ -54,11 +56,14 @@ export function runShell(command, cwd, deadline) {
   if (cwd !== undefined && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
     return Promise.reject(new Error(`No such directory: ${cwd}`));
   return new Promise((resolve, reject) => {
-    const child = spawn(
-      "sandbox-exec",
-      ["-D", `TMP=${realpathSync(os.tmpdir())}`, "-p", PROFILE, shell, "-lc", command],
-      { cwd: cwd ?? homedir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const login = [shell, "-lc", command];
+    const [file, ...args] = unsandboxed ? login : ["sandbox-exec", "-D", `TMP=${tmp}`, "-p", PROFILE, ...login];
+    const child = spawn(file, args, {
+      cwd: cwd ?? homedir,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     running.add(child);
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);

@@ -70,27 +70,23 @@ export function createResourceSearchMethods(
         }
         return hits;
       };
-      const projects = async (): Promise<ResourceSearchHit[]> => {
-        const [projects, channels] = await Promise.all([
-          helpers.projectsForViewer(principalId),
-          deps.identity.isInternal(deps.identity.classify(principalId))
-            ? deps.directory.listChannelsFor(principalId)
-            : Promise.resolve([]),
-        ]);
+      const contexts = async (): Promise<ResourceSearchHit[]> => {
+        const channels = deps.identity.isInternal(deps.identity.classify(principalId))
+          ? await deps.directory.listChannelsFor(principalId)
+          : [];
         return [
-          { id: scopeId("personal", principalId), title: "Personal", description: "Personal project" },
-          ...projects.map((p) => ({ id: p.scopeId, title: p.name, description: "Project" })),
+          { id: scopeId("personal", principalId), title: "Personal", description: "Personal workspace" },
           ...channels.map((c) => ({
             id: scopeId("channel", c.channelId),
             title: c.name ?? c.channelId,
-            description: "Channel project",
+            description: "Channel",
           })),
         ]
           .filter((r) => matchesSearchTerms(`${r.title} ${r.description}`, searchTerms(query)))
           .slice(0, 8)
           .map((r) => resourceHit("contexts", r, query));
       };
-      const results = await Promise.allSettled([...kinds.map(search), projects()]);
+      const results = await Promise.allSettled([...kinds.map(search), contexts()]);
       return {
         hits: results.flatMap((r) => (r.status === "fulfilled" ? r.value : [])),
         limited,

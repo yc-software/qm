@@ -20,6 +20,7 @@ import { runInit } from "./commands/init.ts";
 import { runSetup } from "./commands/setup.ts";
 import { runSandboxBuild } from "./commands/sandbox.ts";
 import { runChecks, runCheckCommand } from "./commands/check.ts";
+import { sandboxProvidersLeftOut } from "./sandbox-providers.ts";
 import { devCiDown, devCiUp } from "./backends/dev-ci.ts";
 import { hostingProvider, hostingProviderUpFlags, type DeployContext } from "./backends/registry.ts";
 import { runConformance } from "./commands/conformance.ts";
@@ -553,7 +554,9 @@ async function dispatch(argv: string[]): Promise<void> {
       const provider = hostingProvider(ctx.target);
       rejectUnknownFlags(flags, [...common, ...provider.upFlags]);
       const upOptions = provider.upOptions(ctx, flags, dryRun);
-      runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
+      const { sandboxProviders } = runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
+      const leftOut = sandboxProvidersLeftOut(sandboxProviders, ctx.target, upOptions);
+      if (leftOut) throw new CliError(leftOut, { clause: "sandbox-providers.delivery" });
       await provider.createBackend(ctx).up(upOptions);
       return;
     }

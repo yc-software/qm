@@ -1,13 +1,11 @@
 import type { Principal, TurnRequest } from "../types.ts";
 import { isSystemActor, scopeId } from "../types.ts";
-import { orgId as orgIdOf } from "../config.ts";
 import { ownsWebThread } from "../directory/person.ts";
 import { rosterAdmits, rosterAudience } from "../resolution/scope-membership.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { isWebThread } from "../sessions/session-store.ts";
 import { isSharedChat, isSharedChatScope, sharedChatScope } from "../sessions/shared-chat.ts";
-import { isProjectGroupRef, projectIdFromGroupRef } from "../projects/project-store.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 
@@ -23,13 +21,6 @@ export type WriteAccess = { ok: true; roster?: RosterAccess } | { ok: false; rea
 const NOT_A_MEMBER: WriteAccess = { ok: false, reason: "you're not a member of that context" };
 
 async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promise<WriteAccess> {
-  const id = projectIdFromGroupRef(ref);
-  const project = id ? await deps.projects?.get(id) : null;
-  if (
-    isProjectGroupRef(ref) &&
-    (!project || project.orgId !== orgIdOf() || !deps.identity.isInternal(deps.identity.classify(project.ownerId)))
-  )
-    return NOT_A_MEMBER;
   const roster = await deps.managedGroups.roster(ref);
   const memberIds = (roster?.members ?? []).filter((memberId) =>
     deps.identity.isInternal(deps.identity.classify(memberId)),
@@ -37,7 +28,7 @@ async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promi
   if (!roster || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
   const version = roster.version;
   const audience = await rosterAudience(deps, memberIds, actor);
-  return { ok: true, roster: { audience, ...(project ? { name: project.name } : {}), version, memberIds } };
+  return { ok: true, roster: { audience, version, memberIds } };
 }
 
 export async function conversationWriteAccess(

@@ -156,6 +156,7 @@ export interface CapabilityClaims {
   threadRef?: string;
   surface?: string;
   liveReplies?: boolean;
+  autoPilot?: true;
   exp: number;
 }
 
@@ -247,6 +248,7 @@ export async function verifyCapabilityToken(
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
+  if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;
   if (claims.blob !== undefined && claims.blob?.dir !== "read" && claims.blob?.dir !== "write") return null;
@@ -290,11 +292,20 @@ export async function verifyBlobTransferCapability(
   return claims as BlobTransferClaims;
 }
 
+const actsAsAdmin = (actor: ActingClaims): boolean =>
+  actor.botActor !== true && (actor.scopeId === undefined || actor.personAuthority === true);
+
 export async function asOrgAdmin(
   admins: { isOrgAdmin?: (principalId: string) => Promise<boolean> },
   actor: ActingClaims,
 ): Promise<boolean> {
-  if (actor.botActor === true) return false;
-  if (actor.scopeId !== undefined && actor.personAuthority !== true) return false;
-  return (await admins.isOrgAdmin?.(actor.actorId)) === true;
+  return actsAsAdmin(actor) && (await admins.isOrgAdmin?.(actor.actorId)) === true;
+}
+
+export async function asScopeAdmin(
+  admins: { administersScope: (principalId: string, scope: ScopeId) => Promise<boolean> },
+  actor: ActingClaims,
+  scope: ScopeId,
+): Promise<boolean> {
+  return actsAsAdmin(actor) && admins.administersScope(actor.actorId, scope);
 }

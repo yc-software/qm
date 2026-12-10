@@ -3,9 +3,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 import type { CoreTurnBody } from "../src/surfaces/turn-flow.ts";
-import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApp, freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { conversationHeaderEvent } from "../src/core/orchestrator/prompt-blocks.ts";
+import { createCompaction } from "../src/core/orchestrator/compaction.ts";
+import { forModelContext } from "../src/agent/context-compaction.ts";
+import type { OrchestratorDeps } from "../src/core/orchestrator/types.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
@@ -657,9 +664,11 @@ test("other people's names are screened when the turn shows them, a flagged one 
   assert.equal(rescreened.status, "pending_approval");
   assert.deepEqual(rescreened.names, ["Person 35"]);
   assert.ok((await approve(rescreened, 26)).reply?.includes(`Joined: ${flagged} (UB34)`));
-  assert.notEqual((await turn(26)).status, "pending_approval");
-  const left = await turn(26, undefined, "UB31");
-  assert.deepEqual(left.names, ["Person 31"]);
+  assert.equal((await turn(26)).status, "pending_approval");
+  const leftHeld = await turn(26, undefined, "UB31");
+  assert.equal(leftHeld.status, "pending_approval");
+  assert.deepEqual(leftHeld.names, ["Person 31", "Person 35"]);
+  const left = await turn(26, { requestId: leftHeld.pendingApprovals![0]!.requestId, approved: true }, "UB31");
   assert.match(left.reply ?? "", /Left: Person 31\./);
 });
 
@@ -747,6 +756,602 @@ test("approving a held turn replays it after another person's turn screens the n
   assert.notEqual((await turn("UC0", overheard, approval)).status, "pending_approval");
 });
 
+test("a renamed opener's old unscreened name and shared credential account labels are screened on another person's turn", async () => {
+  const screened: string[] = [];
+  const { app, keychain } = freshApp(
+    { securityPosture: "auto" },
+    {
+      provider: "spy",
+      async classify({ payload }) {
+        screened.push(payload);
+        return { verdict: { decision: payload.includes("FLAGGED") ? "strict" : "auto" }, score: 0, threshold: 1 };
+      },
+    },
+  );
+  const audience = [
+    { externalId: "UR0", displayName: "FLAGGED" },
+    { externalId: "UR1", displayName: "Bob" },
+  ];
+  const turn = (threadRef: string, who: number, approval?: TurnRequest["approval"]) =>
+    app.turn({
+      surface: "slack",
+      actor: audience[who]!,
+      conversation: { kind: "channel", threadRef, channelRef: "C-rename", audience },
+      text: "!sysprompt",
+      approval,
+    });
+  assert.equal((await turn("ch:rename:t1", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  assert.equal((await turn("ch:rename:t1", 0)).status, "ok");
+  const held = await turn("ch:rename:t1", 1);
+  assert.equal(held.status, "pending_approval");
+  await turn("ch:rename:t1", 1, { requestId: held.pendingApprovals![0]!.requestId, approved: false });
+  const again = await turn("ch:rename:t1", 1);
+  assert.equal(again.status, "pending_approval");
+  const approved = await turn("ch:rename:t1", 1, { requestId: again.pendingApprovals![0]!.requestId, approved: true });
+  assert.equal(approved.status, "ok");
+  assert.ok(approved.reply?.includes("- Alice (UR0)") && !approved.reply?.includes("Removed"));
+  assert.equal((await turn("ch:rename:t1", 1)).status, "pending_approval");
+  audience[0]!.displayName = "Old Ben";
+  assert.equal((await turn("ch:rename:t2", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  screened.length = 0;
+  assert.equal((await turn("ch:rename:t2", 1)).status, "ok");
+  assert.ok(screened.join().includes("Old Ben"));
+  screened.length = 0;
+  assert.equal((await turn("ch:rename:t2", 1)).status, "ok");
+  assert.ok(!screened.join().includes("Old Ben") && !screened.join().includes("Alice"));
+  const save = (accountLabel: string) =>
+    keychain!.save({ ownerId: "UR0", service: "github", secret: "s", accountLabel });
+  const cred = await save("FLAGGED_ONE");
+  await keychain!.createGrant({
+    credentialId: cred.id,
+    ownerId: "UR0",
+    audienceScopeId: scopeId("channel", "C-rename"),
+    mode: "standing",
+    purpose: "test",
+  });
+  const own = await turn("ch:rename:t3", 0);
+  assert.equal(own.status, "ok");
+  assert.ok(own.reply?.includes("github (FLAGGED_ONE)"));
+  const heldLabel = await turn("ch:rename:t3", 1);
+  assert.equal(heldLabel.status, "pending_approval");
+  await turn("ch:rename:t3", 1, { requestId: heldLabel.pendingApprovals![0]!.requestId, approved: false });
+  const againLabel = await turn("ch:rename:t3", 1);
+  assert.equal(againLabel.status, "pending_approval");
+  await save("FLAGGED_TWO");
+  const changed = await turn("ch:rename:t3", 1, {
+    requestId: againLabel.pendingApprovals![0]!.requestId,
+    approved: true,
+  });
+  assert.equal(changed.status, "pending_approval");
+  const released = await turn("ch:rename:t3", 1, {
+    requestId: changed.pendingApprovals![0]!.requestId,
+    approved: true,
+  });
+  assert.equal(released.status, "ok");
+  assert.ok(released.reply?.includes("github (FLAGGED_TWO)"));
+  await save("prod-ops");
+  screened.length = 0;
+  const clean = await turn("ch:rename:t3", 1);
+  assert.equal(clean.status, "ok");
+  assert.ok(clean.reply?.includes("github (prod-ops)") && screened.join().includes("prod-ops"));
+  assert.equal((await turn("ch:rename:t3", 0)).status, "ok");
+  screened.length = 0;
+  const cached = await turn("ch:rename:t3", 1);
+  assert.equal(cached.status, "ok");
+  assert.ok(cached.reply?.includes("github (prod-ops)") && !screened.join().includes("prod-ops"));
+});
+
+test("credential services, historical promptDelta labels, and pre-compaction speakers are screened on another person's turn", async () => {
+  const screened: string[] = [];
+  const { app, keychain, sessions } = freshApp(
+    { securityPosture: "auto" },
+    {
+      provider: "spy",
+      async classify({ payload }) {
+        screened.push(payload);
+        return { verdict: { decision: /flagged/i.test(payload) ? "strict" : "auto" }, score: 0, threshold: 1 };
+      },
+    },
+  );
+  const audience = [
+    { externalId: "UR0", displayName: "Alice" },
+    { externalId: "UR1", displayName: "Bob" },
+  ];
+  const scope = scopeId("channel", "C-hard");
+  const turn = (threadRef: string, who: number, members = audience, approval?: TurnRequest["approval"]) =>
+    app.turn({
+      surface: "slack",
+      actor: members[who]!,
+      conversation: { kind: "channel", threadRef, channelRef: "C-hard", audience: members },
+      text: "!sysprompt",
+      approval,
+    });
+  const grantCred = async (service: string, accountLabel?: string) => {
+    const cred = await keychain!.save({
+      ownerId: "UR0",
+      service,
+      secret: "s",
+      envKey: "SVC_TOKEN",
+      ...(accountLabel ? { accountLabel } : {}),
+    });
+    const grant = await keychain!.createGrant({
+      credentialId: cred.id,
+      ownerId: "UR0",
+      audienceScopeId: scope,
+      mode: "standing",
+      purpose: "test",
+    });
+    return { cred, grant };
+  };
+
+  const flaggedSvc = await grantCred("flagged_svc");
+  assert.equal((await turn("ch:hard:svc", 0)).status, "ok");
+  assert.equal((await turn("ch:hard:svc", 1)).status, "pending_approval");
+  assert.equal(await keychain!.revokeGrant("UR0", flaggedSvc.grant.id), true);
+  await grantCred("clean_svc");
+  screened.length = 0;
+  const cleanSvc = await turn("ch:hard:svc", 1);
+  assert.equal(cleanSvc.status, "ok");
+  assert.ok(cleanSvc.reply?.includes("clean_svc") && screened.join().includes("clean_svc"));
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:svc", 1)).status, "ok");
+  assert.ok(!screened.join().includes("clean_svc"));
+
+  assert.equal((await turn("ch:hard:delta", 0)).status, "ok");
+  const deltaCred = await grantCred("github", "FLAGGED_DELTA");
+  const deltaOwn = await turn("ch:hard:delta", 0);
+  assert.equal(deltaOwn.status, "ok");
+  assert.ok(deltaOwn.reply?.includes("FLAGGED_DELTA"));
+  assert.equal(await keychain!.revokeGrant("UR0", deltaCred.grant.id), true);
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:delta", 1)).status, "pending_approval");
+  assert.ok(screened.join().includes("FLAGGED_DELTA"));
+
+  assert.equal((await turn("ch:hard:roster", 0)).status, "ok");
+  const withJoiner = [...audience, { externalId: "UR2", displayName: "FLAGGED_JOINER" }];
+  const joinHeld = await turn("ch:hard:roster", 0, withJoiner);
+  assert.equal(joinHeld.status, "pending_approval");
+  assert.equal(
+    (
+      await turn("ch:hard:roster", 0, withJoiner, {
+        requestId: joinHeld.pendingApprovals![0]!.requestId,
+        approved: true,
+      })
+    ).status,
+    "ok",
+  );
+  const leaveHeld = await turn("ch:hard:roster", 0, audience);
+  assert.equal(leaveHeld.status, "pending_approval");
+  assert.equal(
+    (
+      await turn("ch:hard:roster", 0, audience, {
+        requestId: leaveHeld.pendingApprovals![0]!.requestId,
+        approved: true,
+      })
+    ).status,
+    "ok",
+  );
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:roster", 1, audience)).status, "pending_approval");
+  assert.ok(screened.join().includes("FLAGGED_JOINER"));
+
+  const runCompaction = async (threadRef: string, summary: string) => {
+    const session = (await sessions.getByThread(threadRef))!;
+    const compaction = createCompaction({
+      sessions,
+      config: { getCompactionSettingsDurable: async () => ({ keepPercent: 1, historyBudgetTokens: 20 }) },
+      agent: { contextTokenBudget: () => 20, compactHistory: async () => summary },
+    } as unknown as OrchestratorDeps);
+    const rebuilt = await compaction.compactContextIfNeeded({
+      tenant,
+      session,
+      writer: { sessionId: session.id },
+      visibleHistory: forModelContext((await sessions.getContextWindow(session.id)).items),
+      scopeId: scope,
+      actorId: "UR0",
+    });
+    assert.ok(rebuilt.some((item) => item.kind === "ContextCompaction"));
+  };
+
+  audience[0]!.displayName = "FLAGGED_COMPACT";
+  assert.equal((await turn("ch:hard:compact", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  await runCompaction("ch:hard:compact", "Summary mentioning FLAGGED_COMPACT.");
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:compact", 1)).status, "pending_approval");
+  assert.ok(screened.join().includes("FLAGGED_COMPACT"));
+
+  audience[0]!.displayName = "Old Ben";
+  assert.equal((await turn("ch:hard:clean-compact", 0)).status, "ok");
+  audience[0]!.displayName = "Alice";
+  assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
+  await runCompaction("ch:hard:clean-compact", "Summary mentioning Old Ben.");
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:clean-compact", 1)).status, "ok");
+  assert.ok(!screened.join().includes("Old Ben"));
+
+  const privateCred = await keychain!.save({ ownerId: "UR0", service: "private_svc", secret: "s", envKey: "P_TOK" });
+  const { ask: oldAsk } = await keychain!.createAsk({
+    credentialId: privateCred.id,
+    requesterId: "UR1",
+    requesterScopeId: scope,
+    purpose: "old ask",
+  });
+  await keychain!.declineAsk({ askId: oldAsk.id, ownerId: "UR0" });
+  assert.equal((await turn("ch:hard:old-ask", 1)).status, "ok");
+  await keychain!.save({
+    ownerId: "UR0",
+    service: "private_svc",
+    secret: "s",
+    envKey: "P_TOK",
+    accountLabel: "FLAGGED_PRIVATE_ACCT",
+  });
+  screened.length = 0;
+  assert.equal((await turn("ch:hard:old-ask", 1)).status, "ok");
+  assert.ok(!screened.join().includes("FLAGGED_PRIVATE_ACCT"));
+
+  const offApp = freshApp();
+  const offCred = await offApp.keychain!.save({ ownerId: "UR0", service: "off_svc", secret: "s", envKey: "O_TOK" });
+  const offScope = scopeId("channel", "C-off");
+  const offTurn = () =>
+    offApp.app.turn({
+      surface: "slack",
+      actor: audience[1]!,
+      conversation: { kind: "channel", threadRef: "ch:hard:off-compact", channelRef: "C-off", audience },
+      text: "!sysprompt",
+    });
+  assert.equal((await offTurn()).status, "ok");
+  const { ask: offAsk } = await offApp.keychain!.createAsk({
+    credentialId: offCred.id,
+    requesterId: "UR1",
+    requesterScopeId: offScope,
+    purpose: "off test",
+  });
+  await offApp.keychain!.declineAsk({ askId: offAsk.id, ownerId: "UR0" });
+  const sawAsk = await offTurn();
+  assert.ok(sawAsk.reply?.includes("Access request to Alice for `off_svc` was declined."));
+  const offSession = (await offApp.sessions.getByThread("ch:hard:off-compact"))!;
+  const offCompaction = createCompaction({
+    sessions: offApp.sessions,
+    config: { getCompactionSettingsDurable: async () => ({ keepPercent: 1, historyBudgetTokens: 20 }) },
+    agent: { contextTokenBudget: () => 20, compactHistory: async () => "Off summary." },
+  } as unknown as OrchestratorDeps);
+  await offCompaction.compactContextIfNeeded({
+    tenant,
+    session: offSession,
+    writer: { sessionId: offSession.id },
+    visibleHistory: forModelContext((await offApp.sessions.getContextWindow(offSession.id)).items),
+    scopeId: offScope,
+    actorId: "UR1",
+  });
+  const afterCompact = await offTurn();
+  assert.ok(!afterCompact.reply?.includes("Access request to Alice for `off_svc` was declined."));
+
+  const mlAudience = [
+    { externalId: "UR0", displayName: "Alice #" },
+    { externalId: "UR1", displayName: "Bob" },
+  ];
+  assert.equal((await turn("ch:hard:ml", 0, mlAudience)).status, "ok");
+  const mlCred = await grantCred("github", "prod\n## Other\nFLAGGED_ML");
+  assert.equal((await turn("ch:hard:ml", 0, mlAudience)).status, "ok");
+  assert.equal(await keychain!.revokeGrant("UR0", mlCred.grant.id), true);
+  assert.equal((await turn("ch:hard:ml", 1, mlAudience)).status, "pending_approval");
+
+  const leaveAudience = [...audience, { externalId: "UR3", displayName: "FLAGGED_LEAVER" }];
+  const l1 = await turn("ch:hard:leave", 0, leaveAudience);
+  assert.equal(l1.status, "pending_approval");
+  assert.equal(
+    (await turn("ch:hard:leave", 0, leaveAudience, { requestId: l1.pendingApprovals![0]!.requestId, approved: true }))
+      .status,
+    "ok",
+  );
+  const l2 = await turn("ch:hard:leave", 0, audience);
+  assert.equal(l2.status, "pending_approval");
+  assert.equal(
+    (await turn("ch:hard:leave", 0, audience, { requestId: l2.pendingApprovals![0]!.requestId, approved: true }))
+      .status,
+    "ok",
+  );
+  assert.equal((await turn("ch:hard:leave", 1, audience)).status, "pending_approval");
+
+  assert.equal((await turn("ch:hard:ask-flag", 0)).status, "ok");
+  const flagAskCred = await keychain!.save({ ownerId: "UR0", service: "FLAGGED_ASK", secret: "s", envKey: "FA_TOK" });
+  const { ask: flagAsk } = await keychain!.createAsk({
+    credentialId: flagAskCred.id,
+    requesterId: "UR1",
+    requesterScopeId: scope,
+    purpose: "ask flag",
+  });
+  await keychain!.declineAsk({ askId: flagAsk.id, ownerId: "UR0" });
+  assert.equal((await turn("ch:hard:ask-flag", 0)).status, "ok");
+  assert.equal((await turn("ch:hard:ask-flag", 1)).status, "pending_approval");
+
+  const u2028Members = [
+    { externalId: "UR1", displayName: "Bob" },
+    { externalId: "UR0", displayName: "Alice\u2028x" },
+  ];
+  assert.equal((await turn("ch:hard:u2028", 1, u2028Members)).status, "ok");
+  const u2028Cred = await grantCred("FLAGGED_U2028");
+  assert.equal((await turn("ch:hard:u2028", 1, u2028Members)).status, "ok");
+  assert.equal(await keychain!.revokeGrant("UR0", u2028Cred.grant.id), true);
+  assert.equal((await turn("ch:hard:u2028", 0, u2028Members)).status, "pending_approval");
+
+  const compRecentSess = (await sessions.getByThread("ch:hard:u2028"))!;
+  const staleWindow = forModelContext((await sessions.getContextWindow(compRecentSess.id)).items);
+  await sessions.append(
+    { sessionId: compRecentSess.id },
+    {
+      kind: "ContextCompaction",
+      throughSeq: staleWindow.at(-1)!.seq,
+      text: "prior concurrent summary",
+      body: {
+        environmentLabels: { speakers: [{ id: "U_CONC", name: "Concurrent Speaker" }] },
+        lastUserAt: 1_900_000_000_000,
+      },
+    },
+  );
+  const failingCompaction = createCompaction({
+    sessions,
+    errors: { record() {} },
+    config: { getCompactionSettingsDurable: async () => ({ keepPercent: 1, historyBudgetTokens: 1 }) },
+    agent: {
+      compactHistory: async () => {
+        throw new Error("summary unavailable");
+      },
+    },
+  } as never);
+  const recentCompacted = await failingCompaction.compactContextIfNeeded({
+    tenant,
+    session: compRecentSess,
+    writer: { sessionId: compRecentSess.id },
+    visibleHistory: staleWindow,
+    scopeId: scope,
+    actorId: "UR0",
+  });
+  const recentCompRow = recentCompacted.find((i) => i.kind === "ContextCompaction");
+  assert.equal(recentCompRow?.body.lastUserAt, 1_900_000_000_000);
+  assert.ok(
+    (recentCompRow?.body.environmentLabels as { speakers?: Array<{ name: string }> } | undefined)?.speakers?.some(
+      (s) => s.name === "Concurrent Speaker",
+    ),
+  );
+
+  const obsScreened: string[] = [];
+  const obsApp = freshApp(
+    { securityScreen: "observe", securityPosture: "auto" },
+    {
+      provider: "spy",
+      async classify({ payload }) {
+        obsScreened.push(payload);
+        return { verdict: { decision: "auto" }, score: 0, threshold: 1 };
+      },
+    },
+  );
+  const obsCred = await obsApp.keychain!.save({ ownerId: "UR0", service: "obs_svc", secret: "s", envKey: "OBS_TOK" });
+  await obsApp.keychain!.createGrant({
+    credentialId: obsCred.id,
+    ownerId: "UR0",
+    audienceScopeId: scopeId("channel", "C-obs"),
+    mode: "standing",
+    purpose: "obs",
+  });
+  const obsTurn = (threadRef: string, attachments?: TurnRequest["attachments"]) =>
+    obsApp.app.turn({
+      surface: "slack",
+      actor: audience[1]!,
+      conversation: { kind: "channel", threadRef, channelRef: "C-obs", audience },
+      text: "!sysprompt",
+      ...(attachments ? { attachments } : {}),
+    });
+  const obsFirst = await obsTurn("ch:hard:obs");
+  assert.equal(obsFirst.status, "ok");
+  assert.ok(obsScreened.join().includes("obs_svc"));
+  assert.ok(
+    (await obsApp.sessions.screeningState(tenant, obsFirst.sessionId!, true)).screened?.credentials?.some(
+      (c) => c.label === "obs_svc",
+    ),
+  );
+  obsScreened.length = 0;
+  assert.equal((await obsTurn("ch:hard:obs")).status, "ok");
+  assert.ok(!obsScreened.join().includes("obs_svc"));
+
+  obsScreened.length = 0;
+  const obsAtt = await obsTurn("ch:hard:obs-att", [
+    { name: "photo.png", mimetype: "image/png", sizeBytes: 4, blobId: "missing" },
+  ]);
+  assert.equal(obsAtt.status, "ok");
+  assert.ok(obsScreened.join().includes("obs_svc"));
+  assert.equal((await obsApp.sessions.screeningState(tenant, obsAtt.sessionId!, true)).screened, undefined);
+  const obsOversize = await obsApp.app.turn({
+    surface: "slack",
+    actor: audience[1]!,
+    conversation: { kind: "channel", threadRef: "ch:hard:obs-big", channelRef: "C-obs", audience },
+    conversationHeader: "h".repeat(200_005),
+    text: "!sysprompt",
+  });
+  assert.equal(obsOversize.status, "ok");
+  assert.equal((await obsApp.sessions.screeningState(tenant, obsOversize.sessionId!, true)).screened, undefined);
+
+  const noScreenerObs = freshApp({
+    securityScreen: "observe",
+    securityPosture: "auto",
+    securityScreenClassifier: "proxy",
+  });
+  const noScreenerRes = await noScreenerObs.app.turn({
+    surface: "slack",
+    actor: audience[1]!,
+    conversation: { kind: "channel", threadRef: "ch:hard:obs-none", channelRef: "C-obs-none", audience },
+    text: "!sysprompt",
+  });
+  assert.equal(noScreenerRes.status, "ok");
+  assert.equal(
+    (await noScreenerObs.sessions.screeningState(tenant, noScreenerRes.sessionId!, true)).screened,
+    undefined,
+  );
+
+  for (const mode of ["enforce", "observe"] as const) {
+    const routedPayloads: string[] = [];
+    const routedApp = buildApp(
+      testConfig({
+        dataDir: mkdtempSync(join(tmpdir(), `routed-${mode}-`)),
+        securityScreen: mode,
+        securityPosture: "auto",
+      }),
+      {
+        decisionBackend: {
+          async choose() {
+            return { "route-ada": { ada: 0.95, keep: 0.05 } };
+          },
+        },
+        securityScreener: {
+          provider: "spy",
+          async classify({ payload }) {
+            routedPayloads.push(payload);
+            const strict = payload.includes("bad_routed");
+            return {
+              verdict: strict ? { decision: "strict", reason: "routed injection" } : { decision: "auto" },
+              score: strict ? 0.99 : 0,
+              threshold: 0.5,
+            };
+          },
+        },
+      },
+    );
+    const created = await routedApp.app.personas!.create("UR0", { name: "Ada" });
+    assert.equal(created.status, "ok");
+    const ada = created.value;
+    await routedApp.app.personas!.setAccess("UR0", ada.id, [
+      { scopeId: scopeId("personal", "UR0"), role: "owner" },
+      { scopeId: scopeId("personal", "UR1"), role: "write" },
+      { scopeId: scopeId("personal", "UR2"), role: "write" },
+    ]);
+    await routedApp.decisions!.saveProvider(tenant, { id: "gw", protocol: "chat-completions" }, { actorId: "UR0" });
+    await routedApp.decisions!.saveRule(
+      tenant,
+      {
+        id: "route-ada",
+        hook: "turn_start",
+        question: "route-ada",
+        options: {
+          keep: { description: "No", action: "keep" },
+          ada: { description: "Yes", action: "use_persona", persona: ada.id },
+        },
+        model: { provider: "gw", model: "example/decision-model" },
+        mode: "enforce",
+        onError: "keep",
+      },
+      { actorId: "UR0" },
+    );
+    const rCred = await routedApp.keychain!.save({
+      ownerId: "UR0",
+      service: `routed_${mode}`,
+      secret: "s",
+      envKey: "ROUTED_TOK",
+    });
+    await routedApp.keychain!.createGrant({
+      credentialId: rCred.id,
+      ownerId: "UR0",
+      audienceScopeId: scopeId("persona", ada.id),
+      mode: "standing",
+      purpose: "routed",
+    });
+    const runRouted = (threadRef: string) =>
+      routedApp.app.turn({
+        surface: "slack",
+        actor: audience[1]!,
+        conversation: { kind: "dm", threadRef, audience: [audience[1]!] },
+        text: "!sysprompt",
+      });
+    const r1 = await runRouted(`dm:routed:${mode}`);
+    assert.equal(r1.status, "ok");
+    assert.ok(routedPayloads.join().includes(`routed_${mode}`), `${mode} must screen routed persona credential`);
+    assert.match(
+      r1.reply ?? "",
+      new RegExp(`routed_${mode}`),
+      `${mode} must keep screened routed credential in manifest`,
+    );
+    assert.ok(
+      (await routedApp.sessions.screeningState(tenant, r1.sessionId!, false)).screened?.credentials?.some(
+        (c) => c.label === `routed_${mode}`,
+      ),
+    );
+    routedPayloads.length = 0;
+    const r2 = await runRouted(`dm:routed:${mode}`);
+    assert.equal(r2.status, "ok");
+    assert.ok(!routedPayloads.join().includes(`routed_${mode}`));
+    assert.match(r2.reply ?? "", new RegExp(`routed_${mode}`));
+
+    if (mode === "enforce") {
+      const badCred = await routedApp.keychain!.save({
+        ownerId: "UR0",
+        service: "bad_routed",
+        secret: "s",
+        envKey: "BAD_ROUTED_TOK",
+      });
+      await routedApp.keychain!.createGrant({
+        credentialId: badCred.id,
+        ownerId: "UR0",
+        audienceScopeId: scopeId("persona", ada.id),
+        mode: "standing",
+        purpose: "bad",
+      });
+      const held = await runRouted("dm:routed:enforce:bad");
+      assert.equal(held.status, "pending_approval");
+      const dualTurn = (approval?: TurnRequest["approval"]) =>
+        routedApp.app.turn({
+          surface: "slack",
+          actor: audience[1]!,
+          conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual", audience: [audience[1]!] },
+          conversationHeader: "bad_routed header",
+          text: "!sysprompt",
+          approval,
+        });
+      const hold1 = await dualTurn();
+      assert.equal(hold1.status, "pending_approval");
+      const foreignReplay = await routedApp.app.turn({
+        surface: "slack",
+        actor: audience[0]!,
+        conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual", audience: [audience[1]!] },
+        conversationHeader: "bad_routed header",
+        text: "!sysprompt",
+        approval: { requestId: hold1.pendingApprovals![0]!.requestId, approved: true },
+      });
+      assert.notEqual(foreignReplay.status, "ok");
+      const hold2 = await dualTurn({ requestId: hold1.pendingApprovals![0]!.requestId, approved: true });
+      assert.equal(hold2.status, "pending_approval");
+      assert.notEqual(hold2.pendingApprovals![0]!.requestId, hold1.pendingApprovals![0]!.requestId);
+      const u2 = { externalId: "UR2", displayName: "Bob2" };
+      const foreignHold = await routedApp.app.turn({
+        surface: "slack",
+        actor: u2,
+        conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual:u2", audience: [u2] },
+        conversationHeader: "bad_routed header",
+        text: "!sysprompt",
+        approval: { requestId: hold2.pendingApprovals![0]!.requestId, approved: true },
+      });
+      assert.equal(foreignHold.status, "pending_approval");
+      const foreignHold2 = await routedApp.app.turn({
+        surface: "slack",
+        actor: u2,
+        conversation: { kind: "dm", threadRef: "dm:routed:enforce:dual:u2", audience: [u2] },
+        conversationHeader: "bad_routed header",
+        text: "!sysprompt",
+        approval: { requestId: foreignHold.pendingApprovals![0]!.requestId, approved: true },
+      });
+      assert.equal(foreignHold2.status, "pending_approval");
+      const denied = await dualTurn({ requestId: hold2.pendingApprovals![0]!.requestId, approved: false });
+      assert.equal(denied.status, "refused");
+      assert.equal(denied.refusalKind, "approval_denied");
+      const hold1b = await dualTurn();
+      const hold2b = await dualTurn({ requestId: hold1b.pendingApprovals![0]!.requestId, approved: true });
+      const released = await dualTurn({ requestId: hold2b.pendingApprovals![0]!.requestId, approved: true });
+      assert.equal(released.status, "ok");
+    }
+  }
+});
+
 test("a reply in a thread the agent STARTED chimes in, even as a bare statement (deploy-notification-reply bug)", async () => {
   const { app } = freshApp();
   const bare = await app.turn(channel("looks good to me", { origin: { kind: "ambient" } }));
@@ -794,17 +1399,14 @@ test("only a conversation where several people can speak names the sender of eac
   assert.match(environmentOf(room.reply), /This message is from @Ada\./);
 });
 
-test("inventories ride a byte-stable system prompt; a warm turn's environment carries only the message id and the clock", async () => {
+test("inventories ride a byte-stable system prompt; a warm turn's environment carries only the clock", async () => {
   const { app } = freshApp();
   const first = await app.turn(dm("!sysprompt", { timezone: "America/Los_Angeles" }));
   const second = await app.turn(dm("!sysprompt", { timezone: "America/Los_Angeles" }));
   const [system1, environment1] = (first.reply ?? "").split("<environment>");
   const [system2, environment2] = (second.reply ?? "").split("<environment>");
   assert.equal(system2, system1);
-  assert.match(
-    environment2!,
-    /^\nQM message id: [0-9a-f]{16}\.\n\nLocal time: \S+ \d\d:\d\d P[SD]T \(America\/Los_Angeles\)\n<\/environment>$/,
-  );
+  assert.match(environment2!, /^\nLocal time: \S+ \d\d:\d\d P[SD]T \(America\/Los_Angeles\)\n<\/environment>$/);
   assert.doesNotMatch(environment1!, /## /);
 });
 

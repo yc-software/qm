@@ -1,3 +1,4 @@
+import { getAdminCron, listAdminCrons } from "./admin/cron-reads.ts";
 import { modelRegistry, lookupRegistryModel, enableBuiltinModel } from "./admin/model-registry.ts";
 import { withAdmin, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -12,6 +13,7 @@ import {
 import { egress, listAdminAudit, listAdminErrors } from "./admin/observability.ts";
 import {
   getAdminSession,
+  getAdminSessionItem,
   getAdminSessionLlm,
   listAdminSessions,
   listAdminShadowDeliveries,
@@ -130,14 +132,12 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/slack-installation/start",
       auth: "either",
-      admin: { owner: true },
       handle: startSlackInstallation,
     },
     {
       method: "POST",
       path: "/v1/admin/slack-installation/create",
       auth: "either",
-      admin: { owner: true },
       handle: createSlackInstallation,
     },
     {
@@ -152,7 +152,6 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/slack-installation",
       auth: "either",
-      admin: { owner: true },
       handle: putSlackInstallation,
     },
     {
@@ -334,6 +333,13 @@ const routes: Route<ApiCtx>[] = [
     },
     {
       method: "GET",
+      path: "/v1/admin/sessions/:id/items/:seq",
+      auth: "either",
+      admin: { privateRead: "always", unlock: true },
+      handle: getAdminSessionItem,
+    },
+    {
+      method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
       admin: { privateRead: "always", unlock: true },
@@ -423,7 +429,7 @@ const routes: Route<ApiCtx>[] = [
       path: "/v1/admin/crons",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminCrons,
     },
     {
       method: "GET",
@@ -438,6 +444,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { privateRead: "always" },
       handle: listAdminArtifacts,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/crons/:id",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: getAdminCron,
     },
     { method: "PUT", path: "/v1/admin/crons/:id/runtime", auth: "either", handle: putAdminCronRuntime },
     { method: "PUT", path: "/v1/admin/crons/:id/destination", auth: "either", handle: putAdminCronDestination },
