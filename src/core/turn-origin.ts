@@ -42,13 +42,14 @@ export function personSpokeTurn(
 }
 
 export function answersPersonInChat(
-  input: { origin: TurnOrigin } & Pick<
+  input: { origin: TurnOrigin; surface?: string } & Pick<
     TurnRequest,
     "sessionSenderId" | "delegatingRunId" | "botActor" | "approval" | "proactiveOpener" | "envelopeWrapped"
   >,
   conversationKind: Conversation["kind"],
 ): boolean {
   return (
+    (input.surface === "web" || input.surface === "slack") &&
     personSpokeTurn(input, conversationKind) &&
     !input.botActor &&
     !input.approval &&
