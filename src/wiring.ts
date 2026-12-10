@@ -147,6 +147,7 @@ import { createPostgresLedgerEventBus, type LedgerEventBus } from "./loops/ledge
 import { createInboxPass } from "./loops/verdict/pass.ts";
 import { createConversationFetcher, createSourceClients } from "./loops/verdict/fetch.ts";
 import { createDiscoverer } from "./loops/verdict/discover.ts";
+import { mirrorActivity } from "./loops/verdict/mirror-activity.ts";
 import { createInboxRealtime } from "./loops/inbox-realtime.ts";
 import { createLoopOutputStore } from "./loops/output-store.ts";
 import { createShipGrantStore } from "./loops/ship-grant-store.ts";
@@ -2886,6 +2887,7 @@ export function buildApp(
             errors,
             fetch: createConversationFetcher(inboxClients),
             discover: createDiscoverer(inboxClients),
+            activity: mirrorActivity(surfaceCache),
             model: {
               verdict: (system, prompt) => agent.oneShot?.(system, prompt, "decision") ?? Promise.resolve(undefined),
               draft: async (system, prompt) => {

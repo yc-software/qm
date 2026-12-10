@@ -28,6 +28,13 @@ function threadTsOf(match: Record<string, unknown>): string | undefined {
 }
 
 export function createDiscoverer(clients: SourceClients): Discoverer {
+  async function channelOf(owner: string, token: string, channel: Record<string, unknown>) {
+    if (typeof channel.is_im !== "boolean" || typeof channel.is_mpim !== "boolean")
+      return clients.slackChannel(owner, token, String(channel.id));
+    const direct = channel.is_im || channel.is_mpim;
+    return { direct, ...(!direct && typeof channel.name === "string" && channel.name ? { name: channel.name } : {}) };
+  }
+
   async function slack(loop: Loop, since: number): Promise<IngestEntryInput[]> {
     const token = await clients.slackToken(loop.owner);
     if (!token) return [];
@@ -35,46 +42,36 @@ export function createDiscoverer(clients: SourceClients): Discoverer {
     const after = new Date(since - SEARCH_DATE_SLACK_MS).toISOString().slice(0, 10);
     const found = new Map<string, IngestEntryInput>();
     for (const query of [`with:me -from:me after:${after}`, `<@${identity.userId}> after:${after}`]) {
-      for (let page = 1; ; page++) {
-        const body = await clients.slackCall(loop.owner, token, "search.messages", {
-          query,
-          sort: "timestamp",
-          sort_dir: "desc",
-          count: String(SLACK_SEARCH_COUNT),
-          page: String(page),
-        });
-        const matches = isObj(body.messages) && Array.isArray(body.messages.matches) ? body.messages.matches : [];
-        let olderThanWindow = false;
-        for (const match of matches.filter(isObj)) {
-          if (typeof match.ts !== "string" || match.user === identity.userId) continue;
-          const at = Math.round(Number(match.ts) * 1000);
-          if (at <= since) {
-            olderThanWindow = true;
-            continue;
-          }
-          const channel = isObj(match.channel) ? match.channel : {};
-          if (typeof channel.id !== "string") continue;
-          const info = await clients.slackChannel(loop.owner, token, channel.id);
-          const threadTs = threadTsOf(match);
-          const key = slackConversationRef(channel.id, match.ts, threadTs, info.direct);
-          if (found.has(key)) continue;
-          const anchor = threadTs ?? (info.direct ? undefined : match.ts);
-          const payload: LoopSourcePayload = {
-            title: info.name ? `#${info.name}` : "Slack conversation",
-            slack: {
-              channelId: channel.id,
-              ts: match.ts,
-              ...(anchor ? { threadTs: anchor } : {}),
-              isDirectMessage: info.direct,
-              ...(typeof match.user === "string" ? { userId: match.user } : {}),
-              ...(info.name ? { channelLabel: `#${info.name}` } : {}),
-            },
-          };
-          found.set(key, { loopId: loop.id, dedupeKey: key, source: "slack", sourcePayload: payload, sourceAt: at });
-        }
-        const paging = isObj(body.messages) && isObj(body.messages.paging) ? body.messages.paging : {};
-        const pages = typeof paging.pages === "number" ? paging.pages : 1;
-        if (olderThanWindow || page >= pages) break;
+      const body = await clients.slackCall(loop.owner, token, "search.messages", {
+        query,
+        sort: "timestamp",
+        sort_dir: "desc",
+        count: String(SLACK_SEARCH_COUNT),
+      });
+      const matches = isObj(body.messages) && Array.isArray(body.messages.matches) ? body.messages.matches : [];
+      for (const match of matches.filter(isObj)) {
+        if (typeof match.ts !== "string" || match.user === identity.userId) continue;
+        const at = Math.round(Number(match.ts) * 1000);
+        if (at <= since) continue;
+        const channel = isObj(match.channel) ? match.channel : {};
+        if (typeof channel.id !== "string") continue;
+        const info = await channelOf(loop.owner, token, channel);
+        const threadTs = threadTsOf(match);
+        const key = slackConversationRef(channel.id, match.ts, threadTs, info.direct);
+        if (found.has(key)) continue;
+        const anchor = threadTs ?? (info.direct ? undefined : match.ts);
+        const payload: LoopSourcePayload = {
+          title: info.name ? `#${info.name}` : "Slack conversation",
+          slack: {
+            channelId: channel.id,
+            ts: match.ts,
+            ...(anchor ? { threadTs: anchor } : {}),
+            isDirectMessage: info.direct,
+            ...(typeof match.user === "string" ? { userId: match.user } : {}),
+            ...(info.name ? { channelLabel: `#${info.name}` } : {}),
+          },
+        };
+        found.set(key, { loopId: loop.id, dedupeKey: key, source: "slack", sourcePayload: payload, sourceAt: at });
       }
     }
     return [...found.values()];

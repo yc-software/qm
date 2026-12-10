@@ -15,6 +15,7 @@ import {
 import { createDiscoverer, scanSince } from "../src/loops/verdict/discover.ts";
 import { conversationPayload } from "../src/loops/verdict/payload.ts";
 import { createInboxPass } from "../src/loops/verdict/pass.ts";
+import { mirrorActivity } from "../src/loops/verdict/mirror-activity.ts";
 import { testMap } from "./support/test-database.ts";
 
 const OWNER = "regan@example.com";
@@ -560,11 +561,12 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
   const items = createLoopItemLedger(testMap());
   const world: SlackWorld = {
     history: [],
+    calls: [],
     search: [
       {
         ts: "1762275400.000001",
         user: "U_JOSH",
-        channel: { id: "D1" },
+        channel: { id: "D1", is_im: true, is_mpim: false },
         permalink: "https://acme.slack.com/archives/D1/p1762275400000001",
       },
       { ts: "1762275400.000002", user: "U_REGAN", channel: { id: "D1" } },
@@ -594,6 +596,10 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
   );
   assert.equal(found.find((entry) => entry.dedupeKey === "D1")?.sourcePayload.title, "Slack conversation");
   assert.equal(found.find((entry) => entry.dedupeKey === "C1:1762275400.000004")?.sourcePayload.title, "#eng");
+  assert.deepEqual(
+    world.calls!.filter((method) => method !== "auth.test"),
+    ["search.messages", "conversations.info", "conversations.info", "search.messages"],
+  );
   const mail = await discover(mailLoop, since);
   assert.deepEqual(
     mail.map((entry) => entry.dedupeKey),
@@ -888,9 +894,64 @@ test("quiet channel threads are re-read once per sweep window, and a rate limit 
   assert.deepEqual([reads.size, ...new Set(reads.values())], [40, 1]);
   budget = 3;
   const limited = await pass(loop, { discover: true });
-  assert.deepEqual([limited.checked, limited.scanned], [3, false]);
+  assert.deepEqual([limited.checked, limited.scanned, limited.retryAfterMs], [3, false, 60_000]);
   assert.deepEqual(
     errors.map((event) => event.message),
-    ["Inbox pass for loop slack-loop: Slack rate limited; the next sync will retry (37 of 40 conversations deferred)"],
+    ["Inbox pass for loop slack-loop: Slack rate limited; the next sync will retry (9 of 12 conversations deferred)"],
   );
+});
+
+test("a never-read Slack backlog drains a few conversations per fire, behind conversations the mirror saw move", async () => {
+  const items = createLoopItemLedger(testMap());
+  const clock = Date.now();
+  await items.ingest(
+    Array.from({ length: 30 }, (_, i) => ({
+      loopId: loop.id,
+      dedupeKey: `D${i}`,
+      source: "slack",
+      sourceAt: i,
+      sourcePayload: {
+        title: "DM",
+        slack: { channelId: `D${i}`, ts: "1.1", isDirectMessage: true, channelLabel: "DM" },
+      },
+    })),
+  );
+  const thread = (key: string) => ({
+    loopId: loop.id,
+    dedupeKey: `C1:${key}`,
+    source: "slack",
+    sourceAt: clock - 1000,
+    sourcePayload: { title: "#eng", slack: { channelId: "C1", ts: key, threadTs: key, isDirectMessage: false } },
+  });
+  await items.ingest([thread("5.1"), thread("6.1")]);
+  const verdict = { state: "resolved" as const, reason: "seen", waitingTs: null, lastSeenTs: "7.1", at: 1 };
+  for (const item of (await items.byLoop(loop.id)).filter((row) => row.sourceKey.startsWith("C1")))
+    await items.recordVerdict(item.id, { verdict, sourcePayload: item.sourcePayload!, sourceAt: clock - 1000 });
+  const mirror = [{ ts: "8.1", sub: "5.1" }];
+  const activity = mirrorActivity({
+    readMessages: async (_container, opts = {}) =>
+      mirror.filter((m) => m.sub === opts.sub && m.ts > opts.after! && opts.noFallback) as never,
+  });
+  const reads: string[] = [];
+  const pass = createInboxPass({
+    items,
+    model: scriptedModel(Array.from({ length: 40 }, () => '{"state":"noise","reason":"fyi","waiting_ts":null}')).model,
+    activity,
+    now: () => clock,
+    fetch: async (_owner, item) => {
+      reads.push(item.sourceKey);
+      return {
+        kind: "conversation",
+        conversation: { source: "slack", label: "DM", messages: [message(9, false, "hi")], participants: [] },
+      };
+    },
+    discover: async () => [{ ...thread("6.1"), sourceAt: clock - 2000 }],
+  });
+  const fires: number[] = [];
+  for (let fire = 0; fire < 4; fire++)
+    fires.push((await pass({ ...loop, lastScanAt: clock }, { discover: true })).checked);
+  assert.deepEqual(fires, [12, 12, 7, 0]);
+  assert.deepEqual([reads[0], reads[1], reads[2]], ["C1:5.1", "D29", "D28"]);
+  assert.equal(new Set(reads).size, reads.length);
+  assert.ok(!reads.includes("C1:6.1"));
 });

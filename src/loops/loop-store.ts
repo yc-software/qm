@@ -75,10 +75,14 @@ export interface LoopStore {
   setHealth(id: string, health: LoopHealth, reason?: string, throttle?: boolean): Promise<Loop | null>;
   recordFireOutcome(id: string, outcome: FireOutcome): Promise<Loop | null>;
   recordScan(id: string, startedAt: number): Promise<Loop | null>;
+  recordSourceBackoff(id: string, retryAfterMs: number | null, now: number): Promise<Loop | null>;
   delete(id: string): Promise<void>;
 }
 
 export type FireOutcome = "ok" | "failed" | "transient";
+
+const SOURCE_BACKOFF_BASE_MS = 30 * 60 * 1000;
+const SOURCE_BACKOFF_MAX_MS = 4 * 60 * 60 * 1000;
 
 function nextFailedFires(previous: number, outcome: FireOutcome): number {
   if (outcome === "ok") return 0;
@@ -260,6 +264,14 @@ export function createLoopStore(backing: DurableMap<Loop>): LoopStore {
       }));
     },
     recordScan: (id, startedAt) => merge(id, { lastScanAt: startedAt }),
+    recordSourceBackoff(id, retryAfterMs, now) {
+      return atomicUpdate(id, (loop) => {
+        if (retryAfterMs === null) return { ...loop, sourceBackoffUntil: undefined, sourceBackoffStrikes: undefined };
+        const strikes = (loop.sourceBackoffStrikes ?? 0) + 1;
+        const wait = Math.min(SOURCE_BACKOFF_MAX_MS, SOURCE_BACKOFF_BASE_MS * 2 ** (strikes - 1));
+        return { ...loop, sourceBackoffUntil: now + Math.max(retryAfterMs, wait), sourceBackoffStrikes: strikes };
+      });
+    },
     delete: (id) => backing.delete(id),
   };
 }

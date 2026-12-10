@@ -1008,6 +1008,37 @@ test("inbox fires do not quarantine on a rate-limited pass", async () => {
   assert.equal((await s.loops.get(loop.id))?.health, "healthy");
 });
 
+test("a rate-limited inbox pass backs the loop off with growing waits until a clean pass", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  let retryAfterMs: number | undefined = 90_000;
+  const { pass, calls } = recordingPass(() => ({
+    discovered: 0,
+    checked: 1,
+    verdicts: 0,
+    failures: [],
+    scanned: retryAfterMs === undefined,
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+  }));
+  const s = service(() => "never", { inboxPass: pass });
+  const loop = await makeLoop(s.loops, { surface: "inbox:slack", sources: ["slack"] });
+  const waits: number[] = [];
+  for (let round = 0; round < 3; round++) {
+    await s.fire.fire(loop.id, `limited-${round}`);
+    waits.push(((await s.loops.get(loop.id))?.sourceBackoffUntil ?? 0) - Date.now());
+    assert.match((await s.fire.fire(loop.id, `skipped-${round}`)).note ?? "", /backing off/);
+    t.mock.timers.tick(waits.at(-1)!);
+  }
+  assert.deepEqual(
+    waits,
+    [30, 60, 120].map((minutes) => minutes * 60_000),
+  );
+  assert.equal(calls.length, 3);
+  retryAfterMs = undefined;
+  await s.fire.fire(loop.id, "clean");
+  const after = await s.loops.get(loop.id);
+  assert.deepEqual([after?.sourceBackoffUntil, after?.sourceBackoffStrikes, calls.length], [undefined, undefined, 4]);
+});
+
 test("persistent inbox failures still quarantine and alert the owner when no destination is set", async () => {
   const { pass } = recordingPass(() => {
     throw new Error("the Slack token store is unreachable");

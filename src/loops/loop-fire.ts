@@ -767,6 +767,10 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       if (!deps.inboxPass) return { status: "failed", note: "inbox pass is not wired" };
       await options?.onClaimed?.();
       const firedAt = Date.now();
+      if ((loop.sourceBackoffUntil ?? 0) > firedAt) {
+        const minutes = Math.ceil((loop.sourceBackoffUntil! - firedAt) / 60_000);
+        return { status: "silent", note: `source rate limited; backing off for ${minutes} more min` };
+      }
       const discover = options?.enumerate !== false;
       let summary: InboxPassSummary;
       try {
@@ -778,6 +782,9 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       const note = `scanned ${summary.checked}, new ${summary.discovered}, verdicts ${summary.verdicts}${
         summary.failures.length ? `; failures: ${summary.failures.map(excerpt).join("; ")}` : ""
       }`;
+      if (summary.retryAfterMs !== undefined)
+        await deps.loops.recordSourceBackoff(loopId, summary.retryAfterMs, Date.now());
+      else if (loop.sourceBackoffStrikes) await deps.loops.recordSourceBackoff(loopId, null, Date.now());
       if (summary.failures.length && summary.checked === summary.failures.length) {
         const failed = await recordFailedFire(loopId, summary.firstError);
         return { ...failed, note: `${failed.note}; ${note}` };

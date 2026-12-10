@@ -10,6 +10,7 @@ import { draftOf, isObj } from "../sources/adapter.ts";
 import { INBOX_LEDGER_MAX_ITEMS, INBOX_LEDGER_RETENTION_MS } from "../inbox-loop.ts";
 import { changedSinceLastLook, SourceRateLimited, type ConversationFetcher } from "./fetch.ts";
 import { scanSince, type Discoverer } from "./discover.ts";
+import type { ActivityProbe } from "./mirror-activity.ts";
 import { conversationPayload, draftData, waitingMessage } from "./payload.ts";
 import { newestTs } from "./transcript.ts";
 import { runVerdict, writeDraft, type VerdictInput, type VerdictModel } from "./verdict.ts";
@@ -18,6 +19,7 @@ export interface InboxPassDeps {
   items: Pick<LoopItemLedger, "byLoop" | "ingest" | "recordVerdict" | "skip" | "prune">;
   fetch: ConversationFetcher;
   discover: Discoverer;
+  activity?: ActivityProbe;
   model: VerdictModel;
   errors?: Pick<ErrorLog, "record">;
   ownerName?: (owner: string) => Promise<string | undefined>;
@@ -36,21 +38,26 @@ export interface InboxPassSummary {
   failures: string[];
   scanned: boolean;
   firstError?: unknown;
+  retryAfterMs?: number;
 }
 
 export type InboxPass = (loop: Loop, options: InboxPassOptions) => Promise<InboxPassSummary>;
 
 const CONCURRENCY = 4;
 const SWEEP_MS = 2 * 60 * 60 * 1000;
+const SLACK_READ_BUDGET = 12;
 
 function passOrder(a: LoopItem, b: LoopItem): number {
   const open = Number(isResolved(a)) - Number(isResolved(b));
   return open || (a.verdict?.at ?? 0) - (b.verdict?.at ?? 0);
 }
 
-function mustRead(item: LoopItem): boolean {
-  if (!item.verdict) return item.status !== "skipped";
-  return item.status === "queued";
+function neverRead(item: LoopItem): boolean {
+  return !item.verdict && item.status !== "skipped";
+}
+
+function requeued(item: LoopItem): boolean {
+  return item.verdict !== undefined && item.status === "queued";
 }
 
 function channelThread(item: LoopItem): boolean {
@@ -145,13 +152,13 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       summary.firstError ??= error;
       record(loop.owner, code, message, error);
     };
-    let active: Set<string> | undefined;
-    let sourceLimited: unknown;
+    let active: Map<string, number | undefined> | undefined;
+    let sourceLimited: SourceRateLimited | undefined;
     if (options.discover)
       try {
         const tracked = new Set((await deps.items.byLoop(loop.id)).map((item) => item.sourceKey));
         const found = await deps.discover(loop, scanSince(loop, now()));
-        active = new Set(found.map((entry) => entry.dedupeKey));
+        active = new Map(found.map((entry) => [entry.dedupeKey, entry.sourceAt]));
         const fresh = found.filter((entry) => !tracked.has(entry.dedupeKey));
         if (fresh.length) summary.discovered = (await deps.items.ingest(fresh)).created;
         summary.scanned = true;
@@ -161,14 +168,29 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       }
     const everything = options.discover && !summary.scanned;
     const startedAt = now();
-    const urgent = (item: LoopItem) => mustRead(item) || active?.has(item.sourceKey) === true;
-    const swept = (item: LoopItem) =>
-      (everything || channelThread(item)) && sweepDue(item.id, loop.lastScanAt, startedAt);
-    const items = sourceLimited
-      ? []
-      : (await deps.items.byLoop(loop.id))
-          .filter((item) => urgent(item) || swept(item))
-          .sort((a, b) => Number(urgent(b)) - Number(urgent(a)) || passOrder(a, b));
+    const ledger = sourceLimited ? [] : await deps.items.byLoop(loop.id);
+    const slackLoop = loop.sources?.[0] === "slack";
+    const searched = (item: LoopItem) => {
+      if (!active?.has(item.sourceKey)) return false;
+      const at = active.get(item.sourceKey);
+      return !item.verdict || at === undefined || at > (item.sourceAt ?? 0);
+    };
+    const moved =
+      slackLoop && deps.activity
+        ? await deps.activity(ledger.filter((item) => item.verdict && !searched(item))).catch((error: unknown) => {
+            fail("activity_failed", `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`, error);
+            return new Set<string>();
+          })
+        : new Set<string>();
+    const tier = (item: LoopItem): number => {
+      if (searched(item) || moved.has(item.id) || requeued(item)) return 0;
+      if (neverRead(item)) return 1;
+      return (everything || channelThread(item)) && sweepDue(item.id, loop.lastScanAt, startedAt) ? 2 : 3;
+    };
+    const items = ledger
+      .filter((item) => tier(item) < 3)
+      .sort((a, b) => tier(a) - tier(b) || passOrder(a, b) || (b.sourceAt ?? 0) - (a.sourceAt ?? 0))
+      .slice(0, slackLoop ? SLACK_READ_BUDGET : undefined);
     const ownerName = await deps.ownerName?.(loop.owner).catch((error: unknown) => {
       record(loop.owner, "owner_name_failed", `Inbox owner name for loop ${loop.id}: ${errMessage(error)}`, error);
       return undefined;
@@ -191,6 +213,8 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
         }),
       );
     }
+    const rateLimit = sourceLimited ?? limited;
+    if (rateLimit) summary.retryAfterMs = rateLimit.retryAfterMs;
     if (limited) {
       summary.scanned = false;
       const deferred = items.length - summary.checked;

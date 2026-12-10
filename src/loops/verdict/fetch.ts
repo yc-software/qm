@@ -35,8 +35,10 @@ type FetchOutcome =
   | { kind: "skipped"; reason: "source_gone"; message: string };
 
 export class SourceRateLimited extends TransientTurnFailure {
-  constructor(source: string) {
+  readonly retryAfterMs: number;
+  constructor(source: string, retryAfterMs = 60_000) {
     super(`${source} rate limited; the next sync will retry`);
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -112,14 +114,20 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
   const limited = perTenant(() => new LRUCache<string, boolean>({ max: 100 }));
 
   function limitFor(owner: string, source: string, seconds: number): never {
-    limited().set(`${owner}:${source}`, true, { ttl: Math.max(60, seconds) * 1000 });
-    throw new SourceRateLimited(source);
+    const ttl = Math.max(60, seconds) * 1000;
+    limited().set(`${owner}:${source}`, true, { ttl });
+    throw new SourceRateLimited(source, ttl);
+  }
+
+  function stillLimited(owner: string, source: string): void {
+    const key = `${owner}:${source}`;
+    if (limited().has(key)) throw new SourceRateLimited(source, Math.max(0, limited().getRemainingTTL(key)));
   }
 
   const clients: SourceClients = {
     slackToken: (owner) => tokenFor(deps.tokens, "slack.com", owner),
     async slackCall(owner, token, method, params) {
-      if (limited().has(`${owner}:Slack`)) throw new SourceRateLimited("Slack");
+      stillLimited(owner, "Slack");
       try {
         const body: unknown = await slackClient(token).apiCall(method, params);
         return isObj(body) ? body : {};
@@ -167,7 +175,7 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
     gmailToken: (owner, item) =>
       item ? gmailToken(deps.tokens, owner, item) : tokenFor(deps.tokens, "gmail.googleapis.com", owner),
     async gmailRead(owner, token, path) {
-      if (limited().has(`${owner}:Gmail`)) throw new SourceRateLimited("Gmail");
+      stillLimited(owner, "Gmail");
       try {
         return await gmailApi(token, fetchImpl)(path, { timeoutMs: SOURCE_TIMEOUT_MS });
       } catch (error) {
