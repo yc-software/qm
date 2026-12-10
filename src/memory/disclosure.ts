@@ -68,7 +68,8 @@ export function memoryDisclosurePolicy(input: MemoryDisclosure) {
   }
   function sourceAllowed(source: ScopeId): Promise<boolean> {
     return once(`source:${source}`, async () => {
-      if (input.memberRooms && isSharedScope(source)) return (await (memberRooms ??= input.memberRooms())).has(source);
+      if (input.memberRooms && (isSharedScope(source) || (parseScopeId(source).kind === "persona" && !native(source))))
+        return (await (memberRooms ??= input.memberRooms())).has(source);
       if (!(await entitled(input.actor, source))) return false;
       if (
         source === input.targetScope ||

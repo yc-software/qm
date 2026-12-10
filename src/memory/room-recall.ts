@@ -29,7 +29,9 @@ export async function readRoomItems(
   const { rooms, context, scope, disclosure, limit } = input;
   const query = input.query ?? context.query ?? "";
   if (scope !== undefined && !rooms.has(scope)) return [];
-  const scopes = scope === undefined ? [...rooms.keys()] : [scope];
+  const scopes = (scope === undefined ? [...rooms.keys()] : [scope]).filter(
+    (id) => parseScopeId(id).kind !== "persona" || !disclosure.nativeScopes.includes(id),
+  );
   if (!scopes.length) return [];
   const containers = new Map(
     scopes.flatMap((id) => {
