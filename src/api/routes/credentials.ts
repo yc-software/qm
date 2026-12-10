@@ -1,6 +1,5 @@
 import { brokerCredentialCall, realBrokerFetch, type BrokerAudit, type BrokerRequest } from "../credential-broker.ts";
-import { isSystemActor, personalScope, scopeId as makeScopeId } from "../../types.ts";
-import { samePerson } from "../../directory/person.ts";
+import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -8,35 +7,7 @@ import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
-import { describeMerge, judgeMergeConsent } from "../../auto-pilot/merge-consent.ts";
-import type { SessionStore } from "../../sessions/session-store.ts";
-
-async function chatBefore(
-  sessions: Pick<SessionStore, "getByThread" | "getItems">,
-  threadRef: string,
-  runId: string,
-): Promise<string | undefined> {
-  const session = await sessions.getByThread(threadRef);
-  if (!session) return undefined;
-  const turn = await sessions.getItems(session.id, { turnId: runId, messagesOnly: true });
-  const reply = turn.find((item) => item.kind === "UserMessage");
-  if (!reply) return undefined;
-  const before = await sessions.getItems(session.id, { beforeSeq: reply.seq, messagesOnly: true, limit: 6 });
-  return before.map((item) => `${item.kind === "AgentMessage" ? "QM" : "Person"}: ${item.text ?? ""}`).join("\n\n");
-}
-
-function personalApprovalActor(ctx: ApiCtx): boolean {
-  const claims = ctx.capability;
-  return (
-    !!claims &&
-    claims.personAuthority === true &&
-    !claims.botActor &&
-    !claims.deployment &&
-    !claims.ephemeral &&
-    !claims.externalSlack &&
-    !isSystemActor(claims.actorId)
-  );
-}
+import { describeMerge, judgeChatReply } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -85,14 +56,7 @@ async function brokerCredential(ctx: ApiCtx, approvedMerge?: true): Promise<void
     ...(approvedMerge ? { approvedMerge } : {}),
   });
   const target = result.mergeConsent;
-  if (
-    target &&
-    !approvedMerge &&
-    typeof slug === "string" &&
-    personalCredentialId(slug) &&
-    capability &&
-    personalApprovalActor(ctx)
-  ) {
+  if (target && !approvedMerge && typeof slug === "string" && personalCredentialId(slug) && capability) {
     const pullRequest = describeMerge(target);
     const run = capability.runId ? await deps.runs?.get(capability.runId) : undefined;
     const request = run?.request;
@@ -104,30 +68,24 @@ async function brokerCredential(ctx: ApiCtx, approvedMerge?: true): Promise<void
         message: `Ask the person in plain words whether to merge ${target.owner}/${target.repo}#${target.number}, naming it, and end your turn. Their next message in this chat decides; on that turn, send this same request again.`,
       });
     if (
+      !capability.chatReply ||
       !run ||
       !request ||
-      run.sessionId !== capability.threadRef ||
       run.id !== capability.runId ||
+      run.sessionId !== capability.threadRef ||
       run.status !== "running" ||
       !run.leaseToken ||
       run.leaseToken !== capability.runLeaseToken ||
       (run.leaseExpiresAt ?? 0) <= Date.now() ||
-      !samePerson(request.actor.id, capability.actorId) ||
-      (request.surface !== "web" && request.surface !== "slack") ||
-      request.origin?.kind !== "human" ||
-      request.envelopeWrapped ||
-      request.botActor ||
-      request.approval ||
-      request.sessionSenderId ||
-      request.delegatingRunId ||
-      request.proactiveOpener ||
       !deps.autoPilotAsk
     )
       return ask();
-    const judged = await judgeMergeConsent(
+    const judged = await judgeChatReply(
+      deps.sessions,
       deps.autoPilotAsk,
+      capability.threadRef,
+      run.id,
       target,
-      await chatBefore(deps.sessions, capability.threadRef, run.id),
       request.text,
     );
     if (!judged.consent) return ask(judged.reason);

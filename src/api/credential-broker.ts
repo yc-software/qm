@@ -18,7 +18,7 @@ import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import { autoPilotMergeDenial, type MergeTarget } from "../auto-pilot/merge-gate.ts";
-import { mergeWithConsent } from "../auto-pilot/merge-consent.ts";
+import { describeMerge, enqueueRequest, needsMergeQueue } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
 export interface BrokerFetchResponse {
@@ -467,28 +467,28 @@ export async function brokerCredentialCall(opts: {
         rec.host,
       );
     const { consent } = held;
-    const response = await mergeWithConsent(
-      async (url, init) => {
-        const relayed = await request(new URL(url), init);
-        const data = relayed.json as { status?: number; body?: string; contentType?: string };
-        return {
-          status: data.status ?? relayed.status,
-          contentType: data.contentType ?? "application/json",
-          text: async () => data.body ?? JSON.stringify(relayed.json),
-        };
-      },
-      consent,
-      brokerRequestHeaders(rec, { accept: "application/json", "content-type": "application/json" }, actor),
-    );
+    let merged = await request(parsed, {
+      method,
+      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+      ...(typeof body.body === "string" ? { body: body.body } : {}),
+    });
+    const relayed = merged.json as { status?: number; body?: string };
+    if (consent.pullRequestId && needsMergeQueue(relayed.status ?? 0, relayed.body ?? ""))
+      merged = await request(new URL("https://api.github.com/graphql"), {
+        method: "POST",
+        headers: brokerRequestHeaders(rec, { "content-type": "application/json" }, actor),
+        body: enqueueRequest(consent.pullRequestId, consent.sha),
+      });
+    const status = (merged.json as { status?: number }).status ?? merged.status;
     opts.audit?.({
       principalId: claims.actorId,
       action: "credential.broker.merge_consent",
       resource: slug,
       scopeLabel: claims.scopeId,
-      status: response.status < 300 ? "ok" : "error",
-      detail: `${consent.owner}/${consent.repo}#${consent.number} at ${consent.sha} (HTTP ${response.status})`,
+      status: status < 300 ? "ok" : "error",
+      detail: `${describeMerge(consent)} (HTTP ${status})`,
     });
-    return relayedResult(response);
+    return merged;
   }
   if (held) {
     if (typeof held === "string") return deny(403, "auto_pilot_merge_held", held, rec.host);

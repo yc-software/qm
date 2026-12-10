@@ -37,10 +37,11 @@ async function setup() {
     if (command === "echo git") seen.push({ ...handle.env });
     return run(handle, command, opts);
   };
-  const execute = async (handle: string) => {
+  const execute = async (handle: string, surface = "test") => {
     seen.length = 0;
     const res = await built.app.turn({
-      surface: "test",
+      surface,
+      ...(surface === "web" ? { origin: { kind: "human" } } : {}),
       actor,
       conversation: { kind: "dm", threadRef: "dm:U1:git" },
       text: `!execute ${JSON.stringify({ command: "echo git", credentials: [handle] })}`,
@@ -76,7 +77,6 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
 test("a casual reply to QM's merge question merges only that PR and head, using the approver's own credential", async () => {
   const { built, github } = await setup();
   const sha = "c".repeat(40);
-  const pullRequest = `acme/repo#1 at ${sha} using squash`;
   const judged: string[] = [];
   let turn = 0;
   const actorId = "U1";
@@ -91,6 +91,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     actorId,
     scopeId: scopeId("personal", actorId),
     personAuthority: true,
+    chatReply: true,
     autoPilot: true,
     credentials: [github],
     threadRef: "dm:U1:git",
@@ -105,41 +106,25 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   };
   const initial = credentialRoutes[0]!;
   const writes: { url: string; body?: string }[] = [];
-  let head = sha;
-  let mergeStateStatus = "CLEAN";
-  let reviewDecision: string | null = null;
-  let isMergeQueueEnabled = false;
+  let mergeAnswer = { status: 200, body: { merged: true } as object };
   let reviewVerdict = "accept";
-  let reviewRepo = "acme/repo";
   const reviewedBase = "a".repeat(40);
   let currentBase = reviewedBase;
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
-    let answer: object;
     if (init.method === "GET") {
-      answer = url.includes("/compare/") ? { merge_base_commit: { sha: currentBase } } : { base: { sha: currentBase } };
-    } else if (JSON.parse(init.body ?? "{}").query?.startsWith("query")) {
-      answer = {
-        data: {
-          repository: {
-            pullRequest: {
-              id: "PR1",
-              state: "OPEN",
-              headRefOid: head,
-              mergeStateStatus,
-              reviewDecision,
-              isMergeQueueEnabled,
-            },
-          },
-        },
-      };
-    } else {
-      writes.push({ url, body: init.body });
-      answer = isMergeQueueEnabled
-        ? { data: { enqueuePullRequest: { mergeQueueEntry: { id: "QUEUE1" } } } }
-        : { merged: true };
+      const answer = url.includes("/compare/")
+        ? { merge_base_commit: { sha: currentBase } }
+        : { base: { sha: currentBase }, node_id: "PR1" };
+      return { status: 200, text: async () => JSON.stringify(answer) };
     }
-    return { status: 200, text: async () => JSON.stringify(answer) };
+    writes.push({ url, body: init.body });
+    if (url.endsWith("/graphql"))
+      return {
+        status: 200,
+        text: async () => JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: { id: "Q1" } } } }),
+      };
+    return { status: mergeAnswer.status, text: async () => JSON.stringify(mergeAnswer.body) };
   };
   const deps = {
     ...testCore(),
@@ -176,11 +161,11 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       get: async () => ({
         verdict: reviewVerdict,
         tier: { decision: "needs-human" },
-        subject: { kind: "commit", repo: reviewRepo, from: reviewedBase },
+        subject: { kind: "commit", repo: "acme/repo", from: reviewedBase },
       }),
     },
   };
-  async function run(body = input, capability = claims) {
+  async function run(body = input, capability: CapabilityClaims = claims) {
     let status = 0;
     let response: unknown;
     await initial.handle({
@@ -204,56 +189,42 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   }
   const held = await run();
   assert.equal(held.status, 403);
-  assert.equal((held.response as { pullRequest: string }).pullRequest, pullRequest);
+  assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
   assert.match(
     judged[0]!,
     /<chat_before>\nPerson: fix the flaky test\n\nQM: CI is green\. Merge acme\/repo#1\?\n<\/chat_before>/,
   );
   request.text = "ship it";
-  request.origin = { kind: "automation" };
-  assert.equal((await run()).status, 403);
-  request.origin = { kind: "human" };
+  const { chatReply: _, ...unspoken } = claims;
+  assert.equal((await run(input, unspoken)).status, 403);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/2/") })).status, 403);
   assert.equal((await run(input, { ...claims, runLeaseToken: "stale" })).status, 403);
   assert.equal((await run(input, { ...claims, scopeId: scopeId("channel", "C1") })).status, 403);
-  head = "d".repeat(40);
-  assert.equal((await run()).status, 409);
-  head = sha;
-  mergeStateStatus = "BLOCKED";
-  turn++;
-  assert.equal((await run()).status, 409);
-  mergeStateStatus = "CLEAN";
-  reviewDecision = "REVIEW_REQUIRED";
-  turn++;
-  assert.equal((await run()).status, 409);
-  reviewDecision = "APPROVED";
   reviewVerdict = "request-changes";
-  turn++;
   assert.equal((await run()).status, 403);
   reviewVerdict = "accept";
-  reviewRepo = "acme/other";
-  turn++;
-  assert.equal((await run()).status, 403);
-  assert.equal(writes.length, 0);
-  reviewRepo = "acme/repo";
   currentBase = "b".repeat(40);
-  turn++;
   assert.equal((await run()).status, 403);
   assert.equal(writes.length, 0);
   currentBase = reviewedBase;
+  mergeAnswer = { status: 409, body: { message: "Head branch was modified." } };
+  assert.equal((await run()).status, 409);
+  mergeAnswer = { status: 200, body: { merged: true } };
+  turn++;
   assert.equal((await run()).status, 200);
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
-  isMergeQueueEnabled = true;
+  mergeAnswer = { status: 405, body: { message: "Changes must be made through the merge queue" } };
   turn++;
   request.surface = "slack";
   assert.equal((await run()).status, 200);
-  assert.deepEqual(JSON.parse(writes[0]!.body!).variables, { input: { pullRequestId: "PR1", expectedHeadOid: sha } });
-  assert.equal(writes[0]!.url, "https://api.github.com/graphql");
+  assert.deepEqual(JSON.parse(writes.at(-1)!.body!).variables, {
+    input: { pullRequestId: "PR1", expectedHeadOid: sha },
+  });
   assert.deepEqual(await run(), {
     status: 409,
     response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
   });
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 3);
 });
 
 test("a personal GitHub handle reaches github.com through the git proxy for its owner only", async () => {
@@ -302,6 +273,12 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(env.GITHUB_TOKEN, undefined);
   const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.equal(claims.autoPilot, true);
+  assert.equal(claims.chatReply, undefined);
+  const fromChat = await execute(github, "web");
+  assert.equal(
+    (await verifyCapabilityToken(fromChat.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!.chatReply,
+    true,
+  );
   assert.ok(claims.runId && claims.runLeaseToken);
   const storedRun = await built.runs?.get(claims.runId);
   assert.ok(storedRun);

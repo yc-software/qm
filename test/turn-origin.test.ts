@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  answersPersonInChat,
   desktopClientForTurn,
   introducesUser,
   mayDriveDesktop,
@@ -87,4 +88,20 @@ test("a turn names its sender only when a person spoke it themselves", () => {
     assert.equal(personSpokeTurn({ origin: { kind } }, "group"), false);
   assert.equal(personSpokeTurn({ origin: { kind: "human" }, sessionSenderId: "s1" }, "group"), false);
   assert.equal(personSpokeTurn({ origin: { kind: "human" }, delegatingRunId: "r1" }, "group"), false);
+});
+
+test("only a person's own web or Slack message can answer a merge question", () => {
+  const reply = { origin: { kind: "human" as const }, surface: "slack" };
+  assert.equal(answersPersonInChat(reply, "dm"), true);
+  assert.equal(answersPersonInChat({ ...reply, origin: { kind: "ambient", live: true } }, "channel"), true);
+  for (const patch of [
+    { origin: { kind: "automation" as const } },
+    { surface: "voice" },
+    { botActor: true },
+    { approval: { id: "a", decision: "approve" } },
+    { proactiveOpener: true },
+    { envelopeWrapped: true },
+    { delegatingRunId: "r1" },
+  ])
+    assert.equal(answersPersonInChat({ ...reply, ...patch } as never, "dm"), false, JSON.stringify(patch));
 });

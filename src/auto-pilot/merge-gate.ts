@@ -99,36 +99,10 @@ export interface MergeTarget {
   repo: string;
   number: number;
   sha: string;
-  strategy?: string;
+  pullRequestId?: string;
 }
 
 type MergeDenial = string | { reason: string; consent: MergeTarget };
-
-function mergeConsentTarget(url: URL, pull: string, body: string | undefined, sha: string): MergeTarget | undefined {
-  const [, , owner, repo] = url.pathname.split("/");
-  const validName = (name: string | undefined): name is string =>
-    !!name && [...name.toLowerCase()].every((c) => "abcdefghijklmnopqrstuvwxyz0123456789_.-".includes(c));
-  const data = json(body);
-  const strategy = data?.merge_method;
-  const number = Number(pull);
-  if (
-    url.origin !== "https://api.github.com" ||
-    url.search ||
-    url.hash ||
-    !validName(owner) ||
-    !validName(repo) ||
-    !Number.isSafeInteger(number) ||
-    number < 1 ||
-    String(number) !== pull ||
-    url.pathname !== `/repos/${owner}/${repo}/pulls/${number}/merge` ||
-    !data ||
-    data.sha !== sha ||
-    (strategy !== undefined && (typeof strategy !== "string" || !["merge", "squash", "rebase"].includes(strategy))) ||
-    Object.keys(data).some((key) => key !== "sha" && key !== "merge_method")
-  )
-    return undefined;
-  return { owner, repo, sha, number, ...(typeof strategy === "string" ? { strategy } : {}) };
-}
 
 export async function autoPilotMergeDenial(
   method: string,
@@ -160,7 +134,7 @@ export async function autoPilotMergeDenial(
   const prefix = `/repos/${merge.repo}`;
   const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
-  const pr = read.json as { base?: { sha?: string } };
+  const pr = read.json as { base?: { sha?: string }; node_id?: unknown };
   const base = pr.base?.sha;
   if (!base || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
@@ -174,6 +148,10 @@ export async function autoPilotMergeDenial(
   }
   if (!requireConsent && mergeable(record)) return null;
   const reason = `auto-pilot holds this merge: commit ${head} needs a person to approve this merge.`;
-  const consent = mergeConsentTarget(url, merge.pull, body, head);
-  return consent ? { reason, consent } : reason;
+  const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
+  const pullRequestId = typeof pr.node_id === "string" ? pr.node_id : undefined;
+  return {
+    reason,
+    consent: { owner, repo, number: Number(merge.pull), sha: head, ...(pullRequestId ? { pullRequestId } : {}) },
+  };
 }
