@@ -8,7 +8,9 @@ capture, recall, search and disclosure, and a fact that is on no page is simply 
 
 Pages are behind the `hybrid_memory` feature flag, checked for the person viewing. With it
 off, `/memory` is the flat fact list, a bot has no **Memory**, and the page routes answer
-403 `feature_disabled`. Turning it off keeps saved pages and the facts filed on them.
+403 `feature_disabled`. Turning it off keeps saved pages and the facts filed on them. The
+flag is temporary, for rollout: by 2027-01-15 it is deleted, the Memory view shows pages for
+everyone, and the pages view replaces the flat list in `plugins/web-ui/src/memory.ts`.
 
 ## Storage
 
