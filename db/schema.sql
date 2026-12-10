@@ -872,9 +872,11 @@ CREATE FUNCTION public.claim_reclaimable_file_edit_blobs() RETURNS TABLE(tenant_
     AS $$
   WITH due AS (
     SELECT b.tenant_id, b.blob_key
-    FROM public.qm_serving_tenants() AS st(tenant_id)
+    FROM (
+      SELECT s.tenant_id FROM public.qm_serving_tenants() AS s(tenant_id) ORDER BY random()
+    ) AS st
     CROSS JOIN LATERAL (
-      SELECT f.tenant_id, f.blob_key, f.reclaim_after
+      SELECT f.tenant_id, f.blob_key
       FROM public.file_edit_blobs f
       WHERE f.tenant_id = st.tenant_id
         AND f.reclaim_after <= floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
@@ -882,7 +884,6 @@ CREATE FUNCTION public.claim_reclaimable_file_edit_blobs() RETURNS TABLE(tenant_
       FOR UPDATE OF f SKIP LOCKED
       LIMIT 100
     ) b
-    ORDER BY b.reclaim_after, b.tenant_id, b.blob_key
     LIMIT 100
   )
   UPDATE public.file_edit_blobs target
@@ -5842,4 +5843,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-purge-orphaned-session-runs', 'd75a6f20ee81b0e2c102e986eb7e59d6a54bc1ac3978d352a16df36e4234d156');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-file-edit-blobs', '9299a7164a76e89e8b16f2669745740f531d1073fe4b2cfe2120723084880402');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-file-edit-blobs', 'b0f25c4c9789bcd5b2e9c5e4d6c91327d4e2d61f87a1008c766df5abf133d78d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');

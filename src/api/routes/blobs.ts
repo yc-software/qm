@@ -161,6 +161,12 @@ async function getBlob(ctx: BaseCtx): Promise<void> {
   return;
 }
 
+async function recheckBrowserSession(
+  ctx: ApiCtx,
+): Promise<{ status: 401 | 403 | 503; error: string; message: string } | null> {
+  return ctx.recheckBrowserSession ? ctx.recheckBrowserSession() : null;
+}
+
 async function withStagedFile<T>(
   ctx: ApiCtx,
   admit: () => Promise<T | undefined>,
@@ -175,6 +181,8 @@ async function withStagedFile<T>(
   if (!staged) return;
   return withCleanup(
     async () => {
+      const denied = await recheckBrowserSession(ctx);
+      if (denied) return sendJson(res, denied.status, { error: denied.error, message: denied.message });
       const opened = await deps.blobTransfer.open(staged.blobId);
       if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
       try {
@@ -211,8 +219,10 @@ function uploadFile(ctx: ApiCtx): Promise<void> {
 }
 
 const EDIT_REFUSALS = {
+  unauthorized: [401, "a sign-in session for this organization is required"],
   not_found: [404, "no file with that ID that you can open"],
   forbidden: [403, "only people who manage this file's home can edit it"],
+  unsupported_media_type: [415, "this file type cannot be edited in place"],
   precondition_required: [428, "an If-Match header with the file's ETag is required to save"],
   invalid_if_match: [400, "If-Match must be * or one or more quoted entity-tags"],
   weak_validator: [412, "a strong ETag is required to save; weak entity-tags (W/...) cannot satisfy If-Match"],
@@ -239,6 +249,7 @@ function editFile(ctx: ApiCtx): Promise<void> {
         ctx.actor!.p,
         headerValue(req, "if-match"),
         ctx.actor!.imp,
+        async () => (await recheckBrowserSession(ctx)) === null,
       );
       return typeof save === "string" ? refuse(save) : save;
     },

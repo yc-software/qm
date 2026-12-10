@@ -4,6 +4,7 @@ import { errMessage } from "../../util/errors.ts";
 import {
   contentTypeWithUtf8Charset,
   frameAncestorsDirective,
+  headerValue,
   sendJson,
   sendRedirect,
   UNTRUSTED_CONTENT_SANDBOX_CSP,
@@ -31,15 +32,17 @@ function viewerOf(ctx: ApiCtx): string | null {
   return viewer ?? null;
 }
 
-function singleRange(header: string | undefined) {
+function singleRange(header: string | undefined, ifRange?: string) {
   if (!header) return undefined;
-  return (sizeBytes: number) => {
+  const guard = ifRange?.trim();
+  return (sizeBytes: number, etag: string) => {
+    if (guard && guard !== etag) return undefined;
     const ranges = parseRange(sizeBytes, header, { combine: true });
     return Array.isArray(ranges) && ranges.type === "bytes" && ranges.length === 1 ? ranges[0] : undefined;
   };
 }
 
-async function openForViewer(ctx: ApiCtx, rangeHeader?: string, withEditing?: boolean) {
+async function openForViewer(ctx: ApiCtx, rangeHeader?: string, withEditing?: boolean, ifRangeHeader?: string) {
   const viewer = viewerOf(ctx);
   if (!viewer) return null;
   const opened = await ctx.app.openFileForViewer(
@@ -47,7 +50,7 @@ async function openForViewer(ctx: ApiCtx, rangeHeader?: string, withEditing?: bo
     ctx.params.id!,
     viewer,
     isOwnScopeBotWork(ctx.capability),
-    singleRange(rangeHeader),
+    singleRange(rangeHeader, ifRangeHeader),
     ctx.capability,
     withEditing,
   );
@@ -81,6 +84,7 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
     ctx,
     ctx.req.headers.range,
     ctx.req.headers["x-file-editable"] !== undefined && usesBrowserSession(ctx.req, { browser: true }),
+    headerValue(ctx.req, "if-range"),
   );
   if (!opened) return;
   const { range, sizeBytes } = opened;

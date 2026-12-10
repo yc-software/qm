@@ -50,7 +50,7 @@ import {
 import { carriesPersonAuthority, type ArtifactHome } from "./artifact-share.ts";
 import { randomUUID } from "node:crypto";
 import { isOpenScopeMember } from "../resolution/sharing-access.ts";
-import { MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../core/attachments.ts";
+import { isVisionAttachment, MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName } from "../core/attachments.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import {
@@ -392,21 +392,27 @@ export function createSessionMethods(
     const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability, {
       canReadScope: rules.canReadScope,
     });
-    return art && { art, editable: await rules.managesArtifactHome(art.ownerScopeId, art.createdBy, principalId) };
+    if (!art) return null;
+    const manages = await rules.managesArtifactHome(art.ownerScopeId, art.createdBy, principalId);
+    return { art, manages, editable: manages && !isVisionAttachment(art) };
   };
   const openArtifact = async (
     art: NonNullable<Awaited<ReturnType<typeof fileArtifactForViewer>>>,
-    pickRange?: (sizeBytes: number) => ByteRange | undefined,
+    pickRange?: (sizeBytes: number, etag: string) => ByteRange | undefined,
   ) => {
-    const range = pickRange?.(art.sizeBytes);
+    const range = pickRange?.(art.sizeBytes, fileEtag(art));
     const opened = deps.files.openArtifact
       ? await deps.files.openArtifact(art, range)
       : await deps.files.open(art.id, range);
     if (!opened) return null;
+    if (opened.artifact.ownerScopeId !== art.ownerScopeId || (range !== undefined && range.end >= opened.sizeBytes)) {
+      opened.stream.destroy();
+      return null;
+    }
     return {
-      name: art.name,
-      mimetype: art.mimetype,
-      etag: fileEtag(art),
+      name: opened.artifact.name,
+      mimetype: opened.artifact.mimetype,
+      etag: fileEtag(opened.artifact),
       sizeBytes: opened.sizeBytes,
       stream: opened.stream,
       ...(range ? { range } : {}),
@@ -867,12 +873,20 @@ export function createSessionMethods(
       return toFileItem(artifact);
     },
 
-    async editFileForViewer(tenant, id, principalId, ifMatch, impersonatedBy) {
+    async editFileForViewer(tenant, id, principalId, ifMatch, impersonatedBy, verifySession) {
       const parsed = parseIfMatch(ifMatch);
-      const admit = async () => {
+      const admit = async (recheckIdentity = false) => {
+        if (recheckIdentity) {
+          if (verifySession && !(await verifySession())) return "unauthorized";
+          if (deps.identity) {
+            await deps.identity.refresh?.(true);
+            if (!deps.identity.isInternal(deps.identity.classify(principalId))) return "unauthorized";
+          }
+        }
         const held = await artifactForEditor(tenant, id, principalId);
         if (!held?.art.blobKey) return "not_found";
-        if (!held.editable) return "forbidden";
+        if (!held.manages) return "forbidden";
+        if (!held.editable) return "unsupported_media_type";
         if (parsed.kind === "missing") return "precondition_required";
         if (parsed.kind === "invalid") return "invalid_if_match";
         if (parsed.kind === "weak_only") return "weak_validator";
@@ -883,7 +897,7 @@ export function createSessionMethods(
       if (typeof admitted === "string") return admitted;
       if (parsed.kind !== "any" && parsed.kind !== "tags") return "invalid_if_match";
       return async (data) => {
-        const art = await admit();
+        const art = await admit(true);
         if (typeof art === "string") return art;
         const edited = await deps.files.replaceContent(
           tenant,
@@ -893,7 +907,12 @@ export function createSessionMethods(
           MAX_ATTACHMENT_BYTES,
           principalId,
           impersonatedBy,
+          async () => {
+            const rechecked = await admit(true);
+            return typeof rechecked === "string" ? rechecked : null;
+          },
         );
+        if (edited.status === "aborted") return edited.reason;
         if (edited.status === "stale") return "stale";
         if (edited.status === "expired") return "edit_expired";
         return { file: toFileItem(edited.artifact, { withEtag: true }), etag: fileEtag(edited.artifact) };
@@ -972,7 +991,7 @@ export function createSessionMethods(
             : {}),
         });
       };
-      const open = async (id: string, pickRange?: (sizeBytes: number) => ByteRange | undefined) => {
+      const open = async (id: string, pickRange?: (sizeBytes: number, etag: string) => ByteRange | undefined) => {
         const art = await resolve(id);
         return art ? openArtifact(art, pickRange) : null;
       };

@@ -11,6 +11,7 @@ import {
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  ListMultipartUploadsCommand,
   PutObjectCommand,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
@@ -109,10 +110,11 @@ export function createLocalDurableByteStore(dir: string): DurableByteStore {
     async put(source, opts) {
       if (opts?.blobKey !== undefined && !isEditBlobKey(opts.blobKey))
         throw new Error(`invalid edit blob key: ${opts.blobKey}`);
-      const targetDir = opts?.blobKey ? dirname(join(base, opts.blobKey.slice("files/".length))) : base;
-      if (opts?.blobKey) await mkdir(targetDir, { recursive: true });
+      const explicitPath = opts?.blobKey ? join(base, opts.blobKey.slice("files/".length)) : null;
+      const targetDir = explicitPath ? dirname(explicitPath) : base;
+      if (explicitPath) await mkdir(targetDir, { recursive: true });
       else await ensureDir();
-      const partPath = join(targetDir, `${randomUUID()}.part`);
+      const partPath = explicitPath ? `${explicitPath}.part` : join(targetDir, `${randomUUID()}.part`);
       try {
         const { sha256, sizeBytes } = await spoolBytes(source, partPath, opts?.maxBytes);
         const blobKey = resolvePutBlobKey(sha256, opts?.blobKey);
@@ -139,7 +141,9 @@ export function createLocalDurableByteStore(dir: string): DurableByteStore {
 
     async delete(blobKey) {
       if (!BLOB_KEY.test(blobKey)) return;
-      await rm(join(base, blobKey.slice("files/".length)), { force: true });
+      const targetPath = join(base, blobKey.slice("files/".length));
+      await rm(targetPath, { force: true });
+      if (isEditBlobKey(blobKey)) await rm(`${targetPath}.part`, { force: true });
     },
   };
 }
@@ -242,7 +246,32 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
 
     async delete(blobKey) {
       if (!BLOB_KEY.test(blobKey)) return;
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: s3Key(blobKey) }));
+      const Key = s3Key(blobKey);
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key }));
+      if (!isEditBlobKey(blobKey)) return;
+      let keyMarker: string | undefined;
+      let uploadMarker: string | undefined;
+      do {
+        const page = (await client.send(
+          new ListMultipartUploadsCommand({
+            Bucket: bucket,
+            Prefix: Key,
+            ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+            ...(uploadMarker ? { UploadIdMarker: uploadMarker } : {}),
+          }),
+        )) as {
+          Uploads?: Array<{ Key?: string; UploadId?: string }>;
+          IsTruncated?: boolean;
+          NextKeyMarker?: string;
+          NextUploadIdMarker?: string;
+        };
+        for (const upload of page.Uploads ?? []) {
+          if (upload.Key !== Key || !upload.UploadId) continue;
+          await client.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key, UploadId: upload.UploadId }));
+        }
+        keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+        uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
+      } while (keyMarker || uploadMarker);
     },
   };
 }

@@ -18,13 +18,7 @@ import {
   type FileArtifact,
   type FileArtifactStore,
 } from "./file-artifact-store.ts";
-import {
-  FileUploadError,
-  UPLOAD_BLOB_PREFIX,
-  uploadBlobKey,
-  type FileUpload,
-  type FileUploadStore,
-} from "./file-upload-store.ts";
+import { FileUploadError, type FileUpload, type FileUploadStore } from "./file-upload-store.ts";
 import { safeAttachmentName, mimeFromName } from "../core/attachments.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -81,7 +75,7 @@ export function createDirectFileUploads(options: {
   const { store, files } = options;
   const target = (row: FileUpload) => ({
     Bucket: options.bucket,
-    Key: `${options.prefix ?? ""}${uploadBlobKey(row.id)}`,
+    Key: `${options.prefix ?? ""}files/uploads/${row.id}`,
   });
   async function requireRow(id: string): Promise<FileUpload> {
     const row = await store.get(id);
@@ -292,7 +286,7 @@ export function createDirectFileUploads(options: {
           name: row.name,
           path: artifactPath(id, row.name),
           mimetype: row.mimetype,
-          blobKey: uploadBlobKey(id),
+          blobKey: `files/uploads/${id}`,
           sizeBytes: row.sizeBytes,
           sha256: null,
           direction: "out",
@@ -305,16 +299,13 @@ export function createDirectFileUploads(options: {
         throw new FileUploadError("published file was deleted", 410);
       }
       if (
-        artifact.blobKey !== uploadBlobKey(id) ||
+        artifact.blobKey !== `files/uploads/${id}` ||
         artifact.ownerScopeId !== row.scopeId ||
         artifact.createdBy !== row.actorId
       ) {
         const latest = await store.get(id);
-        if (latest?.state === "complete") {
-          if (artifact.ownerScopeId === row.scopeId && artifact.createdBy === row.actorId) return artifact;
-          throw new FileUploadError("file identity conflict", 409);
-        }
-        await store.transition(id, ["completing"], "failed");
+        if (latest?.state === "complete" && artifact.ownerScopeId === row.scopeId && artifact.createdBy === row.actorId)
+          return artifact;
         throw new FileUploadError("file identity conflict", 409);
       }
       await store.transition(id, ["completing"], "complete");
@@ -355,7 +346,7 @@ export function createDirectFileUploads(options: {
         const page = (await client.send(
           new ListMultipartUploadsCommand({
             Bucket: options.bucket,
-            Prefix: `${options.prefix ?? ""}${UPLOAD_BLOB_PREFIX}`,
+            Prefix: `${options.prefix ?? ""}files/uploads/`,
             MaxUploads: 100,
             ...(keyMarker ? { KeyMarker: keyMarker } : {}),
             ...(uploadMarker ? { UploadIdMarker: uploadMarker } : {}),
@@ -374,7 +365,7 @@ export function createDirectFileUploads(options: {
             upload.Initiated.getTime() > now() - UPLOAD_TTL_MS
           )
             continue;
-          const id = upload.Key.slice(`${options.prefix ?? ""}${UPLOAD_BLOB_PREFIX}`.length);
+          const id = upload.Key.slice(`${options.prefix ?? ""}files/uploads/`.length);
           if (!/^[0-9a-f]{32}$/.test(id)) continue;
           const held = await claimThenBind(
             () => store.claimById(id),

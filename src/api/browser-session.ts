@@ -348,6 +348,23 @@ export async function browserIdentity(
   };
 }
 
+export async function verifyActivePortalIdentity(
+  actor: PortalIdentity,
+  identity: ServerDeps["identity"],
+  forceRefresh = false,
+): Promise<PortalIdentity | null> {
+  if (identity) {
+    const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
+      identity.classify(p).type === "internal" &&
+      (!authenticatedAs ||
+        (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
+    await identity.refresh(forceRefresh);
+    if (!verified(actor) && !forceRefresh && actor.authenticatedAs) await identity.refresh(true);
+    if (!verified(actor)) return null;
+  }
+  return { ...actor, p: canonicalPerson(actor.p), ...(actor.imp ? { imp: canonicalPerson(actor.imp) } : {}) };
+}
+
 export function withRouteActor(
   field: Route["actor"],
   req: IncomingMessage,

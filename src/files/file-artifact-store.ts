@@ -33,7 +33,11 @@ type EditPrecondition = { kind: "any" } | { kind: "tags"; blobKeys: readonly str
 type ParsedIfMatch =
   EditPrecondition | { kind: "missing" } | { kind: "empty" } | { kind: "weak_only" } | { kind: "invalid" };
 
-type ReplaceContentResult = { status: "ok"; artifact: FileArtifact } | { status: "stale" } | { status: "expired" };
+type ReplaceContentResult<R extends string = never> =
+  | { status: "ok"; artifact: FileArtifact }
+  | { status: "stale" }
+  | { status: "expired" }
+  | { status: "aborted"; reason: R };
 
 export function parseIfMatch(header: string | undefined): ParsedIfMatch {
   if (header === undefined) return { kind: "missing" };
@@ -146,7 +150,7 @@ export interface FileArtifactStore {
 
   setOwnerScope(tenant: Tenant, id: string, ownerScopeId: ScopeId): Promise<void>;
 
-  replaceContent(
+  replaceContent<R extends string = never>(
     tenant: Tenant,
     held: FileArtifact,
     precondition: EditPrecondition,
@@ -154,7 +158,8 @@ export interface FileArtifactStore {
     maxBytes: number,
     editedBy: string,
     impersonatedBy?: string,
-  ): Promise<ReplaceContentResult>;
+    beforeCommit?: () => Promise<R | null>,
+  ): Promise<ReplaceContentResult<R>>;
 
   reclaimBlobs?(): Promise<number>;
 

@@ -1,8 +1,9 @@
 import { MIMEType } from "node:util";
 import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import { claimRows, claimThenBind } from "../tenants/claim.ts";
+import { claimRows, inTenant } from "../tenants/claim.ts";
 import type { ScopeId } from "../types.ts";
+import { forEachConcurrent } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
 import { editBlobKey, isEditBlobKey, type DurableByteStore } from "./durable-byte-store.ts";
 import {
@@ -20,8 +21,8 @@ import {
 } from "./file-artifact-store.ts";
 
 const EDIT_STAGE_LEASE_MS = 24 * 60 * 60 * 1000;
-const RECLAIM_MAX_BATCHES_PER_TICK = 5;
 const RECLAIM_TICK_BUDGET_MS = 30_000;
+const RECLAIM_DELETE_CONCURRENCY = 8;
 const PG_NOW_MS = "floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint";
 
 function storedMimetype(mimetype: string): string {
@@ -113,12 +114,12 @@ export function createPostgresFileArtifactStore(
         : `
       SELECT DISTINCT ON (
         COALESCE(created_in_scope, owner_scope_id),
-        CASE WHEN starts_with(COALESCE(blob_key, ''), 'files/edits/') THEN 'id:' || id
+        CASE WHEN starts_with(COALESCE(blob_key, ''), 'files/edits/') THEN blob_key
              ELSE COALESCE(sha256, 'id:' || id) END
       ) *
       FROM (${visible}) visible
       ORDER BY COALESCE(created_in_scope, owner_scope_id),
-               CASE WHEN starts_with(COALESCE(blob_key, ''), 'files/edits/') THEN 'id:' || id
+               CASE WHEN starts_with(COALESCE(blob_key, ''), 'files/edits/') THEN blob_key
                     ELSE COALESCE(sha256, 'id:' || id) END,
                (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
     let pageFilter = "";
@@ -217,19 +218,7 @@ export function createPostgresFileArtifactStore(
       const r = await getRow(id);
       if (!r || !r.enabled || !r.blobKey) return null;
       const bytes = await byteStore.open(r.blobKey, range);
-      if (bytes) return { artifact: r, sizeBytes: bytes.sizeBytes, stream: bytes.stream };
-      const fresh = await getRow(id);
-      if (
-        !fresh ||
-        !fresh.enabled ||
-        !fresh.blobKey ||
-        fresh.blobKey === r.blobKey ||
-        fresh.ownerScopeId !== r.ownerScopeId ||
-        (range !== undefined && range.end >= fresh.sizeBytes)
-      )
-        return null;
-      const retried = await byteStore.open(fresh.blobKey, range);
-      return retried ? { artifact: fresh, sizeBytes: retried.sizeBytes, stream: retried.stream } : null;
+      return bytes ? { artifact: r, sizeBytes: bytes.sizeBytes, stream: bytes.stream } : null;
     },
 
     listOwnedByScopes: (scopes, opts) => listFiles(scopes, opts),
@@ -260,9 +249,18 @@ export function createPostgresFileArtifactStore(
       );
     },
 
-    async replaceContent(tenant, held, precondition, data, maxBytes, editedBy, impersonatedBy) {
+    async replaceContent(tenant, held, precondition, data, maxBytes, editedBy, impersonatedBy, beforeCommit) {
       const blobKey = editBlobKey(tenant.id);
       const dbTenant = forTenant(tenant);
+      const expedite = () =>
+        dbTenant
+          .query(
+            `UPDATE file_edit_blobs
+                SET reclaim_after = LEAST(reclaim_after, ${PG_NOW_MS})
+              WHERE tenant_id = $1 AND blob_key = $2 AND claim_token IS NULL`,
+            [tenant.id, blobKey],
+          )
+          .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
       await dbTenant.query(
         `INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after)
          VALUES ($1, $2, ${PG_NOW_MS} + $3)`,
@@ -273,15 +271,21 @@ export function createPostgresFileArtifactStore(
       try {
         ({ sizeBytes, sha256 } = await byteStore.put(data, { maxBytes, blobKey }));
       } catch (err) {
-        await dbTenant
-          .query(
-            `UPDATE file_edit_blobs
-                SET reclaim_after = LEAST(reclaim_after, ${PG_NOW_MS})
-              WHERE tenant_id = $1 AND blob_key = $2 AND claim_token IS NULL`,
-            [tenant.id, blobKey],
-          )
-          .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
+        await expedite();
         throw err;
+      }
+      if (beforeCommit) {
+        let abortReason;
+        try {
+          abortReason = await beforeCommit();
+        } catch (err) {
+          await expedite();
+          throw err;
+        }
+        if (abortReason != null) {
+          await expedite();
+          return { status: "aborted", reason: abortReason };
+        }
       }
       const matchAny = precondition.kind === "any";
       const matchKeys = precondition.kind === "tags" ? [...precondition.blobKeys] : [];
@@ -347,35 +351,50 @@ export function createPostgresFileArtifactStore(
       let reclaimed = 0;
       let failed = 0;
       let firstError: unknown;
-      for (let batch = 0; batch < RECLAIM_MAX_BATCHES_PER_TICK; batch++) {
-        let claimedCount = 0;
+      while (Date.now() - startedAt < RECLAIM_TICK_BUDGET_MS) {
+        const claimed = await claimRows({ q }, "claim_reclaimable_file_edit_blobs");
+        if (claimed.length === 0) break;
         let batchFailed = 0;
-        await claimThenBind(
-          async () => {
-            const rows = await claimRows({ q }, "claim_reclaimable_file_edit_blobs");
-            claimedCount = rows.length;
-            return rows;
-          },
-          async (claimedId, tenant) => {
-            const sep = claimedId.indexOf(" ");
-            if (sep <= 0) return;
-            const blobKey = claimedId.slice(0, sep);
-            const claimToken = claimedId.slice(sep + 1);
-            try {
-              await byteStore.delete(blobKey);
-              const res = await forTenant(tenant).query(
-                "DELETE FROM file_edit_blobs WHERE tenant_id = $1 AND blob_key = $2 AND claim_token = $3",
-                [tenant.id, blobKey, claimToken],
-              );
-              if (res.rowCount === 1) reclaimed++;
-            } catch (err) {
-              firstError ??= err;
-              failed++;
-              batchFailed++;
+        const deletedByTenant = new Map<string, { keys: string[]; tokens: string[] }>();
+        await forEachConcurrent(claimed, RECLAIM_DELETE_CONCURRENCY, async ({ tenantId, id }) => {
+          const sep = id.indexOf(" ");
+          if (sep <= 0) return;
+          const blobKey = id.slice(0, sep);
+          const claimToken = id.slice(sep + 1);
+          try {
+            await byteStore.delete(blobKey);
+            let bucket = deletedByTenant.get(tenantId);
+            if (!bucket) {
+              bucket = { keys: [], tokens: [] };
+              deletedByTenant.set(tenantId, bucket);
             }
-          },
-        );
-        if (claimedCount < 100 || batchFailed > 0 || Date.now() - startedAt >= RECLAIM_TICK_BUDGET_MS) break;
+            bucket.keys.push(blobKey);
+            bucket.tokens.push(claimToken);
+          } catch (err) {
+            firstError ??= err;
+            failed++;
+            batchFailed++;
+          }
+        });
+        for (const [tenantId, { keys, tokens }] of deletedByTenant) {
+          try {
+            const deleted = await inTenant(tenantId, async (tenant) => {
+              const res = await forTenant(tenant).query(
+                `DELETE FROM file_edit_blobs
+                  WHERE tenant_id = $1
+                    AND (blob_key, claim_token) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))`,
+                [tenant.id, keys, tokens],
+              );
+              return res.rowCount ?? 0;
+            });
+            reclaimed += deleted;
+          } catch (err) {
+            firstError ??= err;
+            failed += keys.length;
+            batchFailed += keys.length;
+          }
+        }
+        if (claimed.length < 100 || batchFailed > 0) break;
       }
       if (failed > 0) reportFailure("files: reclaim edit blob", firstError, `${failed} failed`);
       return reclaimed;

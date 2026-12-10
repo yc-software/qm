@@ -110,13 +110,29 @@ function strictText(bytes: Uint8Array): string | null {
   }
 }
 
+function utf8Response(contentType: string | null): boolean {
+  if (!contentType) return true;
+  const param = contentType
+    .split(";")
+    .slice(1)
+    .map((p) => p.trim().toLowerCase())
+    .find((p) => p.startsWith("charset="));
+  if (!param) return true;
+  const raw = param.slice(8).trim();
+  const value = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+  return value === "utf-8" || value === "utf8";
+}
+
 async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
   const { save } = file;
   const response = await webFetch(file.href, { signal, ...(save ? { headers: { "x-file-editable": "?" } } : {}) });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   const etag = response.headers.get("etag");
-  const exact = save && etag && response.headers.get("x-file-editable") ? strictText(bytes) : null;
+  const exact =
+    save && etag && response.headers.get("x-file-editable") && utf8Response(response.headers.get("content-type"))
+      ? strictText(bytes)
+      : null;
   const text = exact ?? new TextDecoder().decode(bytes);
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "\ufeff" : "";
   return {

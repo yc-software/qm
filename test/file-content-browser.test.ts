@@ -65,7 +65,7 @@ const app = {
     id: string,
     viewer: string,
     _ownScopeBotWork: boolean,
-    range?: (sizeBytes: number) => ByteRange | undefined,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
     _capability?: null,
     withEditing?: boolean,
   ) =>
@@ -234,6 +234,52 @@ test("a text file is saved in place only from the version that was opened", asyn
     [null, item.etag],
   );
   assert.equal(await now.text(), "second");
+  const ifRangeMatch = await fetch(url, {
+    headers: { ...asAlice.headers, range: "bytes=0-2", "if-range": item.etag! },
+  });
+  assert.deepEqual([ifRangeMatch.status, await ifRangeMatch.text()], [206, "sec"]);
+  const ifRangeStale = await fetch(url, {
+    headers: { ...asAlice.headers, range: "bytes=0-2", "if-range": opened },
+  });
+  assert.deepEqual([ifRangeStale.status, await ifRangeStale.text()], [200, "second"]);
+  const imgPut = await fetch(
+    `${base}/api/files/${ids.png}/content?sha=${createHash("sha256").update("x").digest("hex")}`,
+    {
+      method: "PUT",
+      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": "*" },
+      body: "x",
+    },
+  );
+  assert.equal(imgPut.status, 415);
+  let active = true;
+  const authBase = await frontDoor(t, {
+    identity: {
+      refresh: async () => undefined,
+      classify: (id: string) => ({ id, type: active ? "internal" : "external" }),
+      isInternal: (p: { type: string }) => p.type === "internal",
+    } as unknown as ServerDeps["identity"],
+  });
+  const body = "mid-deactivation";
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      controller.enqueue(new TextEncoder().encode(body.slice(0, 4)));
+      await new Promise((r) => setTimeout(r, 20));
+      active = false;
+      controller.enqueue(new TextEncoder().encode(body.slice(4)));
+      controller.close();
+    },
+  });
+  const deactivated = await fetch(
+    `${authBase}/api/files/${ids.notes}/content?sha=${createHash("sha256").update(body).digest("hex")}`,
+    {
+      method: "PUT",
+      headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "if-match": item.etag! },
+      body: stream,
+      duplex: "half",
+    } as RequestInit,
+  );
+  assert.equal(deactivated.status, 401);
+  assert.equal(await (await fetch(url, asAlice)).text(), "second");
 });
 
 test("playground content is same-origin frameable but isolated from network and parent origin", async (t) => {

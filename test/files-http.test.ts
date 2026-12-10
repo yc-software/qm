@@ -38,16 +38,12 @@ function makeUploadApp(
       roleLookups.push(principalId),
       personaId === "B1" ? botRoles[principalId] : undefined
     ),
-    roles: async (principalId: string) => new Map(botRoles[principalId] ? [["B1", botRoles[principalId]]] : []),
   };
   const identity = {
     classify: (id: string) => ({ id, type: id === "U5" ? "external" : "internal" }),
     isInternal: (p: { type: string }) => p.type === "internal",
   };
   const directory = {
-    getMany: async () => new Map(),
-    channelMemberships: async () => new Map(),
-    groupMemberships: async () => new Map(),
     listChannelsFor: async (principalId: string) => {
       channelLookups.push(principalId);
       return principalId === "U1" || principalId === "U2" ? [{ channelId: "C1", name: "eng", isPrivate: true }] : [];
@@ -382,9 +378,27 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   roleReads.length = 0;
   const edited = await edit("U1", `"other", ${opened.etag}`);
   assert.ok(typeof edited !== "string" && edited.etag !== opened.etag);
-  assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1", "U1"]]);
+  assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1", "U1", "U1"]]);
   assert.deepEqual([edited.file.sizeBytes, (await listed("U2")).sizeBytes, await edit("U1")], [5, 5, "stale"]);
   assert.equal(await edit("U1", edited.etag, undefined, "read"), "forbidden");
+  const demotedMidCopy = await edit(
+    "U1",
+    edited.etag,
+    (async function* () {
+      botRoles.U1 = "read";
+      yield Buffer.from("after demotion");
+    })(),
+  );
+  botRoles.U1 = "write";
+  assert.deepEqual([demotedMidCopy, (await listed("U2")).sizeBytes], ["forbidden", 5]);
+  const pic = await app.uploadFileForViewer(tenant, "U1", {
+    scopeId: bot,
+    name: "p.png",
+    mimetype: "image/png",
+    data: chunks(PNG),
+  });
+  assert.equal((await app.openFileForViewer(tenant, pic!.id, "U1", false, undefined, null, true))!.editable, false);
+  assert.equal(await app.editFileForViewer(tenant, pic!.id, "U1", "*"), "unsupported_media_type");
   assert.deepEqual(
     (await createPostgresAuditLog(database).tail(tenant, { limit: 9 })).map((event) => [
       event.action,
@@ -403,7 +417,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
     })(),
   );
   await files.setOwnerScope(tenant, file!.id, bot);
-  assert.deepEqual([moved, (await listed("U2")).sizeBytes], ["stale", 5]);
+  assert.deepEqual([moved, (await listed("U2")).sizeBytes], ["not_found", 5]);
 
   await grant(scopeId("personal", "U1"), mine!.id);
   await grant(bot, file!.id);

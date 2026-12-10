@@ -561,6 +561,7 @@ export interface App {
     principalId: string,
     ifMatch: string | undefined,
     impersonatedBy?: string,
+    verifySession?: () => Promise<boolean>,
   ): Promise<
     | FileEditRefusal
     | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | FileEditRefusal>)
@@ -600,7 +601,7 @@ export interface App {
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
-    range?: (sizeBytes: number) => ByteRange | undefined,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
     capability?: CapabilityClaims | null,
     withEditing?: boolean,
   ): Promise<OpenedFile | null>;
@@ -611,7 +612,10 @@ export interface App {
     capability?: CapabilityClaims | null,
     preloadIds?: readonly string[],
     roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
-  ): ((id: string, range?: (sizeBytes: number) => ByteRange | undefined) => Promise<OpenedFile | null>) & {
+  ): ((
+    id: string,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
+  ) => Promise<OpenedFile | null>) & {
     canView(id: string): Promise<boolean>;
   };
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
@@ -1015,8 +1019,10 @@ interface FileListItem {
 }
 
 type FileEditRefusal =
+  | "unauthorized"
   | "not_found"
   | "forbidden"
+  | "unsupported_media_type"
   | "precondition_required"
   | "invalid_if_match"
   | "weak_validator"

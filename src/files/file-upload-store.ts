@@ -41,9 +41,6 @@ export class FileUploadError extends Error {
   }
 }
 
-export const UPLOAD_BLOB_PREFIX = "files/uploads/";
-export const uploadBlobKey = (id: string): string => UPLOAD_BLOB_PREFIX + id;
-
 export const MAX_ACTIVE_UPLOADS = 4;
 const MAX_ACTIVE_UPLOAD_BYTES = 500 * 1024 ** 3;
 const HOLDS_QUOTA =

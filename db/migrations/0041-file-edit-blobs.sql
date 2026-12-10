@@ -22,10 +22,6 @@ CREATE POLICY tenant_isolation ON public.file_edit_blobs
   USING (tenant_id = public.qm_bound_tenant())
   WITH CHECK (tenant_id = public.qm_bound_tenant());
 
-CREATE UNIQUE INDEX file_artifacts_edit_blob_unique
-  ON public.file_artifacts (tenant_id, blob_key)
-  WHERE starts_with(blob_key, 'files/edits/');
-
 CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path TO 'public', 'pg_temp'
@@ -80,9 +76,11 @@ CREATE FUNCTION public.claim_reclaimable_file_edit_blobs()
 AS $_$
   WITH due AS (
     SELECT b.tenant_id, b.blob_key
-    FROM public.qm_serving_tenants() AS st(tenant_id)
+    FROM (
+      SELECT s.tenant_id FROM public.qm_serving_tenants() AS s(tenant_id) ORDER BY random()
+    ) AS st
     CROSS JOIN LATERAL (
-      SELECT f.tenant_id, f.blob_key, f.reclaim_after
+      SELECT f.tenant_id, f.blob_key
       FROM public.file_edit_blobs f
       WHERE f.tenant_id = st.tenant_id
         AND f.reclaim_after <= floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
@@ -90,7 +88,6 @@ AS $_$
       FOR UPDATE OF f SKIP LOCKED
       LIMIT 100
     ) b
-    ORDER BY b.reclaim_after, b.tenant_id, b.blob_key
     LIMIT 100
   )
   UPDATE public.file_edit_blobs target

@@ -53,7 +53,11 @@ test("an editable text file saves its edit with the byte order mark and line end
     const bodies: Record<string, BodyInit> = { plan: "\ufeffa,1\r\n", latin: new Uint8Array([0x63, 0xe9]) };
     globalThis.fetch = async (input) => {
       const id = String(input).split("/").at(-2)!;
-      const headers = { etag: '"v1"', ...(id === "fixed" ? {} : { "x-file-editable": "1" }) };
+      const headers = {
+        etag: '"v1"',
+        ...(id === "fixed" ? {} : { "x-file-editable": "1" }),
+        ...(id === "iso" ? { "content-type": "text/csv; charset=iso-8859-1" } : {}),
+      };
       return new Response(bodies[id] ?? "a,1", { headers });
     };
     dom.window.HTMLDialogElement.prototype.showModal = function () {
@@ -80,6 +84,7 @@ test("an editable text file saves its edit with the byte order mark and line end
     openFileViewer([
       { name: "plan.csv", href: "/api/files/plan/content", save },
       { name: "latin.csv", href: "/api/files/latin/content", save },
+      { name: "iso.csv", href: "/api/files/iso/content", save },
       { name: "fixed.csv", href: "/api/files/fixed/content", save },
     ]);
     const dialog = document.querySelector("dialog")!;
@@ -115,11 +120,11 @@ test("an editable text file saves its edit with the byte order mark and line end
     editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
     await until(() => button("Save")!.disabled);
     dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight" }));
-    for (const name of ["latin.csv", "fixed.csv"]) {
+    for (const name of ["latin.csv", "iso.csv", "fixed.csv"]) {
       await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
       assert.deepEqual([saved, asked], [[["\ufeffa,1\r\nb,2\r\n", '"v1"']], 2]);
       assert.equal(button("Edit"), undefined);
-      if (name === "latin.csv") button("Next")!.click();
+      if (name !== "fixed.csv") button("Next")!.click();
     }
   } finally {
     await close();

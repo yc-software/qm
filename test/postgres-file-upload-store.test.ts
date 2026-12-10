@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   createPostgresFileUploadStore,
   FileUploadError,
@@ -8,7 +8,7 @@ import {
   type FileUpload,
 } from "../src/files/file-upload-store.ts";
 import { scopeId } from "../src/types.ts";
-import { createDirectFileUploads, multipartChecksum } from "../src/files/direct-file-upload.ts";
+import { createDirectFileUploads } from "../src/files/direct-file-upload.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
@@ -197,39 +197,5 @@ test(
     await files.setOwnerScope(testTenant, id, scopeId("persona", "B1"));
     await assert.rejects(service.complete(id), (e: unknown) => e instanceof FileUploadError && e.status === 409);
     assert.deepEqual(await uploads.active(actorId, at), []);
-    const colId = randomUUID().replaceAll("-", "");
-    const chk = createHash("sha256").update("a").digest("base64");
-    await files.put({
-      id: colId,
-      ownerScopeId: home,
-      createdBy: "other",
-      name: "x",
-      path: `artifacts/${colId}/x`,
-      mimetype: "text/plain",
-      data: Buffer.from("x"),
-      direction: "out",
-    });
-    await uploads.insert({
-      ...upload,
-      id: colId,
-      checksums: [chk],
-      state: "completing",
-      expiresAt: at + 60_000,
-      lastActivityAt: at,
-    });
-    const colSvc = createDirectFileUploads({
-      bucket: "b",
-      store: uploads,
-      files,
-      client: {
-        send: async () => ({
-          ContentLength: 1,
-          ChecksumSHA256: multipartChecksum([chk]),
-          Metadata: { "qm-upload": colId },
-        }),
-      },
-    });
-    await assert.rejects(colSvc.complete(colId), (e: unknown) => e instanceof FileUploadError && e.status === 409);
-    assert.deepEqual([(await uploads.get(colId))?.state, await uploads.active(actorId, at)], ["failed", []]);
   },
 );

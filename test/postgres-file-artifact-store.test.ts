@@ -1,7 +1,7 @@
 import { assertDocumentListing, assertSharedRecordIdentity } from "./support/file-document-listing.ts";
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -360,10 +360,19 @@ test(
       assert.equal(lateRows.rows[0].claim_token, null);
       assert.equal(await store.reclaimBlobs!(), 1);
       assert.equal(await bytes.open(String(lateRows.rows[0].blob_key)), null);
+      const crashedKey = editBlobKey(testTenant.id);
+      const crashedPart = join(dir, `${crashedKey}.part`);
+      await mkdir(join(dir, crashedKey.slice(0, crashedKey.lastIndexOf("/"))), { recursive: true });
+      await writeFile(crashedPart, "partial");
+      await raw.query("INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after) VALUES ($1, $2, 0)", [
+        testTenant.id,
+        crashedKey,
+      ]);
       await raw.query("DELETE FROM file_artifacts WHERE id = $1", ["edit-reclaim-1"]);
       await raw.query("UPDATE file_edit_blobs SET reclaim_after = 0");
-      assert.equal(await store.reclaimBlobs!(), 1);
+      assert.equal(await store.reclaimBlobs!(), 2);
       assert.equal(await bytes.open(v3r.artifact.blobKey!), null);
+      await assert.rejects(stat(crashedPart), { code: "ENOENT" });
     } finally {
       await raw.end();
       await rm(dir, { recursive: true, force: true });
