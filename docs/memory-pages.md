@@ -90,10 +90,15 @@ Facts leaving a page never make its title visible to a reader who could not see 
 before. A page's title is access-controlled like its facts, and an empty page is listed to
 every reader, so an emptied page is kept only when every fact that left it in that change was
 one every reader of the notebook can read: a fact whose only source is the notebook itself.
-Then the title was already visible to all of them. If any fact that left was learned somewhere
-else (a channel, another conversation), some reader may not have seen the page, so the page
-is deleted with its last fact, whichever route removed it: a typed request, Forget, the flat
-list, the memory tool or a tidy. Its title is still taken:
+Then the title was already visible to all of them. Otherwise the page is deleted with its
+last fact, whichever route removed it: a typed request, Forget, the flat list, the memory tool
+or a tidy. The test treats as possibly hidden a fact learned somewhere else (a channel,
+another conversation), a fact whose source is unknown, and a fact captured in the person's own
+chat after a room note was recalled there, which carries that room as a source. It is
+deliberately stricter than the disclosure policy for these: some of them every reader of the
+notebook can in fact read, and their page is deleted all the same, because the test runs at
+write time, without a reader. A page that holds such a fact is marked for the model
+(`deleted_when_emptied`), so a reply that empties it says the page goes. Its title is still taken:
 titles are unique in a scope, so a new page with that title is refused as already existing.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see

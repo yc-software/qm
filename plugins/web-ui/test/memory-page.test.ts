@@ -67,7 +67,7 @@ const { vite, close } = await browserEnv({
     }
     if (method === "POST") {
       book.pages[0]!.facts = book.pages[0]!.facts.filter((kept) => kept.id !== "9");
-      return json({ ...book, undo: [] });
+      return json({ ...book, undo: [{ type: "restore", ids: ["9"] }] });
     }
     return json(book);
   },
@@ -193,6 +193,18 @@ test("typing undo sends the Undo the bar holds, even after a question, and the b
     last: "Added the PreCheck fact to Travel.",
   });
   assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Change undone."]);
+});
+
+test("the Forget button tells a later typed undo which fact it forgot", async () => {
+  const main = await mount("/memory/7");
+  main.querySelector<HTMLButtonElement>(".memory-page-fact-forget")!.click();
+  await settle();
+  const input = main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!;
+  input.value = "undo";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(calls.at(-1)!.body!.last, 'Forgot the fact "Flies United" from Travel.');
 });
 
 test("a reply that lands after another notebook was opened leaves that notebook alone", async () => {
