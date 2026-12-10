@@ -164,7 +164,7 @@ import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
-import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
+import { slackPostToMarkdown, slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import {
   collectReactions,
   continuedSpeakers,
@@ -2610,7 +2610,8 @@ export function createChatSurface(
 
   function assistantText(text: string, body: (text: string) => TemplateResult): TemplateResult[] {
     const links = text.trim() ? connectorLinksIn(text, location.origin) : [];
-    const shown = links.length ? stripConnectorLinks(text, links) : text;
+    const kept = links.length ? stripConnectorLinks(text, links) : text;
+    const shown = isReadOnlySlackView() ? slackPostToMarkdown(kept) : kept;
     return [...(shown.trim() ? [body(shown)] : []), ...links.map(connectorWidget)];
   }
 

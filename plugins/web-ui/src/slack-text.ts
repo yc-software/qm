@@ -129,14 +129,35 @@ function slackMarkdown(text: string, lineStart: boolean): string {
   return out;
 }
 
+const escaped = (text: string): string => [...text].map(escapeMarkdownChar).join("");
+
+function segmentMarkdown(seg: SlackWireSegment): string {
+  if (seg.kind === "mention") return `<@${seg.handle}>`;
+  return seg.kind === "link" ? `[${escaped(seg.label)}](<${seg.href}>)` : escaped(seg.text);
+}
+
 export function slackWireToMarkdown(text: string, emojiFor: (name: string) => string | null): string {
   let out = "";
   for (const seg of splitSlackWire(text)) {
-    if (seg.kind === "mention") out += `<@${seg.handle}>`;
-    else if (seg.kind === "link") out += `[${[...seg.label].map(escapeMarkdownChar).join("")}](<${seg.href}>)`;
-    else out += slackMarkdown(withEmoji(seg.text, emojiFor), !out || out.endsWith("\n"));
+    if (seg.kind === "text") out += slackMarkdown(withEmoji(seg.text, emojiFor), !out || out.endsWith("\n"));
+    else out += segmentMarkdown(seg);
   }
   return out;
+}
+
+const POSTED_TOKENS = ["http://", "https://", "mailto:", "#", "!"];
+
+export function slackPostToMarkdown(text: string): string {
+  return outsideCode(text, (prose) => {
+    let out = "";
+    let cursor = 0;
+    for (const token of wireTokens(prose)) {
+      if (!POSTED_TOKENS.some((start) => token.inner.startsWith(start))) continue;
+      out += prose.slice(cursor, token.at) + segmentMarkdown(segmentForToken(token.inner));
+      cursor = token.end;
+    }
+    return out + prose.slice(cursor);
+  });
 }
 
 const REACTION_DIRECTIVE = /\[\[react:[^[\]]*\]\]/gi;
@@ -145,14 +166,19 @@ const ANY_DIRECTIVE = /\[\[react:/i;
 const CODE_REGION = /```[\s\S]*?```|`[^`\n]*`/g;
 const CODE_PLACEHOLDER = /\u0000CODE(\d+)\u0000/g;
 
-export function stripSlackDirectives(text: string): string {
-  if (!text || !ANY_DIRECTIVE.test(text)) return text;
+function outsideCode(text: string, edit: (prose: string) => string): string {
   const code: string[] = [];
   const masked = text.replace(CODE_REGION, (m) => `\u0000CODE${code.push(m) - 1}\u0000`);
-  const stripped = masked.replace(REACTION_DIRECTIVE, "").replace(TRAILING_OPEN_REACTION, "");
-  if (stripped === masked) return text;
+  return edit(masked).replace(CODE_PLACEHOLDER, (_m, i: string) => code[Number(i)] ?? "");
+}
+
+export function stripSlackDirectives(text: string): string {
+  if (!text || !ANY_DIRECTIVE.test(text)) return text;
+  const stripped = outsideCode(text, (prose) =>
+    prose.replace(REACTION_DIRECTIVE, "").replace(TRAILING_OPEN_REACTION, ""),
+  );
+  if (stripped === text) return text;
   return stripped
-    .replace(CODE_PLACEHOLDER, (_m, i: string) => code[Number(i)] ?? "")
     .split("\n")
     .map((line) => line.trimEnd())
     .join("\n")

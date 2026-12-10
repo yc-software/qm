@@ -22,6 +22,11 @@ test("Slack message bubbles render Slack mrkdwn as Markdown", async () => {
         createdAt: 3,
         text: "&gt; *Our plan:* ship it <@U1|ada>, `*code*` and 2*3*4 stay",
       }),
+      item("AgentMessage", {
+        seq: 6,
+        createdAt: 6,
+        text: "In <#C1|eng>: <https://x.test/doc|the doc>, not `<https://x.test|y>`.",
+      }),
     ],
   });
   try {
@@ -43,6 +48,9 @@ test("Slack message bubbles render Slack mrkdwn as Markdown", async () => {
     assert.equal(paragraphs[3]?.textContent, "devboxes (we do similar for t3), [see] $$x$$ a [b] $$c$$");
     assert.equal(paragraphs[3]?.querySelector("a")?.textContent, "a [b] $$c$$");
     assert.equal(paragraphs[3]?.querySelector(".katex, .math-pending"), null);
+    const posted = document.querySelector(".assistant-row qm-markdown p");
+    assert.equal(posted?.textContent, "In #eng: the doc, not <https://x.test|y>.");
+    assert.equal(posted?.querySelector("a")?.getAttribute("href"), "https://x.test/doc");
   } finally {
     await h.close();
   }
