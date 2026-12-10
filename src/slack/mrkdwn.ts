@@ -158,7 +158,7 @@ export function toSlackMrkdwn(md: string): string {
   text = reformatTables(text, keep);
 
   text = text.replace(
-    /\\.|!?\[((?:[^[\]\n\\]|\\.|(?<!!)\[[^[\]\n]*\])*)\]\(\s*<?((?:[^()\s>]|\([^()\s>]*\))+)>?(?:\s+"[^"]*")?\s*\)/g,
+    /\\.|!?\[((?:[^[\]\n\\]|\\.|\[[^[\]\n]*\](?!\())*)\]\(\s*<?((?:[^()\s>]|\([^()\s>]*\))+)>?(?:\s+"[^"]*")?\s*\)/g,
     (escaped, written: string | undefined, url) => {
       if (written === undefined) return escaped;
       const label = written.replaceAll("\\[", "[").replaceAll("\\]", "]");
