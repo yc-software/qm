@@ -290,7 +290,9 @@ async function applyPageChanges(
     if (page) undo.push(again(page));
   }
   for (const key of drafts.keys()) await pageOf(key);
-  for (const [id, summary] of settle) if (pages.has(id)) await tx.updatePage(id, { summary }, at);
+  const filled = new Set(facts.map((fact) => fact.pageId));
+  for (const [id, summary] of settle)
+    if (pages.has(id)) await tx.updatePage(id, { summary: filled.has(id) ? summary : "" }, at);
   const guarded = new Set(facts.flatMap((fact) => (readByAll(scopeId, fact) ? [] : [fact.pageId])));
   const refilled = bare.filter((page) => pages.has(page.id) && guarded.has(page.id));
   const now = new Map((await tx.pages()).map((page) => [page.id, page.summary]));

@@ -89,19 +89,28 @@ test("a page asked for by name is kept while empty; an emptied page stays unless
   await memory.changePages!(scope, await memory.changePages!(scope, [reading], by), by);
   assert.deepEqual(await shown(), [], "undoing the request removes the empty page");
   await memory.changePages!(scope, [reading], by);
-  assert.deepEqual(await shown(), [["Reading", "Books.", 0]]);
+  assert.deepEqual(await shown(), [["Reading", "", 0]], "the summary sent for a page with no facts is not stored");
   const first = await memory.changePages!(
     scope,
     [{ type: "move", ids: [united], page: (await memory.pages!(scope))[0]!.id }],
     by,
   );
   await memory.changePages!(scope, first, by);
-  assert.deepEqual(
-    await shown(),
-    [["Reading", "Books.", 0]],
-    "undoing its first fact leaves the page empty, as it was",
+  assert.deepEqual(await shown(), [["Reading", "", 0]], "undoing its first fact leaves the page empty, as it was");
+  const id = (await memory.pages!(scope))[0]!.id;
+  const flies = { type: "page" as const, id, summary: "How Dana flies." };
+  await memory.changePages!(scope, [{ type: "move", ids: [united], page: id }, flies], by);
+  const emptied = await memory.changePages!(
+    scope,
+    [
+      { type: "move", ids: [united] },
+      { ...flies, summary: "Flights." },
+    ],
+    by,
   );
-  await memory.changePages!(scope, [{ type: "move", ids: [united], page: (await memory.pages!(scope))[0]!.id }], by);
+  assert.deepEqual(await shown(), [["Reading", "", 0]], "nor is a summary sent with the change that empties a page");
+  await memory.changePages!(scope, emptied, by);
+  assert.deepEqual(await shown(), [["Reading", "How Dana flies.", 1]], "undo files the fact again under its summary");
   await memory.delete!(scope, [united], by);
   assert.deepEqual(await shown(), [["Reading", "", 0]], "its last fact was one every reader could read, so it stays");
   await memory.capture(scope, ["Said in a channel"], 2, by, {
@@ -282,7 +291,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
       { type: "move", ids: [second!], page: "hidden" },
       { type: "page", key: "open", kind: "topic", title: "Open", summary: "Health." },
       { type: "move", ids: [medical!], page: "open" },
-      { type: "page", key: "bare", kind: "topic", title: "Bare", summary: "Nothing yet." },
+      { type: "page", key: "bare", kind: "topic", title: "Bare", summary: "Where the channel secret goes." },
     ],
     by,
   );
@@ -298,10 +307,15 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     pages: [
       { kind: "topic", title: "Mixed", summary: "", facts: ["Flies United"] },
       { kind: "topic", title: "Open", summary: "Health.", facts: ["Has a private medical note"] },
-      { kind: "topic", title: "Bare", summary: "Nothing yet.", facts: [] },
+      { kind: "topic", title: "Bare", summary: "", facts: [] },
     ],
     unfiled: [],
   });
+  assert.equal(
+    (await base.pages!(scope)).find((page) => page.title === "Bare")!.summary,
+    "",
+    "an empty page is stored without the summary sent for it, so one written from facts a reader cannot see never reaches them",
+  );
   assert.deepEqual(
     (await pagedNotebook(view, scope)).pages.map((page) => [page.title, page.deletedWhenEmptied]),
     [

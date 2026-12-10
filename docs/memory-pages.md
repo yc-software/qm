@@ -76,6 +76,8 @@ by it, so it is either true of the page or empty.
 - **Forget**, the flat list and the memory tool send no summary, so they leave the page's
   summary empty until a request or Organize pass next changes that page.
 - Undo puts back a page's earlier summary together with its facts.
+- A page that holds no facts has no summary. A summary sent for a page that is empty when the
+  change ends (a page asked for by name, or a page the same change empties) is not stored.
 
 ## Disclosure
 
@@ -84,7 +86,9 @@ facts the reader may only partly see is listed without its summary. That reader 
 it and change the facts they see; they cannot set its summary, the undo list they are handed
 carries none, and deleting the page removes only the facts they see. A page none of whose
 facts they may see is not listed and cannot be named in a change; a page with no facts at all
-is listed to everyone who can read the notebook.
+is listed to everyone who can read the notebook, with its title and kind only: an empty page
+has no summary (see Summaries), so a summary written from facts some reader cannot see does
+not reach them through an empty page.
 
 Facts leaving a page never make its title visible to a reader who could not see it just
 before. A page's title is access-controlled like its facts, and an empty page is listed to
