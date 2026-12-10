@@ -72,11 +72,12 @@ async function workBlocks(loaded: unknown[], view: View = {}) {
   const kept = first?.isConnected;
   const blocks = [...document.querySelectorAll<HTMLDetailsElement>("details.work, .stopped-work")].map((block) => {
     const row = block.closest(".assistant-row")!;
+    const said = [...row.querySelectorAll<Element & { content?: string }>(".streaming-text qm-markdown")];
     return {
       open: block.open,
       label: block.querySelector("summary")!.textContent!.trim(),
       tools: block.querySelectorAll(".tool-expandable").length,
-      reply: row.querySelector<Element & { content?: string }>(".streaming-text qm-markdown")?.content,
+      reply: said.map((text) => text.content).join(" ") || undefined,
     };
   });
   await h.close();
@@ -118,9 +119,18 @@ test("where a reply's work is drawn under its text, later work joins it there", 
   ]);
   const bot = { personaId: undefined };
   const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];
+  const typing = { ...running.live, partial: "Second half next." };
   assert.deepEqual(
-    (await workBlocks(live, { ...running, session })).map((block) => [block.tools, block.reply]),
-    [[5, "First half is up."]],
+    (await workBlocks(live, { ...running, live: typing, session })).map((block) => [block.tools, block.reply]),
+    [[5, "First half is up. Second half next."]],
+  );
+  const halted = [
+    ...wake(20, at + 2 * hour, "Second half.", { ...ada, stopped: true }),
+    ...wake(30, at + 3 * hour, "", ada),
+  ];
+  assert.deepEqual(
+    (await workBlocks([...first, ...halted], { session, shown: ".stopped-work" })).map((block) => block.label),
+    ["Worked for 10s", "You stopped after 10s", "Worked for 10s"],
   );
   const rewrite = wake(20, at + 2 * hour, "Both halves are up.", { ...ada, supersedes: [17] });
   assert.deepEqual(await workBlocks([...first, ...rewrite], { session }), [

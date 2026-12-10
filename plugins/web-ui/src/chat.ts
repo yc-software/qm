@@ -374,11 +374,13 @@ export function createChatSurface(
   let continuedSpeakerRows = new Set<AgentMessage>();
   let versions = replyVersions([]);
   let workRows = coalesceWork([], rowShows, () => undefined);
+  let liveRow: AgentMessage | undefined;
   let slackReactions = collectReactions([], messageText);
   const slackOutbox = new SlackOutbox();
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
 
-  function prepareMessageRows(messages: AgentMessage[]): void {
+  function prepareMessageRows(messages: AgentMessage[], live: AgentMessage | undefined): void {
+    liveRow = live;
     inlineSteers.clear();
     versions = replyVersions(messages);
     const messageIndices = new Map(
@@ -1744,7 +1746,7 @@ export function createChatSurface(
       ...(roSession ? readOnly.pendingSlackMessages() : []),
     ];
     const messages = isReadOnlySlackView() ? slackRows(transcript) : transcript;
-    prepareMessageRows(messages);
+    prepareMessageRows(messages, agent.state.isStreaming ? agent.state.streamingMessage : undefined);
     const editingApp = appEditSlug(chatState.threadRef, appState.me?.user);
     const welcome = welcomeLayout({
       me: appState.me,
@@ -1759,8 +1761,8 @@ export function createChatSurface(
       messageContent = messages.map((m, i) => {
         const at = workRows.drawn.get(i) ?? i;
         const row = messages[at]!;
-        const live = (workRows.tails.get(row) ?? row) === agent.state.streamingMessage;
-        return html`${settledChatMessage(row, at - inheritedOffset, agent.state.isStreaming && live)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
+        const live = (workRows.tails.get(row) ?? row) === liveRow;
+        return html`${settledChatMessage(row, at - inheritedOffset, live)}${roSession ? nothing : sideChats.markers(messageEntrySeqs(m), i - inheritedOffset + chatState.inheritedMessages.length)}`;
       });
     }
     const tier = ctx.density();
@@ -2271,7 +2273,8 @@ export function createChatSurface(
       const work = (msg as AssistantWork).work;
       const text = assistantDisplayText(messageText(msg)).trim();
       const hasText = Boolean(text);
-      const typing = isStreaming && (workRows.tails.get(message) ?? message) === message;
+      const tail = (workRows.tails.get(message) ?? message) as AssistantWork;
+      const typing = isStreaming && tail === message;
       const showWork =
         (msg as AssistantWork & { approvalDecision?: string }).approvalDecision !== "denied" &&
         shouldShowWork(work, isStreaming || msg.stopReason === "error" || msg.stopReason === "aborted" ? "" : text);
@@ -2279,13 +2282,12 @@ export function createChatSurface(
       let workView: TemplateResult | typeof nothing =
         work && steeringOnly.length ? html`${steeringOnly.map((item) => renderTimelineItem(item, work))}` : nothing;
       if (showWork) {
-        const settled = isStreaming ? "" : text;
-        const workText = typing ? messageText(msg) : settled;
+        const workText = isStreaming ? messageText(tail) : text;
         workView = workBlock(
           work,
           isStreaming,
           msg.stopReason === "aborted" || msg.stopReason === "error" ? "" : workText,
-          (msg as AssistantWork).streamingBaseline ?? "",
+          tail.streamingBaseline ?? "",
         );
       }
       const preStep =
@@ -2534,15 +2536,28 @@ export function createChatSurface(
     if (versions.absorbed.has(message)) return row.work ? "work" : "nothing";
     if (row.role !== "assistant" || row.approvalDecision) return "other";
     if (row.retryableSend) return "nothing";
-    const text = versions.superseded.has(message) ? "" : assistantDisplayText(messageText(row)).trim();
+    if (row.stopReason === "aborted") return "work then reply";
+    const live = message === liveRow;
+    const text = versions.superseded.has(message)
+      ? ""
+      : replyText(messageText(row), row.work, live, live && shouldShowWork(row.work, "")).trim();
     if (text || row.deliveredFiles?.length || row.continuing || row.stopReason === "error")
       return workBelowReply() ? "reply then work" : "work then reply";
-    if (row.stopReason === "aborted") return "work then reply";
     return row.work ? "work" : "nothing";
   }
 
   function assistantDisplayText(text: string): string {
     return isReadOnlySlackView() ? stripSlackDirectives(text) : text;
+  }
+
+  function workHoldsText(work: WorkBlock | undefined, isStreaming: boolean): boolean {
+    if (!isStreaming || !work || currentTextPhase(work)?.phase === "final_answer") return false;
+    return work.status === "working" || work.status === "thinking";
+  }
+
+  function replyText(text: string, work: WorkBlock | undefined, isStreaming: boolean, hasWork: boolean): string {
+    if (hasWork && workHoldsText(work, isStreaming)) return "";
+    return assistantDisplayText(isStreaming && work ? streamedAnswer(text, work) : text);
   }
 
   function setupCard(card: SetupCard): TemplateResult {
@@ -2575,15 +2590,10 @@ export function createChatSurface(
     for (const [chunkIndex, chunk] of message.content.entries()) {
       if (chunk.type === "text") {
         const work = (message as AssistantWork).work;
-        const phase = work ? currentTextPhase(work) : null;
-        const streamingFinal = isStreaming && phase?.phase === "final_answer";
-        const workActive =
-          hasWork && isStreaming && !streamingFinal && (work?.status === "working" || work?.status === "thinking");
-        const text = isStreaming && work ? streamedAnswer(chunk.text, work) : chunk.text;
         const baseline = (message as AssistantWork).streamingBaseline ?? "";
         parts.push(
           ...assistantText(
-            assistantDisplayText(workActive ? "" : text),
+            replyText(chunk.text, work, isStreaming, hasWork),
             (body) =>
               html`<div class="streaming-text ${animating ? "live-stream" : ""}" dir="auto">
                 ${markdown(body, animating, isStreaming && work ? streamedAnswer(baseline, work) : baseline)}
@@ -3353,10 +3363,7 @@ export function createChatSurface(
     baseline: string,
     stopped = false,
   ): TemplateResult {
-    const active =
-      isStreaming &&
-      currentTextPhase(work)?.phase !== "final_answer" &&
-      (work.status === "working" || work.status === "thinking");
+    const active = workHoldsText(work, isStreaming);
     const segments = workTimelineSegments(workTimeline(work, active ? "" : text), versions.inlined);
     return html`${segments.map((segment, index) => {
       const steer = segment[0];
