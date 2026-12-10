@@ -255,12 +255,15 @@ describe("unified slackInstallationStore provisioning", () => {
   it("aims the org config token at the app Slack reports for the persona's bot token, not one the caller names", () =>
     withTenant("00000000-0000-0000-0000-000000000001", async () => {
       const orgTokenCalls: string[] = [];
+      let rotateOk = true;
       const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
         const method = String(input).split("/").pop()!;
         if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
         if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
         if (method === "tooling.tokens.rotate")
-          return Response.json({ ok: true, token: "xoxe.xoxp-a", refresh_token: "xoxe-1-b", exp: 9e9 });
+          return rotateOk
+            ? Response.json({ ok: true, token: "xoxe.xoxp-a", refresh_token: "xoxe-1-b", exp: Date.now() / 1000 })
+            : Response.json({ ok: false, error: "invalid_refresh_token" });
         const icon = await iconImages(input, init);
         if (icon) return icon;
         orgTokenCalls.push(`${method} ${String(init?.body)}`);
@@ -275,6 +278,10 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal((await store.attachHttpApp({ ...input, appId: "A0MAINQM" } as typeof input)).appId, "A0BYO");
       assert.deepEqual(await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/x.png" }), { ok: true });
       assert.equal(iconsSet.at(-1), "A0BYO 512x512");
+      rotateOk = false;
+      const failed = await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/gone.png" });
+      assert.match(failed!.ok ? "" : failed!.error, /^Slack app icon not set \(.*invalid_refresh_token/);
+      rotateOk = true;
       await store.deleteApp({ ...input, deleteRemote: true });
       assert.deepEqual(orgTokenCalls, ['apps.manifest.delete {"app_id":"A0BYO"}']);
     }));

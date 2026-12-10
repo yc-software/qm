@@ -338,10 +338,11 @@ export function createSlackInstallationStore(
     iconUrl: string,
   ): Promise<string | undefined> => {
     try {
+      const token = await accessToken;
       const body = new FormData();
       body.set("app_id", appId);
       body.set("file", new Blob([await slackAppIconPng(imageFetch, iconUrl)], { type: "image/png" }), "icon.png");
-      await callSlack("apps.icon.set", await accessToken, body);
+      await callSlack("apps.icon.set", token, body);
       return undefined;
     } catch (error) {
       swallowAs("slack-app: set icon", undefined)(error);
