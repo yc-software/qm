@@ -26,8 +26,14 @@ async function judgeMergeConsent(
   ].join("\n");
   const judged = await ask(MERGE_CONSENT_PROMPT, prompt);
   if (!judged) return { consent: false, reason: "no model is available to read the reply" };
-  const { consent, reason } = endingJson(judged.answer, "consent");
-  return { consent: consent === true, reason: typeof reason === "string" ? reason : "" };
+  let verdict: Record<string, unknown>;
+  try {
+    verdict = endingJson(judged.answer, "consent");
+  } catch {
+    return { consent: false, reason: `QM could not read the judge's answer: ${judged.answer.slice(0, 300)}` };
+  }
+  const { consent, reason } = verdict;
+  return { consent: consent === true, reason: typeof reason === "string" ? reason : "the judge gave no reason" };
 }
 
 const CHAT_PAGE = 20;
@@ -72,10 +78,10 @@ export async function chatMergeConsent(
       message: `Ask the person in plain words whether to merge ${target.owner}/${target.repo}#${target.number}, naming it, and end your turn. Their next message in this chat decides; on that turn, send this same request again.`,
     },
   });
+  if (!claims.chatReplyRunId) return refuse("this turn does not answer the person's own message");
+  if (!deps.ask) return refuse("no model is configured to read the reply");
   const run = claims.runId ? await deps.runs.get(claims.runId) : undefined;
   if (
-    !claims.chatReplyRunId ||
-    !deps.ask ||
     !run ||
     run.sessionId !== claims.threadRef ||
     run.status !== "running" ||
@@ -83,11 +89,12 @@ export async function chatMergeConsent(
     run.leaseToken !== claims.runLeaseToken ||
     (run.leaseExpiresAt ?? 0) <= Date.now()
   )
-    return refuse();
+    return refuse("this turn's run is no longer live");
   const replied = claims.chatReplyRunId === run.id ? run : await deps.runs.get(claims.chatReplyRunId);
-  if (!replied || replied.request.actor.id !== run.request.actor.id) return refuse();
+  if (!replied || replied.request.actor.id !== run.request.actor.id)
+    return refuse("the reply this turn answers belongs to someone else or is gone");
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
-  if (chat === undefined) return refuse();
+  if (chat === undefined) return refuse("the person has written again since, or their reply is not in the chat");
   const judged = await judgeMergeConsent(deps.ask, target, chat, replied.request.text);
   return judged.consent ? { consent: true } : refuse(judged.reason);
 }
