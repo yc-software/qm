@@ -320,6 +320,7 @@ interface NotebookFact {
 
 interface NotebookPage extends MemoryPage {
   facts: NotebookFact[];
+  deletedWhenEmptied?: true;
 }
 
 export interface PagedNotebook {
@@ -337,8 +338,14 @@ export async function pagedNotebook(memory: MemoryService, scopeId: ScopeId): Pr
   const byPage = Map.groupBy(facts, (fact) => (fact.pageId && listed.has(fact.pageId) ? fact.pageId : ""));
   return {
     pages: pages.map((page) => {
-      const filed = (byPage.get(page.id) ?? []).map(shown);
-      return { ...page, updatedAt: Math.max(page.updatedAt, ...filed.map((fact) => fact.updatedAt)), facts: filed };
+      const held = byPage.get(page.id) ?? [];
+      const filed = held.map(shown);
+      return {
+        ...page,
+        updatedAt: Math.max(page.updatedAt, ...filed.map((fact) => fact.updatedAt)),
+        facts: filed,
+        ...(held.every((fact) => readByAll(scopeId, fact)) ? {} : { deletedWhenEmptied: true as const }),
+      };
     }),
     unfiled: (byPage.get("") ?? []).map(shown),
   };

@@ -111,6 +111,14 @@ test("a page asked for by name is kept while empty; an emptied page stays unless
   const said = (await memory.facts!(scope)).at(-1)!.id;
   const channel = { type: "page" as const, key: "c", kind: "topic" as const, title: "Channel", summary: "" };
   await memory.changePages!(scope, [channel, { type: "move", ids: [said], page: "c" }], by);
+  assert.deepEqual(
+    (await pagedNotebook(memory, scope)).pages.map((page) => [page.title, page.deletedWhenEmptied]),
+    [
+      ["Reading", undefined],
+      ["Channel", true],
+    ],
+    "the page holding a fact some reader may not see is marked",
+  );
   await memory.delete!(scope, [said], by);
   assert.deepEqual(
     (await shown()).map(([title]) => title),

@@ -223,11 +223,16 @@ function instruct(): void {
   });
 }
 
-function apply(changes: unknown[], done: string, undoable = true): void {
+function apply(changes: unknown[], done: string, undoable = true, did = done): void {
   if (busy) return;
   void change("Saving…", async () => {
     notebook = await send("", { changes });
-    return { text: done, undone: !undoable, ...(undoable && notebook.undo?.length ? { undo: notebook.undo } : {}) };
+    return {
+      text: done,
+      did,
+      undone: !undoable,
+      ...(undoable && notebook.undo?.length ? { undo: notebook.undo } : {}),
+    };
   });
 }
 
@@ -454,7 +459,13 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
                         type="button"
                         aria-label="Forget this fact"
                         ${tip("Forget this fact")}
-                        @click=${() => apply([{ type: "remove", ids: [fact.id] }], "Forgot 1 fact.")}
+                        @click=${() =>
+                          apply(
+                            [{ type: "remove", ids: [fact.id] }],
+                            "Forgot 1 fact.",
+                            true,
+                            `Forgot the fact "${fact.text}" from ${page.title}.`,
+                          )}
                       >
                         ${icon(Trash2, 13)}
                       </button>`
