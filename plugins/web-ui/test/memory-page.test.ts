@@ -174,7 +174,7 @@ test("a request typed in the bar is carried out on the open page, explained, and
   assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Change undone."]);
 });
 
-test("typing undo sends the Undo the bar holds, and the bar says the change was undone", async () => {
+test("typing undo sends the Undo the bar holds, even after a question, and the bar says the change was undone", async () => {
   const main = await mount("/memory/7");
   const type = async (text: string) => {
     const input = main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!;
@@ -184,6 +184,7 @@ test("typing undo sends the Undo the bar holds, and the bar says the change was 
     await settle();
   };
   await type("I have PreCheck now");
+  await type("What does Travel say?");
   await type("undo");
   assert.deepEqual(calls.at(-1)!.body, {
     instruction: "undo",
