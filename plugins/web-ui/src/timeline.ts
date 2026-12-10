@@ -391,18 +391,26 @@ export function streamingTextTail(text: string, activity: readonly RunActivityEn
   return tail;
 }
 
+const retractedMemo = new WeakMap<WorkBlock["activity"], Array<{ item: Item; reason: string; text: string }>>();
+
 export function retractedReplies(work: WorkBlock): Array<{ item: Item; reason: string; text: string }> {
-  return activityItems(work.activity).flatMap((item) => {
+  let drafts = retractedMemo.get(work.activity);
+  if (drafts) return drafts;
+  drafts = activityItems(work.activity).flatMap((item) => {
     const reason = retractedReason(item);
     const text = item.text ?? "";
     return reason && text.trim() ? [{ item, reason, text }] : [];
   });
+  retractedMemo.set(work.activity, drafts);
+  return drafts;
 }
 
-export function messageWorkTimeline(work: WorkBlock, finalText: string): TimelineItem[] {
-  const timeline = buildTimeline(work).filter(
-    (item) => !(finalText.trim() && item.kind === "text" && retractedReason(item.item)),
-  );
+export function messageWorkTimeline(
+  work: WorkBlock,
+  finalText: string,
+  replyDrafts?: ReadonlySet<Item>,
+): TimelineItem[] {
+  const timeline = buildTimeline(work).filter((item) => !(item.kind === "text" && replyDrafts?.has(item.item)));
   const lastText = finalText.trim() ? timeline.findLastIndex((item) => item.kind === "text") : -1;
   return timeline.filter((item, index) => {
     if (item.kind === "thinking") return Boolean(item.text.trim());

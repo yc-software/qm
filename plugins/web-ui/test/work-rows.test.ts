@@ -35,6 +35,12 @@ const posted = [
   item("ToolResult", { seq: 4, ...post }),
   item("AgentMessage", { seq: 5, createdAt: at + hour, turnId: "p", text: "Logged.", body: log }),
 ];
+const again = { workStartedAt: at + 2 * hour, workFinishedAt: at + 2 * hour + 10_000, retracted: "em dash" };
+const redo = { createdAt: at + 2 * hour, turnId: "d", body: again };
+const redone = [
+  item("AgentMessage", { seq: 21, ...redo, variant: "narration", text: "Draft." }),
+  item("AgentMessage", { seq: 22, ...redo, text: "Redone." }),
+];
 const startedAt = Date.now() - 5000;
 const step = item("ToolCall", { seq: 40, createdAt: startedAt, tool: "execute", callId: "c", body: {} });
 const running = { shown: ".work-working", live: { startedAt, activity: [{ item: step }] } };
@@ -130,14 +136,9 @@ test("work with nothing shown in between is one block that counts each wake's ow
     ["Worked for 10s"],
   );
   await workBlocks(posted, { live: { startedAt }, shown: ".work-prestep" });
-  const redo = { createdAt: at + 2 * hour, turnId: "d", body: { ...log, retracted: "em dash" } };
-  const redone = [
-    item("AgentMessage", { seq: 21, ...redo, variant: "narration", text: "A draft." }),
-    item("AgentMessage", { seq: 22, ...redo, text: "Redone." }),
-  ];
   assert.deepEqual(
-    (await workBlocks([...wakes.slice(0, -8), ...redone])).map((block) => block.reply),
-    ["Retracted: em dash Redone."],
+    (await workBlocks([...wakes.slice(0, -8), ...redone])).map((block) => [block.label, block.reply]),
+    [["Worked for 10s", "Retracted: em dash Redone."]],
   );
   const stopped = [...wakes.slice(0, -8), ...wake(20, at + 2 * hour, "", { stopped: true })];
   assert.deepEqual(await workBlocks(stopped, { shown: ".stopped-work" }), [
@@ -171,6 +172,10 @@ test("where a reply's work is drawn under its text, later work joins it there", 
       (block) => block.reply,
     ),
     ["No steps."],
+  );
+  assert.deepEqual(
+    (await workBlocks([...opening, ...redone], { ...running, session })).map((block) => block.reply),
+    ["Retracted: em dash Redone."],
   );
   const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];
   const typing = { ...running.live, partial: "Second half next." };

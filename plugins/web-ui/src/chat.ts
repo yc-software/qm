@@ -375,6 +375,7 @@ export function createChatSurface(
   let versions = replyVersions([]);
   let workRows = coalesceWork([], rowShows, () => undefined, ownWork);
   let liveRow: AgentMessage | undefined;
+  let replyDrafts = new Set<Item>();
   let slackReactions = collectReactions([], messageText);
   const slackOutbox = new SlackOutbox();
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
@@ -383,6 +384,7 @@ export function createChatSurface(
     liveRow = live;
     inlineSteers.clear();
     versions = replyVersions(messages);
+    replyDrafts = new Set(messages.flatMap(draftsAboveReply).map((draft) => draft.item));
     const messageIndices = new Map(
       messages.map((message, index) => [(message as { entrySeq?: number }).entrySeq, index]),
     );
@@ -2321,7 +2323,8 @@ export function createChatSurface(
             messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
-          content: html`${workView} ${assistantContent(msg, isStreaming, showWork)} ${assistantFileList(deliveredFiles)}
+          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
+          ${assistantFileList(deliveredFiles)}
           ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
           ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming ? nothing : messageMeta(message, index),
@@ -2348,7 +2351,7 @@ export function createChatSurface(
           }
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
-            ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork)}
+            ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
             ${assistantFileList(deliveredFiles)}
             ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
@@ -2514,7 +2517,7 @@ export function createChatSurface(
   }
 
   function workTimeline(work: WorkBlock, finalText: string): TimelineItem[] {
-    const timeline = messageWorkTimeline(work, finalText);
+    const timeline = messageWorkTimeline(work, finalText, replyDrafts);
     return isReadOnlySlackView() ? timeline.filter((item) => item.kind !== "steer") : timeline;
   }
 
@@ -2534,9 +2537,13 @@ export function createChatSurface(
     const row = message as AssistantWork;
     if (message === liveRow || row.stopReason === "aborted") return row.work;
     const blank = versions.superseded.has(message) || row.stopReason === "error";
-    const text = blank ? "" : assistantDisplayText(messageText(row));
-    const drafts = (): number => (text.trim() && row.work ? retractedReplies(row.work).length : 0);
-    return shouldShowWork(row.work, text) || drafts() ? row.work : undefined;
+    return shouldShowWork(row.work, blank ? "" : assistantDisplayText(messageText(row))) ? row.work : undefined;
+  }
+
+  function draftsAboveReply(message: AgentMessage): ReturnType<typeof retractedReplies> {
+    const row = message as AssistantWork;
+    const answered = message !== liveRow && !versions.superseded.has(message) && messageText(message).trim();
+    return row.work && answered ? retractedReplies(row.work) : [];
   }
 
   function rowShows(message: AgentMessage): RowShows {
@@ -2591,13 +2598,14 @@ export function createChatSurface(
     return [...(shown.trim() ? [body(shown)] : []), ...links.map(connectorWidget)];
   }
 
-  function assistantContent(message: AssistantMessage, isStreaming = false, hasWork = false): TemplateResult {
+  function assistantContent(
+    message: AssistantMessage,
+    isStreaming: boolean,
+    hasWork: boolean,
+    drafts: ReturnType<typeof retractedReplies>,
+  ): TemplateResult {
     const animating = isStreaming && runSlot.stopGeneration !== runSlot.generation;
-    const parts: TemplateResult[] = [];
-    const answered = message.content.some((chunk) => chunk.type === "text" && chunk.text.trim());
-    const finishedWork = isStreaming || !answered ? undefined : (message as AssistantWork).work;
-    if (finishedWork)
-      for (const draft of retractedReplies(finishedWork)) parts.push(retractedRow(draft.reason, draft.text));
+    const parts = drafts.map((draft) => retractedRow(draft.reason, draft.text));
     for (const [chunkIndex, chunk] of message.content.entries()) {
       if (chunk.type === "text") {
         const work = (message as AssistantWork).work;
