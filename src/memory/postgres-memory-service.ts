@@ -17,15 +17,16 @@ function page(row: Row): MemoryPage {
   };
 }
 
-const LIVE = `SELECT id, text, sensitivity, sources, source_unknown, author, session_id, page_id, created_at, updated_at
-  FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
+const FACT = "id, text, sensitivity, sources, source_unknown, author, session_id, page_id, created_at, updated_at";
+const LIVE = `SELECT ${FACT} FROM memory_facts WHERE scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
 
-const PAGES = `SELECT id, kind, title, summary, updated_at
+const PAGE = "id, kind, title, summary, updated_at";
+
+const PAGES = `SELECT ${PAGE}
   FROM memory_pages WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
 
 const PAGES_OF = `scope_id = $1 AND deleted_at IS NULL AND id IN (
     SELECT page_id FROM memory_facts WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL)`;
-const TOUCH_PAGES_OF = `UPDATE memory_pages SET updated_at = $3 WHERE ${PAGES_OF}`;
 const VACATE_PAGES_OF = `UPDATE memory_pages SET summary = '', updated_at = $3 WHERE ${PAGES_OF}`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
@@ -53,7 +54,9 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
             f.updatedAt,
           ],
         );
-        return String((rows[0] as Row).id);
+        const id = String((rows[0] as Row).id);
+        if (f.pageId) await client.query(VACATE_PAGES_OF, [scopeId, [id], f.updatedAt]);
+        return id;
       },
       async update(id, patch, at) {
         if (patch.text !== undefined) await client.query(VACATE_PAGES_OF, [scopeId, [id], at]);
@@ -80,13 +83,17 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
         );
       },
       async restore(ids, at) {
-        await client.query(
+        const { rows } = await client.query(
           `UPDATE memory_facts f SET deleted_at = NULL, page_id = (
-             SELECT p.id FROM memory_pages p WHERE p.scope_id = f.scope_id AND p.id = f.page_id AND p.deleted_at IS NULL)
-           WHERE f.tenant_id = qm_bound_tenant() AND f.scope_id = $1 AND f.id = ANY($2::bigint[])`,
+             SELECT p.id FROM memory_pages p
+             WHERE p.tenant_id = f.tenant_id AND p.scope_id = f.scope_id AND p.id = f.page_id AND p.deleted_at IS NULL)
+           WHERE f.tenant_id = qm_bound_tenant() AND f.scope_id = $1 AND f.id = ANY($2::bigint[])
+             AND f.deleted_at IS NOT NULL
+           RETURNING ${FACT}`,
           [scopeId, ids],
         );
-        await client.query(TOUCH_PAGES_OF, [scopeId, ids, at]);
+        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
+        return rows.map(factFromRow);
       },
       async file(ids, pageId, at) {
         await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
@@ -94,7 +101,7 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
           "UPDATE memory_facts SET page_id = $3 WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL",
           [scopeId, ids, pageId ?? null],
         );
-        await client.query(TOUCH_PAGES_OF, [scopeId, ids, at]);
+        await client.query(VACATE_PAGES_OF, [scopeId, ids, at]);
       },
       pages: async () => (await client.query(PAGES, [scopeId])).rows.map(page),
       async insertPage(p, at) {
@@ -109,13 +116,14 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
         await client.query(
           `UPDATE memory_pages SET kind = COALESCE($3, kind), title = COALESCE($4, title),
              summary = COALESCE($5, summary), updated_at = $6
-           WHERE scope_id = $1 AND id = $2 AND deleted_at IS NULL`,
+           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NULL`,
           [scopeId, id, patch.kind ?? null, patch.title ?? null, patch.summary ?? null, at],
         );
       },
       async removePage(id, at) {
         await client.query(
-          "UPDATE memory_pages SET deleted_at = $3, summary = '' WHERE scope_id = $1 AND id = $2 AND deleted_at IS NULL",
+          `UPDATE memory_pages SET deleted_at = $3, summary = ''
+           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NULL`,
           [scopeId, id, at],
         );
         await client.query(
@@ -124,12 +132,13 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
         );
       },
       async restorePage(id, at) {
-        const { rowCount } = await client.query(
+        const { rows } = await client.query(
           `UPDATE memory_pages SET deleted_at = NULL, updated_at = $3
-           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NOT NULL`,
+           WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND id = $2 AND deleted_at IS NOT NULL
+           RETURNING ${PAGE}`,
           [scopeId, id, at],
         );
-        return rowCount === 1;
+        return rows.map(page)[0];
       },
     };
   }

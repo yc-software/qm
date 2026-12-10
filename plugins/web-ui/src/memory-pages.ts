@@ -431,31 +431,27 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
       }
       <dt>Details</dt>
       <dd>
-        ${
-          page.facts.length
-            ? html`<ul class="memory-page-facts">
-                ${page.facts.map(
-                  (fact) =>
-                    html`<li class="memory-page-fact">
-                      <span dir="auto">${fact.text}</span>
-                      ${
-                        editable
-                          ? html`<button
-                              class="icon-btn compact subtle memory-page-fact-forget"
-                              type="button"
-                              aria-label="Forget this fact"
-                              ${tip("Forget this fact")}
-                              @click=${() => apply([{ type: "remove", ids: [fact.id] }], "Forgot 1 fact.")}
-                            >
-                              ${icon(Trash2, 13)}
-                            </button>`
-                          : nothing
-                      }
-                    </li>`,
-                )}
-              </ul>`
-            : html`<div class="empty compact">No facts on this page yet.</div>`
-        }
+        <ul class="memory-page-facts">
+          ${page.facts.map(
+            (fact) =>
+              html`<li class="memory-page-fact">
+                <span dir="auto">${fact.text}</span>
+                ${
+                  editable
+                    ? html`<button
+                        class="icon-btn compact subtle memory-page-fact-forget"
+                        type="button"
+                        aria-label="Forget this fact"
+                        ${tip("Forget this fact")}
+                        @click=${() => apply([{ type: "remove", ids: [fact.id] }], "Forgot 1 fact.")}
+                      >
+                        ${icon(Trash2, 13)}
+                      </button>`
+                    : nothing
+                }
+              </li>`,
+          )}
+        </ul>
       </dd>
     </dl>
   `;

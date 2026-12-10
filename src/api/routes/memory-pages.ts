@@ -3,7 +3,6 @@ import {
   ORGANIZE_REQUEST,
   organizePass,
   PageProposalFailed,
-  pageSummaries,
   proposePageChanges,
   type PageModel,
 } from "../../memory/page-proposal.ts";
@@ -122,19 +121,7 @@ async function carryOut(
     });
   }
   const undo = proposal.changes.length ? await memory.changePages!(scope, proposal.changes, by) : [];
-  const summaries = undo.length
-    ? await pageSummaries(model, subject, input.notebook, await pagedNotebook(memory, scope)).catch((error) => {
-        if (!(error instanceof PageProposalFailed)) throw error;
-        reportFailure(`memory pages: summaries for ${scope}`, error);
-        return [];
-      })
-    : [];
-  const resummarized = summaries.length ? await memory.changePages!(scope, summaries, by) : [];
-  await respond(ctx, access, "update", {
-    undo: [...resummarized, ...undo],
-    explanation: proposal.explanation,
-    ...(next ? { next } : {}),
-  });
+  await respond(ctx, access, "update", { undo, explanation: proposal.explanation, ...(next ? { next } : {}) });
 }
 
 async function instructPages(ctx: ApiCtx): Promise<void> {
