@@ -1661,6 +1661,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         session,
         resolution,
         scopeId,
+        audienceScopeId,
         memoryScopeId,
         transferId,
         swarmSandboxId: swarmBinding?.sandboxId,

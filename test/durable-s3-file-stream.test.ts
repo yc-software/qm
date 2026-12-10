@@ -54,7 +54,10 @@ test("S3 edit delete issues only DeleteObject and abortAbandonedEdits pages mult
           for await (const chunk of command.input.Body) void chunk;
           return { ETag: "e1" };
         }
+        if (name === "AbortMultipartUploadCommand" && command.input.UploadId === "u-expired")
+          throw Object.assign(new Error("gone"), { name: "NoSuchUpload" });
         if (name === "ListMultipartUploadsCommand") {
+          assert.equal(command.input.Prefix, "p/files/edits/");
           if (!command.input.KeyMarker)
             return {
               IsTruncated: true,
@@ -86,8 +89,7 @@ test("S3 edit delete issues only DeleteObject and abortAbandonedEdits pages mult
     ["DeleteObjectCommand"],
   );
   sent.length = 0;
-  const remaining = await bytes.abortAbandonedEdits!(new Set([claimed]), 5_000);
-  assert.equal(remaining, 1);
+  await bytes.abortAbandonedEdits!(new Set([claimed]), 5_000);
   assert.deepEqual(
     sent.filter((c) => c.name === "AbortMultipartUploadCommand").map((c) => [c.input.Key, c.input.UploadId]),
     [

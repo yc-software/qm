@@ -291,7 +291,7 @@ struct Snapshot {
     text: HashMap<u32, text::ObservedText>,
     markers: HashMap<u32, (El, String)>,
     ancestry: HashMap<u32, Vec<El>>,
-    lines: HashMap<Key, String>,
+    lines: Vec<(Key, String)>,
     ids: tree::Ids<El>,
     selected: Option<u32>,
 }
@@ -307,7 +307,7 @@ impl Snapshot {
             text: HashMap::new(),
             markers: HashMap::new(),
             ancestry: HashMap::new(),
-            lines: HashMap::new(),
+            lines: vec![],
             ids: tree::Ids::default(),
             selected,
         }
@@ -1783,7 +1783,7 @@ impl Desk {
             (None, None)
         };
         let moved: HashSet<u32> = moved.into_values().collect();
-        let rendered = tree::render(&lines, prev.as_ref().filter(|_| diff).map(|p| &p.lines), &moved);
+        let rendered = tree::render(&lines, prev.as_ref().filter(|_| diff).map(|p| p.lines.as_slice()), &moved);
         let obs = Observation {
             app: app.name.clone(),
             bundle_id: app.bundle.clone(),
@@ -1799,7 +1799,7 @@ impl Desk {
             screenshot,
             screenshot_error,
         };
-        let lines: HashMap<_, _> = lines.into_iter().collect();
+        let shown: HashSet<Key> = lines.iter().map(|(k, _)| *k).collect();
         self.cache.insert(
             app.pid,
             Snapshot {
@@ -1808,9 +1808,9 @@ impl Desk {
                 frame: f,
                 elements: walk.elements,
                 popups: walk.popups,
-                text: walk.text.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                markers: walk.markers.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
-                ancestry: walk.ancestry.into_iter().filter(|(id, _)| lines.contains_key(&Key::Element(*id))).collect(),
+                text: walk.text.into_iter().filter(|(id, _)| shown.contains(&Key::Element(*id))).collect(),
+                markers: walk.markers.into_iter().filter(|(id, _)| shown.contains(&Key::Element(*id))).collect(),
+                ancestry: walk.ancestry.into_iter().filter(|(id, _)| shown.contains(&Key::Element(*id))).collect(),
                 lines,
                 ids: walk.ids.carry(),
                 selected,
@@ -1904,16 +1904,27 @@ impl Desk {
         }
         let (ax, w) = window(&app, selected)?;
         let win = window_id(&w);
-        if !on_current_space(win) {
-            return Err(fail(ErrorCode::NoWindow, "Window is not visible on the current Space; switch Spaces and observe again"));
+        let on_space = on_current_space(win);
+        let mut need_space = false;
+        for a in actions {
+            if self.requires_current_space(app.pid, a)? {
+                need_space = true;
+                break;
+            }
         }
-        self.validate_window(&app)?;
+        if need_space && !on_space {
+            return Err(fail(
+                ErrorCode::NoWindow,
+                "This action requires the window on the current Space (pure AX actions like AXPress, performSecondaryAction, and non-submitting setValue work off-Space); switch Spaces and observe again",
+            ));
+        }
+        self.validate_window(&app, need_space)?;
         let already = match expect {
             Some(expect) => outcome::before(self.condition(&app, &expect.condition)?),
             None => None,
         };
         let actions = if already.is_some() { &actions[..0] } else { actions };
-        let mut focus = if actions.iter().any(|a| !matches!(a, Action::Wait { .. } | Action::Raise)) {
+        let mut focus = if on_space && actions.iter().any(|a| !matches!(a, Action::Wait { .. } | Action::Raise)) {
             Some(crate::focus::Focus::begin(app.pid, win, std::rc::Rc::clone(&self.enforcers))?)
         } else {
             None
@@ -1949,7 +1960,7 @@ impl Desk {
                     focus
                         .as_ref()
                         .map_or(Ok(()), |f| f.check())
-                        .and_then(|_| self.validate_window(&app))
+                        .and_then(|_| self.validate_window(&app, need_space))
                         .and_then(|_| self.check_menu(app.pid, &ax, a))
                 })
                 .and_then(|_| match pace.as_mut() {
@@ -1960,7 +1971,7 @@ impl Desk {
                     },
                     None => Ok(()),
                 });
-            if let Err(mut e) = paced.and_then(|_| self.validate_window(&app)).and_then(|_| self.step(&app, &ax, &w, a)) {
+            if let Err(mut e) = paced.and_then(|_| self.validate_window(&app, need_space)).and_then(|_| self.step(&app, &ax, &w, a)) {
                 e.action = Some(i as u32);
                 failure = Some(e);
                 break;
@@ -2024,12 +2035,30 @@ impl Desk {
         Ok(Reply::Acted { completed, failure, observation, observation_failure, outcome })
     }
 
-    fn validate_window(&self, app: &App) -> Result<(), Failure> {
+    fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
+        Ok(match action {
+            Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { submit: None | Some(false), .. } => false,
+            Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
+                self.pressed(pid, *i)?.is_none()
+            }
+            Action::Click { .. }
+            | Action::SetValue { submit: Some(true), .. }
+            | Action::SelectText { .. }
+            | Action::TypeText { .. }
+            | Action::Paste { .. }
+            | Action::PressKey { .. }
+            | Action::Scroll { .. }
+            | Action::Drag { .. }
+            | Action::Raise => true,
+        })
+    }
+
+    fn validate_window(&self, app: &App, require_on_space: bool) -> Result<(), Failure> {
         active()?;
         let snapshot = self.cache.get(&app.pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
         let (_, current) = window(app, snapshot.selected)?;
         let current_id = window_id(&current);
-        if !snapshot.matches_window(&current, current_id, frame(&current)) || !on_current_space(current_id) {
+        if !snapshot.matches_window(&current, current_id, frame(&current)) || (require_on_space && !on_current_space(current_id)) {
             return Err(fail(ErrorCode::BadIndex, "The window changed or moved; observe again before acting"));
         }
         Ok(())
@@ -2121,6 +2150,12 @@ impl Desk {
     fn focus_field(&self, pid: i32, ax: &El, element: &El, index: u32) -> Result<(), Failure> {
         input::focus_field(ax, element, || {
             let snapshot = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
+            if !on_current_space(snapshot.window) {
+                return Err(fail(
+                    ErrorCode::NoWindow,
+                    "Focusing this field requires a real click, which needs the window on the current Space; switch Spaces and observe again",
+                ));
+            }
             if input::menu_open(ax, &snapshot.popups)? {
                 return Err(fail(ErrorCode::ActionFailed, input::MENU_OPEN));
             }
@@ -2506,7 +2541,7 @@ mod tests {
             text: HashMap::new(),
             markers: HashMap::new(),
             ancestry: HashMap::new(),
-            lines: HashMap::new(),
+            lines: vec![],
             ids: tree::Ids::default(),
             selected: None,
         };

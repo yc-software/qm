@@ -470,6 +470,12 @@ Work in the background by default: the person is usually using their Mac while y
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
 raise the window. Use real clicks, keyboard input or raise() only when those cannot do the job, and tell the person first.
 
+Spaces & visibility: listApps(), getMenuBar(), pressMenuItem(), reading AX trees, pure AX actions (AXPress,
+performSecondaryAction, non-submitting setValue when AXFocused is settable), and single-window screenshots work across
+macOS Spaces when macOS exposes the window. Real pointer clicks, drags, scrolls, selectText, submitting setValue, and
+keyboard input still require the window on the active Space (and Chromium/Electron apps may pause web AX updates while
+covered or off-Space).
+
 Observe the intended app before acting and use targets from its current state. Actions return after input is sent and
 confirm the requested outcome only when given expect. Otherwise observe to verify each meaningful change, and stop once
 the requested result is visible. After an error, interruption or timeout, inspect the current state before retrying an action that

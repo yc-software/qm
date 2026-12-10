@@ -165,7 +165,6 @@ async function withStagedFile<T>(
   ctx: ApiCtx,
   admit: () => Promise<T | undefined>,
   use: (data: Readable, admitted: T) => Promise<void>,
-  recheckSession = true,
 ): Promise<void> {
   const { req, res, deps } = ctx;
   const sha256 = browserUploadSha(ctx);
@@ -176,8 +175,6 @@ async function withStagedFile<T>(
   if (!staged) return;
   return withCleanup(
     async () => {
-      const denied = recheckSession ? ((await ctx.recheckBrowserSession?.()) ?? null) : null;
-      if (denied) return sendJson(res, denied.status, { error: denied.error, message: denied.message });
       const opened = await deps.blobTransfer.open(staged.blobId);
       if (!opened) return sendJson(res, 404, { error: "not_found", message: "staged blob not found" });
       try {
@@ -258,7 +255,6 @@ function editFile(ctx: ApiCtx): Promise<void> {
       res.setHeader("cache-control", "private, no-store, no-transform");
       return sendJson(res, 200, { file: edited.file });
     },
-    false,
   );
 }
 

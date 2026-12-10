@@ -257,7 +257,14 @@ export function createPostgresFileArtifactStore(
         dbTenant
           .query(
             `INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after, claim_token)
-             VALUES ($1, $2, ${PG_NOW_MS}, NULL)
+             SELECT $1, $2, ${PG_NOW_MS}, NULL
+              WHERE NOT EXISTS (
+                SELECT 1
+                  FROM file_artifacts
+                 WHERE tenant_id = $1
+                   AND blob_key = $2
+                   AND starts_with(blob_key, 'files/edits/')
+              )
              ON CONFLICT (tenant_id, blob_key) DO UPDATE
                SET reclaim_after = LEAST(file_edit_blobs.reclaim_after, EXCLUDED.reclaim_after),
                    claim_token = NULL`,
@@ -390,8 +397,8 @@ export function createPostgresFileArtifactStore(
         });
         if (checkMultipart && deletedKeys.size > 0) {
           try {
-            const remaining = await byteStore.abortAbandonedEdits!(deletedKeys, EDIT_STAGE_LEASE_MS);
-            if (remaining === 0) checkMultipart = false;
+            await byteStore.abortAbandonedEdits!(deletedKeys, EDIT_STAGE_LEASE_MS);
+            checkMultipart = false;
           } catch (err) {
             firstError ??= err;
             failed += deletedKeys.size;

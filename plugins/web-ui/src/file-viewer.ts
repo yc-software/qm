@@ -201,7 +201,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
           ><button
             type="button"
             class="btn primary dark file-viewer-save"
-            ?disabled=${reading.saving || !reading.changed || reading.stale}
+            ?disabled=${reading.saving || !reading.changed || reading.stale || !reading.source}
             @click=${view.save}
           >
             ${reading.saving ? "Saving…" : "Save"}
@@ -269,10 +269,16 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   const keepsDraft = (): boolean =>
     reading.draft !== null && reading.changed && !window.confirm("Discard your unsaved changes?");
 
+  const onBeforeUnload = (event: BeforeUnloadEvent): void => {
+    if (reading.draft === null || (!reading.changed && !reading.saving)) return;
+    event.preventDefault();
+  };
+
   const close = (): void => {
     if (reading.saving) return void (afterSave = close);
     if (closing || keepsDraft()) return;
     closing = true;
+    window.removeEventListener("beforeunload", onBeforeUnload);
     request.abort();
     leaveViewer(dialog, morph(false), () => {
       stopEditor?.();
@@ -462,6 +468,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   installMarkdownSanitizer();
   void load();
   mountViewer(dialog, files.length, close, (by) => show(index + by));
+  window.addEventListener("beforeunload", onBeforeUnload);
   dialog.addEventListener("keydown", (event) => {
     if (reading.draft === null || event.key !== "s" || !(event.metaKey || event.ctrlKey)) return;
     event.preventDefault();

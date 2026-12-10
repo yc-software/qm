@@ -46,7 +46,7 @@ export interface DurableByteStore {
   put(source: ByteSource, opts?: PutBytesOptions): Promise<PutBytesResult>;
   open(blobKey: string, range?: ByteRange): Promise<OpenBytes | null>;
   delete(blobKey: string): Promise<void>;
-  abortAbandonedEdits?(claimedKeys: ReadonlySet<string>, olderThanMs: number): Promise<number>;
+  abortAbandonedEdits?(claimedKeys: ReadonlySet<string>, olderThanMs: number): Promise<void>;
 }
 
 export class ByteSourceTooLargeError extends Error {
@@ -249,11 +249,11 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
       const cutoff = Date.now() - olderThanMs;
       let keyMarker: string | undefined;
       let uploadMarker: string | undefined;
-      let remaining = 0;
       do {
         const page = (await client.send(
           new ListMultipartUploadsCommand({
             Bucket: bucket,
+            Prefix: s3Key(EDIT_BLOB_PREFIX),
             ...(keyMarker ? { KeyMarker: keyMarker } : {}),
             ...(uploadMarker ? { UploadIdMarker: uploadMarker } : {}),
           }),
@@ -268,18 +268,26 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
           const blobKey = upload.Key.slice(prefix.length);
           if (!isEditBlobKey(blobKey)) continue;
           const stale = upload.Initiated instanceof Date && upload.Initiated.getTime() <= cutoff;
-          if (claimedKeys.has(blobKey) || stale)
+          if (!claimedKeys.has(blobKey) && !stale) continue;
+          try {
             await client.send(
               new AbortMultipartUploadCommand({ Bucket: bucket, Key: upload.Key, UploadId: upload.UploadId }),
             );
-          else remaining++;
+          } catch (err) {
+            if (!isNoSuchUpload(err)) throw err;
+          }
         }
         keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
         uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
       } while (keyMarker || uploadMarker);
-      return remaining;
     },
   };
+}
+
+function isNoSuchUpload(err: unknown): boolean {
+  if (err == null || typeof err !== "object") return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === "NoSuchUpload" || e.Code === "NoSuchUpload" || e.$metadata?.httpStatusCode === 404;
 }
 
 async function spoolBytes(
