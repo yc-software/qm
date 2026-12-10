@@ -51,6 +51,10 @@ function overTesting(numstat: string, accepted: boolean, securityPatch: boolean)
 }
 
 const computedLenses = new Map([["Over-testing", overTesting]]);
+const markedVerdicts = new Map([
+  ["✅ accept", "Accept"],
+  ["❌ request changes", "Request changes"],
+]);
 
 export function wallOfShameProblems(
   spec: string,
@@ -78,8 +82,7 @@ export function wallOfShameProblems(
     const matches = rows.filter((cells) => cells[0] === lens);
     if (matches.length > 1) problems.push(`${lens}: ${matches.length} review rows; keep one.`);
     const [, reviewer, verdictCell, score, assessment] = matches[0] ?? [];
-    const marker = ["✅ ", "❌ "].find((prefix) => verdictCell?.startsWith(prefix));
-    const verdict = verdictCell?.slice(marker?.length ?? 0);
+    const verdict = markedVerdicts.get(verdictCell?.toLowerCase() ?? "") ?? verdictCell;
     const status = verdict?.toLowerCase();
     const skipped = status === "not relevant";
     const waived = status === "waived";

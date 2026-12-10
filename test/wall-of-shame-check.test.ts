@@ -38,6 +38,10 @@ test("missing, rejected, and stale reviews fail", () => {
     ],
   );
   assert.equal(problems("no report").length, 1);
+  const mismatched = reviewed.map((lens) => row(lens, lens === "Regex" ? "❌ Accept" : "✅ Accept"));
+  assert.deepEqual(problems(body(head, mismatched)), [
+    "Regex: verdict is ❌ Accept, not Accept, Waived or Not relevant.",
+  ]);
 });
 
 test("lenses triaged as not relevant need a reviewer and reason but no score", () => {
