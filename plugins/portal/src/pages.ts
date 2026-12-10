@@ -9,7 +9,7 @@ let brandSource: () => string | undefined = () => undefined;
 export function setCardBrandSource(source: () => string | undefined): void {
   brandSource = source;
 }
-const brandLabel = (): string => brandSource()?.trim() || "QM";
+export const brandLabel = (): string => brandSource()?.trim() || "QM";
 
 export { HARBOUR_SCENE_PATH as CARD_SCENE_PATH };
 const CARD_SCENE_FILE = fileURLToPath(

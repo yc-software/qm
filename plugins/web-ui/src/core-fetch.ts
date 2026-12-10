@@ -50,7 +50,7 @@ export function servedReleaseChanged(): boolean {
 
 class NetworkError extends TypeError {
   constructor(cause: TypeError) {
-    super("Couldn't reach QM. Check your connection and try again.", { cause });
+    super("Couldn't reach the server. Check your connection and try again.", { cause });
     this.name = "NetworkError";
   }
 }

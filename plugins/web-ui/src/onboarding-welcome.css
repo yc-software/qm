@@ -307,9 +307,10 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   letter-spacing: -0.035em;
   line-height: 1.1;
 }
-.welcome-hero h1 img {
+.welcome-hero h1 > :is(img, .brand-mark) {
   width: 1.3em;
   height: 1.3em;
+  flex-basis: 1.3em;
   object-fit: contain;
 }
 .welcome-section {

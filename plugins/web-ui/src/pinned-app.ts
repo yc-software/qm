@@ -6,7 +6,7 @@ import { api, ApiError } from "./core-fetch";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
-import { waveLoader } from "./ui";
+import { brandName, waveLoader } from "./ui";
 import { renameField } from "./rename-field";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { openAppById, saveAppSetting } from "./apps-page";
@@ -165,13 +165,13 @@ function manageApp(app: FramedApp): void {
 }
 
 function confirmReset(): void {
-  if (confirm(`Go back to QM's ${page.title} app? Your changes stay in its version history.`)) void load(true);
+  if (confirm(`Go back to the original ${page.title} app? Your changes stay in its version history.`)) void load(true);
 }
 
 function confirmUpdate(): void {
   if (
     confirm(
-      `Replace your customized ${page.title} app with QM's latest version? Your changes stay in its version history.`,
+      `Replace your customized ${page.title} app with the latest version? Your changes stay in its version history.`,
     )
   )
     void load(true);
@@ -355,7 +355,7 @@ function insteadOfApp(): TemplateResult | null {
   const pin = findPin(page.target);
   if (pin && !pin.embeddable && !page.seed)
     return notice(
-      "This app can't be shown inside QM.",
+      `This app can't be shown inside ${brandName()}.`,
       app.webUrl
         ? html`<a class="btn" href=${app.webUrl} target="_blank" rel="noreferrer"
             >${icon(ExternalLink, 14)}<span>Open app</span></a
@@ -370,7 +370,7 @@ function framedTpl(app: FramedApp, chats: boolean): TemplateResult {
     ${
       page.updateAvailable
         ? notice(
-            `QM has a newer ${page.title} app. Yours is customized, so it hasn't changed.`,
+            `A newer ${page.title} app is available. Yours is customized, so it hasn't changed.`,
             html`<button class="btn" type="button" ?disabled=${page.resetting} @click=${confirmUpdate}>Update</button>`,
           )
         : nothing

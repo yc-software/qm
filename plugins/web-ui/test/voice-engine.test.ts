@@ -232,7 +232,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   assert.equal(peer.channel.sent.at(-1)!.type, "session.close");
   assert.equal(call.phase, "ended");
   peer.channel.deliver({ type: "session.closed" });
-  assert.equal(call.message, "Conversation ended. QM tasks remain in your history.");
+  assert.equal(call.message, "Conversation ended. Tasks remain in your history.");
   assert.ok(peer.closed && media.tracks[0]!.stopped);
 });
 
@@ -252,7 +252,7 @@ test("a dropped voice connection fails with its reason and a restart resumes the
   first.iceConnectionState = "failed";
   first.oniceconnectionstatechange!();
   assert.equal(call.phase, "failed");
-  assert.equal(call.message, "Voice connection lost. QM tasks already started remain in your history.");
+  assert.equal(call.message, "Voice connection lost. Tasks already started remain in your history.");
   assert.ok(first.closed);
 
   await call.start();
@@ -263,7 +263,7 @@ test("a dropped voice connection fails with its reason and a restart resumes the
   second.channel.deliver({ type: "session.closed", reason: "expired" });
   assert.equal(
     call.message,
-    "Conversation ended: the voice session reached its time limit. QM tasks remain in your history.",
+    "Conversation ended: the voice session reached its time limit. Tasks remain in your history.",
   );
   call.dispose();
   assert.ok(second.closed);

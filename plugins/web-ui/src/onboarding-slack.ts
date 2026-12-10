@@ -6,6 +6,7 @@ import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { UI_BASE } from "./deep-link";
 import { reportHandledError } from "./browser-errors";
+import { brandName } from "./ui";
 
 const INSTALLATION_API = `${UI_BASE}/api/admin/slack-installation`;
 const SLACK_SETTINGS = `${UI_BASE}/settings/slack-settings`;
@@ -110,7 +111,7 @@ export class OnboardingSlack extends LitElement {
     }
     const popup = window.open("", "_blank");
     if (!popup) {
-      this.error = "Allow a new tab to install QM, then try again.";
+      this.error = `Allow a new tab to install ${brandName()}, then try again.`;
       return;
     }
     popup.opener = null;
@@ -157,12 +158,15 @@ export class OnboardingSlack extends LitElement {
   protected render() {
     const label = this.busy ? "Opening Slack…" : "Add to Slack";
     const pending = this.installAvailable === undefined;
-    let status = html`<div class="slack-connected" role="status">${icon(Check, 14)} QM added to Slack</div>`;
+    const name = brandName();
+    let status = html`<div class="slack-connected" role="status">${icon(Check, 14)} ${name} added to Slack</div>`;
     if (this.justInstalled)
       status = html`<div class="welcome-slack slack-installed" role="status">
         <span class="slack-installed-mark"
           >${slackMark(24)}<span class="slack-installed-check">${icon(Check, 10)}</span></span
-        ><span><strong>QM added to Slack</strong><small>Your team can now work with QM in Slack.</small></span>
+        ><span
+          ><strong>${name} added to Slack</strong><small>Your team can now work with ${name} in Slack.</small></span
+        >
       </div>`;
     return html`${
       this.connected

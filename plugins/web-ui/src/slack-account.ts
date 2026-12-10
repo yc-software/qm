@@ -7,6 +7,7 @@ import "./slack-account.css";
 import { withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
+import { brandName } from "./ui";
 
 interface SlackAttempt {
   user: string;
@@ -83,12 +84,12 @@ export class SlackAccount extends LitElement {
       history.replaceState(history.state, "", url);
       if (!this.attempt || this.attempt.state !== state) {
         this.error =
-          "This connection expired or was started in another QM account. Sign in to the account you want to connect and try again.";
+          "This connection expired or was started in another account. Sign in to the account you want to connect and try again.";
         return;
       }
       if (cancelled) {
         this.clearAttempt();
-        this.error = "Slack authorization was cancelled. Your QM account has not been linked.";
+        this.error = "Slack authorization was cancelled. Your account has not been linked.";
         return;
       }
       void this.complete();
@@ -224,7 +225,7 @@ export class SlackAccount extends LitElement {
               <span
                 ><strong>${this.busy ? "Linking Slack…" : "Link your Slack account"}</strong
                 ><small
-                  >${this.reply ? "Send replies here as yourself in Slack." : "Let QM search Slack and take action on your behalf."}</small
+                  >${this.reply ? "Send replies here as yourself in Slack." : `Let ${brandName()} search Slack and take action on your behalf.`}</small
                 ></span
               >
               ${icon(ArrowUpRight, 16)}

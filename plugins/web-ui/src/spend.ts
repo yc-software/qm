@@ -160,7 +160,7 @@ function body(r: SpendReport) {
       ),
     )}
     <p class="subline">
-      Amounts are QM's estimates at each model's list price, so your organization's bill can differ.
+      Amounts are estimates at each model's list price, so your organization's bill can differ.
       ${appState.me?.modelAuthConnected ? "Calls on your connected AI account are priced the same way." : null}
     </p>`;
 }

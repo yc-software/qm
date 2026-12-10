@@ -37,6 +37,7 @@ import {
 import { SkillsRefreshSequence } from "./skills-refresh";
 import { markTerms } from "./text-search";
 import { tip } from "./tooltip";
+import { brandName } from "./ui";
 
 let skillRows: SkillItem[] = [];
 let variants = new Map<string, SkillItem[]>();
@@ -287,7 +288,7 @@ function emptyTpl(state: "loading" | "filtered" | "empty"): TemplateResult {
       <p>Nothing matches “${query.trim()}”.</p>
       <div class="skills-empty-actions">
         <button class="btn primary" type="button" @click=${() => teachSkill(query.trim())}>
-          Teach QM “${query.trim()}”
+          Teach ${brandName()} “${query.trim()}”
         </button>
         <button
           class="btn"
@@ -305,7 +306,7 @@ function emptyTpl(state: "loading" | "filtered" | "empty"): TemplateResult {
   return html`<div class="skills-empty">
     <span class="skills-empty-mark skill-slash" aria-hidden="true">/</span>
     <h2>No skills yet</h2>
-    <p>Show QM how you like something done once, then call it by name in any chat.</p>
+    <p>Show ${brandName()} how you like something done once, then call it by name in any chat.</p>
     <div class="skills-empty-actions">
       <button class="btn primary" type="button" @click=${() => teachSkill()}>New skill</button>
     </div>
@@ -452,8 +453,8 @@ function archiveDialog(skill: SkillItem): TemplateResult {
       </div>
       <p id="skill-archive-impact">
         ${isOwnPlace(skill) ? "You" : audience} will stop getting this version. If a broader
-        <bdi>/${skill.name}</bdi> exists, QM uses that one instead. Its history and files are kept, and you can restore
-        it later.
+        <bdi>/${skill.name}</bdi> exists, ${brandName()} uses that one instead. Its history and files are kept, and you
+        can restore it later.
       </p>
       <div class="project-dialog-actions actions">
         <button class="btn" type="button" data-dialog-cancel @click=${closeArchiveDialog}>Cancel</button

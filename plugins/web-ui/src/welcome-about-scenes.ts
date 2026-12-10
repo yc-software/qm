@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { ArrowUp, ArrowUpRight, ChevronDown, Clock, Copy, Layers, Paperclip, Rocket, Users } from "lucide";
 import { icon } from "./icons";
 import { slackMark } from "./slack-mark";
-import { brandMark } from "./ui";
+import { brandMark, brandName } from "./ui";
 
 export const DEMO = {
   company: "Tidewater",
@@ -110,7 +110,7 @@ const timing = ({ at, out, mark }: Cue) =>
     out === undefined ? "" : `--out:${out};`,
     mark === undefined ? "" : `--mark:${mark};`,
   ].join("");
-const nameOf = (who: Who) => (who === "qm" ? "QM" : cast[who]);
+const nameOf = (who: Who) => (who === "qm" ? brandName() : cast[who]);
 
 function avatar(who: Who, size: number, round = false): TemplateResult {
   const shape = round ? " round" : "";
@@ -121,7 +121,7 @@ function avatar(who: Who, size: number, round = false): TemplateResult {
   >`;
 }
 
-const mention = html`<span class="mention">@qm</span>`;
+const mention = () => html`<span class="mention">@${brandName().toLowerCase()}</span>`;
 const dots = html`<span class="dots"><i></i><i></i><i></i></span>`;
 
 function swap(before: TemplateResult | string, after: TemplateResult | string, at: number): TemplateResult {
@@ -155,7 +155,7 @@ export function slackScene(step: 0 | 1): TemplateResult {
   const { tool, ritual } = DEMO;
   return html`<section class="sl-main">
     <div class="sl-msgs">
-      ${slackMessage("maya", "9:41 AM", html`<div class="sl-t">${mention} ${tool.ask}</div>`, live(500))}
+      ${slackMessage("maya", "9:41 AM", html`<div class="sl-t">${mention()} ${tool.ask}</div>`, live(500))}
       ${slackMessage(
         "qm",
         "9:41 AM",
@@ -165,7 +165,7 @@ export function slackScene(step: 0 | 1): TemplateResult {
       )}
       ${
         step
-          ? html`${slackMessage("dev", "9:42 AM", html`<div class="sl-t">${mention} ${ritual.ask}</div>`, 500)}
+          ? html`${slackMessage("dev", "9:42 AM", html`<div class="sl-t">${mention()} ${ritual.ask}</div>`, 500)}
             ${slackMessage(
               "qm",
               "9:42 AM",
@@ -198,7 +198,7 @@ function composer(typed: WebFrame["typed"]): TemplateResult {
     >${typed.text}</span
   >`;
   return swap(
-    html`<span class="ph">Ask QM anything</span>`,
+    html`<span class="ph">Ask ${brandName()} anything</span>`,
     swap(writing, html`<span class="ph">Ask anything</span>`, typed.send),
     350,
   );

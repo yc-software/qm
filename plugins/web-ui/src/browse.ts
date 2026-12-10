@@ -17,6 +17,7 @@ import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { nextGridIndex } from "./grid-nav";
 import { ADMIN_HOME_URL, appState, can, switchView } from "./shell";
 import { icon } from "./icons";
+import { brandName } from "./ui";
 import type { View } from "./shell-state";
 
 interface Destination {
@@ -41,18 +42,19 @@ export function destinations(): Destination[] {
     label,
     blurb,
   });
+  const name = brandName();
   const list: Destination[] = [
     to("contexts", Boxes, "Contexts", "Channels, group chats, and workspace settings"),
-    to("files", Files, "Files", "Everything you and QM have shared"),
+    to("files", Files, "Files", `Everything you and ${name} have shared`),
     to("crons", Clock, "Crons", "Work that runs on a schedule"),
-    to("webhooks", Webhook, "Webhooks", "Inbound events that wake QM"),
+    to("webhooks", Webhook, "Webhooks", `Inbound events that wake ${name}`),
     to("keychain", KeyRound, "Keychain", "Connected accounts and credentials"),
-    to("apps", Rocket, "Apps", "What QM has shipped for you"),
-    to("memory", Brain, "Memory", "What QM remembers about your work"),
-    to("skills", Box, "Skills", "Reusable procedures QM can follow"),
+    to("apps", Rocket, "Apps", `What ${name} has shipped for you`),
+    to("memory", Brain, "Memory", `What ${name} remembers about your work`),
+    to("skills", Box, "Skills", `Reusable procedures ${name} can follow`),
     to("personas", Bot, "Bots", "Reusable roles you can chat with"),
   ];
-  if (can("loops")) list.push(to("loops", Repeat, "Loops", "Standing work QM keeps pushing forward"));
+  if (can("loops")) list.push(to("loops", Repeat, "Loops", `Standing work ${name} keeps pushing forward`));
   if (can("admin") || can("owner")) {
     list.push({
       view: null,

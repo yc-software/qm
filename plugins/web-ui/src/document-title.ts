@@ -11,7 +11,12 @@ interface ActiveConversation {
   threadRef: string | null;
 }
 
-export const PRODUCT_TITLE = "QM · Web";
+export function brandName(): string {
+  if (typeof document === "undefined") return "QM";
+  return document.querySelector<HTMLMetaElement>('meta[name="brand-self-label"]')?.content || "QM";
+}
+
+export const productTitle = (): string => `${brandName()} · Web`;
 
 const VIEW_TITLES: Record<View, string> = {
   chats: "Chats",
@@ -35,7 +40,7 @@ const VIEW_TITLES: Record<View, string> = {
 export function documentTitle(view?: View, conversationTitle?: string | null, conversationOpen = false): string {
   const title =
     view === "chats" && conversationOpen ? conversationTitle?.trim() || "New chat" : view && VIEW_TITLES[view];
-  return title ? `${title} · ${PRODUCT_TITLE}` : PRODUCT_TITLE;
+  return title ? `${title} · ${productTitle()}` : productTitle();
 }
 
 export function updateDocumentTitle(view?: View, conversationTitle?: string | null, conversationOpen = false): void {

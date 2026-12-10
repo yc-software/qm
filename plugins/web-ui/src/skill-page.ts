@@ -19,7 +19,7 @@ import {
 import { audienceLabel, placeGlyph, placeLabel, placeOf, placeTint } from "./skill-places";
 import { isArchivedSkill } from "./skill-registry";
 import { SkillsMutationSequence } from "./skills-mutation";
-import { closeFormMenus, menuSelect, relTime } from "./ui";
+import { brandName, closeFormMenus, menuSelect, relTime } from "./ui";
 
 export interface SkillPageDeps {
   redraw: () => void;
@@ -258,7 +258,7 @@ function headTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateRe
         class="skill-lede-input"
         rows="1"
         aria-label="Description"
-        placeholder="One line: what it does and when QM should reach for it"
+        placeholder=${`One line: what it does and when ${brandName()} should reach for it`}
         ?disabled=${p.saving}
         .value=${live(d.description)}
         @keydown=${(event: KeyboardEvent) => nextField(event, ".skill-sheet-input")}
@@ -326,7 +326,7 @@ function sheetTpl(p: OpenPage, deps: SkillPageDeps): TemplateResult {
       class="skill-sheet skill-sheet-input"
       spellcheck="false"
       aria-label="Instructions"
-      placeholder="The steps QM should follow, in Markdown."
+      placeholder=${`The steps ${brandName()} should follow, in Markdown.`}
       ?disabled=${p.saving}
       .value=${live(d.body)}
       @input=${(event: Event) => {
@@ -439,7 +439,7 @@ function factsTpl(p: OpenPage, shown: SkillItem, deps: SkillPageDeps): TemplateR
                 >
                   <span class="skill-dot" aria-hidden="true"></span>${placeLabel(variant)}
                 </button>`,
-            )} <span class="skill-fact-sub">QM uses the one closest to the conversation.</span>`,
+            )} <span class="skill-fact-sub">${brandName()} uses the one closest to the conversation.</span>`,
         )
       : nothing
   }
@@ -527,7 +527,7 @@ export function skillPageTpl(deps: SkillPageDeps): TemplateResult | typeof nothi
     ${listBackLink("Skills", deps.back)}
     ${
       isArchivedSkill(shown)
-        ? html`<div class="cron-banner">Archived. It is kept here, but QM no longer uses it.</div>`
+        ? html`<div class="cron-banner">Archived. It is kept here, but ${brandName()} no longer uses it.</div>`
         : nothing
     }
     <div class="skill-doc-grid">

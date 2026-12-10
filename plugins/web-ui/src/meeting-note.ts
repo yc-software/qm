@@ -11,6 +11,7 @@ import { icon } from "./icons";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
 import { tip } from "./tooltip";
+import { brandName } from "./ui";
 import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
 type Recorder = { recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean };
@@ -165,7 +166,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
   if (enabled && !desk)
     notices.push(
       html`<div class="action-notice">
-        Meetings record in the QM desktop app on your Mac.
+        Meetings record in the desktop app on your Mac.
         <a href=${withBase("/api/desktop/download")} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
       </div>`,
     );
@@ -204,7 +205,9 @@ function transcriptView(note: Note): TemplateResult {
       const flagged = flags.shift()!;
       rows.push({
         key: `flag:${flagged.at}`,
-        tpl: html`<div class="meeting-flag"><span class="meeting-qm">QM</span>${markdown(flagged.text)}</div>`,
+        tpl: html`<div class="meeting-flag">
+          <span class="meeting-qm">${brandName()}</span>${markdown(flagged.text)}
+        </div>`,
       });
     }
   };
@@ -297,10 +300,10 @@ export function mountMeetingNote(
     let writeup: TemplateResult | typeof nothing = nothing;
     if (n.writeup)
       writeup = html`<section class="meeting-writeup">
-        <div class="meeting-qm">QM notes</div>
+        <div class="meeting-qm">${brandName()} notes</div>
         ${markdown(n.writeup)}
       </section>`;
-    else if (n.writing) writeup = html`<p class="meeting-empty">QM is writing up the meeting…</p>`;
+    else if (n.writing) writeup = html`<p class="meeting-empty">${brandName()} is writing up the meeting…</p>`;
     const followUps = n.followUps.length
       ? html`<section class="meeting-followups">
           <div class="meeting-qm">Follow ups</div>
@@ -368,8 +371,8 @@ export function mountMeetingNote(
         ${
           n.brief || n.briefing
             ? html`<section class="meeting-brief">
-                <b>QM brief</b
-                >${n.brief ? markdown(n.brief) : html`<p class="meeting-empty">QM is looking up this meeting…</p>`}
+                <b>${brandName()} brief</b
+                >${n.brief ? markdown(n.brief) : html`<p class="meeting-empty">${brandName()} is looking up this meeting…</p>`}
               </section>`
             : nothing
         }
@@ -393,7 +396,7 @@ export function mountMeetingNote(
         <textarea
           class="meeting-mine"
           aria-label="Your notes"
-          placeholder="Write notes… QM fills in the rest when the meeting ends."
+          placeholder=${`Write notes… ${brandName()} fills in the rest when the meeting ends.`}
           .value=${live(notes ?? n.notes)}
           @input=${onNotes}
           @blur=${() => void save()}

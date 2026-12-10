@@ -2,6 +2,7 @@ import { LitElement, html, nothing, render, type TemplateResult } from "lit";
 import { animateSwarm, aboutTiles } from "./welcome-about-tiles";
 import { SCENES, castAs, emptySlack, slackScene, webFrame } from "./welcome-about-scenes";
 import type { Me } from "./shell-state";
+import { brandName } from "./ui";
 import "./welcome-about.css";
 
 const SPEED = 0.55;
@@ -62,7 +63,7 @@ export class WelcomeAbout extends LitElement {
             href="https://github.com/yc-software/qm"
             target="_blank"
             rel="noopener"
-            >QM</a
+            >${brandName()}</a
           >
           is our open-source version. It has most of the same features, but is also wired into YC systems, with context
           on your company. It allows us to use any model provider with minimal guardrails, and we suspect this will be

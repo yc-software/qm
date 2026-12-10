@@ -18,6 +18,7 @@ import "./instrument.ts";
 import { provisionTrustedAdmin, selfServeWorkspace } from "./trusted-admin.ts";
 import {
   CARD_SCENE_PATH,
+  brandLabel,
   cardPage,
   connectErrorHtml,
   connectPage,
@@ -1250,7 +1251,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
           heading: "Sign-in request expired",
           icon: LOCK_ICON,
           warn: true,
-          msg: "This sign-in request has expired. Start sign-in again from the QM app.",
+          msg: `This sign-in request has expired. Start sign-in again from the ${brandLabel()} app.`,
           actions: "",
           help: "",
         }),
@@ -1268,16 +1269,17 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     )
   ) {
     const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state, TMP_TTL_S);
+    const brand = brandLabel();
     return sendHtml(
       res,
       200,
       cardPage({
-        title: "Open QM",
-        heading: "Sign in to the QM app",
+        title: `Open ${brand}`,
+        heading: `Sign in to the ${brand} app`,
         icon: LOCK_ICON,
         msg: `Continue as ${session.sub}.`,
-        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open QM</button></form>`,
-        help: "Only continue if you just started sign-in in the QM app on this device.",
+        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open ${escapeHtml(brand)}</button></form>`,
+        help: `Only continue if you just started sign-in in the ${brand} app on this device.`,
       }),
     );
   }
@@ -1285,15 +1287,16 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
   const callback = new URL("qm-desktop://auth/callback");
   callback.searchParams.set("code", mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
   callback.searchParams.set("state", state);
+  const brand = brandLabel();
   return sendHtml(
     res,
     200,
     cardPage({
-      title: "Ready to open QM",
-      heading: "Opening QM…",
+      title: `Ready to open ${brand}`,
+      heading: `Opening ${brand}…`,
       icon: LOCK_ICON,
-      msg: "If QM doesn’t open automatically, use the button below.",
-      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open QM</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
+      msg: `If ${brand} doesn’t open automatically, use the button below.`,
+      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open ${escapeHtml(brand)}</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
       help: "This link expires in two minutes and works only for the app that requested it.",
     }),
     `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
