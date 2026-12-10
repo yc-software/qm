@@ -92,6 +92,7 @@ const DEFAULT_TTL_MAX_MS = CONFIG_DEFAULTS.backgroundJobTtlMaxSec * 1000;
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const DEFAULT_TERM_GRACE_MS = 2_000;
 const DEFAULT_KILL_GRACE_MS = 1_000;
+export const BACKGROUND_LIST_LIMIT = 50;
 
 export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): BackgroundExecBroker {
   const POLL_MS = deps.pollMs ?? 5_000;
@@ -282,7 +283,12 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
     },
 
     async list(): Promise<BackgroundJobSummary[]> {
-      const jobs = (await deps.registry.listByScope(deps.scopeId)).filter((r) => r.kind === "background");
+      if (!deps.starter) throw new Error("listing background jobs needs the starting turn's tenant");
+      const jobs = await deps.registry.backgroundJobsFor(
+        deps.starter.tenant,
+        { scopeId: deps.scopeId, sessionRef: deps.sessionRef },
+        BACKGROUND_LIST_LIMIT + 1,
+      );
       const usable = await Promise.all(
         jobs.map((r) =>
           (deps.assertComputerUsable?.(r.sandboxId) ?? Promise.resolve()).then(
